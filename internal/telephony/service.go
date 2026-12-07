@@ -130,6 +130,21 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 		return OriginateResult{}, fmt.Errorf("%w: invalid role", ErrInvalidArgument)
 	}
 
+	vars := make(map[string]string, len(req.Vars)+6)
+	for key, value := range req.Vars {
+		if !varKeyPattern.MatchString(key) || len(key) > 64 {
+			return OriginateResult{}, fmt.Errorf("%w: invalid var name %q", ErrInvalidArgument, key)
+		}
+		if len(value) > 256 || strings.ContainsAny(value, ",{}\r\n") {
+			return OriginateResult{}, fmt.Errorf("%w: invalid value for var %q", ErrInvalidArgument, key)
+		}
+		vars[key] = value
+	}
+	node, err := s.node(req.Node)
+	if err != nil {
+		return OriginateResult{}, err
+	}
+
 	callID := uuid.NewString()
 	reserved := false
 	if extension != "" && s.calls != nil {
@@ -144,21 +159,6 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 		}
 	}
 
-	vars := make(map[string]string, len(req.Vars)+6)
-	for key, value := range req.Vars {
-		if !varKeyPattern.MatchString(key) || len(key) > 64 {
-			return OriginateResult{}, fmt.Errorf("%w: invalid var name %q", ErrInvalidArgument, key)
-		}
-		if len(value) > 256 || strings.ContainsAny(value, ",{}\r\n") {
-			return OriginateResult{}, fmt.Errorf("%w: invalid value for var %q", ErrInvalidArgument, key)
-		}
-		vars[key] = value
-	}
-	node, err := s.node(req.Node)
-	if err != nil {
-		releaseReservation()
-		return OriginateResult{}, err
-	}
 	vars["cc_call_id"] = callID
 	vars["cc_primary"] = "true"
 	addExportVars(vars, "cc_call_id")
@@ -219,14 +219,10 @@ func (s *Service) Hangup(ctx context.Context, key CallKey, cause string) error {
 	if !hangupCauseRegex.MatchString(cause) {
 		return fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
 	}
-	leg, err := activeLeg(info, "")
-	if err != nil {
+	if err := hangupAll(ctx, node, info, cause); err != nil {
 		return err
 	}
-	if err := node.Hangup(ctx, leg.ID, cause); err != nil {
-		return fmt.Errorf("hangup leg %s: %w", leg.ID, err)
-	}
-	s.logger.Info("hangup requested", "call_id", key.ID, "node", key.Node, "leg", leg.ID, "cause", cause)
+	s.logger.Info("hangup requested", "call_id", key.ID, "node", key.Node, "cause", cause)
 	return nil
 }
 

@@ -133,7 +133,6 @@ func (s *Service) HoldExtension(ctx context.Context, extension string) (Extensio
 		return ExtensionResult{}, fmt.Errorf("hold: %w", err)
 	}
 	s.setHeld(binding.CallKey, leg.ID, true)
-	s.calls.SetExtensionHeld(binding.Extension, true)
 	s.logger.Info("extension hold requested", "extension", binding.Extension, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
@@ -154,7 +153,6 @@ func (s *Service) UnholdExtension(ctx context.Context, extension string) (Extens
 		return ExtensionResult{}, fmt.Errorf("unhold: %w", err)
 	}
 	s.setHeld(binding.CallKey, leg.ID, false)
-	s.calls.SetExtensionHeld(binding.Extension, false)
 	s.logger.Info("extension unhold requested", "extension", binding.Extension, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
@@ -246,7 +244,7 @@ func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) Extension
 			},
 		}
 	}
-	state := string(ExtensionIdle)
+	var state string
 	switch info.State {
 	case StateInitiated.String(), StateRinging.String():
 		state = string(ExtensionRinging)
@@ -257,8 +255,13 @@ func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) Extension
 	default:
 		state = string(ExtensionTalking)
 	}
-	if binding.Held && state == string(ExtensionTalking) {
-		state = string(ExtensionHeld)
+	if state == string(ExtensionTalking) {
+		for _, leg := range info.LegDetails {
+			if leg.Held {
+				state = string(ExtensionHeld)
+				break
+			}
+		}
 	}
 	return ExtensionInfo{
 		Extension: binding.Extension,

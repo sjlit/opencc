@@ -49,11 +49,11 @@ type ExtensionBinding struct {
 	Domain    string
 	CallKey   CallKey
 	LegID     string
+	LegIDs    map[string]struct{}
 	Role      string
 	Direction string
 	Peer      string
 	StartedAt time.Time
-	Held      bool
 	Reserved  bool
 }
 
@@ -81,9 +81,14 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 	if binding.Extension == "" || binding.LegID == "" || binding.CallKey.ID == "" {
 		return ErrInvalidArgument
 	}
+	if binding.LegIDs == nil {
+		binding.LegIDs = make(map[string]struct{}, 1)
+	}
+	binding.LegIDs[binding.LegID] = struct{}{}
 
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	r.pruneReservationsLocked()
 
 	if existing, ok := r.byExtension[binding.Extension]; ok {
 		if existing.Reserved {
@@ -93,16 +98,24 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 			// Keep the reservation timestamp as the start of the allocation.
 			binding.StartedAt = existing.StartedAt
 		} else if existing.CallKey == binding.CallKey {
-			// Some endpoints (for example loopback) expose the same extension
-			// on more than one leg of one call. Keep the first leg as the
-			// control anchor instead of treating it as a second call.
+			// Some endpoints expose the same extension on more than one leg
+			// of one call. Track every leg, but keep the first as the anchor.
+			if existing.LegIDs == nil {
+				existing.LegIDs = make(map[string]struct{}, 1)
+				existing.LegIDs[existing.LegID] = struct{}{}
+			}
+			existing.LegIDs[binding.LegID] = struct{}{}
 			if existing.LegID != binding.LegID {
+				r.byExtension[binding.Extension] = existing
+				r.byLeg[binding.LegID] = binding.Extension
 				return nil
 			}
 			// The binding is refreshed by every call event; keep the original
 			// start time and any metadata that a later event omitted.
 			binding.StartedAt = existing.StartedAt
-			binding.Held = existing.Held
+			for id := range existing.LegIDs {
+				binding.LegIDs[id] = struct{}{}
+			}
 			if binding.Domain == "" {
 				binding.Domain = existing.Domain
 			}
@@ -120,7 +133,9 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 		}
 	}
 	r.byExtension[binding.Extension] = binding
-	r.byLeg[binding.LegID] = binding.Extension
+	for id := range binding.LegIDs {
+		r.byLeg[id] = binding.Extension
+	}
 	return nil
 }
 
@@ -129,6 +144,13 @@ func (r *ExtensionRegistry) Get(extension string) (ExtensionBinding, bool) {
 	defer r.mutex.Unlock()
 	r.pruneReservationsLocked()
 	binding, ok := r.byExtension[strings.TrimSpace(extension)]
+	if ok && binding.LegIDs != nil {
+		legs := make(map[string]struct{}, len(binding.LegIDs))
+		for legID := range binding.LegIDs {
+			legs[legID] = struct{}{}
+		}
+		binding.LegIDs = legs
+	}
 	return binding, ok
 }
 
@@ -193,10 +215,29 @@ func (r *ExtensionRegistry) ReleaseLeg(legID string) {
 	if !ok {
 		return
 	}
-	if binding, ok := r.byExtension[extension]; ok && binding.LegID == legID {
-		delete(r.byExtension, extension)
-	}
 	delete(r.byLeg, legID)
+	binding, ok := r.byExtension[extension]
+	if !ok {
+		return
+	}
+	if binding.LegIDs == nil {
+		if binding.LegID == legID {
+			delete(r.byExtension, extension)
+		}
+		return
+	}
+	delete(binding.LegIDs, legID)
+	if len(binding.LegIDs) == 0 {
+		delete(r.byExtension, extension)
+		return
+	}
+	if binding.LegID == legID {
+		for id := range binding.LegIDs {
+			binding.LegID = id
+			break
+		}
+	}
+	r.byExtension[extension] = binding
 }
 
 // ReleaseCall removes every extension binding for a closed call. It is a
@@ -208,38 +249,17 @@ func (r *ExtensionRegistry) ReleaseCall(key CallKey) {
 		if binding.CallKey != key {
 			continue
 		}
-		if r.byLeg[binding.LegID] == extension {
-			delete(r.byLeg, binding.LegID)
+		if binding.LegIDs == nil {
+			if r.byLeg[binding.LegID] == extension {
+				delete(r.byLeg, binding.LegID)
+			}
+		} else {
+			for legID := range binding.LegIDs {
+				if r.byLeg[legID] == extension {
+					delete(r.byLeg, legID)
+				}
+			}
 		}
 		delete(r.byExtension, extension)
 	}
-}
-
-func (r *ExtensionRegistry) SetHeld(extension string, held bool) bool {
-	extension = strings.TrimSpace(extension)
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	binding, ok := r.byExtension[extension]
-	if !ok {
-		return false
-	}
-	binding.Held = held
-	r.byExtension[extension] = binding
-	return true
-}
-
-func (r *ExtensionRegistry) SetHeldByLeg(legID string, held bool) bool {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	extension, ok := r.byLeg[strings.TrimSpace(legID)]
-	if !ok {
-		return false
-	}
-	binding, ok := r.byExtension[extension]
-	if !ok {
-		return false
-	}
-	binding.Held = held
-	r.byExtension[extension] = binding
-	return true
 }

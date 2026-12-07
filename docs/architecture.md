@@ -67,10 +67,15 @@ call: 取所有 leg 的最高状态；primary leg 结束后进入 ending
 - primary leg 默认取第一个出现的 leg，也支持 dialplan/originate 设置
   `variable_cc_primary=true` 显式指定；
 - primary leg 挂断后 Call 进入 `ending`，等所有 leg 结束或 30 秒兜底关闭；
+  兜底关闭会把残留 leg 标记为 `ended`/`force_close`，并异步挂断远端 channel；
 - Call 进入 `ended` 后保留 2 分钟的 tombstone，迟到事件不会重建 Call；
 - `held` 是 leg 的布尔属性，不参与 Call/Leg 生命周期状态；
-- FreeSWITCH 的 `CHANNEL_HOLD` 事件在 hold 和 unhold 时都会触发，不能可靠区分，
-  因此 `held` 由控制命令成功后的 actor 消息更新，事件仅作辅助。
+- FreeSWITCH 的 `CHANNEL_HOLD` 事件在 hold 和 unhold 时都可能触发，不能可靠区分，
+  因此不使用真实事件；控制命令成功后通过私有 actor 事件 `CC_SET_HELD` 更新
+  leg 的 held 状态；
+- `Call.close()` 会把仍未结束的 leg 标记为 `ended`，设置 `force_close`，并补齐
+  `hangup_at`/`destroyed_at`；`Manager` 随后异步挂断对应 FreeSWITCH channel，
+  避免本地状态结束但远端通道残留。
 
 ## 事件流
 
@@ -92,7 +97,7 @@ Call Actor mailbox
   ├─ CHANNEL_ANSWER → answered
   ├─ CHANNEL_BRIDGE → bridged
   ├─ CHANNEL_HANGUP_COMPLETE → ending
-  └─ CHANNEL_DESTROY → ended
+  └─ CHANNEL_DESTROY → leg ended; Call ended when all legs end or forced close
 ```
 
 ## Call ID
@@ -128,7 +133,7 @@ Manager 内部使用 `{node, call_id}` 作为 Call key。`variable_cc_call_id` �
 
 - `LegInfo.Extension` / `LegInfo.Role` 来自 `variable_cc_extension` /
   `variable_cc_role`；
-- `ExtensionRegistry` 保存 `extension -> {call_key, leg_id}`，由 Manager 在
+- `ExtensionRegistry` 保存 `extension -> {call_key, leg_ids, anchor_leg_id}`，由 Manager 在
   `CHANNEL_CREATE/ANSWER/BRIDGE/HANGUP/DESTROY` 时更新；
 - `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
 - 控制命令先按分机解析到 `{call_key, leg_id}`，再复用底层 ESL 命令；

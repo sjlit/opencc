@@ -197,7 +197,11 @@ new → ringing → answered → bridged → ended
 ```
 
 `held` 是独立布尔字段，不是生命周期状态；`destroyed_at` 表示通道销毁时间。
-`held` 由 hold/unhold 控制命令成功后的状态更新，电话侧直接按保持不保证实时反映。
+`held` 由 Call 快照中的 leg 状态驱动，Call 级和 Extension 级 hold 共用同一份
+状态；电话侧直接按保持不保证实时反映。
+
+`force_close` 表示该 leg 是在 Call 关闭时由服务端强制终结的；服务端会异步
+尝试挂断对应 FreeSWITCH channel，避免本地状态已结束但远端仍有残留通道。
 
 ### 发起呼叫
 
@@ -247,6 +251,7 @@ POST /api/v1/calls/{id}/hangup?node=fs1&cause=USER_BUSY
 ```
 
 - `cause` 可选，默认 `NORMAL_CLEARING`。
+- 挂断整个 Call：会向所有活跃 leg 发送挂断命令。
 - 成功返回 `{"status":"hangup_requested","call_id":"...","node":"..."}`。
 
 ### 转接

@@ -29,14 +29,6 @@ func TestExtensionRegistryOneActiveCall(t *testing.T) {
 		t.Fatalf("expected busy, got %v", err)
 	}
 
-	if !reg.SetHeld("1001", true) {
-		t.Fatal("expected held")
-	}
-	got, ok := reg.Get("1001")
-	if !ok || !got.Held {
-		t.Fatalf("unexpected binding: %+v", got)
-	}
-
 	reg.ReleaseLeg("leg-1")
 	if reg.Busy("1001") {
 		t.Fatal("extension should be released")
@@ -101,18 +93,31 @@ func TestExtensionRegistryKeepsStartTimeOnRebind(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistrySameCallSecondLegIgnored(t *testing.T) {
+func TestExtensionRegistryTracksAllLegsOfOneCall(t *testing.T) {
 	reg := NewExtensionRegistry()
 	key := CallKey{Node: "fs1", ID: "call-1"}
 	if err := reg.Bind(ExtensionBinding{Extension: "1001", CallKey: key, LegID: "leg-a"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := reg.Bind(ExtensionBinding{Extension: "1001", CallKey: key, LegID: "leg-b"}); err != nil {
-		t.Fatalf("same call second leg should be ignored, got %v", err)
+		t.Fatalf("same call second leg should be accepted, got %v", err)
 	}
 	binding, ok := reg.Get("1001")
-	if !ok || binding.LegID != "leg-a" {
+	if !ok || len(binding.LegIDs) != 2 || binding.LegID != "leg-a" {
 		t.Fatalf("unexpected binding: %+v", binding)
+	}
+
+	reg.ReleaseLeg("leg-a")
+	if !reg.Busy("1001") {
+		t.Fatal("extension must stay busy while another leg is active")
+	}
+	binding, ok = reg.Get("1001")
+	if !ok || binding.LegID != "leg-b" {
+		t.Fatalf("expected leg-b as new anchor: %+v", binding)
+	}
+	reg.ReleaseLeg("leg-b")
+	if reg.Busy("1001") {
+		t.Fatal("extension should be released after all legs end")
 	}
 }
 
@@ -134,6 +139,30 @@ func TestExtensionRegistryReservation(t *testing.T) {
 	reg.ReleaseReservation("1000", "call-1")
 	if reg.Busy("1000") {
 		t.Fatal("reservation should be released")
+	}
+}
+
+func TestExtensionRegistryBindPrunesExpiredReservation(t *testing.T) {
+	reg := NewExtensionRegistry()
+	if err := reg.TryReserve("1000", "old-call"); err != nil {
+		t.Fatal(err)
+	}
+	reg.mutex.Lock()
+	binding := reg.byExtension["1000"]
+	binding.StartedAt = time.Now().Add(-2 * extensionReservationTTL)
+	reg.byExtension["1000"] = binding
+	reg.mutex.Unlock()
+
+	if err := reg.Bind(ExtensionBinding{
+		Extension: "1000",
+		CallKey:   CallKey{Node: "fs1", ID: "new-call"},
+		LegID:     "leg-new",
+	}); err != nil {
+		t.Fatalf("expired reservation should not block bind: %v", err)
+	}
+	got, ok := reg.Get("1000")
+	if !ok || got.CallKey.ID != "new-call" {
+		t.Fatalf("unexpected binding: %+v", got)
 	}
 }
 

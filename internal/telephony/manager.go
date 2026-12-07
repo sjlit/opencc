@@ -26,6 +26,9 @@ type ManagerOptions struct {
 	MaxCallDuration    time.Duration
 	ReconcileGrace     time.Duration
 	Sink               CallSink
+	// ForceHangup is called after a Call closes with legs that still need to
+	// be hung up in FreeSWITCH. Implementations must not block the Call actor.
+	ForceHangup func(CallInfo)
 }
 
 type Manager struct {
@@ -37,6 +40,7 @@ type Manager struct {
 	maxCallDuration    time.Duration
 	reconcileGrace     time.Duration
 	sink               CallSink
+	forceHangup        func(CallInfo)
 	extensions         *ExtensionRegistry
 
 	mutex       sync.RWMutex
@@ -77,6 +81,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		maxCallDuration:    cfg.MaxCallDuration,
 		reconcileGrace:     cfg.ReconcileGrace,
 		sink:               cfg.Sink,
+		forceHangup:        cfg.ForceHangup,
 		extensions:         NewExtensionRegistry(),
 		calls:              make(map[CallKey]*Call),
 		legToCall:          make(map[string]CallKey),
@@ -267,10 +272,6 @@ func (m *Manager) ReleaseExtensionReservation(extension, callID string) {
 	m.extensions.ReleaseReservation(extension, callID)
 }
 
-func (m *Manager) SetExtensionHeld(extension string, held bool) bool {
-	return m.extensions.SetHeld(extension, held)
-}
-
 func (m *Manager) ReleaseExtensionCall(key CallKey) {
 	m.extensions.ReleaseCall(key)
 }
@@ -401,6 +402,9 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
 	m.extensions.ReleaseCall(key)
+	if m.forceHangup != nil {
+		m.forceHangup(info)
+	}
 	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.LegDetails))
 	m.wg.Done()
 }

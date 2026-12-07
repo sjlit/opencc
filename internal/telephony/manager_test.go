@@ -91,6 +91,41 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
 }
 
+func TestManagerForceHangupCallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	forced := make(chan CallInfo, 1)
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{
+		PrimaryHangupGrace: 20 * time.Millisecond,
+		ForceHangup: func(info CallInfo) {
+			forced <- info
+		},
+	})
+	defer mgr.Close()
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-force"))
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-b", "call-force"))
+	mgr.HandleEvent(event("CHANNEL_HANGUP_COMPLETE", "leg-a", "call-force"))
+
+	select {
+	case info := <-forced:
+		if info.State != StateEnded.String() || info.ActiveLegs != 0 || info.EndReason != "timeout" {
+			t.Fatalf("unexpected forced close: %+v", info)
+		}
+		found := false
+		for _, leg := range info.LegDetails {
+			if leg.ID == "leg-b" && leg.ForceClose {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("leg-b was not marked force_close: %+v", info.LegDetails)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for force hangup callback")
+	}
+}
+
 func TestManagerDestroyOneLegKeepsCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

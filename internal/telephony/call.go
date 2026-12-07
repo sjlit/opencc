@@ -81,6 +81,7 @@ type LegInfo struct {
 	Role        string     `json:"role,omitempty"`
 	Primary     bool       `json:"primary,omitempty"`
 	Held        bool       `json:"held,omitempty"`
+	ForceClose  bool       `json:"force_close,omitempty"`
 	StartedAt   time.Time  `json:"started_at"`
 	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
 	HangupAt    *time.Time `json:"hangup_at,omitempty"`
@@ -115,6 +116,7 @@ type leg struct {
 	role        string
 	primary     bool
 	held        bool
+	forceClose  bool
 	startedAt   time.Time
 	answeredAt  time.Time
 	hangupAt    time.Time
@@ -210,17 +212,18 @@ func (c *Call) Key() CallKey { return c.key }
 func (c *Call) ID() string   { return c.key.ID }
 func (c *Call) Node() string { return c.key.Node }
 
-// SetHeld applies a hold state change through the actor mailbox. It is used
-// after a successful hold/unhold command so the snapshot does not wait for a
-// CHANNEL_HOLD/CHANNEL_UNHOLD event that some endpoints do not emit.
+// SetHeld applies a hold state change through the actor mailbox. It uses a
+// private event name so it cannot be confused with FreeSWITCH CHANNEL_HOLD
+// events, which are not reliable for distinguishing hold from unhold.
 func (c *Call) SetHeld(legID string, held bool) error {
 	event := esl.NewEvent()
 	event.Node = c.key.Node
+	event.Set("Event-Name", "CC_SET_HELD")
 	event.Set("Unique-ID", legID)
 	if held {
-		event.Set("Event-Name", "CHANNEL_HOLD")
+		event.Set("Held", "true")
 	} else {
-		event.Set("Event-Name", "CHANNEL_UNHOLD")
+		event.Set("Held", "false")
 	}
 	return c.Send(event)
 }
@@ -302,10 +305,8 @@ func (c *Call) handle(event *esl.Event) bool {
 		if c.isPrimary(event.UniqueID()) || c.allLegsEnded() {
 			c.armCloseTimer(c.closeGrace)
 		}
-	case "CHANNEL_HOLD":
-		c.setHeld(event.UniqueID(), true)
-	case "CHANNEL_UNHOLD":
-		c.setHeld(event.UniqueID(), false)
+	case "CC_SET_HELD":
+		c.setHeld(event.UniqueID(), isTruthy(event.Get("Held")))
 	case "CHANNEL_DESTROY":
 		id := event.UniqueID()
 		c.removeLeg(id, event.Timestamp(), event.Get("Hangup-Cause"))
@@ -547,10 +548,13 @@ func (c *Call) markHangup(at time.Time, cause string) {
 	if c.hangupAt.IsZero() {
 		c.hangupAt = at
 	}
+	if cause == "" {
+		return
+	}
 	if c.hangupCause == "" {
 		c.hangupCause = cause
 	}
-	if c.endReason == "" {
+	if c.endReason == "" || c.endReason == "normal" {
 		c.endReason = normalizeEndReason(cause)
 	}
 }
@@ -582,17 +586,60 @@ func (c *Call) close() {
 		if c.maxTimer != nil {
 			c.maxTimer.Stop()
 		}
-		if c.endReason == "" {
-			c.endReason = normalizeEndReason(c.hangupCause)
-		}
-		if c.forcedClose.Load() {
+
+		now := time.Now()
+		forced := c.forcedClose.Load()
+		if forced {
 			c.endReason = "max_duration"
 			if c.hangupCause == "" {
 				c.hangupCause = "MAX_LIFETIME"
 			}
 		}
+
+		remaining := 0
+		for _, l := range c.legs {
+			if !legIsActive(l) {
+				continue
+			}
+			remaining++
+			l.state = LegEnded
+			l.forceClose = true
+			if l.hangupAt.IsZero() {
+				l.hangupAt = now
+			}
+			if l.destroyedAt.IsZero() {
+				l.destroyedAt = now
+			}
+			if l.hangupCause == "" {
+				l.hangupCause = "FORCED_CLOSE"
+			}
+		}
+		if remaining > 0 {
+			if c.hangupCause == "" {
+				c.hangupCause = "FORCED_CLOSE"
+			}
+			// A graceful close with live legs is a forced timeout. Shutdown
+			// and max-duration keep their explicit reasons.
+			if !forced && c.endReason != "shutdown" {
+				c.endReason = "timeout"
+			}
+		}
+		if c.hangupCause == "" {
+			for _, l := range c.legs {
+				if l.hangupCause != "" {
+					c.hangupCause = l.hangupCause
+					break
+				}
+			}
+		}
+		if c.endReason == "" {
+			c.endReason = normalizeEndReason(c.hangupCause)
+		}
+		if c.endReason == "" {
+			c.endReason = "normal"
+		}
 		if c.hangupAt.IsZero() {
-			c.hangupAt = time.Now()
+			c.hangupAt = now
 		}
 		c.cancel()
 		info := c.buildSnapshot()
@@ -650,6 +697,7 @@ func (c *Call) buildSnapshot() *CallInfo {
 			Role:        l.role,
 			Primary:     l.primary,
 			Held:        l.held,
+			ForceClose:  l.forceClose,
 			StartedAt:   l.startedAt,
 			HangupCause: l.hangupCause,
 		}
@@ -692,7 +740,9 @@ func (c *Call) Snapshot() CallInfo {
 // exposed by the API and CDR. The raw cause remains available as hangup_cause.
 func normalizeEndReason(cause string) string {
 	switch strings.ToUpper(strings.TrimSpace(cause)) {
-	case "", "NORMAL_CLEARING", "NORMAL_RELEASE", "NORMAL_UNSPECIFIED", "MANAGER_REQUEST":
+	case "":
+		return ""
+	case "NORMAL_CLEARING", "NORMAL_RELEASE", "NORMAL_UNSPECIFIED", "MANAGER_REQUEST":
 		return "normal"
 	case "USER_BUSY", "CALL_REJECTED":
 		return "busy"

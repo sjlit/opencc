@@ -63,11 +63,45 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
 	cdrWriter := cdr.NewWriter(st.CDR(), logger)
+	forceHangup := func(info telephony.CallInfo) {
+		hasForceClose := false
+		for _, leg := range info.LegDetails {
+			if leg.ForceClose {
+				hasForceClose = true
+				break
+			}
+		}
+		if !hasForceClose {
+			return
+		}
+		node, ok := nodes.Get(info.Node)
+		if !ok || !node.Connected() {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			for _, leg := range info.LegDetails {
+				if !leg.ForceClose {
+					continue
+				}
+				if err := node.Hangup(ctx, leg.ID, "RECOVERY_ON_TIMER_EXPIRE"); err != nil {
+					logger.Warn("force hangup failed",
+						"node", info.Node,
+						"call_id", info.ID,
+						"leg", leg.ID,
+						"error", err,
+					)
+				}
+			}
+		}()
+	}
 	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
 		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
 		ReconcileGrace:     cfg.Telephony.ReconcileGrace.Duration,
 		Sink:               cdr.NewSink(cdrWriter),
+		ForceHangup:        forceHangup,
 	})
 	control := telephony.NewService(calls, nodes, logger)
 	api := httpapi.New(httpapi.Deps{

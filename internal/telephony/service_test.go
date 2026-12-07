@@ -174,6 +174,16 @@ func TestServiceHangup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
+	var hangupMutex sync.Mutex
+	var hangupLegs []string
+	server.SendMsgHandler = func(uuid string, headers map[string]string) error {
+		if headers["call-command"] == "hangup" {
+			hangupMutex.Lock()
+			hangupLegs = append(hangupLegs, uuid)
+			hangupMutex.Unlock()
+		}
+		return nil
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -196,15 +206,21 @@ func TestServiceHangup(t *testing.T) {
 	mgr := NewManager(ctx, testLogger())
 	defer mgr.Close()
 	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-1", "call-1", "fs1"))
+	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-2", "call-1", "fs1"))
 	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
 	call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-1"})
 	if !ok {
 		t.Fatal("call not found")
 	}
-	waitFor(t, time.Second, func() bool { return len(call.Snapshot().LegDetails) == 1 })
+	waitFor(t, time.Second, func() bool { return call.Snapshot().ActiveLegs == 2 })
 
 	svc := NewService(mgr, nodes, testLogger())
 	if err := svc.Hangup(ctx, CallKey{Node: "fs1", ID: "call-1"}, "USER_BUSY"); err != nil {
 		t.Fatalf("hangup failed: %v", err)
+	}
+	hangupMutex.Lock()
+	defer hangupMutex.Unlock()
+	if len(hangupLegs) != 2 {
+		t.Fatalf("hangup legs = %v, want both legs", hangupLegs)
 	}
 }

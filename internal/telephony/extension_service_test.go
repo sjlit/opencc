@@ -101,13 +101,10 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 	if _, err := svc.HoldExtension(ctx, "1001"); err != nil {
 		t.Fatal(err)
 	}
-	info, err = svc.Extension(ctx, "1001")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.State != string(ExtensionHeld) {
-		t.Fatalf("expected held, got %+v", info)
-	}
+	waitFor(t, time.Second, func() bool {
+		info, err := svc.Extension(ctx, "1001")
+		return err == nil && info.State == string(ExtensionHeld)
+	})
 	call, _ := mgr.Get(CallKey{Node: "fs1", ID: "call-1"})
 	waitFor(t, time.Second, func() bool {
 		for _, leg := range call.Snapshot().LegDetails {
@@ -129,6 +126,23 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		}
 		return false
 	})
+
+	// Call-scoped hold must be visible through the extension API as well.
+	if err := svc.Hold(ctx, CallKey{Node: "fs1", ID: "call-1"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		info, err := svc.Extension(ctx, "1001")
+		return err == nil && info.State == string(ExtensionHeld)
+	})
+	if err := svc.Unhold(ctx, CallKey{Node: "fs1", ID: "call-1"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		info, err := svc.Extension(ctx, "1001")
+		return err == nil && info.State == string(ExtensionTalking)
+	})
+
 	if _, err := svc.MuteExtension(ctx, "1001"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +162,8 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		"uuid_answer leg-a",
 		"uuid_hold leg-b",
 		"uuid_hold leg-b off",
+		"uuid_hold leg-a",
+		"uuid_hold leg-a off",
 		"uuid_audio leg-a start read mute",
 		"uuid_audio leg-a stop",
 		"uuid_transfer leg-b 2000 XML default",
@@ -225,6 +241,16 @@ func TestOriginateExtensionBusyAndExportVars(t *testing.T) {
 
 	if _, err := svc.Originate(ctx, OriginateRequest{Endpoint: "user/1000@example.com"}); !errors.Is(err, ErrExtensionBusy) {
 		t.Fatalf("expected extension busy, got %v", err)
+	}
+
+	if _, err := svc.Originate(ctx, OriginateRequest{
+		Endpoint: "user/1002@example.com",
+		Vars:     map[string]string{"bad,key": "value"},
+	}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected invalid vars, got %v", err)
+	}
+	if mgr.IsExtensionBusy("1002") {
+		t.Fatal("invalid originate must not leave an extension reservation")
 	}
 
 	if _, err := svc.Originate(ctx, OriginateRequest{Endpoint: "user/1001@example.com"}); err != nil {
