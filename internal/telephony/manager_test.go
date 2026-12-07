@@ -2,6 +2,7 @@ package telephony
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -23,6 +24,12 @@ func event(name, leg, callID string) *esl.Event {
 	e.Set("Caller-Destination-Number", "2000")
 	e.Set("variable_domain_name", "example.com")
 	e.Set("Call-Direction", "inbound")
+	return e
+}
+
+func eventOnNode(name, leg, callID, node string) *esl.Event {
+	e := event(name, leg, callID)
+	e.Node = node
 	return e
 }
 
@@ -56,13 +63,13 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 	mgr.HandleEvent(bridgeEvent("leg-b", "call-1", "leg-a", "leg-b"))
 
 	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
-	call, ok := mgr.Get("call-1")
+	call, ok := mgr.Get(CallKey{ID: "call-1"})
 	if !ok {
 		t.Fatal("call not found")
 	}
 	waitFor(t, time.Second, func() bool {
 		info := call.Snapshot()
-		return info.State == StateBridged.String() && info.Legs == 2
+		return info.State == StateBridged.String() && info.ActiveLegs == 2
 	})
 
 	// A-leg 是 primary leg。它挂断后 Call 进入 hangup，但 B-leg 还存在，
@@ -74,7 +81,8 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 	})
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-1"))
 	waitFor(t, time.Second, func() bool {
-		return mgr.Count() == 1 && call.Snapshot().Legs == 1
+		info := call.Snapshot()
+		return mgr.Count() == 1 && info.Legs == 2 && info.ActiveLegs == 1
 	})
 
 	mgr.HandleEvent(event("CHANNEL_HANGUP_COMPLETE", "leg-b", "call-1"))
@@ -93,8 +101,8 @@ func TestManagerDestroyOneLegKeepsCall(t *testing.T) {
 
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-b", "call-2"))
 	waitFor(t, time.Second, func() bool {
-		call, ok := mgr.Get("call-2")
-		return ok && call.Snapshot().Legs == 1
+		call, ok := mgr.Get(CallKey{ID: "call-2"})
+		return ok && call.Snapshot().ActiveLegs == 1
 	})
 
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-2"))
@@ -137,8 +145,8 @@ func TestManagerBridgeHeaderMapsBothLegs(t *testing.T) {
 	mgr.HandleEvent(bridgeEvent("leg-a", "call-4", "leg-a", "leg-b"))
 
 	waitFor(t, time.Second, func() bool {
-		call, ok := mgr.Get("call-4")
-		return ok && call.Snapshot().Legs == 2
+		call, ok := mgr.Get(CallKey{ID: "call-4"})
+		return ok && call.Snapshot().ActiveLegs == 2
 	})
 
 	// B-leg 的后续事件应通过 bridge mapping 回到 call-4，而不是新建 Call。
@@ -151,6 +159,226 @@ func TestManagerBridgeHeaderMapsBothLegs(t *testing.T) {
 	mgr.HandleEvent(event("CHANNEL_HANGUP_COMPLETE", "leg-a", "call-4"))
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-4"))
 	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
+}
+
+func TestCallSendReturnsErrInboxFull(t *testing.T) {
+	c := &Call{
+		ctx:   context.Background(),
+		inbox: make(chan *esl.Event),
+	}
+	if err := c.Send(event("CHANNEL_CREATE", "leg-a", "call-1")); !errors.Is(err, ErrInboxFull) {
+		t.Fatalf("expected ErrInboxFull, got %v", err)
+	}
+}
+
+func TestCallSendAfterClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := &Call{
+		ctx:   ctx,
+		inbox: make(chan *esl.Event, 1),
+	}
+	if err := c.Send(event("CHANNEL_CREATE", "leg-a", "call-1")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestRecoverCallSwallowsPanic(t *testing.T) {
+	func() {
+		defer recoverCall(testLogger(), "call-1")
+		panic("boom")
+	}()
+}
+
+func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	closed := make(chan CallInfo, 1)
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-history"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+		closed <- info
+	}, 30*time.Second, 0)
+	call.start()
+
+	bridge := bridgeEvent("leg-a", "call-history", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	events := []*esl.Event{
+		eventOnNode("CHANNEL_CREATE", "leg-a", "call-history", "fs1"),
+		eventOnNode("CHANNEL_CREATE", "leg-b", "call-history", "fs1"),
+		eventOnNode("CHANNEL_ANSWER", "leg-a", "call-history", "fs1"),
+		bridge,
+		eventOnNode("CHANNEL_HANGUP_COMPLETE", "leg-a", "call-history", "fs1"),
+		eventOnNode("CHANNEL_DESTROY", "leg-a", "call-history", "fs1"),
+		eventOnNode("CHANNEL_HANGUP_COMPLETE", "leg-b", "call-history", "fs1"),
+		eventOnNode("CHANNEL_DESTROY", "leg-b", "call-history", "fs1"),
+	}
+	for _, event := range events {
+		if err := call.Send(event); err != nil {
+			t.Fatalf("send event %s: %v", event.Name(), err)
+		}
+	}
+
+	var info CallInfo
+	select {
+	case info = <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for call to close")
+	}
+
+	if info.State != StateClosed.String() {
+		t.Fatalf("unexpected state %q", info.State)
+	}
+	if info.CloseReason != "normal" {
+		t.Fatalf("unexpected close reason %q", info.CloseReason)
+	}
+	if info.Node != "fs1" || info.ID != "call-history" {
+		t.Fatalf("unexpected identity node=%q id=%q", info.Node, info.ID)
+	}
+	if info.Legs != 2 || info.ActiveLegs != 0 {
+		t.Fatalf("unexpected leg counts legs=%d active=%d", info.Legs, info.ActiveLegs)
+	}
+	if len(info.LegDetails) != 2 {
+		t.Fatalf("expected 2 leg details, got %d", len(info.LegDetails))
+	}
+	for _, leg := range info.LegDetails {
+		if leg.State != string(LegDestroy) {
+			t.Fatalf("leg %s state %q, want destroyed", leg.ID, leg.State)
+		}
+		if leg.DestroyedAt == nil || leg.HangupAt == nil {
+			t.Fatalf("leg %s missing timestamps: hangup=%v destroyed=%v", leg.ID, leg.HangupAt, leg.DestroyedAt)
+		}
+		if leg.ID == "leg-a" && !leg.Primary {
+			t.Fatal("leg-a should be primary")
+		}
+	}
+}
+
+func TestCallMaxLifetimeCloseReason(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	closed := make(chan CallInfo, 1)
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-max"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+		closed <- info
+	}, time.Second, 20*time.Millisecond)
+	call.start()
+
+	select {
+	case info := <-closed:
+		if info.CloseReason != "max_lifetime" {
+			t.Fatalf("unexpected close reason %q", info.CloseReason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for max lifetime close")
+	}
+}
+
+func TestCallExplicitPrimaryOverridesFirstSeen(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, testLogger())
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-b", "call-primary"))
+	primary := event("CHANNEL_CREATE", "leg-a", "call-primary")
+	primary.Set("variable_cc_primary", "true")
+	mgr.HandleEvent(primary)
+
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	call, ok := mgr.Get(CallKey{ID: "call-primary"})
+	if !ok {
+		t.Fatal("call not found")
+	}
+	waitFor(t, time.Second, func() bool { return len(call.Snapshot().LegDetails) == 2 })
+
+	info := call.Snapshot()
+	for _, leg := range info.LegDetails {
+		want := leg.ID == "leg-a"
+		if leg.Primary != want {
+			t.Fatalf("leg %s primary=%v, want %v", leg.ID, leg.Primary, want)
+		}
+	}
+}
+
+func TestManagerKeepsSameCallIDOnDifferentNodes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, testLogger())
+
+	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-a1", "shared", "fs1"))
+	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-a2", "shared", "fs2"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 2 })
+
+	if _, ok := mgr.Get(CallKey{Node: "fs1", ID: "shared"}); !ok {
+		t.Fatal("call on fs1 not found")
+	}
+	if _, ok := mgr.Get(CallKey{Node: "fs2", ID: "shared"}); !ok {
+		t.Fatal("call on fs2 not found")
+	}
+	if got := len(mgr.FindByID("shared")); got != 2 {
+		t.Fatalf("FindByID returned %d calls, want 2", got)
+	}
+	if got := len(mgr.Snapshots("fs1")); got != 1 {
+		t.Fatalf("fs1 snapshots = %d, want 1", got)
+	}
+	if got := len(mgr.Snapshots("")); got != 2 {
+		t.Fatalf("all snapshots = %d, want 2", got)
+	}
+
+	mgr.HandleEvent(eventOnNode("CHANNEL_DESTROY", "leg-a1", "shared", "fs1"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	mgr.HandleEvent(eventOnNode("CHANNEL_DESTROY", "leg-a2", "shared", "fs2"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
+}
+
+func TestManagerReconcileRemovesGhostCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{
+		ReconcileGrace: time.Nanosecond,
+	})
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-reconcile"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	time.Sleep(2 * time.Millisecond)
+
+	if got := mgr.ReconcileNode("", map[string]struct{}{"leg-a": {}}); got != 0 {
+		t.Fatalf("reconciled live call: %d", got)
+	}
+	if mgr.Count() != 1 {
+		t.Fatal("live call was closed")
+	}
+
+	if got := mgr.ReconcileNode("", map[string]struct{}{}); got != 1 {
+		t.Fatalf("reconciled calls = %d, want 1", got)
+	}
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
+}
+
+func TestManagerReconcileRespectsGrace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, testLogger())
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-reconcile-grace"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+
+	if got := mgr.ReconcileNode("", map[string]struct{}{}); got != 0 {
+		t.Fatalf("reconciled a fresh call: %d", got)
+	}
+	if mgr.Count() != 1 {
+		t.Fatal("fresh call was closed")
+	}
+}
+
+func TestManagerMaxCallDuration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{
+		MaxCallDuration: 30 * time.Millisecond,
+	})
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-max-lifetime"))
+	waitFor(t, 2*time.Second, func() bool { return mgr.Count() == 0 })
 }
 
 func TestManagerDoesNotCreateCallWithoutID(t *testing.T) {

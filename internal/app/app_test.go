@@ -19,7 +19,7 @@ func TestRunShutdownWithoutNodes(t *testing.T) {
 	a := &App{
 		cfg:    cfg,
 		logger: log,
-		api:    httpapi.New(cfg, log, nil, nil, nil),
+		api:    httpapi.New(httpapi.Deps{Config: cfg, Logger: log}),
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)

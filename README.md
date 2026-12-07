@@ -2,14 +2,17 @@
 
 轻量 CTI 核心服务。
 
-当前阶段：阶段 1（架构、框架、ESL 连接原型）已完成，本次 review 的 P0/P1
-修复已完成，可以进入阶段 2。
+当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
+历史）和阶段 2 的第一个控制 API（Hangup）已落地。IVR/ACD/CDR 待开发。
 
 安全默认值：
 
 - `auth.api_key` 必填；本地如确实不需要鉴权，显式设置 `auth.allow_empty: true`；
 - `debug.enabled` 默认 false，调试 ESL API 不注册；
-- `fsxml.enabled` 默认 false，阶段 2 实现 provider 后再开启。
+- `fsxml.enabled` 默认 false，阶段 2 实现 provider 后再开启；启用时必须配置
+  `fsxml.allowed_cidrs`，或显式设置 `fsxml.allow_all: true`（仅本地开发）；
+- `freeswitch.allow_no_nodes` 默认 false，避免无节点时服务仍然报告 ready；
+- 配置使用严格 YAML 解析，拼错的配置项会直接启动失败。
 
 ## 技术栈
 

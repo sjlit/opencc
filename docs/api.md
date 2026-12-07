@@ -41,15 +41,35 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 当前阶段只读：
 
 ```http
-GET /api/v1/calls
-GET /api/v1/calls/{id}
+GET /api/v1/calls?node=fs1&limit=100&offset=0
+GET /api/v1/calls/{id}?node=fs1
 ```
 
-阶段 2 增加：
+- `node` 可选；不传时返回所有节点。
+- `limit` 默认 100，最大 1000；`offset` 默认 0。
+- Call 的唯一标识是 `{node, id}`。同一个 `id` 可能出现在多个节点，
+  此时查询详情必须传 `node`，否则返回 `409 CALL_AMBIGUOUS`。
+- `CallInfo` 中 `legs` 是 leg 总数（包含已销毁的 leg），`active_legs` 是
+  当前活跃 leg 数；`leg_details` 保留完整 leg 历史，包含 `destroyed_at` 和
+  `hangup_cause`。
+
+挂断：
+
+```http
+POST /api/v1/calls/{id}/hangup?node=fs1&cause=USER_BUSY
+```
+
+- `node` 可选；如果不传且多个节点存在同名 Call，返回 `409 CALL_AMBIGUOUS`。
+- `cause` 可选，默认 `NORMAL_CLEARING`。
+- 成功返回 `{"status":"hangup_requested","call_id":"...","node":"..."}`。
+- 调用结果以 FreeSWITCH 后续事件为准，接口本身只表示命令已提交。
+- 错误码：`404 CALL_NOT_FOUND`、`409 CALL_NOT_ACTIVE`、
+  `503 ESL_UNAVAILABLE`、`502 ESL_ERROR`。
+
+阶段 2 后续增加：
 
 ```text
 POST /api/v1/calls
-POST /api/v1/calls/{id}/hangup
 POST /api/v1/calls/{id}/transfer
 POST /api/v1/calls/{id}/hold
 POST /api/v1/calls/{id}/unhold

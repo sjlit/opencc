@@ -137,6 +137,44 @@ func TestClientAuthFailure(t *testing.T) {
 	_ = client.Close()
 }
 
+func TestClientChannels(t *testing.T) {
+	server, err := fake.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	server.APIHandler = func(command string) (string, error) {
+		if command != "show channels as json" {
+			return "-ERR unexpected command", nil
+		}
+		return `{"row_count":1,"rows":[{"uuid":"uuid-1","call_uuid":"call-1","name":"1000","direction":"inbound","created_epoch":"1700000000"}]}`, nil
+	}
+
+	client := esl.NewClient(esl.Options{
+		Name:           "test",
+		Addr:           server.Addr(),
+		Password:       "test",
+		EventBuffer:    8,
+		WriterPool:     1,
+		CommandTimeout: time.Second,
+		Logger:         testLogger(),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := client.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	channels, err := client.Channels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(channels) != 1 || channels[0].UUID != "uuid-1" || channels[0].CallUUID != "call-1" {
+		t.Fatalf("unexpected channels: %+v", channels)
+	}
+}
+
 func TestClientExecuteAndHangup(t *testing.T) {
 	server, err := fake.Start("127.0.0.1:0")
 	if err != nil {

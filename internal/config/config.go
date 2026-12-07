@@ -1,7 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -38,11 +42,12 @@ func (d Duration) MarshalYAML() (any, error) {
 }
 
 type HTTP struct {
-	Addr            string   `yaml:"addr"`
-	ReadTimeout     Duration `yaml:"read_timeout"`
-	WriteTimeout    Duration `yaml:"write_timeout"`
-	IdleTimeout     Duration `yaml:"idle_timeout"`
-	ShutdownTimeout Duration `yaml:"shutdown_timeout"`
+	Addr              string   `yaml:"addr"`
+	ReadTimeout       Duration `yaml:"read_timeout"`
+	ReadHeaderTimeout Duration `yaml:"read_header_timeout"`
+	WriteTimeout      Duration `yaml:"write_timeout"`
+	IdleTimeout       Duration `yaml:"idle_timeout"`
+	ShutdownTimeout   Duration `yaml:"shutdown_timeout"`
 }
 
 type Log struct {
@@ -66,12 +71,21 @@ type Node struct {
 }
 
 type FreeSWITCH struct {
-	EventBuffer    int      `yaml:"event_buffer"`
-	WriterPool     int      `yaml:"writer_pool"`
-	CommandTimeout Duration `yaml:"command_timeout"`
-	ReconnectMin   Duration `yaml:"reconnect_min"`
-	ReconnectMax   Duration `yaml:"reconnect_max"`
-	Nodes          []Node   `yaml:"nodes"`
+	EventBuffer      int      `yaml:"event_buffer"`
+	WriterPool       int      `yaml:"writer_pool"`
+	CommandTimeout   Duration `yaml:"command_timeout"`
+	HeartbeatTimeout Duration `yaml:"heartbeat_timeout"`
+	ReconnectMin     Duration `yaml:"reconnect_min"`
+	ReconnectMax     Duration `yaml:"reconnect_max"`
+	AllowNoNodes     bool     `yaml:"allow_no_nodes"`
+	Nodes            []Node   `yaml:"nodes"`
+}
+
+type Telephony struct {
+	PrimaryHangupGrace Duration `yaml:"primary_hangup_grace"`
+	MaxCallDuration    Duration `yaml:"max_call_duration"`
+	ReconcileInterval  Duration `yaml:"reconcile_interval"`
+	ReconcileGrace     Duration `yaml:"reconcile_grace"`
 }
 
 type Auth struct {
@@ -85,6 +99,7 @@ type Debug struct {
 
 type FSXML struct {
 	Enabled      bool     `yaml:"enabled"`
+	AllowAll     bool     `yaml:"allow_all"`
 	AllowedCIDRs []string `yaml:"allowed_cidrs"`
 }
 
@@ -98,6 +113,7 @@ type Config struct {
 	Log        Log        `yaml:"log"`
 	Database   Database   `yaml:"database"`
 	FreeSWITCH FreeSWITCH `yaml:"freeswitch"`
+	Telephony  Telephony  `yaml:"telephony"`
 	Auth       Auth       `yaml:"auth"`
 	Debug      Debug      `yaml:"debug"`
 	FSXML      FSXML      `yaml:"fsxml"`
@@ -107,11 +123,12 @@ type Config struct {
 func Default() *Config {
 	return &Config{
 		HTTP: HTTP{
-			Addr:            ":32180",
-			ReadTimeout:     Duration{15 * time.Second},
-			WriteTimeout:    Duration{15 * time.Second},
-			IdleTimeout:     Duration{60 * time.Second},
-			ShutdownTimeout: Duration{10 * time.Second},
+			Addr:              ":32180",
+			ReadTimeout:       Duration{15 * time.Second},
+			ReadHeaderTimeout: Duration{5 * time.Second},
+			WriteTimeout:      Duration{15 * time.Second},
+			IdleTimeout:       Duration{60 * time.Second},
+			ShutdownTimeout:   Duration{10 * time.Second},
 		},
 		Log: Log{
 			Level:  "info",
@@ -124,11 +141,18 @@ func Default() *Config {
 			ConnMaxLifetime: Duration{30 * time.Minute},
 		},
 		FreeSWITCH: FreeSWITCH{
-			EventBuffer:    4096,
-			WriterPool:     4,
-			CommandTimeout: Duration{2 * time.Second},
-			ReconnectMin:   Duration{time.Second},
-			ReconnectMax:   Duration{10 * time.Second},
+			EventBuffer:      4096,
+			WriterPool:       4,
+			CommandTimeout:   Duration{2 * time.Second},
+			HeartbeatTimeout: Duration{60 * time.Second},
+			ReconnectMin:     Duration{time.Second},
+			ReconnectMax:     Duration{10 * time.Second},
+		},
+		Telephony: Telephony{
+			PrimaryHangupGrace: Duration{30 * time.Second},
+			MaxCallDuration:    Duration{24 * time.Hour},
+			ReconcileInterval:  Duration{30 * time.Second},
+			ReconcileGrace:     Duration{30 * time.Second},
 		},
 		FSXML: FSXML{
 			Enabled: false,
@@ -149,7 +173,9 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg := Default()
-	if err = yaml.Unmarshal(buf, cfg); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(buf))
+	decoder.KnownFields(true)
+	if err = decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	applyEnv(cfg)
@@ -178,6 +204,21 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HTTP.Addr) == "" {
 		return fmt.Errorf("http.addr is required")
 	}
+	if c.HTTP.ReadTimeout.Duration < 0 || c.HTTP.ReadHeaderTimeout.Duration < 0 ||
+		c.HTTP.WriteTimeout.Duration < 0 || c.HTTP.IdleTimeout.Duration < 0 ||
+		c.HTTP.ShutdownTimeout.Duration < 0 {
+		return fmt.Errorf("http timeouts must not be negative")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Log.Level)) {
+	case "", "debug", "info", "warn", "warning", "error":
+	default:
+		return fmt.Errorf("log.level must be one of debug/info/warn/error")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Log.Format)) {
+	case "", "text", "json":
+	default:
+		return fmt.Errorf("log.format must be text or json")
+	}
 	if strings.TrimSpace(c.Database.Driver) == "" {
 		return fmt.Errorf("database.driver is required")
 	}
@@ -205,13 +246,24 @@ func (c *Config) Validate() error {
 	if c.FreeSWITCH.CommandTimeout.Duration <= 0 {
 		c.FreeSWITCH.CommandTimeout = Duration{2 * time.Second}
 	}
+	if c.FreeSWITCH.HeartbeatTimeout.Duration < 0 {
+		return fmt.Errorf("freeswitch.heartbeat_timeout must not be negative")
+	}
 	if c.FreeSWITCH.ReconnectMin.Duration <= 0 {
 		c.FreeSWITCH.ReconnectMin = Duration{time.Second}
 	}
 	if c.FreeSWITCH.ReconnectMax.Duration < c.FreeSWITCH.ReconnectMin.Duration {
 		c.FreeSWITCH.ReconnectMax = c.FreeSWITCH.ReconnectMin
 	}
+	if c.Telephony.PrimaryHangupGrace.Duration < 0 ||
+		c.Telephony.MaxCallDuration.Duration < 0 ||
+		c.Telephony.ReconcileInterval.Duration < 0 ||
+		c.Telephony.ReconcileGrace.Duration < 0 {
+		return fmt.Errorf("telephony durations must not be negative")
+	}
+
 	seen := make(map[string]struct{}, len(c.FreeSWITCH.Nodes))
+	enabledNodes := 0
 	for i := range c.FreeSWITCH.Nodes {
 		n := &c.FreeSWITCH.Nodes[i]
 		n.Name = strings.TrimSpace(n.Name)
@@ -226,6 +278,27 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate freeswitch node name %q", n.Name)
 		}
 		seen[n.Name] = struct{}{}
+		if !n.Disabled {
+			enabledNodes++
+		}
+	}
+	if enabledNodes == 0 && !c.FreeSWITCH.AllowNoNodes {
+		return fmt.Errorf("at least one enabled freeswitch node is required (set freeswitch.allow_no_nodes=true only when intentional)")
+	}
+
+	if c.FSXML.Enabled {
+		if !c.FSXML.AllowAll && len(c.FSXML.AllowedCIDRs) == 0 {
+			return fmt.Errorf("fsxml.allowed_cidrs is required when fsxml.enabled=true (or set fsxml.allow_all=true)")
+		}
+	}
+	for _, raw := range c.FSXML.AllowedCIDRs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(raw); err != nil {
+			return fmt.Errorf("invalid fsxml.allowed_cidrs entry %q: %w", raw, err)
+		}
 	}
 	return nil
 }

@@ -115,7 +115,10 @@ func parsePlainEvent(buf []byte) *Event {
 			continue
 		}
 		if strings.Contains(value, "%") {
-			if decoded, err := url.QueryUnescape(value); err == nil {
+			// FreeSWITCH uses percent-encoding, not HTML form encoding. Unlike
+			// QueryUnescape, PathUnescape keeps a literal '+' in values such as
+			// caller numbers and SIP URIs.
+			if decoded, err := url.PathUnescape(value); err == nil {
 				value = decoded
 			}
 		}

@@ -40,13 +40,17 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 | 状态 | 所有者 | 访问方式 |
 |---|---|---|
 | Call / Leg | Call Actor | 只通过事件/命令消息 |
-| Call 元数据快照 | Call | 读写锁保护只读快照 |
+| Call 元数据快照 | Call | `atomic.Pointer` 发布的不可变快照 |
 | ESL reader | Node Client | 单读循环 |
 | ESL writer | Node Writer Pool | 命令完成后归还 |
-| HTTP 请求 | handler | 不直接修改 Call 内部 map |
+| HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
 | 配置 / CDR | MySQL | 后续通过 store 访问 |
 
-原则：**一个可变状态只有一个 goroutine 拥有它。**
+原则：**一个可变状态只有一个写者。** Call 的内部状态由 actor goroutine 独占；
+对外只发布不可变 `CallInfo` 快照，HTTP/CDR 读取快照时不需要加锁。
+
+Call 的身份是 `{node, call_id}`。`cc_call_id` 可能由业务提供，不能假设跨节点唯一；
+同一 `call_id` 出现在不同 FreeSWITCH 节点时是两个独立 Call。
 
 Call 状态由 per-leg 状态聚合：
 
@@ -56,7 +60,10 @@ call: 取所有 leg 的最高状态；primary leg 结束后进入 hangup
 ```
 
 - 只有 `CHANNEL_CREATE` 可以创建新的 Call；
-- 任意 leg 的 `CHANNEL_DESTROY` 只移除该 leg，不直接关闭整个 Call；
+- 任意 leg 的 `CHANNEL_DESTROY` 只结束该 leg，不直接关闭整个 Call；
+- 已结束的 leg 不会从 Call 中删除，会保留到 Call 关闭，供 CDR 读取完整明细；
+- primary leg 默认取第一个出现的 leg，也支持 dialplan/originate 设置
+  `variable_cc_primary=true` 显式指定；
 - primary leg 挂断后 Call 进入 `hangup`，等所有 leg 结束或 30 秒兜底关闭；
 - Call 关闭后保留 2 分钟的 closed-call tombstone，迟到事件不会重建 Call。
 
@@ -97,10 +104,14 @@ Call Actor mailbox
 
 事件路由优先级：
 
-1. `variable_cc_call_id`
-2. `Channel-Call-UUID` / `variable_call_uuid`（注意 B-leg 是独立 UUID）
-3. `Unique-ID`
-4. B-leg 通过 `variable_originating_leg_uuid` 反查父 Call
+1. 已建立的 leg → Call 映射（保证 B-leg / bridge 事件归入已有 Call）
+2. `variable_cc_call_id`
+3. `Channel-Call-UUID` / `variable_call_uuid`（注意 B-leg 是独立 UUID）
+4. `Unique-ID`
+5. B-leg 通过 `variable_originating_leg_uuid` 反查父 Call
+
+Manager 内部使用 `{node, call_id}` 作为 Call key。`variable_cc_call_id` 由业务
+设置，可能在不同节点重复，因此不能只用它作为全局唯一标识。
 
 事件 header 查找是大小写不敏感的，兼容 `Bridge-A-Unique-ID` 这类 FreeSWITCH
 原始 header。
@@ -108,11 +119,18 @@ Call Actor mailbox
 ## 失败处理
 
 - ESL reader 断开：进入重连，不立即销毁 Call；
+- ESL 心跳超时：主动断开 reader 并重连，避免半开 TCP 连接长期假死；
+  `freeswitch.heartbeat_timeout` 控制超时，设为 0 关闭 watchdog；
 - 命令超时：丢弃并重建 writer 连接；命令 deadline 取调用方 deadline 和
   `freeswitch.command_timeout` 的较小值；
 - 只有 `CHANNEL_CREATE` 能创建 Call；迟到事件不会创建僵尸 Call；
+- 周期对账：每 `telephony.reconcile_interval` 查询一次节点上的
+  `show channels`，本地存在但远端已不存在的 leg 会被合成 DESTROY；
+  查询失败或解析失败时不做任何清理；
 - primary leg HANGUP_COMPLETE 后 Call 进入 hangup；所有 leg 结束后关闭，
-  30 秒内没有 DESTROY 则兜底关闭；
+  `telephony.primary_hangup_grace` 内没有 DESTROY 则兜底关闭；
+- 通话超过 `telephony.max_call_duration` 后强制关闭，close reason 为
+  `max_lifetime`；
 - 数据库失败：启动失败；后续 CDR writer 会引入重试队列；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。

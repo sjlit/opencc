@@ -6,15 +6,16 @@ import (
 )
 
 type Options struct {
-	Name           string
-	Addr           string
-	Password       string
-	EventBuffer    int
-	WriterPool     int
-	CommandTimeout time.Duration
-	ReconnectMin   time.Duration
-	ReconnectMax   time.Duration
-	Logger         *slog.Logger
+	Name             string
+	Addr             string
+	Password         string
+	EventBuffer      int
+	WriterPool       int
+	CommandTimeout   time.Duration
+	HeartbeatTimeout time.Duration
+	ReconnectMin     time.Duration
+	ReconnectMax     time.Duration
+	Logger           *slog.Logger
 }
 
 func (o Options) withDefaults() Options {

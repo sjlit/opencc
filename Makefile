@@ -1,10 +1,15 @@
 APP := cc
 BIN := bin/$(APP)
 CONFIG ?= configs/config.local.yaml
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS := -s -w \
+	-X github.com/sjlit/opencc/internal/version.Version=$(VERSION) \
+	-X github.com/sjlit/opencc/internal/version.BuildDate=$(BUILD_DATE)
 
 .PHONY: build
 build:
-	go build -o $(BIN) ./cmd/cc
+	go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/cc
 
 .PHONY: run
 run:

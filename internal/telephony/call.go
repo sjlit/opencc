@@ -2,13 +2,22 @@ package telephony
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"runtime/debug"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
 )
+
+// ErrInboxFull is returned when a Call cannot keep up with its event stream.
+// Dropping the event is intentional: blocking here would stall the manager and
+// every other call on the node.
+var ErrInboxFull = errors.New("call inbox is full")
 
 type State int32
 
@@ -51,42 +60,60 @@ const (
 	LegDestroy  LegState = "destroyed"
 )
 
-type LegInfo struct {
-	ID         string     `json:"id"`
-	State      string     `json:"state"`
-	Direction  string     `json:"direction,omitempty"`
-	Primary    bool       `json:"primary,omitempty"`
-	StartedAt  time.Time  `json:"started_at"`
-	AnsweredAt *time.Time `json:"answered_at,omitempty"`
-	HangupAt   *time.Time `json:"hangup_at,omitempty"`
+// CallKey identifies a call within one FreeSWITCH node. cc_call_id is chosen by
+// the dialplan and is not guaranteed to be unique across nodes.
+type CallKey struct {
+	Node string
+	ID   string
 }
 
+type LegInfo struct {
+	ID          string     `json:"id"`
+	State       string     `json:"state"`
+	Direction   string     `json:"direction,omitempty"`
+	Primary     bool       `json:"primary,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
+	HangupAt    *time.Time `json:"hangup_at,omitempty"`
+	DestroyedAt *time.Time `json:"destroyed_at,omitempty"`
+	HangupCause string     `json:"hangup_cause,omitempty"`
+}
+
+// CallInfo is an immutable point-in-time snapshot of a Call.
 type CallInfo struct {
-	ID         string     `json:"id"`
-	State      string     `json:"state"`
-	Caller     string     `json:"caller"`
-	Callee     string     `json:"callee"`
-	Domain     string     `json:"domain"`
-	Direction  string     `json:"direction"`
-	Legs       int32      `json:"legs"`
-	LegDetails []LegInfo  `json:"leg_details,omitempty"`
-	StartedAt  time.Time  `json:"started_at"`
-	AnsweredAt *time.Time `json:"answered_at,omitempty"`
-	HangupAt   *time.Time `json:"hangup_at,omitempty"`
+	ID          string     `json:"id"`
+	Node        string     `json:"node"`
+	State       string     `json:"state"`
+	Caller      string     `json:"caller"`
+	Callee      string     `json:"callee"`
+	Domain      string     `json:"domain"`
+	Direction   string     `json:"direction"`
+	Legs        int32      `json:"legs"`
+	ActiveLegs  int32      `json:"active_legs"`
+	LegDetails  []LegInfo  `json:"leg_details,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
+	HangupAt    *time.Time `json:"hangup_at,omitempty"`
+	HangupCause string     `json:"hangup_cause,omitempty"`
+	CloseReason string     `json:"close_reason,omitempty"`
 }
 
 type leg struct {
-	id         string
-	state      LegState
-	direction  string
-	primary    bool
-	startedAt  time.Time
-	answeredAt time.Time
-	hangupAt   time.Time
+	id          string
+	state       LegState
+	direction   string
+	primary     bool
+	startedAt   time.Time
+	answeredAt  time.Time
+	hangupAt    time.Time
+	destroyedAt time.Time
+	hangupCause string
 }
 
+// Call is a per-call state machine. All mutable fields are owned by the run
+// goroutine; readers only see the atomic CallInfo snapshot.
 type Call struct {
-	id     string
+	key    CallKey
 	logger *slog.Logger
 
 	inbox       chan *esl.Event
@@ -94,49 +121,80 @@ type Call struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	state    atomic.Int32
-	legTotal atomic.Int32
+	state       State
+	caller      string
+	callee      string
+	domain      string
+	direction   string
+	startedAt   time.Time
+	answeredAt  time.Time
+	hangupAt    time.Time
+	hangupCause string
 
-	metaMutex  sync.RWMutex
-	caller     string
-	callee     string
-	domain     string
-	direction  string
-	startedAt  time.Time
-	answeredAt time.Time
-	hangupAt   time.Time
+	legs            map[string]*leg
+	primaryID       string
+	primaryExplicit bool
+	primaryEnded    bool
 
-	legsMutex    sync.RWMutex
-	legs         map[string]*leg
-	knownLegs    map[string]struct{}
-	primaryID    string
-	primaryEnded bool
+	snapshot atomic.Pointer[CallInfo]
+
+	closeGrace  time.Duration
+	maxDuration time.Duration
+	maxTimer    *time.Timer
+	forcedClose atomic.Bool
+	closeReason string
 
 	closeOnce sync.Once
-	onClose   func(*Call, []string)
-	timerMu   sync.Mutex
+	onClose   func(*Call, CallInfo)
 	timer     *time.Timer
 }
 
-func newCall(ctx context.Context, id string, logger *slog.Logger, onClose func(*Call, []string)) *Call {
+func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), closeGrace, maxDuration time.Duration) *Call {
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	if closeGrace <= 0 {
+		closeGrace = 30 * time.Second
+	}
 	callCtx, cancel := context.WithCancel(ctx)
 	c := &Call{
-		id:          id,
+		key:         key,
 		logger:      logger,
 		inbox:       make(chan *esl.Event, 64),
 		closeSignal: make(chan struct{}, 1),
 		ctx:         callCtx,
 		cancel:      cancel,
+		state:       StateNew,
+		startedAt:   startedAt,
 		legs:        make(map[string]*leg),
-		knownLegs:   make(map[string]struct{}),
+		closeGrace:  closeGrace,
+		maxDuration: maxDuration,
 		onClose:     onClose,
 	}
-	c.state.Store(int32(StateNew))
-	go c.run()
+	c.publishSnapshot()
 	return c
 }
 
-func (c *Call) ID() string { return c.id }
+func (c *Call) start() {
+	if c.maxDuration > 0 {
+		c.maxTimer = time.AfterFunc(c.maxDuration, func() {
+			c.forcedClose.Store(true)
+			c.signalClose()
+		})
+	}
+	go c.run()
+}
+
+func (c *Call) signalClose() {
+	select {
+	case c.closeSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Call) Key() CallKey { return c.key }
+func (c *Call) ID() string   { return c.key.ID }
+func (c *Call) Node() string { return c.key.Node }
 
 func (c *Call) Send(event *esl.Event) error {
 	select {
@@ -149,11 +207,14 @@ func (c *Call) Send(event *esl.Event) error {
 		return nil
 	case <-c.ctx.Done():
 		return c.ctx.Err()
+	default:
+		return ErrInboxFull
 	}
 }
 
 func (c *Call) run() {
 	defer c.close()
+	defer recoverCall(c.logger, c.id())
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -165,6 +226,20 @@ func (c *Call) run() {
 				return
 			}
 		}
+	}
+}
+
+func (c *Call) id() string { return c.key.ID }
+
+// recoverCall keeps a panic in one call actor from terminating the process.
+// The deferred c.close in run still executes after this handler.
+func recoverCall(logger *slog.Logger, callID string) {
+	if value := recover(); value != nil {
+		logger.Error("call actor panic",
+			"call_id", callID,
+			"panic", value,
+			"stack", string(debug.Stack()),
+		)
 	}
 }
 
@@ -191,25 +266,28 @@ func (c *Call) handle(event *esl.Event) bool {
 	case "CHANNEL_HANGUP_COMPLETE":
 		c.addLeg(event.UniqueID(), event, LegHangup)
 		if c.isPrimary(event.UniqueID()) {
-			c.markPrimaryEnded()
-			c.markHangup(event.Timestamp())
+			c.primaryEnded = true
+			c.markHangup(event.Timestamp(), event.Get("Hangup-Cause"))
 		}
 		if c.isPrimary(event.UniqueID()) || c.allLegsEnded() {
-			c.armCloseTimer(30 * time.Second)
+			c.armCloseTimer(c.closeGrace)
 		}
 	case "CHANNEL_DESTROY":
-		c.removeLeg(event.UniqueID())
-		if c.isPrimary(event.UniqueID()) {
-			c.markHangup(event.Timestamp())
-			c.armCloseTimer(30 * time.Second)
+		id := event.UniqueID()
+		c.removeLeg(id, event.Timestamp(), event.Get("Hangup-Cause"))
+		if c.isPrimary(id) {
+			c.primaryEnded = true
+			c.markHangup(event.Timestamp(), event.Get("Hangup-Cause"))
+			c.armCloseTimer(c.closeGrace)
 		}
-		if c.legCount() == 0 {
+		if c.activeLegCount() == 0 {
 			return false
 		}
 	default:
-		c.logger.Debug("call event", "call_id", c.id, "event", event.Name(), "leg", event.UniqueID())
+		c.logger.Debug("call event", "call_id", c.id(), "event", event.Name(), "leg", event.UniqueID())
 	}
 	c.recomputeState()
+	c.publishSnapshot()
 	return true
 }
 
@@ -217,9 +295,6 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 	if id == "" {
 		return nil
 	}
-	c.legsMutex.Lock()
-	defer c.legsMutex.Unlock()
-
 	l, ok := c.legs[id]
 	if !ok {
 		l = &leg{
@@ -228,16 +303,20 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 			direction: event.Get("Call-Direction"),
 			startedAt: event.Timestamp(),
 		}
-		if c.primaryID == "" {
-			c.primaryID = id
-			l.primary = true
-		}
 		c.legs[id] = l
-		c.knownLegs[id] = struct{}{}
-		c.legTotal.Store(int32(len(c.legs)))
 	}
+
 	if l.state == LegHangup || l.state == LegDestroy {
 		return l
+	}
+
+	if !c.primaryEnded && !c.primaryExplicit && isTruthy(event.Get("variable_cc_primary")) {
+		c.primaryID = id
+		c.primaryExplicit = true
+		c.refreshPrimaryFlags()
+	} else if c.primaryID == "" {
+		c.primaryID = id
+		c.refreshPrimaryFlags()
 	}
 	if legStateRank(state) >= legStateRank(l.state) {
 		l.state = state
@@ -247,10 +326,30 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 			l.answeredAt = event.Timestamp()
 		}
 	}
-	if state == LegHangup && l.hangupAt.IsZero() {
-		l.hangupAt = event.Timestamp()
+	if state == LegHangup {
+		if l.hangupAt.IsZero() {
+			l.hangupAt = event.Timestamp()
+		}
+		if l.hangupCause == "" {
+			l.hangupCause = event.Get("Hangup-Cause")
+		}
 	}
 	return l
+}
+
+func isTruthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Call) refreshPrimaryFlags() {
+	for id, l := range c.legs {
+		l.primary = id == c.primaryID
+	}
 }
 
 func bridgeLegs(event *esl.Event) []string {
@@ -268,8 +367,6 @@ func bridgeLegs(event *esl.Event) []string {
 }
 
 func (c *Call) unbridgeLeg(id string) {
-	c.legsMutex.Lock()
-	defer c.legsMutex.Unlock()
 	l, ok := c.legs[id]
 	if !ok {
 		return
@@ -279,32 +376,31 @@ func (c *Call) unbridgeLeg(id string) {
 	}
 }
 
-func (c *Call) removeLeg(id string) {
+func (c *Call) removeLeg(id string, at time.Time, cause string) {
 	if id == "" {
 		return
 	}
-	c.legsMutex.Lock()
-	defer c.legsMutex.Unlock()
-	if _, ok := c.legs[id]; !ok {
+	l, ok := c.legs[id]
+	if !ok {
 		return
 	}
-	delete(c.legs, id)
+	l.state = LegDestroy
+	if l.hangupAt.IsZero() {
+		l.hangupAt = at
+	}
+	if l.destroyedAt.IsZero() {
+		l.destroyedAt = at
+	}
+	if l.hangupCause == "" {
+		l.hangupCause = cause
+	}
 	if id == c.primaryID {
 		c.primaryEnded = true
 	}
-	c.legTotal.Store(int32(len(c.legs)))
 }
 
 func (c *Call) isPrimary(id string) bool {
-	c.legsMutex.RLock()
-	defer c.legsMutex.RUnlock()
 	return id != "" && id == c.primaryID
-}
-
-func (c *Call) markPrimaryEnded() {
-	c.legsMutex.Lock()
-	c.primaryEnded = true
-	c.legsMutex.Unlock()
 }
 
 func legStateRank(state LegState) int {
@@ -326,18 +422,26 @@ func legStateRank(state LegState) int {
 	}
 }
 
-func (c *Call) legCount() int32 {
-	return c.legTotal.Load()
+func legIsActive(l *leg) bool {
+	return l.state != LegHangup && l.state != LegDestroy
+}
+
+func (c *Call) activeLegCount() int {
+	count := 0
+	for _, l := range c.legs {
+		if legIsActive(l) {
+			count++
+		}
+	}
+	return count
 }
 
 func (c *Call) allLegsEnded() bool {
-	c.legsMutex.RLock()
-	defer c.legsMutex.RUnlock()
 	if len(c.legs) == 0 {
 		return true
 	}
 	for _, l := range c.legs {
-		if l.state != LegHangup && l.state != LegDestroy {
+		if legIsActive(l) {
 			return false
 		}
 	}
@@ -345,22 +449,14 @@ func (c *Call) allLegsEnded() bool {
 }
 
 func (c *Call) recomputeState() {
-	c.legsMutex.RLock()
-	ended := c.primaryEnded
-	legs := make([]*leg, 0, len(c.legs))
-	for _, l := range c.legs {
-		legs = append(legs, l)
-	}
-	c.legsMutex.RUnlock()
-
-	if ended {
-		c.state.Store(int32(StateHangup))
+	if c.primaryEnded {
+		c.state = StateHangup
 		return
 	}
 
 	best := StateNew
 	active := false
-	for _, l := range legs {
+	for _, l := range c.legs {
 		switch l.state {
 		case LegBridged:
 			active = true
@@ -379,15 +475,13 @@ func (c *Call) recomputeState() {
 			}
 		}
 	}
-	if !active && len(legs) > 0 {
+	if !active && len(c.legs) > 0 {
 		best = StateHangup
 	}
-	c.state.Store(int32(best))
+	c.state = best
 }
 
 func (c *Call) updateMeta(event *esl.Event) {
-	c.metaMutex.Lock()
-	defer c.metaMutex.Unlock()
 	if c.caller == "" {
 		c.caller = event.Getter("Caller-Caller-ID-Number", "variable_effective_caller_id_number")
 	}
@@ -406,70 +500,69 @@ func (c *Call) updateMeta(event *esl.Event) {
 }
 
 func (c *Call) markAnswered(at time.Time) {
-	c.metaMutex.Lock()
-	defer c.metaMutex.Unlock()
 	if c.answeredAt.IsZero() {
 		c.answeredAt = at
 	}
 }
 
-func (c *Call) markHangup(at time.Time) {
-	c.metaMutex.Lock()
-	defer c.metaMutex.Unlock()
+func (c *Call) markHangup(at time.Time, cause string) {
 	if c.hangupAt.IsZero() {
 		c.hangupAt = at
+	}
+	if c.hangupCause == "" {
+		c.hangupCause = cause
 	}
 }
 
 func (c *Call) armCloseTimer(d time.Duration) {
-	c.timerMu.Lock()
-	defer c.timerMu.Unlock()
 	if c.timer != nil {
 		c.timer.Stop()
 	}
-	c.timer = time.AfterFunc(d, func() {
-		select {
-		case c.closeSignal <- struct{}{}:
-		default:
-		}
-	})
+	c.timer = time.AfterFunc(d, c.signalClose)
 }
 
 func (c *Call) close() {
 	c.closeOnce.Do(func() {
-		c.state.Store(int32(StateClosed))
-		c.timerMu.Lock()
+		c.state = StateClosed
 		if c.timer != nil {
 			c.timer.Stop()
 		}
-		c.timerMu.Unlock()
+		if c.maxTimer != nil {
+			c.maxTimer.Stop()
+		}
+		c.closeReason = "normal"
+		if c.forcedClose.Load() {
+			c.closeReason = "max_lifetime"
+		}
 		c.cancel()
-
-		c.legsMutex.RLock()
-		// Clean up every leg ever seen, not just the currently active ones.
-		legs := make([]string, 0, len(c.knownLegs))
-		for id := range c.knownLegs {
-			legs = append(legs, id)
-		}
-		c.legsMutex.RUnlock()
-
+		info := c.buildSnapshot()
+		c.snapshot.Store(info)
 		if c.onClose != nil {
-			c.onClose(c, legs)
+			c.onClose(c, *info)
 		}
-		c.logger.Debug("call closed", "call_id", c.id, "legs", len(legs))
+		c.logger.Debug("call closed",
+			"call_id", c.id(), "node", c.key.Node, "legs", len(c.legs), "reason", c.closeReason)
 	})
 }
 
-func (c *Call) Snapshot() CallInfo {
-	c.metaMutex.RLock()
-	info := CallInfo{
-		ID:        c.id,
-		State:     State(c.state.Load()).String(),
-		Caller:    c.caller,
-		Callee:    c.callee,
-		Domain:    c.domain,
-		Direction: c.direction,
-		StartedAt: c.startedAt,
+func (c *Call) publishSnapshot() {
+	c.snapshot.Store(c.buildSnapshot())
+}
+
+func (c *Call) buildSnapshot() *CallInfo {
+	info := &CallInfo{
+		ID:          c.key.ID,
+		Node:        c.key.Node,
+		State:       c.state.String(),
+		Caller:      c.caller,
+		Callee:      c.callee,
+		Domain:      c.domain,
+		Direction:   c.direction,
+		Legs:        int32(len(c.legs)),
+		ActiveLegs:  int32(c.activeLegCount()),
+		StartedAt:   c.startedAt,
+		HangupCause: c.hangupCause,
+		CloseReason: c.closeReason,
 	}
 	if !c.answeredAt.IsZero() {
 		at := c.answeredAt
@@ -479,21 +572,16 @@ func (c *Call) Snapshot() CallInfo {
 		at := c.hangupAt
 		info.HangupAt = &at
 	}
-	c.metaMutex.RUnlock()
-	if info.StartedAt.IsZero() {
-		info.StartedAt = time.Now()
-	}
 
-	c.legsMutex.RLock()
-	info.Legs = c.legTotal.Load()
 	info.LegDetails = make([]LegInfo, 0, len(c.legs))
 	for _, l := range c.legs {
 		li := LegInfo{
-			ID:        l.id,
-			State:     string(l.state),
-			Direction: l.direction,
-			Primary:   l.primary,
-			StartedAt: l.startedAt,
+			ID:          l.id,
+			State:       string(l.state),
+			Direction:   l.direction,
+			Primary:     l.primary,
+			StartedAt:   l.startedAt,
+			HangupCause: l.hangupCause,
 		}
 		if !l.answeredAt.IsZero() {
 			at := l.answeredAt
@@ -503,8 +591,29 @@ func (c *Call) Snapshot() CallInfo {
 			at := l.hangupAt
 			li.HangupAt = &at
 		}
+		if !l.destroyedAt.IsZero() {
+			at := l.destroyedAt
+			li.DestroyedAt = &at
+		}
 		info.LegDetails = append(info.LegDetails, li)
 	}
-	c.legsMutex.RUnlock()
+	sort.Slice(info.LegDetails, func(i, j int) bool {
+		if info.LegDetails[i].StartedAt.Equal(info.LegDetails[j].StartedAt) {
+			return info.LegDetails[i].ID < info.LegDetails[j].ID
+		}
+		return info.LegDetails[i].StartedAt.Before(info.LegDetails[j].StartedAt)
+	})
 	return info
+}
+
+// Snapshot returns a consistent read-only view of the call. The returned
+// LegDetails slice is copied so callers cannot mutate the stored snapshot.
+func (c *Call) Snapshot() CallInfo {
+	info := c.snapshot.Load()
+	if info == nil {
+		return CallInfo{ID: c.key.ID, Node: c.key.Node}
+	}
+	out := *info
+	out.LegDetails = append([]LegInfo(nil), info.LegDetails...)
+	return out
 }

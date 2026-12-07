@@ -20,6 +20,7 @@ func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
 			id = uuid.NewString()
 		}
 		w.Header().Set("X-Request-ID", id)
+		r.Header.Set("X-Request-ID", id)
 		next.ServeHTTP(w, r.WithContext(withRequestID(r.Context(), id)))
 	})
 }

@@ -40,3 +40,24 @@ func TestEventGetIsCaseInsensitive(t *testing.T) {
 		t.Fatalf("unexpected case-insensitive value %q", got)
 	}
 }
+
+func TestParsePlainEventKeepsLiteralPlus(t *testing.T) {
+	e := parsePlainEvent([]byte("Caller-Caller-ID-Number: +8613800138000%40example.com\n"))
+	if got := e.Get("Caller-Caller-ID-Number"); got != "+8613800138000@example.com" {
+		t.Fatalf("unexpected decoded value %q", got)
+	}
+}
+
+func TestParsePlainEventDecodesEncodedPlus(t *testing.T) {
+	e := parsePlainEvent([]byte("Caller-Caller-ID-Number: %2B8613800138000\n"))
+	if got := e.Get("Caller-Caller-ID-Number"); got != "+8613800138000" {
+		t.Fatalf("unexpected decoded value %q", got)
+	}
+}
+
+func TestParsePlainEventKeepsInvalidPercentValue(t *testing.T) {
+	e := parsePlainEvent([]byte("variable_note: 100%25 done%zz\n"))
+	if got := e.Get("variable_note"); got != "100%25 done%zz" {
+		t.Fatalf("unexpected decoded value %q", got)
+	}
+}

@@ -11,6 +11,7 @@ const maxFormBytes = 1 << 20
 
 type Options struct {
 	Enabled      bool
+	AllowAll     bool
 	AllowedCIDRs []string
 }
 
@@ -18,6 +19,7 @@ type Handler struct {
 	logger   *slog.Logger
 	provider Provider
 	enabled  bool
+	allowAll bool
 	restrict bool
 	allowed  []*net.IPNet
 }
@@ -30,6 +32,7 @@ func New(logger *slog.Logger, provider Provider, opts Options) *Handler {
 		logger:   logger,
 		provider: provider,
 		enabled:  opts.Enabled,
+		allowAll: opts.AllowAll,
 	}
 	for _, raw := range opts.AllowedCIDRs {
 		raw = strings.TrimSpace(raw)
@@ -116,8 +119,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) allowedSource(r *http.Request) bool {
-	if !h.restrict {
+	if h.allowAll {
 		return true
+	}
+	if !h.restrict {
+		// Deny by default when enabled without an explicit allow_all.
+		return false
 	}
 	if len(h.allowed) == 0 {
 		// Allowed CIDRs were configured but none were valid. Deny by default

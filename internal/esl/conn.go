@@ -3,11 +3,8 @@ package esl
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"net"
-	"strings"
 	"sync"
 	"time"
 )
@@ -145,14 +142,4 @@ func (c *connection) sendMsg(ctx context.Context, uuid string, headers map[strin
 	default:
 		return nil, fmt.Errorf("unexpected esl sendmsg reply content-type %q", msg.contentType())
 	}
-}
-
-func isClosedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, net.ErrClosed) ||
-		errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrClosedPipe) ||
-		strings.Contains(err.Error(), "use of closed network connection")
 }

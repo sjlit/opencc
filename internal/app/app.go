@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
@@ -26,6 +27,10 @@ type App struct {
 }
 
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
+	if cfg.FSXML.Enabled {
+		return nil, fmt.Errorf("fsxml is enabled but no provider is configured")
+	}
+
 	st, err := store.Open(ctx, cfg.Database)
 	if err != nil {
 		return nil, err
@@ -42,20 +47,33 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			continue
 		}
 		clients = append(clients, esl.NewClient(esl.Options{
-			Name:           node.Name,
-			Addr:           node.Addr,
-			Password:       node.Password,
-			EventBuffer:    cfg.FreeSWITCH.EventBuffer,
-			WriterPool:     cfg.FreeSWITCH.WriterPool,
-			CommandTimeout: cfg.FreeSWITCH.CommandTimeout.Duration,
-			ReconnectMin:   cfg.FreeSWITCH.ReconnectMin.Duration,
-			ReconnectMax:   cfg.FreeSWITCH.ReconnectMax.Duration,
-			Logger:         logger,
+			Name:             node.Name,
+			Addr:             node.Addr,
+			Password:         node.Password,
+			EventBuffer:      cfg.FreeSWITCH.EventBuffer,
+			WriterPool:       cfg.FreeSWITCH.WriterPool,
+			CommandTimeout:   cfg.FreeSWITCH.CommandTimeout.Duration,
+			HeartbeatTimeout: cfg.FreeSWITCH.HeartbeatTimeout.Duration,
+			ReconnectMin:     cfg.FreeSWITCH.ReconnectMin.Duration,
+			ReconnectMax:     cfg.FreeSWITCH.ReconnectMax.Duration,
+			Logger:           logger,
 		}))
 	}
-	nodes := esl.NewNodeManager(logger, cfg.FreeSWITCH.EventBuffer, clients...)
-	calls := telephony.NewManager(ctx, logger)
-	api := httpapi.New(cfg, logger, nodes, calls, st)
+	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
+	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
+		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
+		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
+		ReconcileGrace:     cfg.Telephony.ReconcileGrace.Duration,
+	})
+	control := telephony.NewService(calls, nodes, logger)
+	api := httpapi.New(httpapi.Deps{
+		Config:  cfg,
+		Logger:  logger,
+		Nodes:   nodes,
+		Calls:   calls,
+		Service: control,
+		Store:   st,
+	})
 
 	return &App{
 		cfg:    cfg,
@@ -68,22 +86,28 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 }
 
 func (a *App) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	if a.nodes != nil {
-		if err := a.nodes.Start(ctx); err != nil {
+		if err := a.nodes.Start(runCtx); err != nil {
 			a.close()
 			return fmt.Errorf("start esl nodes: %w", err)
 		}
 	}
 	if a.calls != nil && a.nodes != nil {
-		go a.calls.Run(ctx, a.nodes.Events())
+		go a.calls.Run(runCtx, a.nodes.Events())
+		go a.reconcileLoop(runCtx)
 	}
 
 	srv := &http.Server{
-		Addr:         a.cfg.HTTP.Addr,
-		Handler:      a.api.Handler(),
-		ReadTimeout:  a.cfg.HTTP.ReadTimeout.Duration,
-		WriteTimeout: a.cfg.HTTP.WriteTimeout.Duration,
-		IdleTimeout:  a.cfg.HTTP.IdleTimeout.Duration,
+		Addr:              a.cfg.HTTP.Addr,
+		Handler:           a.api.Handler(),
+		ReadTimeout:       a.cfg.HTTP.ReadTimeout.Duration,
+		ReadHeaderTimeout: a.cfg.HTTP.ReadHeaderTimeout.Duration,
+		WriteTimeout:      a.cfg.HTTP.WriteTimeout.Duration,
+		IdleTimeout:       a.cfg.HTTP.IdleTimeout.Duration,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	ln, err := net.Listen("tcp", a.cfg.HTTP.Addr)
@@ -113,13 +137,57 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), a.cfg.HTTP.ShutdownTimeout.Duration)
-	defer cancel()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), a.cfg.HTTP.ShutdownTimeout.Duration)
+	defer shutdownCancel()
 	if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
 		a.logger.Warn("http shutdown failed", "error", shutdownErr)
 	}
 	a.close()
 	return nil
+}
+
+func (a *App) reconcileLoop(ctx context.Context) {
+	interval := a.cfg.Telephony.ReconcileInterval.Duration
+	if interval <= 0 {
+		return
+	}
+	a.reconcileOnce(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.reconcileOnce(ctx)
+		}
+	}
+}
+
+func (a *App) reconcileOnce(ctx context.Context) {
+	for _, stats := range a.nodes.Stats() {
+		if !stats.Connected {
+			continue
+		}
+		client, ok := a.nodes.Get(stats.Name)
+		if !ok {
+			continue
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		channels, err := client.Channels(queryCtx)
+		cancel()
+		if err != nil {
+			a.logger.Warn("reconcile channel listing failed", "node", stats.Name, "error", err)
+			continue
+		}
+		live := make(map[string]struct{}, len(channels))
+		for _, channel := range channels {
+			live[channel.UUID] = struct{}{}
+		}
+		if removed := a.calls.ReconcileNode(stats.Name, live); removed > 0 {
+			a.logger.Info("reconciled calls", "node", stats.Name, "calls", removed)
+		}
+	}
 }
 
 func (a *App) close() {

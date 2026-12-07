@@ -1,0 +1,69 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/version"
+)
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"version": version.String(),
+	})
+}
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.store != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.store.DB().PingContext(ctx); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "DB_UNAVAILABLE", err.Error(), requestID(r.Context()))
+			return
+		}
+	}
+
+	if s.nodes != nil {
+		stats := s.nodes.Stats()
+		if len(stats) > 0 {
+			connected := false
+			for _, node := range stats {
+				if node.Connected {
+					connected = true
+					break
+				}
+			}
+			if !connected {
+				writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", "no connected freeswitch node", requestID(r.Context()))
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+}
+
+func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version": version.String(),
+	})
+}
+
+func (s *Server) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {
+	nodes := []esl.Stats{}
+	if s.nodes != nil {
+		nodes = s.nodes.Stats()
+	}
+	activeCalls := 0
+	if s.calls != nil {
+		activeCalls = s.calls.Count()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":      version.String(),
+		"uptime":       time.Since(s.startAt).String(),
+		"nodes":        nodes,
+		"active_calls": activeCalls,
+	})
+}

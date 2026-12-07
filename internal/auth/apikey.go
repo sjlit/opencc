@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/subtle"
+	"encoding/json"
 	"net/http"
 )
 
@@ -18,7 +19,11 @@ func APIKey(key string, next http.Handler) http.Handler {
 		if subtle.ConstantTimeCompare([]byte(got), []byte(key)) != 1 {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"code":"UNAUTHORIZED","message":"invalid api key"}`))
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code":       "UNAUTHORIZED",
+				"message":    "invalid api key",
+				"request_id": r.Header.Get("X-Request-ID"),
+			})
 			return
 		}
 		next.ServeHTTP(w, r)

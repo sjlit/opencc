@@ -38,7 +38,7 @@ func postForm(t *testing.T, h *Handler, values url.Values, remote string) *httpt
 }
 
 func TestDirectory(t *testing.T) {
-	h := New(testLogger(), fakeProvider{}, Options{Enabled: true})
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true, AllowAll: true})
 	rec := postForm(t, h, url.Values{
 		"section": {"directory"},
 		"domain":  {"example.com"},
@@ -52,6 +52,14 @@ func TestDirectory(t *testing.T) {
 	}
 }
 
+func TestEnabledWithoutAllowListDenies(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true})
+	rec := postForm(t, h, url.Values{"section": {"directory"}}, "127.0.0.1:1234")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unexpected status %d", rec.Code)
+	}
+}
+
 func TestDisabled(t *testing.T) {
 	h := New(testLogger(), fakeProvider{}, Options{Enabled: false})
 	rec := postForm(t, h, url.Values{"section": {"directory"}}, "")
@@ -61,7 +69,7 @@ func TestDisabled(t *testing.T) {
 }
 
 func TestNoProvider(t *testing.T) {
-	h := New(testLogger(), nil, Options{Enabled: true})
+	h := New(testLogger(), nil, Options{Enabled: true, AllowAll: true})
 	rec := postForm(t, h, url.Values{"section": {"directory"}, "domain": {"example.com"}}, "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unexpected status %d", rec.Code)
@@ -84,7 +92,7 @@ func TestAllowedCIDR(t *testing.T) {
 }
 
 func TestUnknownSection(t *testing.T) {
-	h := New(testLogger(), fakeProvider{}, Options{Enabled: true})
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true, AllowAll: true})
 	rec := postForm(t, h, url.Values{"section": {"unknown"}}, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unexpected status %d", rec.Code)

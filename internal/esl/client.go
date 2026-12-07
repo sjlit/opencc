@@ -23,6 +23,7 @@ var defaultSubscriptions = []string{
 	"PLAYBACK_STOP",
 	"DTMF",
 	"CUSTOM",
+	"HEARTBEAT",
 	"sofia::register",
 	"sofia::unregister",
 }
@@ -94,6 +95,9 @@ func (c *Client) Start(ctx context.Context) error {
 	}
 	c.fillWriters()
 	c.runAsync(c.writerMaintainLoop)
+	if c.opts.HeartbeatTimeout > 0 {
+		c.runAsync(c.heartbeatLoop)
+	}
 	c.runAsync(func() {
 		<-c.ctx.Done()
 		c.closeConnections()
@@ -127,7 +131,7 @@ func (c *Client) Stats() Stats {
 	last := c.lastEvent.Load()
 	var lastAt time.Time
 	if last > 0 {
-		lastAt = time.Unix(last, 0)
+		lastAt = time.Unix(0, last)
 	}
 	return Stats{
 		Name:           c.opts.Name,
@@ -171,6 +175,7 @@ func (c *Client) connectReader() error {
 	old := c.reader
 	c.reader = conn
 	c.connected.Store(true)
+	c.lastEvent.Store(time.Now().UnixNano())
 	c.mutex.Unlock()
 	if old != nil {
 		_ = old.close()
@@ -203,7 +208,7 @@ func (c *Client) readLoop(conn *connection) {
 		case ContentTypeEventPlain:
 			event := parsePlainEvent(msg.body)
 			event.Node = c.opts.Name
-			c.lastEvent.Store(time.Now().Unix())
+			c.lastEvent.Store(time.Now().UnixNano())
 			select {
 			case c.events <- event:
 			case <-c.ctx.Done():
@@ -349,6 +354,47 @@ func (c *Client) writerMaintainLoop() {
 		case <-ticker.C:
 			c.fillWriters()
 		}
+	}
+}
+
+// heartbeatLoop detects a half-open reader connection. A dead TCP peer may
+// never produce a read error, so rely on FreeSWITCH HEARTBEAT events (or any
+// other event) as a liveness signal.
+func (c *Client) heartbeatLoop() {
+	interval := c.opts.HeartbeatTimeout / 3
+	if interval <= 0 {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-ticker.C:
+			if !c.Connected() {
+				continue
+			}
+			last := c.lastEvent.Load()
+			if last <= 0 {
+				continue
+			}
+			if time.Since(time.Unix(0, last)) <= c.opts.HeartbeatTimeout {
+				continue
+			}
+			c.opts.Logger.Warn("esl heartbeat timeout, reconnecting",
+				"node", c.opts.Name, "timeout", c.opts.HeartbeatTimeout)
+			c.forceReaderReconnect()
+		}
+	}
+}
+
+func (c *Client) forceReaderReconnect() {
+	c.mutex.RLock()
+	conn := c.reader
+	c.mutex.RUnlock()
+	if conn != nil {
+		_ = conn.close()
 	}
 }
 

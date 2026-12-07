@@ -2,7 +2,9 @@ package telephony
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -10,32 +12,70 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 )
 
-const closedCallTTL = 2 * time.Minute
+const (
+	closedCallTTL = 2 * time.Minute
+
+	defaultPrimaryHangupGrace = 30 * time.Second
+	defaultMaxCallDuration    = 24 * time.Hour
+	defaultReconcileGrace     = 30 * time.Second
+)
+
+type ManagerOptions struct {
+	PrimaryHangupGrace time.Duration
+	MaxCallDuration    time.Duration
+	ReconcileGrace     time.Duration
+}
 
 type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	logger *slog.Logger
 
+	primaryHangupGrace time.Duration
+	maxCallDuration    time.Duration
+	reconcileGrace     time.Duration
+
 	mutex       sync.RWMutex
-	calls       map[string]*Call
-	legToCall   map[string]string
-	closedCalls map[string]time.Time
+	calls       map[CallKey]*Call
+	legToCall   map[string]CallKey
+	callLegs    map[CallKey]map[string]struct{}
+	closedCalls map[CallKey]time.Time
 	closed      bool
 
 	closeOnce sync.Once
 	wg        sync.WaitGroup
 }
 
-func NewManager(ctx context.Context, logger *slog.Logger) *Manager {
+func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions) *Manager {
+	cfg := ManagerOptions{
+		PrimaryHangupGrace: defaultPrimaryHangupGrace,
+		MaxCallDuration:    defaultMaxCallDuration,
+		ReconcileGrace:     defaultReconcileGrace,
+	}
+	if len(opts) > 0 {
+		cfg = opts[0]
+		if cfg.PrimaryHangupGrace <= 0 {
+			cfg.PrimaryHangupGrace = defaultPrimaryHangupGrace
+		}
+		if cfg.MaxCallDuration < 0 {
+			cfg.MaxCallDuration = 0
+		}
+		if cfg.ReconcileGrace <= 0 {
+			cfg.ReconcileGrace = defaultReconcileGrace
+		}
+	}
 	mgrCtx, cancel := context.WithCancel(ctx)
 	return &Manager{
-		ctx:         mgrCtx,
-		cancel:      cancel,
-		logger:      logger,
-		calls:       make(map[string]*Call),
-		legToCall:   make(map[string]string),
-		closedCalls: make(map[string]time.Time),
+		ctx:                mgrCtx,
+		cancel:             cancel,
+		logger:             logger,
+		primaryHangupGrace: cfg.PrimaryHangupGrace,
+		maxCallDuration:    cfg.MaxCallDuration,
+		reconcileGrace:     cfg.ReconcileGrace,
+		calls:              make(map[CallKey]*Call),
+		legToCall:          make(map[string]CallKey),
+		callLegs:           make(map[CallKey]map[string]struct{}),
+		closedCalls:        make(map[CallKey]time.Time),
 	}
 }
 
@@ -50,17 +90,38 @@ func (m *Manager) Run(ctx context.Context, events <-chan *esl.Event) {
 			if !ok {
 				return
 			}
-			m.HandleEvent(event)
+			m.handleEventSafely(event)
 		}
 	}
+}
+
+// handleEventSafely isolates a bad event so one panic cannot stop the manager
+// from processing every other call.
+func (m *Manager) handleEventSafely(event *esl.Event) {
+	defer func() {
+		if value := recover(); value != nil {
+			eventName, node := "", ""
+			if event != nil {
+				eventName = event.Name()
+				node = event.Node
+			}
+			m.logger.Error("manager event panic",
+				"event", eventName,
+				"node", node,
+				"panic", value,
+				"stack", string(debug.Stack()),
+			)
+		}
+	}()
+	m.HandleEvent(event)
 }
 
 func (m *Manager) HandleEvent(event *esl.Event) {
 	if event == nil {
 		return
 	}
-	callID := m.resolveCallID(event)
-	if callID == "" {
+	key, ok := m.resolveCallKey(event)
+	if !ok {
 		m.logger.Debug("event without call id", "event", event.Name(), "leg", event.UniqueID(), "node", event.Node)
 		return
 	}
@@ -70,33 +131,46 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		m.mutex.Unlock()
 		return
 	}
-	call := m.calls[callID]
+	created := false
+	call := m.calls[key]
 	if call == nil {
 		// 只有 CHANNEL_CREATE 可以创建 Call。其他事件如果找不到 Call，
 		// 通常是迟到事件或 create 丢失，不能重新创建一个僵尸 Call。
 		if event.Name() != "CHANNEL_CREATE" {
 			m.mutex.Unlock()
 			m.logger.Debug("event dropped: call not found",
-				"call_id", callID, "event", event.Name(), "leg", event.UniqueID())
+				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg", event.UniqueID())
 			return
 		}
-		if closedAt, ok := m.closedCalls[callID]; ok {
+		if closedAt, ok := m.closedCalls[key]; ok {
 			if time.Since(closedAt) < closedCallTTL {
 				m.mutex.Unlock()
-				m.logger.Debug("event dropped: call already closed", "call_id", callID, "event", event.Name())
+				m.logger.Debug("event dropped: call already closed",
+					"call_id", key.ID, "node", key.Node, "event", event.Name())
 				return
 			}
-			delete(m.closedCalls, callID)
+			delete(m.closedCalls, key)
 		}
-		call = newCall(m.ctx, callID, m.logger, m.onCallClosed)
-		m.calls[callID] = call
+		call = newCall(m.ctx, key, event.Timestamp(), m.logger, m.onCallClosed,
+			m.primaryHangupGrace, m.maxCallDuration)
+		m.calls[key] = call
 		m.wg.Add(1)
-		m.logger.Info("call created", "call_id", callID, "event", event.Name(), "node", event.Node)
+		created = true
+		m.logger.Info("call created", "call_id", key.ID, "node", key.Node, "event", event.Name())
 	}
 	m.mutex.Unlock()
+	if created {
+		call.start()
+	}
 
 	if err := call.Send(event); err != nil {
-		m.logger.Debug("send event to call failed", "call_id", callID, "event", event.Name(), "error", err)
+		if errors.Is(err, ErrInboxFull) {
+			m.logger.Warn("call inbox full, event dropped",
+				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg", event.UniqueID())
+		} else {
+			m.logger.Debug("send event to call failed",
+				"call_id", key.ID, "node", key.Node, "event", event.Name(), "error", err)
+		}
 		return
 	}
 	// Only publish the leg mapping after the event was accepted. This avoids
@@ -105,14 +179,14 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 	// will clean it up on close.
 	if event.Name() != "CHANNEL_DESTROY" {
 		m.mutex.Lock()
-		if m.calls[callID] == call {
-			m.mapLegsLocked(event, callID)
+		if m.calls[key] == call {
+			m.mapLegsLocked(event, key)
 		}
 		m.mutex.Unlock()
 	}
 }
 
-func (m *Manager) resolveCallID(event *esl.Event) string {
+func (m *Manager) resolveCallKey(event *esl.Event) (CallKey, bool) {
 	// 先尝试 leg 映射，保证 B-leg / bridge 事件能归到已有 Call。
 	legs := []string{
 		event.UniqueID(),
@@ -128,45 +202,116 @@ func (m *Manager) resolveCallID(event *esl.Event) string {
 		if leg == "" {
 			continue
 		}
-		if id := m.legToCall[leg]; id != "" {
+		if key, ok := m.legToCall[leg]; ok {
 			m.mutex.RUnlock()
-			return id
+			return key, true
 		}
 	}
 	m.mutex.RUnlock()
 
-	if id := event.Getter("variable_cc_call_id", "Channel-Call-UUID", "variable_call_uuid"); id != "" {
-		return id
+	id := event.Getter("variable_cc_call_id", "Channel-Call-UUID", "variable_call_uuid")
+	if id == "" {
+		id = event.UniqueID()
 	}
-	return event.UniqueID()
+	if id == "" {
+		return CallKey{}, false
+	}
+	return CallKey{Node: event.Node, ID: id}, true
 }
 
-func (m *Manager) mapLegsLocked(event *esl.Event, callID string) {
+func (m *Manager) mapLegsLocked(event *esl.Event, key CallKey) {
 	legs := []string{
 		event.UniqueID(),
 		event.Get("Bridge-A-Unique-ID"),
 		event.Get("Bridge-B-Unique-ID"),
 	}
+	set := m.callLegs[key]
+	if set == nil {
+		set = make(map[string]struct{}, len(legs))
+		m.callLegs[key] = set
+	}
 	for _, leg := range legs {
-		if leg != "" {
-			m.legToCall[leg] = callID
+		if leg == "" {
+			continue
 		}
+		if old, ok := m.legToCall[leg]; ok && old != key {
+			delete(m.callLegs[old], leg)
+		}
+		m.legToCall[leg] = key
+		set[leg] = struct{}{}
 	}
 }
 
-func (m *Manager) onCallClosed(call *Call, legs []string) {
-	m.mutex.Lock()
-	if current := m.calls[call.ID()]; current == call {
-		delete(m.calls, call.ID())
+// ReconcileNode closes legs that no longer exist on the node. liveLegs must
+// come from a successful channel listing; callers must not pass an empty set
+// after a failed query.
+func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
+	type target struct {
+		call *Call
+		info CallInfo
 	}
-	for _, leg := range legs {
-		if m.legToCall[leg] == call.ID() {
+
+	m.mutex.RLock()
+	targets := make([]target, 0)
+	for key, call := range m.calls {
+		if key.Node != node {
+			continue
+		}
+		info := call.Snapshot()
+		if info.StartedAt.IsZero() || time.Since(info.StartedAt) < m.reconcileGrace {
+			continue
+		}
+		targets = append(targets, target{call: call, info: info})
+	}
+	m.mutex.RUnlock()
+
+	reconciled := 0
+	for _, item := range targets {
+		sent := false
+		for _, leg := range item.info.LegDetails {
+			if leg.State == string(LegDestroy) {
+				continue
+			}
+			if _, ok := liveLegs[leg.ID]; ok {
+				continue
+			}
+			event := esl.NewEvent()
+			event.Node = node
+			event.Set("Event-Name", "CHANNEL_DESTROY")
+			event.Set("Unique-ID", leg.ID)
+			event.Set("Hangup-Cause", "RECONCILE")
+			if err := item.call.Send(event); err != nil {
+				m.logger.Warn("reconcile event send failed",
+					"call_id", item.call.ID(), "node", node, "leg", leg.ID, "error", err)
+				continue
+			}
+			m.logger.Info("reconcile: closing missing leg",
+				"call_id", item.call.ID(), "node", node, "leg", leg.ID)
+			sent = true
+		}
+		if sent {
+			reconciled++
+		}
+	}
+	return reconciled
+}
+
+func (m *Manager) onCallClosed(call *Call, info CallInfo) {
+	key := call.Key()
+	m.mutex.Lock()
+	if current := m.calls[key]; current == call {
+		delete(m.calls, key)
+	}
+	for leg := range m.callLegs[key] {
+		if m.legToCall[leg] == key {
 			delete(m.legToCall, leg)
 		}
 	}
-	m.closedCalls[call.ID()] = time.Now()
+	delete(m.callLegs, key)
+	m.closedCalls[key] = time.Now()
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
+	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.LegDetails))
 	m.wg.Done()
 }
 
@@ -175,18 +320,33 @@ func (m *Manager) pruneClosedLocked() {
 		return
 	}
 	now := time.Now()
-	for id, at := range m.closedCalls {
+	for key, at := range m.closedCalls {
 		if now.Sub(at) >= closedCallTTL {
-			delete(m.closedCalls, id)
+			delete(m.closedCalls, key)
 		}
 	}
 }
 
-func (m *Manager) Get(id string) (*Call, bool) {
+func (m *Manager) Get(key CallKey) (*Call, bool) {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-	call, ok := m.calls[id]
+	call, ok := m.calls[key]
 	return call, ok
+}
+
+func (m *Manager) FindByID(id string) []*Call {
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	result := make([]*Call, 0, 1)
+	for key, call := range m.calls {
+		if key.ID == id {
+			result = append(result, call)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].Node() < result[j].Node()
+	})
+	return result
 }
 
 func (m *Manager) Count() int {
@@ -195,11 +355,13 @@ func (m *Manager) Count() int {
 	return len(m.calls)
 }
 
-func (m *Manager) Snapshots() []CallInfo {
+func (m *Manager) Snapshots(node string) []CallInfo {
 	m.mutex.RLock()
 	calls := make([]*Call, 0, len(m.calls))
-	for _, call := range m.calls {
-		calls = append(calls, call)
+	for key, call := range m.calls {
+		if node == "" || key.Node == node {
+			calls = append(calls, call)
+		}
 	}
 	m.mutex.RUnlock()
 
@@ -208,6 +370,12 @@ func (m *Manager) Snapshots() []CallInfo {
 		result = append(result, call.Snapshot())
 	}
 	sort.Slice(result, func(i, j int) bool {
+		if result[i].StartedAt.Equal(result[j].StartedAt) {
+			if result[i].Node == result[j].Node {
+				return result[i].ID < result[j].ID
+			}
+			return result[i].Node < result[j].Node
+		}
 		return result[i].StartedAt.Before(result[j].StartedAt)
 	})
 	return result

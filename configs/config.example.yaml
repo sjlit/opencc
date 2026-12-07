@@ -1,6 +1,7 @@
 http:
   addr: ":32180"
   read_timeout: 15s
+  read_header_timeout: 5s
   write_timeout: 15s
   idle_timeout: 60s
   shutdown_timeout: 10s
@@ -20,12 +21,20 @@ freeswitch:
   event_buffer: 4096
   writer_pool: 4
   command_timeout: 2s
+  heartbeat_timeout: 60s
   reconnect_min: 1s
   reconnect_max: 10s
+  allow_no_nodes: false
   nodes:
     - name: fs1
       addr: "127.0.0.1:8021"
       password: "ClueCon"
+
+telephony:
+  primary_hangup_grace: 30s
+  max_call_duration: 24h
+  reconcile_interval: 30s
+  reconcile_grace: 30s
 
 auth:
   api_key: "change-me"
@@ -36,6 +45,7 @@ debug:
 
 fsxml:
   enabled: false
+  allow_all: false
   allowed_cidrs: []
 
 media:

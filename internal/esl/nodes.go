@@ -2,13 +2,11 @@ package esl
 
 import (
 	"context"
-	"log/slog"
 	"sync"
 )
 
 // NodeManager 管理多个 FreeSWITCH 节点，并把事件合并成一个流。
 type NodeManager struct {
-	logger *slog.Logger
 	nodes  []*Client
 	events chan *Event
 
@@ -18,12 +16,11 @@ type NodeManager struct {
 	once   sync.Once
 }
 
-func NewNodeManager(logger *slog.Logger, buffer int, nodes ...*Client) *NodeManager {
+func NewNodeManager(buffer int, nodes ...*Client) *NodeManager {
 	if buffer <= 0 {
 		buffer = 4096
 	}
 	return &NodeManager{
-		logger: logger,
 		nodes:  nodes,
 		events: make(chan *Event, buffer),
 	}
