@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,20 @@ import (
 
 	"github.com/sjlit/opencc/internal/telephony"
 )
+
+type originateRequestBody struct {
+	Node     string            `json:"node"`
+	Endpoint string            `json:"endpoint"`
+	CallerID string            `json:"caller_id"`
+	Timeout  int               `json:"timeout"`
+	Vars     map[string]string `json:"vars"`
+}
+
+type transferRequestBody struct {
+	Target  string `json:"target"`
+	Context string `json:"context"`
+	Leg     string `json:"leg"`
+}
 
 const (
 	defaultCallPageSize = 100
@@ -51,9 +66,38 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, call.Snapshot())
 }
 
+func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
+	if s.service == nil {
+		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		return
+	}
+	var req originateRequestBody
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	result, err := s.service.Originate(r.Context(), telephony.OriginateRequest{
+		Node:     req.Node,
+		Endpoint: req.Endpoint,
+		CallerID: req.CallerID,
+		Timeout:  req.Timeout,
+		Vars:     req.Vars,
+	})
+	if err != nil {
+		writeControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":  "originate_submitted",
+		"node":    result.Node,
+		"call_id": result.CallID,
+		"job_id":  result.JobID,
+	})
+}
+
 func (s *Server) handleHangup(w http.ResponseWriter, r *http.Request) {
 	if s.service == nil {
-		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "call control is not configured", requestID(r.Context()))
+		writeControlError(w, r, telephony.ErrNodeUnavailable)
 		return
 	}
 	key, ok := s.lookupCallKey(w, r)
@@ -62,23 +106,98 @@ func (s *Server) handleHangup(w http.ResponseWriter, r *http.Request) {
 	}
 	cause := strings.TrimSpace(r.URL.Query().Get("cause"))
 	if err := s.service.Hangup(r.Context(), key, cause); err != nil {
-		switch {
-		case errors.Is(err, telephony.ErrCallNotFound):
-			writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
-		case errors.Is(err, telephony.ErrCallNotActive):
-			writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-		case errors.Is(err, telephony.ErrNodeUnavailable):
-			writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
-		default:
-			writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
-		}
+		writeControlError(w, r, err)
 		return
 	}
+	writeControlResult(w, key, "hangup_requested")
+}
+
+func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
+	if s.service == nil {
+		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		return
+	}
+	key, ok := s.lookupCallKey(w, r)
+	if !ok {
+		return
+	}
+	var req transferRequestBody
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	if err := s.service.Transfer(r.Context(), key, telephony.TransferRequest{
+		Target:  req.Target,
+		Context: req.Context,
+		Leg:     req.Leg,
+	}); err != nil {
+		writeControlError(w, r, err)
+		return
+	}
+	writeControlResult(w, key, "transfer_requested")
+}
+
+func (s *Server) handleHold(w http.ResponseWriter, r *http.Request) {
+	s.handleSimpleControl(w, r, "hold_requested", func(ctx context.Context, key telephony.CallKey) error {
+		return s.service.Hold(ctx, key)
+	})
+}
+
+func (s *Server) handleUnhold(w http.ResponseWriter, r *http.Request) {
+	s.handleSimpleControl(w, r, "unhold_requested", func(ctx context.Context, key telephony.CallKey) error {
+		return s.service.Unhold(ctx, key)
+	})
+}
+
+func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
+	s.handleSimpleControl(w, r, "mute_requested", func(ctx context.Context, key telephony.CallKey) error {
+		return s.service.Mute(ctx, key)
+	})
+}
+
+func (s *Server) handleUnmute(w http.ResponseWriter, r *http.Request) {
+	s.handleSimpleControl(w, r, "unmute_requested", func(ctx context.Context, key telephony.CallKey) error {
+		return s.service.Unmute(ctx, key)
+	})
+}
+
+func (s *Server) handleSimpleControl(w http.ResponseWriter, r *http.Request, status string, action func(context.Context, telephony.CallKey) error) {
+	if s.service == nil {
+		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		return
+	}
+	key, ok := s.lookupCallKey(w, r)
+	if !ok {
+		return
+	}
+	if err := action(r.Context(), key); err != nil {
+		writeControlError(w, r, err)
+		return
+	}
+	writeControlResult(w, key, status)
+}
+
+func writeControlResult(w http.ResponseWriter, key telephony.CallKey, status string) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "hangup_requested",
+		"status":  status,
 		"call_id": key.ID,
 		"node":    key.Node,
 	})
+}
+
+func writeControlError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, telephony.ErrInvalidArgument):
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrCallNotFound):
+		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrCallNotActive):
+		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrNodeUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	default:
+		writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
+	}
 }
 
 func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephony.CallKey, bool) {

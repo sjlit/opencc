@@ -3,8 +3,8 @@
 轻量 CTI 核心服务。
 
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
-历史）、阶段 2 的第一个控制 API（Hangup）和 CDR 异步落库已落地。
-IVR/ACD 待开发。
+历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）和 CDR 异步落库
+已落地。IVR/ACD 待开发。
 
 安全默认值：
 

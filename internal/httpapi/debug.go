@@ -2,14 +2,11 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
 )
-
-const maxDebugBodyBytes = 1 << 20
 
 type eslAPIRequest struct {
 	Node    string `json:"node"`
@@ -22,9 +19,7 @@ func (s *Server) handleESLAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req eslAPIRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDebugBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}

@@ -73,7 +73,13 @@ func (s *Server) routes() http.Handler {
 	}
 	api.HandleFunc("GET /api/v1/calls", s.handleCalls)
 	api.HandleFunc("GET /api/v1/calls/{id}", s.handleCall)
+	api.HandleFunc("POST /api/v1/calls", s.handleOriginate)
 	api.HandleFunc("POST /api/v1/calls/{id}/hangup", s.handleHangup)
+	api.HandleFunc("POST /api/v1/calls/{id}/transfer", s.handleTransfer)
+	api.HandleFunc("POST /api/v1/calls/{id}/hold", s.handleHold)
+	api.HandleFunc("POST /api/v1/calls/{id}/unhold", s.handleUnhold)
+	api.HandleFunc("POST /api/v1/calls/{id}/mute", s.handleMute)
+	api.HandleFunc("POST /api/v1/calls/{id}/unmute", s.handleUnmute)
 	root.Handle("/api/v1/", auth.APIKey(s.cfg.Auth.APIKey, api))
 
 	return s.middleware(root)

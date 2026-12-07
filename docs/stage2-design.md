@@ -34,8 +34,9 @@ telephony.Service ──▶ Node Client (writer pool) ──▶ FreeSWITCH
 3. 通过节点 writer pool 发送 ESL 命令；
 4. 返回“命令已提交”，真实状态由后续事件更新。
 
-当前已实现 `Hangup`。后续 `Transfer/Hold/Mute` 沿用同一模式，不新增
-per-call 命令 goroutine；如果出现必须与事件严格排序的复合操作（例如 IVR
+当前已实现 `Originate / Hangup / Transfer / Hold / Unhold / Mute / Unmute`。
+命令由 `telephony.Service` 做参数校验后直接发给节点 writer pool；不新增
+per-call 命令 goroutine。如果出现必须与事件严格排序的复合操作（例如 IVR
 播放完成后立即转接），再在 Call Actor 内增加“意图”消息，并把 I/O 交给
 独立的 command executor。
 

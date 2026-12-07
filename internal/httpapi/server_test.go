@@ -117,14 +117,56 @@ func TestCallNodeFiltering(t *testing.T) {
 }
 
 type fakeCallService struct {
-	key   telephony.CallKey
-	cause string
-	err   error
+	key          telephony.CallKey
+	cause        string
+	err          error
+	originateReq telephony.OriginateRequest
+	transferReq  telephony.TransferRequest
+	actions      []string
+}
+
+func (f *fakeCallService) Originate(_ context.Context, req telephony.OriginateRequest) (telephony.OriginateResult, error) {
+	f.originateReq = req
+	if f.err != nil {
+		return telephony.OriginateResult{}, f.err
+	}
+	return telephony.OriginateResult{Node: req.Node, CallID: "generated-call-id", JobID: "job-1"}, nil
 }
 
 func (f *fakeCallService) Hangup(_ context.Context, key telephony.CallKey, cause string) error {
 	f.key = key
 	f.cause = cause
+	return f.err
+}
+
+func (f *fakeCallService) Transfer(_ context.Context, key telephony.CallKey, req telephony.TransferRequest) error {
+	f.key = key
+	f.transferReq = req
+	f.actions = append(f.actions, "transfer")
+	return f.err
+}
+
+func (f *fakeCallService) Hold(_ context.Context, key telephony.CallKey) error {
+	f.key = key
+	f.actions = append(f.actions, "hold")
+	return f.err
+}
+
+func (f *fakeCallService) Unhold(_ context.Context, key telephony.CallKey) error {
+	f.key = key
+	f.actions = append(f.actions, "unhold")
+	return f.err
+}
+
+func (f *fakeCallService) Mute(_ context.Context, key telephony.CallKey) error {
+	f.key = key
+	f.actions = append(f.actions, "mute")
+	return f.err
+}
+
+func (f *fakeCallService) Unmute(_ context.Context, key telephony.CallKey) error {
+	f.key = key
+	f.actions = append(f.actions, "unmute")
 	return f.err
 }
 
@@ -166,6 +208,86 @@ func TestHangupAPI(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("not found status %d", rec.Code)
+	}
+}
+
+func TestOriginateAPI(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.APIKey = "secret"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := &fakeCallService{}
+	s := New(Deps{Config: cfg, Logger: logger, Service: svc})
+
+	body := `{"node":"fs1","endpoint":"user/1000@example.com","caller_id":"2000","timeout":30,"vars":{"x":"y"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(body))
+	req.Header.Set("X-API-Key", "secret")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("originate status %d: %s", rec.Code, rec.Body.String())
+	}
+	if svc.originateReq.Node != "fs1" || svc.originateReq.Endpoint != "user/1000@example.com" {
+		t.Fatalf("unexpected originate request: %+v", svc.originateReq)
+	}
+	if !strings.Contains(rec.Body.String(), `"call_id":"generated-call-id"`) {
+		t.Fatalf("unexpected originate body %s", rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(`{"endpoint":`))
+	req.Header.Set("X-API-Key", "secret")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid body status %d", rec.Code)
+	}
+}
+
+func TestTransferAndSimpleControls(t *testing.T) {
+	cfg := config.Default()
+	cfg.Auth.APIKey = "secret"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := telephony.NewManager(context.Background(), logger)
+	defer mgr.Close()
+
+	e := esl.NewEvent()
+	e.Node = "fs1"
+	e.Set("Event-Name", "CHANNEL_CREATE")
+	e.Set("Unique-ID", "leg-1")
+	e.Set("variable_cc_call_id", "call-control")
+	mgr.HandleEvent(e)
+
+	svc := &fakeCallService{}
+	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr, Service: svc})
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("X-API-Key", "secret")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","leg":"both"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("transfer status %d: %s", rec.Code, rec.Body.String())
+	}
+	if svc.transferReq.Target != "2000" || svc.transferReq.Leg != "both" {
+		t.Fatalf("unexpected transfer request: %+v", svc.transferReq)
+	}
+
+	for _, action := range []string{"hold", "unhold", "mute", "unmute"} {
+		rec = post("/api/v1/calls/call-control/"+action, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %s", action, rec.Code, rec.Body.String())
+		}
+	}
+	want := []string{"transfer", "hold", "unhold", "mute", "unmute"}
+	if len(svc.actions) != len(want) {
+		t.Fatalf("actions = %v, want %v", svc.actions, want)
+	}
+	for i := range want {
+		if svc.actions[i] != want[i] {
+			t.Fatalf("actions = %v, want %v", svc.actions, want)
+		}
 	}
 }
 

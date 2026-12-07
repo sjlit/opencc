@@ -21,8 +21,9 @@ type Server struct {
 	readers map[*client]struct{}
 	closed  bool
 
-	Password   string
-	APIHandler APIHandler
+	Password     string
+	APIHandler   APIHandler
+	BGAPIHandler func(command string) (string, error)
 }
 
 type client struct {
@@ -172,9 +173,23 @@ func (s *Server) handle(c *client) {
 				return
 			}
 		case strings.HasPrefix(cmd, "bgapi "):
+			jobID := "fake-job-uuid"
+			if s.BGAPIHandler != nil {
+				command := strings.TrimSpace(strings.TrimPrefix(cmd, "bgapi "))
+				jobID, err = s.BGAPIHandler(command)
+				if err != nil {
+					jobID = "fake-job-uuid"
+					if writeErr := c.writeResponse(esl.ContentTypeCommandReply, nil, map[string]string{
+						"Reply-Text": "-ERR " + err.Error(),
+					}); writeErr != nil {
+						return
+					}
+					continue
+				}
+			}
 			if err = c.writeResponse(esl.ContentTypeCommandReply, nil, map[string]string{
-				"Reply-Text": "+OK Job-UUID: fake-job-uuid",
-				"Job-UUID":   "fake-job-uuid",
+				"Reply-Text": "+OK Job-UUID: " + jobID,
+				"Job-UUID":   jobID,
 			}); err != nil {
 				return
 			}
