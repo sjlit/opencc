@@ -1,0 +1,150 @@
+package fsxml
+
+import (
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+)
+
+const maxFormBytes = 1 << 20
+
+type Options struct {
+	Enabled      bool
+	AllowedCIDRs []string
+}
+
+type Handler struct {
+	logger   *slog.Logger
+	provider Provider
+	enabled  bool
+	restrict bool
+	allowed  []*net.IPNet
+}
+
+func New(logger *slog.Logger, provider Provider, opts Options) *Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	h := &Handler{
+		logger:   logger,
+		provider: provider,
+		enabled:  opts.Enabled,
+	}
+	for _, raw := range opts.AllowedCIDRs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		h.restrict = true
+		_, network, err := net.ParseCIDR(raw)
+		if err != nil {
+			logger.Warn("invalid fsxml allowed cidr", "cidr", raw, "error", err)
+			continue
+		}
+		h.allowed = append(h.allowed, network)
+	}
+	return h
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.enabled {
+		http.Error(w, "fsxml is disabled", http.StatusNotFound)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !h.allowedSource(r) {
+		h.logger.Warn("fsxml request denied", "remote", r.RemoteAddr)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+
+	section := strings.TrimSpace(r.FormValue("section"))
+	domain := strings.TrimSpace(r.FormValue("domain"))
+	if domain == "" {
+		domain = strings.TrimSpace(r.FormValue("key_value"))
+	}
+	if domain == "" {
+		domain = "default"
+	}
+	user := strings.TrimSpace(r.FormValue("user"))
+
+	h.logger.Debug("fs xml request", "section", section, "domain", domain, "user", user, "key_name", r.FormValue("key_name"))
+
+	switch section {
+	case "directory":
+		if h.provider == nil {
+			http.Error(w, "directory provider is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		body, err := h.provider.Directory(r.Context(), domain, user)
+		if err != nil {
+			h.logger.Warn("fsxml directory failed", "domain", domain, "user", user, "error", err)
+			http.Error(w, "directory lookup failed", http.StatusBadGateway)
+			return
+		}
+		writeXML(w, body)
+	case "dialplan":
+		if h.provider == nil {
+			http.Error(w, "dialplan provider is not configured", http.StatusServiceUnavailable)
+			return
+		}
+		params := map[string]string{
+			"domain":  domain,
+			"user":    user,
+			"context": r.FormValue("Hunt-Context"),
+			"section": section,
+		}
+		body, err := h.provider.Dialplan(r.Context(), params)
+		if err != nil {
+			h.logger.Warn("fsxml dialplan failed", "domain", domain, "error", err)
+			http.Error(w, "dialplan lookup failed", http.StatusBadGateway)
+			return
+		}
+		writeXML(w, body)
+	default:
+		writeXML(w, []byte(emptyXML))
+	}
+}
+
+func (h *Handler) allowedSource(r *http.Request) bool {
+	if !h.restrict {
+		return true
+	}
+	if len(h.allowed) == 0 {
+		// Allowed CIDRs were configured but none were valid. Deny by default
+		// instead of silently turning a typo into "allow everyone".
+		return false
+	}
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	for _, network := range h.allowed {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeXML(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+const emptyXML = `<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml"></document>`

@@ -1,0 +1,95 @@
+package fsxml
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+type fakeProvider struct{}
+
+func (fakeProvider) Directory(_ context.Context, domain, user string) ([]byte, error) {
+	return []byte(`<document type="freeswitch/xml"><section name="directory"><domain name="` + domain + `"><user id="` + user + `"/></domain></section></document>`), nil
+}
+
+func (fakeProvider) Dialplan(_ context.Context, params map[string]string) ([]byte, error) {
+	return []byte(`<document type="freeswitch/xml"><section name="dialplan"><context name="` + params["context"] + `"/></section></document>`), nil
+}
+
+func postForm(t *testing.T, h *Handler, values url.Values, remote string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/fs/xml", strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if remote != "" {
+		req.RemoteAddr = remote
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestDirectory(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true})
+	rec := postForm(t, h, url.Values{
+		"section": {"directory"},
+		"domain":  {"example.com"},
+		"user":    {"1000"},
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `name="example.com"`) {
+		t.Fatalf("unexpected body %s", rec.Body.String())
+	}
+}
+
+func TestDisabled(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: false})
+	rec := postForm(t, h, url.Values{"section": {"directory"}}, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unexpected status %d", rec.Code)
+	}
+}
+
+func TestNoProvider(t *testing.T) {
+	h := New(testLogger(), nil, Options{Enabled: true})
+	rec := postForm(t, h, url.Values{"section": {"directory"}, "domain": {"example.com"}}, "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unexpected status %d", rec.Code)
+	}
+}
+
+func TestAllowedCIDR(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{
+		Enabled:      true,
+		AllowedCIDRs: []string{"192.168.9.0/24"},
+	})
+	rec := postForm(t, h, url.Values{"section": {"directory"}}, "192.168.6.76:1234")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unexpected status %d", rec.Code)
+	}
+	rec = postForm(t, h, url.Values{"section": {"directory"}}, "192.168.9.199:1234")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUnknownSection(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true})
+	rec := postForm(t, h, url.Values{"section": {"unknown"}}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `document type="freeswitch/xml"`) {
+		t.Fatalf("unexpected body %s", rec.Body.String())
+	}
+}

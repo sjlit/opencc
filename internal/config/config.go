@@ -1,0 +1,231 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const defaultConfigPath = "configs/config.yaml"
+
+type Duration struct {
+	time.Duration
+}
+
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
+	var s string
+	if err := value.Decode(&s); err != nil {
+		return err
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		d.Duration = 0
+		return nil
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", s, err)
+	}
+	d.Duration = v
+	return nil
+}
+
+func (d Duration) MarshalYAML() (any, error) {
+	return d.String(), nil
+}
+
+type HTTP struct {
+	Addr            string   `yaml:"addr"`
+	ReadTimeout     Duration `yaml:"read_timeout"`
+	WriteTimeout    Duration `yaml:"write_timeout"`
+	IdleTimeout     Duration `yaml:"idle_timeout"`
+	ShutdownTimeout Duration `yaml:"shutdown_timeout"`
+}
+
+type Log struct {
+	Level  string `yaml:"level"`
+	Format string `yaml:"format"`
+}
+
+type Database struct {
+	Driver          string   `yaml:"driver"`
+	DSN             string   `yaml:"dsn"`
+	MaxOpenConns    int      `yaml:"max_open_conns"`
+	MaxIdleConns    int      `yaml:"max_idle_conns"`
+	ConnMaxLifetime Duration `yaml:"conn_max_lifetime"`
+}
+
+type Node struct {
+	Name     string `yaml:"name"`
+	Addr     string `yaml:"addr"`
+	Password string `yaml:"password"`
+	Disabled bool   `yaml:"disabled"`
+}
+
+type FreeSWITCH struct {
+	EventBuffer    int      `yaml:"event_buffer"`
+	WriterPool     int      `yaml:"writer_pool"`
+	CommandTimeout Duration `yaml:"command_timeout"`
+	ReconnectMin   Duration `yaml:"reconnect_min"`
+	ReconnectMax   Duration `yaml:"reconnect_max"`
+	Nodes          []Node   `yaml:"nodes"`
+}
+
+type Auth struct {
+	APIKey     string `yaml:"api_key"`
+	AllowEmpty bool   `yaml:"allow_empty"`
+}
+
+type Debug struct {
+	Enabled bool `yaml:"enabled"`
+}
+
+type FSXML struct {
+	Enabled      bool     `yaml:"enabled"`
+	AllowedCIDRs []string `yaml:"allowed_cidrs"`
+}
+
+type Media struct {
+	RecordingDir string `yaml:"recording_dir"`
+	SoundDir     string `yaml:"sound_dir"`
+}
+
+type Config struct {
+	HTTP       HTTP       `yaml:"http"`
+	Log        Log        `yaml:"log"`
+	Database   Database   `yaml:"database"`
+	FreeSWITCH FreeSWITCH `yaml:"freeswitch"`
+	Auth       Auth       `yaml:"auth"`
+	Debug      Debug      `yaml:"debug"`
+	FSXML      FSXML      `yaml:"fsxml"`
+	Media      Media      `yaml:"media"`
+}
+
+func Default() *Config {
+	return &Config{
+		HTTP: HTTP{
+			Addr:            ":32180",
+			ReadTimeout:     Duration{15 * time.Second},
+			WriteTimeout:    Duration{15 * time.Second},
+			IdleTimeout:     Duration{60 * time.Second},
+			ShutdownTimeout: Duration{10 * time.Second},
+		},
+		Log: Log{
+			Level:  "info",
+			Format: "text",
+		},
+		Database: Database{
+			Driver:          "mysql",
+			MaxOpenConns:    20,
+			MaxIdleConns:    5,
+			ConnMaxLifetime: Duration{30 * time.Minute},
+		},
+		FreeSWITCH: FreeSWITCH{
+			EventBuffer:    4096,
+			WriterPool:     4,
+			CommandTimeout: Duration{2 * time.Second},
+			ReconnectMin:   Duration{time.Second},
+			ReconnectMax:   Duration{10 * time.Second},
+		},
+		FSXML: FSXML{
+			Enabled: false,
+		},
+	}
+}
+
+func Load(path string) (*Config, error) {
+	if path == "" {
+		path = os.Getenv("OPENCC_CONFIG")
+	}
+	if path == "" {
+		path = defaultConfigPath
+	}
+	buf, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+
+	cfg := Default()
+	if err = yaml.Unmarshal(buf, cfg); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	applyEnv(cfg)
+	if err = cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func applyEnv(cfg *Config) {
+	if v := os.Getenv("OPENCC_HTTP_ADDR"); v != "" {
+		cfg.HTTP.Addr = v
+	}
+	if v := os.Getenv("OPENCC_DB_DSN"); v != "" {
+		cfg.Database.DSN = v
+	}
+	if v := os.Getenv("OPENCC_API_KEY"); v != "" {
+		cfg.Auth.APIKey = v
+	}
+	if v := os.Getenv("OPENCC_LOG_LEVEL"); v != "" {
+		cfg.Log.Level = v
+	}
+}
+
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.HTTP.Addr) == "" {
+		return fmt.Errorf("http.addr is required")
+	}
+	if strings.TrimSpace(c.Database.Driver) == "" {
+		return fmt.Errorf("database.driver is required")
+	}
+	if strings.ToLower(strings.TrimSpace(c.Database.Driver)) != "mysql" {
+		return fmt.Errorf("database.driver must be mysql")
+	}
+	if strings.TrimSpace(c.Database.DSN) == "" {
+		return fmt.Errorf("database.dsn is required")
+	}
+	if strings.TrimSpace(c.Auth.APIKey) == "" && !c.Auth.AllowEmpty {
+		return fmt.Errorf("auth.api_key is required (set auth.allow_empty=true only for local development)")
+	}
+	if c.Database.MaxOpenConns <= 0 {
+		c.Database.MaxOpenConns = 20
+	}
+	if c.Database.MaxIdleConns < 0 {
+		c.Database.MaxIdleConns = 0
+	}
+	if c.FreeSWITCH.EventBuffer <= 0 {
+		c.FreeSWITCH.EventBuffer = 4096
+	}
+	if c.FreeSWITCH.WriterPool <= 0 {
+		c.FreeSWITCH.WriterPool = 4
+	}
+	if c.FreeSWITCH.CommandTimeout.Duration <= 0 {
+		c.FreeSWITCH.CommandTimeout = Duration{2 * time.Second}
+	}
+	if c.FreeSWITCH.ReconnectMin.Duration <= 0 {
+		c.FreeSWITCH.ReconnectMin = Duration{time.Second}
+	}
+	if c.FreeSWITCH.ReconnectMax.Duration < c.FreeSWITCH.ReconnectMin.Duration {
+		c.FreeSWITCH.ReconnectMax = c.FreeSWITCH.ReconnectMin
+	}
+	seen := make(map[string]struct{}, len(c.FreeSWITCH.Nodes))
+	for i := range c.FreeSWITCH.Nodes {
+		n := &c.FreeSWITCH.Nodes[i]
+		n.Name = strings.TrimSpace(n.Name)
+		n.Addr = strings.TrimSpace(n.Addr)
+		if n.Name == "" {
+			return fmt.Errorf("freeswitch.nodes[%d].name is required", i)
+		}
+		if n.Addr == "" {
+			return fmt.Errorf("freeswitch.nodes[%d].addr is required", i)
+		}
+		if _, ok := seen[n.Name]; ok {
+			return fmt.Errorf("duplicate freeswitch node name %q", n.Name)
+		}
+		seen[n.Name] = struct{}{}
+	}
+	return nil
+}
