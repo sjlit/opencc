@@ -23,6 +23,7 @@ var defaultSubscriptions = []string{
 	"PLAYBACK_STOP",
 	"DTMF",
 	"CUSTOM",
+	"BACKGROUND_JOB",
 	"HEARTBEAT",
 	"sofia::register",
 	"sofia::unregister",
@@ -154,6 +155,9 @@ func (c *Client) connectReader() error {
 	if err = conn.auth(dialCtx, c.opts.Password); err != nil {
 		_ = conn.close()
 		return err
+	}
+	if conn.conn != nil {
+		c.opts.Logger.Debug("esl reader connected socket", "node", c.opts.Name, "local", conn.conn.LocalAddr().String())
 	}
 	cmd := "event plain " + strings.Join(defaultSubscriptions, " ")
 	msg, err := conn.sendRecv(dialCtx, cmd)
@@ -327,6 +331,9 @@ func (c *Client) addWriter() error {
 		_ = conn.close()
 		return err
 	}
+	if conn.conn != nil {
+		c.opts.Logger.Debug("esl writer connected socket", "node", c.opts.Name, "local", conn.conn.LocalAddr().String())
+	}
 	if c.closed.Load() {
 		_ = conn.close()
 		return errors.New("esl client is closed")
@@ -421,6 +428,7 @@ func (c *Client) releaseWriter(conn *connection) {
 	select {
 	case c.writer <- conn:
 	default:
+		c.opts.Logger.Warn("esl writer pool full, closing connection", "node", c.opts.Name)
 		_ = conn.close()
 		c.writerCount.Add(-1)
 	}
@@ -504,6 +512,15 @@ func (c *Client) BGAPI(ctx context.Context, command string) (string, error) {
 	conn, err := c.acquireWriter(cmdCtx)
 	if err != nil {
 		return "", err
+	}
+	if conn.conn != nil {
+		c.opts.Logger.Debug("bgapi send",
+			"node", c.opts.Name,
+			"local", conn.conn.LocalAddr().String(),
+			"remote", conn.conn.RemoteAddr().String(),
+			"length", len(command),
+			"command", command,
+		)
 	}
 	msg, err := conn.sendRecv(cmdCtx, "bgapi "+strings.TrimSpace(command))
 	if err != nil {

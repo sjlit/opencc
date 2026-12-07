@@ -73,12 +73,12 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 		return info.State == StateBridged.String() && info.ActiveLegs == 2
 	})
 
-	// A-leg 是 primary leg。它挂断后 Call 进入 hangup，但 B-leg 还存在，
+	// A-leg 是 primary leg。它挂断后 Call 进入 ending，但 B-leg 还存在，
 	// 不能直接关闭整个 Call。
 	mgr.HandleEvent(event("CHANNEL_HANGUP_COMPLETE", "leg-a", "call-1"))
 	waitFor(t, time.Second, func() bool {
 		info := call.Snapshot()
-		return info.State == StateHangup.String() && info.Legs == 2
+		return info.State == StateEnding.String() && info.Legs == 2
 	})
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-1"))
 	waitFor(t, time.Second, func() bool {
@@ -226,11 +226,11 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 		t.Fatal("timeout waiting for call to close")
 	}
 
-	if info.State != StateClosed.String() {
+	if info.State != StateEnded.String() {
 		t.Fatalf("unexpected state %q", info.State)
 	}
-	if info.CloseReason != "normal" {
-		t.Fatalf("unexpected close reason %q", info.CloseReason)
+	if info.EndReason != "normal" {
+		t.Fatalf("unexpected end reason %q", info.EndReason)
 	}
 	if info.Node != "fs1" || info.ID != "call-history" {
 		t.Fatalf("unexpected identity node=%q id=%q", info.Node, info.ID)
@@ -242,8 +242,8 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 		t.Fatalf("expected 2 leg details, got %d", len(info.LegDetails))
 	}
 	for _, leg := range info.LegDetails {
-		if leg.State != string(LegDestroy) {
-			t.Fatalf("leg %s state %q, want destroyed", leg.ID, leg.State)
+		if leg.State != string(LegEnded) {
+			t.Fatalf("leg %s state %q, want ended", leg.ID, leg.State)
 		}
 		if leg.DestroyedAt == nil || leg.HangupAt == nil {
 			t.Fatalf("leg %s missing timestamps: hangup=%v destroyed=%v", leg.ID, leg.HangupAt, leg.DestroyedAt)
@@ -254,7 +254,7 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 	}
 }
 
-func TestCallMaxLifetimeCloseReason(t *testing.T) {
+func TestCallMaxLifetimeEndReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -266,15 +266,15 @@ func TestCallMaxLifetimeCloseReason(t *testing.T) {
 
 	select {
 	case info := <-closed:
-		if info.CloseReason != "max_lifetime" {
-			t.Fatalf("unexpected close reason %q", info.CloseReason)
+		if info.EndReason != "max_duration" {
+			t.Fatalf("unexpected end reason %q", info.EndReason)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for max lifetime close")
 	}
 }
 
-func TestCallShutdownCloseReason(t *testing.T) {
+func TestCallShutdownEndReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-shutdown"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
@@ -285,8 +285,8 @@ func TestCallShutdownCloseReason(t *testing.T) {
 
 	select {
 	case info := <-closed:
-		if info.CloseReason != "shutdown" {
-			t.Fatalf("unexpected close reason %q", info.CloseReason)
+		if info.EndReason != "shutdown" {
+			t.Fatalf("unexpected end reason %q", info.EndReason)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for shutdown close")
@@ -444,7 +444,7 @@ func TestManagerEmitsSnapshotsToSink(t *testing.T) {
 	sink.mutex.Lock()
 	final := sink.closed[len(sink.closed)-1]
 	sink.mutex.Unlock()
-	if final.State != StateClosed.String() || closed != 1 {
+	if final.State != StateEnded.String() || closed != 1 {
 		t.Fatalf("unexpected sink close: state=%q count=%d", final.State, closed)
 	}
 }

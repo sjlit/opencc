@@ -21,9 +21,10 @@ type Server struct {
 	readers map[*client]struct{}
 	closed  bool
 
-	Password     string
-	APIHandler   APIHandler
-	BGAPIHandler func(command string) (string, error)
+	Password       string
+	APIHandler     APIHandler
+	BGAPIHandler   func(command string) (string, error)
+	SendMsgHandler func(uuid string, headers map[string]string) error
 }
 
 type client struct {
@@ -148,7 +149,8 @@ func (s *Server) handle(c *client) {
 	}
 
 	for {
-		cmd, _, err = readRequest(br)
+		var headers map[string]string
+		cmd, headers, err = readRequest(br)
 		if err != nil {
 			return
 		}
@@ -194,6 +196,17 @@ func (s *Server) handle(c *client) {
 				return
 			}
 		case strings.HasPrefix(cmd, "sendmsg"):
+			if s.SendMsgHandler != nil {
+				uuid := strings.TrimSpace(strings.TrimPrefix(cmd, "sendmsg"))
+				if err = s.SendMsgHandler(uuid, headers); err != nil {
+					if writeErr := c.writeResponse(esl.ContentTypeCommandReply, nil, map[string]string{
+						"Reply-Text": "-ERR " + err.Error(),
+					}); writeErr != nil {
+						return
+					}
+					continue
+				}
+			}
 			if err = c.writeResponse(esl.ContentTypeCommandReply, nil, map[string]string{
 				"Reply-Text": "+OK",
 			}); err != nil {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +37,7 @@ type Manager struct {
 	maxCallDuration    time.Duration
 	reconcileGrace     time.Duration
 	sink               CallSink
+	extensions         *ExtensionRegistry
 
 	mutex       sync.RWMutex
 	calls       map[CallKey]*Call
@@ -75,6 +77,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		maxCallDuration:    cfg.MaxCallDuration,
 		reconcileGrace:     cfg.ReconcileGrace,
 		sink:               cfg.Sink,
+		extensions:         NewExtensionRegistry(),
 		calls:              make(map[CallKey]*Call),
 		legToCall:          make(map[string]CallKey),
 		callLegs:           make(map[CallKey]map[string]struct{}),
@@ -121,6 +124,15 @@ func (m *Manager) handleEventSafely(event *esl.Event) {
 
 func (m *Manager) HandleEvent(event *esl.Event) {
 	if event == nil {
+		return
+	}
+	if event.Name() == "BACKGROUND_JOB" {
+		m.logger.Debug("background job",
+			"node", event.Node,
+			"job_id", event.Get("Job-UUID"),
+			"command", event.Get("Job-Command"),
+			"result", event.Get("Result"),
+		)
 		return
 	}
 	key, ok := m.resolveCallKey(event)
@@ -174,6 +186,9 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 			m.logger.Debug("send event to call failed",
 				"call_id", key.ID, "node", key.Node, "event", event.Name(), "error", err)
 		}
+		if event.Name() == "CHANNEL_HANGUP_COMPLETE" || event.Name() == "CHANNEL_DESTROY" {
+			m.extensions.ReleaseLeg(event.UniqueID())
+		}
 		return
 	}
 	// Only publish the leg mapping after the event was accepted. This avoids
@@ -187,6 +202,77 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		}
 		m.mutex.Unlock()
 	}
+	m.updateExtension(event, key)
+}
+
+// updateExtension keeps the extension -> call registry in sync with the event
+// stream. It is deliberately outside the Call Actor: allocation and busy checks
+// must be atomic even before a call is fully materialised.
+func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
+	legID := event.UniqueID()
+	if legID == "" {
+		return
+	}
+
+	switch event.Name() {
+	case "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
+		m.extensions.ReleaseLeg(legID)
+		return
+	}
+
+	extension := strings.TrimSpace(event.Get("variable_cc_extension"))
+	if extension == "" {
+		return
+	}
+	role := strings.TrimSpace(event.Get("variable_cc_role"))
+	direction := event.Get("Call-Direction")
+	peer := event.Get("Caller-Caller-ID-Number")
+	if direction == "outbound" {
+		peer = event.Get("Caller-Destination-Number")
+	}
+	domain := event.Getter("variable_cc_domain", "variable_domain_name", "Variable-domain_name")
+	if err := m.extensions.Bind(ExtensionBinding{
+		Extension: extension,
+		Domain:    domain,
+		CallKey:   key,
+		LegID:     legID,
+		Role:      role,
+		Direction: direction,
+		Peer:      peer,
+		StartedAt: event.Timestamp(),
+	}); err != nil {
+		m.logger.Warn("extension binding rejected",
+			"extension", extension,
+			"call_id", key.ID,
+			"node", key.Node,
+			"leg", legID,
+			"error", err,
+		)
+	}
+}
+
+func (m *Manager) ExtensionBinding(extension string) (ExtensionBinding, bool) {
+	return m.extensions.Get(extension)
+}
+
+func (m *Manager) IsExtensionBusy(extension string) bool {
+	return m.extensions.Busy(extension)
+}
+
+func (m *Manager) TryReserveExtension(extension, callID string) error {
+	return m.extensions.TryReserve(extension, callID)
+}
+
+func (m *Manager) ReleaseExtensionReservation(extension, callID string) {
+	m.extensions.ReleaseReservation(extension, callID)
+}
+
+func (m *Manager) SetExtensionHeld(extension string, held bool) bool {
+	return m.extensions.SetHeld(extension, held)
+}
+
+func (m *Manager) ReleaseExtensionCall(key CallKey) {
+	m.extensions.ReleaseCall(key)
 }
 
 func (m *Manager) resolveCallKey(event *esl.Event) (CallKey, bool) {
@@ -272,7 +358,7 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 	for _, item := range targets {
 		sent := false
 		for _, leg := range item.info.LegDetails {
-			if leg.State == string(LegDestroy) {
+			if leg.State == string(LegEnded) {
 				continue
 			}
 			if _, ok := liveLegs[leg.ID]; ok {
@@ -314,6 +400,7 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.closedCalls[key] = time.Now()
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
+	m.extensions.ReleaseCall(key)
 	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.LegDetails))
 	m.wg.Done()
 }

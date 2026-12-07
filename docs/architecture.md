@@ -44,6 +44,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 | ESL reader | Node Client | 单读循环 |
 | ESL writer | Node Writer Pool | 命令完成后归还 |
 | HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
+| 分机 ↔ 活跃 Call | ExtensionRegistry | 读写锁保护的唯一映射，业务以分机为主键 |
 | CDR | cdr.Writer | 非阻塞快照队列 + 批量 upsert |
 | 配置 / CDR 存储 | MySQL | 通过 store 访问 |
 
@@ -56,8 +57,8 @@ Call 的身份是 `{node, call_id}`。`cc_call_id` 可能由业务提供，不�
 Call 状态由 per-leg 状态聚合：
 
 ```text
-leg: created → ringing → answered → bridged → hangup → destroyed
-call: 取所有 leg 的最高状态；primary leg 结束后进入 hangup
+leg: new → ringing → answered → bridged → ended
+call: 取所有 leg 的最高状态；primary leg 结束后进入 ending
 ```
 
 - 只有 `CHANNEL_CREATE` 可以创建新的 Call；
@@ -65,8 +66,11 @@ call: 取所有 leg 的最高状态；primary leg 结束后进入 hangup
 - 已结束的 leg 不会从 Call 中删除，会保留到 Call 关闭，供 CDR 读取完整明细；
 - primary leg 默认取第一个出现的 leg，也支持 dialplan/originate 设置
   `variable_cc_primary=true` 显式指定；
-- primary leg 挂断后 Call 进入 `hangup`，等所有 leg 结束或 30 秒兜底关闭；
-- Call 关闭后保留 2 分钟的 closed-call tombstone，迟到事件不会重建 Call。
+- primary leg 挂断后 Call 进入 `ending`，等所有 leg 结束或 30 秒兜底关闭；
+- Call 进入 `ended` 后保留 2 分钟的 tombstone，迟到事件不会重建 Call；
+- `held` 是 leg 的布尔属性，不参与 Call/Leg 生命周期状态；
+- FreeSWITCH 的 `CHANNEL_HOLD` 事件在 hold 和 unhold 时都会触发，不能可靠区分，
+  因此 `held` 由控制命令成功后的 actor 消息更新，事件仅作辅助。
 
 ## 事件流
 
@@ -87,8 +91,8 @@ Call Actor mailbox
   ├─ CHANNEL_CREATE → ringing
   ├─ CHANNEL_ANSWER → answered
   ├─ CHANNEL_BRIDGE → bridged
-  ├─ CHANNEL_HANGUP_COMPLETE → hangup
-  └─ CHANNEL_DESTROY → close
+  ├─ CHANNEL_HANGUP_COMPLETE → ending
+  └─ CHANNEL_DESTROY → ended
 ```
 
 ## Call ID
@@ -117,6 +121,22 @@ Manager 内部使用 `{node, call_id}` 作为 Call key。`variable_cc_call_id` �
 事件 header 查找是大小写不敏感的，兼容 `Bridge-A-Unique-ID` 这类 FreeSWITCH
 原始 header。
 
+## 分机控制
+
+业务控制以分机为主键，Call ID 只作为响应和日志字段。约束是：**一个分机同一
+时间最多一个活跃 Call**，振铃、通话、保持都算 busy。
+
+- `LegInfo.Extension` / `LegInfo.Role` 来自 `variable_cc_extension` /
+  `variable_cc_role`；
+- `ExtensionRegistry` 保存 `extension -> {call_key, leg_id}`，由 Manager 在
+  `CHANNEL_CREATE/ANSWER/BRIDGE/HANGUP/DESTROY` 时更新；
+- `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
+- 控制命令先按分机解析到 `{call_key, leg_id}`，再复用底层 ESL 命令；
+- `hangup` 默认挂断整个 Call；`hold` 操作对端 leg，`mute` 操作分机自己的 leg；
+- 新呼叫/ACD 分配前用 `TryReserve` 原子占用分机，`CHANNEL_CREATE` 后由
+  `Bind` 替换 reservation；命令失败时释放，未建立呼叫的 reservation 60 秒过期；
+- 这样避免两个分配器同时选中同一分机，也避免“检查后、创建前”的竞态。
+
 ## CDR
 
 Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInfo`。`cdr.Writer`
@@ -144,10 +164,10 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
 - 周期对账：每 `telephony.reconcile_interval` 查询一次节点上的
   `show channels`，本地存在但远端已不存在的 leg 会被合成 DESTROY；
   查询失败或解析失败时不做任何清理；
-- primary leg HANGUP_COMPLETE 后 Call 进入 hangup；所有 leg 结束后关闭，
+- primary leg HANGUP_COMPLETE 后 Call 进入 ending；所有 leg 结束后关闭，
   `telephony.primary_hangup_grace` 内没有 DESTROY 则兜底关闭；
-- 通话超过 `telephony.max_call_duration` 后强制关闭，close reason 为
-  `max_lifetime`；
+- 通话超过 `telephony.max_call_duration` 后强制关闭，end reason 为
+  `max_duration`；
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
   缓冲队列满时记录告警并丢弃新到达的快照；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；

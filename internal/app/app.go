@@ -71,12 +71,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 	control := telephony.NewService(calls, nodes, logger)
 	api := httpapi.New(httpapi.Deps{
-		Config:  cfg,
-		Logger:  logger,
-		Nodes:   nodes,
-		Calls:   calls,
-		Service: control,
-		Store:   st,
+		Config:     cfg,
+		Logger:     logger,
+		Nodes:      nodes,
+		Calls:      calls,
+		Service:    control,
+		Extensions: control,
+		Store:      st,
 	})
 
 	return &App{

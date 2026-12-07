@@ -22,28 +22,28 @@ var ErrInboxFull = errors.New("call inbox is full")
 type State int32
 
 const (
-	StateNew State = iota
+	StateInitiated State = iota
 	StateRinging
 	StateAnswered
 	StateBridged
-	StateHangup
-	StateClosed
+	StateEnding
+	StateEnded
 )
 
 func (s State) String() string {
 	switch s {
-	case StateNew:
-		return "new"
+	case StateInitiated:
+		return "initiated"
 	case StateRinging:
 		return "ringing"
 	case StateAnswered:
 		return "answered"
 	case StateBridged:
 		return "bridged"
-	case StateHangup:
-		return "hangup"
-	case StateClosed:
-		return "closed"
+	case StateEnding:
+		return "ending"
+	case StateEnded:
+		return "ended"
 	default:
 		return "unknown"
 	}
@@ -52,12 +52,11 @@ func (s State) String() string {
 type LegState string
 
 const (
-	LegCreated  LegState = "created"
+	LegNew      LegState = "new"
 	LegRinging  LegState = "ringing"
 	LegAnswered LegState = "answered"
 	LegBridged  LegState = "bridged"
-	LegHangup   LegState = "hangup"
-	LegDestroy  LegState = "destroyed"
+	LegEnded    LegState = "ended"
 )
 
 // CallKey identifies a call within one FreeSWITCH node. cc_call_id is chosen by
@@ -78,7 +77,10 @@ type LegInfo struct {
 	ID          string     `json:"id"`
 	State       string     `json:"state"`
 	Direction   string     `json:"direction,omitempty"`
+	Extension   string     `json:"extension,omitempty"`
+	Role        string     `json:"role,omitempty"`
 	Primary     bool       `json:"primary,omitempty"`
+	Held        bool       `json:"held,omitempty"`
 	StartedAt   time.Time  `json:"started_at"`
 	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
 	HangupAt    *time.Time `json:"hangup_at,omitempty"`
@@ -102,14 +104,17 @@ type CallInfo struct {
 	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
 	HangupAt    *time.Time `json:"hangup_at,omitempty"`
 	HangupCause string     `json:"hangup_cause,omitempty"`
-	CloseReason string     `json:"close_reason,omitempty"`
+	EndReason   string     `json:"end_reason,omitempty"`
 }
 
 type leg struct {
 	id          string
 	state       LegState
 	direction   string
+	extension   string
+	role        string
 	primary     bool
+	held        bool
 	startedAt   time.Time
 	answeredAt  time.Time
 	hangupAt    time.Time
@@ -149,7 +154,7 @@ type Call struct {
 	maxDuration time.Duration
 	maxTimer    *time.Timer
 	forcedClose atomic.Bool
-	closeReason string
+	endReason   string
 
 	closeOnce sync.Once
 	onClose   func(*Call, CallInfo)
@@ -172,7 +177,7 @@ func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog
 		closeSignal: make(chan struct{}, 1),
 		ctx:         callCtx,
 		cancel:      cancel,
-		state:       StateNew,
+		state:       StateInitiated,
 		startedAt:   startedAt,
 		legs:        make(map[string]*leg),
 		closeGrace:  closeGrace,
@@ -205,6 +210,21 @@ func (c *Call) Key() CallKey { return c.key }
 func (c *Call) ID() string   { return c.key.ID }
 func (c *Call) Node() string { return c.key.Node }
 
+// SetHeld applies a hold state change through the actor mailbox. It is used
+// after a successful hold/unhold command so the snapshot does not wait for a
+// CHANNEL_HOLD/CHANNEL_UNHOLD event that some endpoints do not emit.
+func (c *Call) SetHeld(legID string, held bool) error {
+	event := esl.NewEvent()
+	event.Node = c.key.Node
+	event.Set("Unique-ID", legID)
+	if held {
+		event.Set("Event-Name", "CHANNEL_HOLD")
+	} else {
+		event.Set("Event-Name", "CHANNEL_UNHOLD")
+	}
+	return c.Send(event)
+}
+
 func (c *Call) Send(event *esl.Event) error {
 	select {
 	case <-c.ctx.Done():
@@ -227,7 +247,7 @@ func (c *Call) run() {
 	for {
 		select {
 		case <-c.ctx.Done():
-			c.closeReason = "shutdown"
+			c.endReason = "shutdown"
 			return
 		case <-c.closeSignal:
 			return
@@ -274,7 +294,7 @@ func (c *Call) handle(event *esl.Event) bool {
 			c.unbridgeLeg(id)
 		}
 	case "CHANNEL_HANGUP_COMPLETE":
-		c.addLeg(event.UniqueID(), event, LegHangup)
+		c.addLeg(event.UniqueID(), event, LegEnded)
 		if c.isPrimary(event.UniqueID()) {
 			c.primaryEnded = true
 			c.markHangup(event.Timestamp(), event.Get("Hangup-Cause"))
@@ -282,6 +302,10 @@ func (c *Call) handle(event *esl.Event) bool {
 		if c.isPrimary(event.UniqueID()) || c.allLegsEnded() {
 			c.armCloseTimer(c.closeGrace)
 		}
+	case "CHANNEL_HOLD":
+		c.setHeld(event.UniqueID(), true)
+	case "CHANNEL_UNHOLD":
+		c.setHeld(event.UniqueID(), false)
 	case "CHANNEL_DESTROY":
 		id := event.UniqueID()
 		c.removeLeg(id, event.Timestamp(), event.Get("Hangup-Cause"))
@@ -309,14 +333,20 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 	if !ok {
 		l = &leg{
 			id:        id,
-			state:     LegCreated,
+			state:     LegNew,
 			direction: event.Get("Call-Direction"),
 			startedAt: event.Timestamp(),
 		}
 		c.legs[id] = l
 	}
+	if l.extension == "" {
+		l.extension = strings.TrimSpace(event.Get("variable_cc_extension"))
+	}
+	if l.role == "" {
+		l.role = strings.TrimSpace(event.Get("variable_cc_role"))
+	}
 
-	if l.state == LegHangup || l.state == LegDestroy {
+	if l.state == LegEnded {
 		return l
 	}
 
@@ -336,7 +366,7 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 			l.answeredAt = event.Timestamp()
 		}
 	}
-	if state == LegHangup {
+	if state == LegEnded {
 		if l.hangupAt.IsZero() {
 			l.hangupAt = event.Timestamp()
 		}
@@ -394,7 +424,7 @@ func (c *Call) removeLeg(id string, at time.Time, cause string) {
 	if !ok {
 		return
 	}
-	l.state = LegDestroy
+	l.state = LegEnded
 	if l.hangupAt.IsZero() {
 		l.hangupAt = at
 	}
@@ -415,7 +445,7 @@ func (c *Call) isPrimary(id string) bool {
 
 func legStateRank(state LegState) int {
 	switch state {
-	case LegCreated:
+	case LegNew:
 		return 0
 	case LegRinging:
 		return 1
@@ -423,17 +453,15 @@ func legStateRank(state LegState) int {
 		return 2
 	case LegBridged:
 		return 3
-	case LegHangup:
+	case LegEnded:
 		return 4
-	case LegDestroy:
-		return 5
 	default:
 		return -1
 	}
 }
 
 func legIsActive(l *leg) bool {
-	return l.state != LegHangup && l.state != LegDestroy
+	return l.state != LegEnded
 }
 
 func (c *Call) activeLegCount() int {
@@ -460,11 +488,11 @@ func (c *Call) allLegsEnded() bool {
 
 func (c *Call) recomputeState() {
 	if c.primaryEnded {
-		c.state = StateHangup
+		c.state = StateEnding
 		return
 	}
 
-	best := StateNew
+	best := StateInitiated
 	active := false
 	for _, l := range c.legs {
 		switch l.state {
@@ -478,7 +506,7 @@ func (c *Call) recomputeState() {
 			if best < StateAnswered {
 				best = StateAnswered
 			}
-		case LegRinging, LegCreated:
+		case LegRinging, LegNew:
 			active = true
 			if best < StateRinging {
 				best = StateRinging
@@ -486,7 +514,7 @@ func (c *Call) recomputeState() {
 		}
 	}
 	if !active && len(c.legs) > 0 {
-		best = StateHangup
+		best = StateEnding
 	}
 	c.state = best
 }
@@ -522,6 +550,20 @@ func (c *Call) markHangup(at time.Time, cause string) {
 	if c.hangupCause == "" {
 		c.hangupCause = cause
 	}
+	if c.endReason == "" {
+		c.endReason = normalizeEndReason(cause)
+	}
+}
+
+func (c *Call) setHeld(id string, held bool) {
+	if id == "" {
+		return
+	}
+	l, ok := c.legs[id]
+	if !ok {
+		return
+	}
+	l.held = held
 }
 
 func (c *Call) armCloseTimer(d time.Duration) {
@@ -533,18 +575,18 @@ func (c *Call) armCloseTimer(d time.Duration) {
 
 func (c *Call) close() {
 	c.closeOnce.Do(func() {
-		c.state = StateClosed
+		c.state = StateEnded
 		if c.timer != nil {
 			c.timer.Stop()
 		}
 		if c.maxTimer != nil {
 			c.maxTimer.Stop()
 		}
-		if c.closeReason == "" {
-			c.closeReason = "normal"
+		if c.endReason == "" {
+			c.endReason = normalizeEndReason(c.hangupCause)
 		}
 		if c.forcedClose.Load() {
-			c.closeReason = "max_lifetime"
+			c.endReason = "max_duration"
 			if c.hangupCause == "" {
 				c.hangupCause = "MAX_LIFETIME"
 			}
@@ -562,7 +604,7 @@ func (c *Call) close() {
 			c.onClose(c, *info)
 		}
 		c.logger.Debug("call closed",
-			"call_id", c.id(), "node", c.key.Node, "legs", len(c.legs), "reason", c.closeReason)
+			"call_id", c.id(), "node", c.key.Node, "legs", len(c.legs), "reason", c.endReason)
 	})
 }
 
@@ -587,7 +629,7 @@ func (c *Call) buildSnapshot() *CallInfo {
 		ActiveLegs:  int32(c.activeLegCount()),
 		StartedAt:   c.startedAt,
 		HangupCause: c.hangupCause,
-		CloseReason: c.closeReason,
+		EndReason:   c.endReason,
 	}
 	if !c.answeredAt.IsZero() {
 		at := c.answeredAt
@@ -604,7 +646,10 @@ func (c *Call) buildSnapshot() *CallInfo {
 			ID:          l.id,
 			State:       string(l.state),
 			Direction:   l.direction,
+			Extension:   l.extension,
+			Role:        l.role,
 			Primary:     l.primary,
+			Held:        l.held,
 			StartedAt:   l.startedAt,
 			HangupCause: l.hangupCause,
 		}
@@ -641,4 +686,23 @@ func (c *Call) Snapshot() CallInfo {
 	out := *info
 	out.LegDetails = append([]LegInfo(nil), info.LegDetails...)
 	return out
+}
+
+// normalizeEndReason maps a FreeSWITCH hangup cause to the small, stable set
+// exposed by the API and CDR. The raw cause remains available as hangup_cause.
+func normalizeEndReason(cause string) string {
+	switch strings.ToUpper(strings.TrimSpace(cause)) {
+	case "", "NORMAL_CLEARING", "NORMAL_RELEASE", "NORMAL_UNSPECIFIED", "MANAGER_REQUEST":
+		return "normal"
+	case "USER_BUSY", "CALL_REJECTED":
+		return "busy"
+	case "NO_ANSWER", "NO_USER_RESPONSE":
+		return "no_answer"
+	case "ORIGINATOR_CANCEL", "CALL_CANCELED":
+		return "canceled"
+	case "ALLOTTED_TIMEOUT", "RECOVERY_ON_TIMER_EXPIRE":
+		return "timeout"
+	default:
+		return "failed"
+	}
 }

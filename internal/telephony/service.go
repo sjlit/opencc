@@ -20,30 +20,42 @@ var (
 	ErrCallNotFound    = errors.New("call not found")
 	ErrCallNotActive   = errors.New("call has no active legs")
 	ErrNodeUnavailable = errors.New("esl node is not available")
+	ErrNoActiveCall    = errors.New("extension has no active call")
 )
 
 var (
-	endpointPattern  = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
-	targetPattern    = regexp.MustCompile(`^[A-Za-z0-9_+*#@.\-]+$`)
-	contextPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	legIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	varKeyPattern    = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-	callerIDPattern  = regexp.MustCompile(`^[A-Za-z0-9_+.\-]+$`)
-	hangupCauseRegex = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	endpointPattern    = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
+	targetPattern      = regexp.MustCompile(`^[A-Za-z0-9_+*#@.\-]+$`)
+	contextPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	legIDPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	varKeyPattern      = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	callerIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_+.\-]+$`)
+	hangupCauseRegex   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	extensionPattern   = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
+	rolePattern        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+	userEndpointRegexp = regexp.MustCompile(`^user/([^@/]+)(?:@[^/]+)?$`)
 )
 
 type OriginateRequest struct {
-	Node     string
-	Endpoint string
-	CallerID string
-	Timeout  int
-	Vars     map[string]string
+	Node      string
+	Endpoint  string
+	Extension string
+	Role      string
+	CallerID  string
+	Timeout   int
+	Vars      map[string]string
 }
 
 type OriginateResult struct {
 	Node   string
 	CallID string
 	JobID  string
+}
+
+type ExtensionResult struct {
+	Extension string `json:"extension"`
+	CallID    string `json:"call_id,omitempty"`
+	Node      string `json:"node,omitempty"`
 }
 
 type TransferRequest struct {
@@ -62,6 +74,19 @@ type CallService interface {
 	Unhold(ctx context.Context, key CallKey) error
 	Mute(ctx context.Context, key CallKey) error
 	Unmute(ctx context.Context, key CallKey) error
+}
+
+// ExtensionService is the extension-centric control surface. An extension has
+// at most one active call, so a command does not need a call ID.
+type ExtensionService interface {
+	Extension(ctx context.Context, extension string) (ExtensionInfo, error)
+	AnswerExtension(ctx context.Context, extension string) (ExtensionResult, error)
+	HangupExtension(ctx context.Context, extension, cause string) (ExtensionResult, error)
+	TransferExtension(ctx context.Context, extension string, req TransferRequest) (ExtensionResult, error)
+	HoldExtension(ctx context.Context, extension string) (ExtensionResult, error)
+	UnholdExtension(ctx context.Context, extension string) (ExtensionResult, error)
+	MuteExtension(ctx context.Context, extension string) (ExtensionResult, error)
+	UnmuteExtension(ctx context.Context, extension string) (ExtensionResult, error)
 }
 
 type Service struct {
@@ -93,8 +118,33 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 		return OriginateResult{}, fmt.Errorf("%w: too many vars", ErrInvalidArgument)
 	}
 
+	extension := strings.TrimSpace(req.Extension)
+	if extension == "" {
+		extension = extensionFromEndpoint(endpoint)
+	}
+	if extension != "" && !extensionPattern.MatchString(extension) {
+		return OriginateResult{}, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
+	}
+	role := strings.TrimSpace(req.Role)
+	if role != "" && !rolePattern.MatchString(role) {
+		return OriginateResult{}, fmt.Errorf("%w: invalid role", ErrInvalidArgument)
+	}
+
 	callID := uuid.NewString()
-	vars := make(map[string]string, len(req.Vars)+4)
+	reserved := false
+	if extension != "" && s.calls != nil {
+		if err := s.calls.TryReserveExtension(extension, callID); err != nil {
+			return OriginateResult{}, err
+		}
+		reserved = true
+	}
+	releaseReservation := func() {
+		if reserved {
+			s.calls.ReleaseExtensionReservation(extension, callID)
+		}
+	}
+
+	vars := make(map[string]string, len(req.Vars)+6)
 	for key, value := range req.Vars {
 		if !varKeyPattern.MatchString(key) || len(key) > 64 {
 			return OriginateResult{}, fmt.Errorf("%w: invalid var name %q", ErrInvalidArgument, key)
@@ -106,10 +156,19 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	}
 	node, err := s.node(req.Node)
 	if err != nil {
+		releaseReservation()
 		return OriginateResult{}, err
 	}
 	vars["cc_call_id"] = callID
 	vars["cc_primary"] = "true"
+	addExportVars(vars, "cc_call_id")
+	if extension != "" {
+		vars["cc_extension"] = extension
+		if role == "" {
+			role = "callee"
+		}
+		vars["cc_role"] = role
+	}
 	if callerID != "" {
 		vars["origination_caller_id_number"] = callerID
 	}
@@ -123,6 +182,7 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	}
 	sort.Strings(keys)
 	var command strings.Builder
+	command.WriteString("originate ")
 	command.WriteByte('{')
 	for i, key := range keys {
 		if i > 0 {
@@ -136,8 +196,10 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	command.WriteString(endpoint)
 	command.WriteString(" &park()")
 
+	s.logger.Debug("originate command", "node", node.Name(), "command", command.String())
 	jobID, err := node.BGAPI(ctx, command.String())
 	if err != nil {
+		releaseReservation()
 		return OriginateResult{}, fmt.Errorf("originate: %w", err)
 	}
 	s.logger.Info("originate submitted",
@@ -219,7 +281,7 @@ func (s *Service) Hold(ctx context.Context, key CallKey) error {
 
 func (s *Service) Unhold(ctx context.Context, key CallKey) error {
 	return s.simpleControl(ctx, key, "unhold", func(leg *LegInfo) string {
-		return "uuid_hold off " + leg.ID
+		return "uuid_hold " + leg.ID + " off"
 	})
 }
 
@@ -247,6 +309,12 @@ func (s *Service) simpleControl(ctx context.Context, key CallKey, action string,
 	if _, err := node.API(ctx, command(leg)); err != nil {
 		return fmt.Errorf("%s: %w", action, err)
 	}
+	switch action {
+	case "hold":
+		s.setHeld(key, leg.ID, true)
+	case "unhold":
+		s.setHeld(key, leg.ID, false)
+	}
 	s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg", leg.ID)
 	return nil
 }
@@ -260,7 +328,7 @@ func (s *Service) callAndNode(key CallKey) (CallInfo, *esl.Client, error) {
 		return CallInfo{}, nil, ErrCallNotFound
 	}
 	info := call.Snapshot()
-	if info.State == StateClosed.String() {
+	if info.State == StateEnded.String() {
 		return CallInfo{}, nil, ErrCallNotFound
 	}
 	node, err := s.node(key.Node)
@@ -297,7 +365,7 @@ func activeLeg(info CallInfo, preference string) (*LegInfo, error) {
 	var primary, alternate *LegInfo
 	for i := range info.LegDetails {
 		leg := &info.LegDetails[i]
-		if leg.State == string(LegHangup) || leg.State == string(LegDestroy) {
+		if leg.State == string(LegEnded) {
 			continue
 		}
 		if !legIDPattern.MatchString(leg.ID) {

@@ -105,7 +105,7 @@ func TestCDRUpsert(t *testing.T) {
 	call.AnswerEpoch = call.StartEpoch + 5
 	call.HangupEpoch = call.StartEpoch + 30
 	call.BillSeconds = 25
-	legs[0].Status = "destroyed"
+	legs[0].Status = "ended"
 	legs[0].AnswerEpoch = call.AnswerEpoch
 	legs[0].HangupEpoch = call.HangupEpoch
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
@@ -140,7 +140,7 @@ func TestCDRUpsert(t *testing.T) {
 	).Scan(&legStatus); err != nil {
 		t.Fatal(err)
 	}
-	if legStatus != "destroyed" {
+	if legStatus != "ended" {
 		t.Fatalf("unexpected leg status %q", legStatus)
 	}
 }

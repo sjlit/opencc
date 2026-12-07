@@ -40,6 +40,23 @@ per-call 命令 goroutine。如果出现必须与事件严格排序的复合操�
 播放完成后立即转接），再在 Call Actor 内增加“意图”消息，并把 I/O 交给
 独立的 command executor。
 
+业务调用方优先使用分机接口：
+
+```text
+GET  /api/v1/extensions/{ext}
+POST /api/v1/extensions/{ext}/answer
+POST /api/v1/extensions/{ext}/hangup
+POST /api/v1/extensions/{ext}/transfer
+POST /api/v1/extensions/{ext}/hold
+POST /api/v1/extensions/{ext}/unhold
+POST /api/v1/extensions/{ext}/mute
+POST /api/v1/extensions/{ext}/unmute
+```
+
+分机同一时间只允许一个活跃 Call。`ExtensionRegistry` 保存
+`extension -> {call_key, leg_id}`；`TryReserve` 在呼出/ACD 分配前原子占用，
+60 秒未建呼自动过期。Call ID 只作为响应和内部跟踪字段。
+
 ## IVR
 
 - 每个通话最多一个 IVR 实例，由 IVR Engine 管理；
@@ -56,6 +73,8 @@ per-call 命令 goroutine。如果出现必须与事件严格排序的复合操�
 - 入队/取消通过命令发送给 Queue Actor；
 - 座席状态由登录/登出、通话事件驱动；
 - 队列配置来自 MySQL，运行期状态保存在进程内；
+- 分配坐席前必须 `TryReserve` 分机；坐席无应答、忙、超时都要释放；
+- 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
 - 多实例部署前不引入 Redis/NATS，先保持单进程队列。
 
 ## CDR

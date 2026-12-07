@@ -14,23 +14,25 @@ import (
 )
 
 type Deps struct {
-	Config  *config.Config
-	Logger  *slog.Logger
-	Nodes   *esl.NodeManager
-	Calls   *telephony.Manager
-	Service telephony.CallService
-	Store   *store.Store
+	Config     *config.Config
+	Logger     *slog.Logger
+	Nodes      *esl.NodeManager
+	Calls      *telephony.Manager
+	Service    telephony.CallService
+	Extensions telephony.ExtensionService
+	Store      *store.Store
 }
 
 type Server struct {
-	cfg     *config.Config
-	logger  *slog.Logger
-	nodes   *esl.NodeManager
-	calls   *telephony.Manager
-	service telephony.CallService
-	store   *store.Store
-	handler http.Handler
-	startAt time.Time
+	cfg        *config.Config
+	logger     *slog.Logger
+	nodes      *esl.NodeManager
+	calls      *telephony.Manager
+	service    telephony.CallService
+	extensions telephony.ExtensionService
+	store      *store.Store
+	handler    http.Handler
+	startAt    time.Time
 }
 
 func New(deps Deps) *Server {
@@ -39,13 +41,14 @@ func New(deps Deps) *Server {
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:     deps.Config,
-		logger:  logger,
-		nodes:   deps.Nodes,
-		calls:   deps.Calls,
-		service: deps.Service,
-		store:   deps.Store,
-		startAt: time.Now(),
+		cfg:        deps.Config,
+		logger:     logger,
+		nodes:      deps.Nodes,
+		calls:      deps.Calls,
+		service:    deps.Service,
+		extensions: deps.Extensions,
+		store:      deps.Store,
+		startAt:    time.Now(),
 	}
 	s.handler = s.routes()
 	return s
@@ -80,6 +83,14 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/calls/{id}/unhold", s.handleUnhold)
 	api.HandleFunc("POST /api/v1/calls/{id}/mute", s.handleMute)
 	api.HandleFunc("POST /api/v1/calls/{id}/unmute", s.handleUnmute)
+	api.HandleFunc("GET /api/v1/extensions/{ext}", s.handleExtension)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/answer", s.handleExtensionAnswer)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/hangup", s.handleExtensionHangup)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/transfer", s.handleExtensionTransfer)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/hold", s.handleExtensionHold)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/unhold", s.handleExtensionUnhold)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/mute", s.handleExtensionMute)
+	api.HandleFunc("POST /api/v1/extensions/{ext}/unmute", s.handleExtensionUnmute)
 	root.Handle("/api/v1/", auth.APIKey(s.cfg.Auth.APIKey, api))
 
 	return s.middleware(root)

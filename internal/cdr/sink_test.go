@@ -17,7 +17,7 @@ func TestFromCallInfo(t *testing.T) {
 	info := telephony.CallInfo{
 		ID:          "call-1",
 		Node:        "fs1",
-		State:       telephony.StateClosed.String(),
+		State:       telephony.StateEnded.String(),
 		Caller:      "1000",
 		Callee:      "2000",
 		Domain:      "example.com",
@@ -29,7 +29,7 @@ func TestFromCallInfo(t *testing.T) {
 		LegDetails: []telephony.LegInfo{
 			{
 				ID:          "leg-1",
-				State:       string(telephony.LegDestroy),
+				State:       string(telephony.LegEnded),
 				Direction:   "inbound",
 				StartedAt:   start,
 				AnsweredAt:  &legAnswered,
@@ -55,20 +55,46 @@ func TestFromCallInfo(t *testing.T) {
 	if len(record.Legs) != 1 {
 		t.Fatalf("legs = %d, want 1", len(record.Legs))
 	}
-	if record.Legs[0].LegUUID != "leg-1" || record.Legs[0].Status != string(telephony.LegDestroy) {
+	if record.Legs[0].LegUUID != "leg-1" || record.Legs[0].Status != string(telephony.LegEnded) {
 		t.Fatalf("unexpected leg: %+v", record.Legs[0])
 	}
 }
 
 func TestFromCallInfoShutdownStatus(t *testing.T) {
 	info := telephony.CallInfo{
-		ID:          "call-1",
-		Node:        "fs1",
-		State:       telephony.StateClosed.String(),
-		CloseReason: "shutdown",
+		ID:        "call-1",
+		Node:      "fs1",
+		State:     telephony.StateEnded.String(),
+		EndReason: "shutdown",
 	}
 	record := FromCallInfo(info)
 	if record.Call.Status != "interrupted" {
 		t.Fatalf("unexpected status %q", record.Call.Status)
+	}
+}
+
+func TestFromCallInfoEndReasons(t *testing.T) {
+	cases := map[string]string{
+		"":             "completed",
+		"normal":       "completed",
+		"busy":         "busy",
+		"no_answer":    "no_answer",
+		"canceled":     "canceled",
+		"failed":       "failed",
+		"timeout":      "timeout",
+		"abandoned":    "abandoned",
+		"shutdown":     "interrupted",
+		"max_duration": "interrupted",
+	}
+	for reason, want := range cases {
+		info := telephony.CallInfo{
+			ID:        "call-" + reason,
+			Node:      "fs1",
+			State:     telephony.StateEnded.String(),
+			EndReason: reason,
+		}
+		if got := FromCallInfo(info).Call.Status; got != want {
+			t.Errorf("end reason %q -> status %q, want %q", reason, got, want)
+		}
 	}
 }

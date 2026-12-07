@@ -32,10 +32,14 @@ func (s *Sink) CallClosed(info telephony.CallInfo) {
 
 func FromCallInfo(info telephony.CallInfo) Record {
 	status := info.State
-	if info.State == telephony.StateClosed.String() {
-		status = "completed"
-		if info.CloseReason == "shutdown" {
+	if info.State == telephony.StateEnded.String() {
+		switch info.EndReason {
+		case "", "normal":
+			status = "completed"
+		case "shutdown", "max_duration":
 			status = "interrupted"
+		default:
+			status = info.EndReason
 		}
 	}
 	record := Record{

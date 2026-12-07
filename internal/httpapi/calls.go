@@ -12,11 +12,13 @@ import (
 )
 
 type originateRequestBody struct {
-	Node     string            `json:"node"`
-	Endpoint string            `json:"endpoint"`
-	CallerID string            `json:"caller_id"`
-	Timeout  int               `json:"timeout"`
-	Vars     map[string]string `json:"vars"`
+	Node      string            `json:"node"`
+	Endpoint  string            `json:"endpoint"`
+	Extension string            `json:"extension"`
+	Role      string            `json:"role"`
+	CallerID  string            `json:"caller_id"`
+	Timeout   int               `json:"timeout"`
+	Vars      map[string]string `json:"vars"`
 }
 
 type transferRequestBody struct {
@@ -77,11 +79,13 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.service.Originate(r.Context(), telephony.OriginateRequest{
-		Node:     req.Node,
-		Endpoint: req.Endpoint,
-		CallerID: req.CallerID,
-		Timeout:  req.Timeout,
-		Vars:     req.Vars,
+		Node:      req.Node,
+		Endpoint:  req.Endpoint,
+		Extension: req.Extension,
+		Role:      req.Role,
+		CallerID:  req.CallerID,
+		Timeout:   req.Timeout,
+		Vars:      req.Vars,
 	})
 	if err != nil {
 		writeControlError(w, r, err)
@@ -193,6 +197,8 @@ func writeControlError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCallNotActive):
 		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrExtensionBusy):
+		writeError(w, http.StatusConflict, "EXTENSION_BUSY", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	default:

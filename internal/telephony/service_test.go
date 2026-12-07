@@ -125,7 +125,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 	defer mutex.Unlock()
 	wantCommands := []string{
 		"uuid_hold leg-a",
-		"uuid_hold off leg-a",
+		"uuid_hold leg-a off",
 		"uuid_audio leg-a start read mute",
 		"uuid_audio leg-a stop",
 		"uuid_transfer leg-a -both 2000 XML default",
@@ -142,7 +142,10 @@ func TestServiceCallControlCommands(t *testing.T) {
 		t.Fatalf("bgapi commands = %v", bgapiCommands)
 	}
 	command := bgapiCommands[0]
-	for _, fragment := range []string{"cc_call_id=", "cc_primary=true", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1"} {
+	if !strings.HasPrefix(command, "originate ") {
+		t.Fatalf("originate command %q must start with 'originate '", command)
+	}
+	for _, fragment := range []string{"cc_call_id=", "cc_primary=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1"} {
 		if !strings.Contains(command, fragment) {
 			t.Fatalf("originate command %q missing %q", command, fragment)
 		}
@@ -153,6 +156,9 @@ func TestServiceControlValidation(t *testing.T) {
 	svc := NewService(nil, nil, testLogger())
 	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "bad endpoint"}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid argument, got %v", err)
+	}
+	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "user/1000", Role: "bad,role"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected invalid role, got %v", err)
 	}
 	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "user/1000"}); !errors.Is(err, ErrNodeUnavailable) {
 		t.Fatalf("expected node unavailable, got %v", err)

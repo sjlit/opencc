@@ -36,7 +36,121 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 仅用于阶段 1 调试；默认不注册，生产环境不要开启。
 
+## 分机控制（推荐）
+
+业务调用方使用分机号控制，不需要保存 `call_id`。一个分机同一时间最多
+一个活跃通话；分机振铃、通话、保持期间都视为 busy。
+
+```http
+GET  /api/v1/extensions/{ext}
+POST /api/v1/extensions/{ext}/answer
+POST /api/v1/extensions/{ext}/hangup
+POST /api/v1/extensions/{ext}/transfer
+POST /api/v1/extensions/{ext}/hold
+POST /api/v1/extensions/{ext}/unhold
+POST /api/v1/extensions/{ext}/mute
+POST /api/v1/extensions/{ext}/unmute
+```
+
+### 查询分机状态
+
+```http
+GET /api/v1/extensions/1001
+```
+
+空闲：
+
+```json
+{
+  "extension": "1001",
+  "domain": "ssa.dialme.cn",
+  "state": "idle"
+}
+```
+
+通话中：
+
+```json
+{
+  "extension": "1001",
+  "domain": "ssa.dialme.cn",
+  "state": "talking",
+  "call": {
+    "call_id": "2f1c...",
+    "node": "fs1",
+    "state": "bridged",
+    "direction": "inbound",
+    "peer": "13800138000",
+    "leg_id": "e3a1...",
+    "role": "agent",
+    "started_at": "2026-12-07T15:20:00+08:00"
+  }
+}
+```
+
+`state` 取值：`idle`、`reserved`、`ringing`、`talking`、`held`。
+`reserved` 表示分机已被某个待建立的呼叫占用，通常只出现很短暂的时间。
+
+### 挂断
+
+```http
+POST /api/v1/extensions/1001/hangup?cause=USER_BUSY
+```
+
+MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客户回队列”的策略。
+
+### 转接
+
+```http
+POST /api/v1/extensions/1001/transfer
+Content-Type: application/json
+
+{
+  "target": "1002",
+  "context": "default"
+}
+```
+
+转接操作的是分机的对端 leg（客户），不是坐席自己的 leg。
+
+### 保持 / 静音
+
+```http
+POST /api/v1/extensions/1001/hold
+POST /api/v1/extensions/1001/unhold
+POST /api/v1/extensions/1001/mute
+POST /api/v1/extensions/1001/unmute
+```
+
+- `hold/unhold` 操作对端 leg；
+- `mute/unmute` 操作分机自己的 leg。
+
+控制接口返回：
+
+```json
+{
+  "status": "hangup_requested",
+  "extension": "1001",
+  "call_id": "2f1c...",
+  "node": "fs1"
+}
+```
+
+`call_id` 仅用于日志/排查；调用方不需要保存。
+
+### 分机错误码
+
+- `400 INVALID_ARGUMENT`：分机号/目标/context 非法；
+- `409 EXTENSION_IDLE`：分机当前没有活跃通话；
+- `409 EXTENSION_BUSY`：分机已有活跃通话，不能再分配/发起；
+- `409 CALL_NOT_ACTIVE`：分机通话没有可控制的 leg；
+- `503 ESL_UNAVAILABLE`：节点不可用；
+- `502 ESL_ERROR`：FreeSWITCH 命令执行失败。
+
 ## 呼叫
+
+> `/api/v1/calls/{id}/...` 保留为精确控制和内部调试接口；业务调用方优先使用
+> 上面的分机接口。
 
 ### 查询
 
@@ -53,6 +167,38 @@ GET /api/v1/calls/{id}?node=fs1
   当前活跃 leg 数；`leg_details` 保留完整 leg 历史，包含 `destroyed_at` 和
   `hangup_cause`。
 
+### Call 状态
+
+```text
+initiated → ringing → answered → bridged → ending → ended
+```
+
+| 状态 | 含义 |
+|---|---|
+| `initiated` | Call 已创建，尚未振铃 |
+| `ringing` | 至少一个 leg 在振铃 |
+| `answered` | 至少一个 leg 已接听，尚未桥接 |
+| `bridged` | 至少两个 leg 已桥接 |
+| `ending` | 已发起挂断或 primary leg 已结束，等待其他 leg 释放 |
+| `ended` | 终态，所有 leg 已结束 |
+
+`ended` 时的 `end_reason`：
+
+```text
+normal | busy | no_answer | canceled | failed | timeout | abandoned | shutdown | max_duration
+```
+
+原始 FreeSWITCH 原因仍在 `hangup_cause`。
+
+### Leg 状态
+
+```text
+new → ringing → answered → bridged → ended
+```
+
+`held` 是独立布尔字段，不是生命周期状态；`destroyed_at` 表示通道销毁时间。
+`held` 由 hold/unhold 控制命令成功后的状态更新，电话侧直接按保持不保证实时反映。
+
 ### 发起呼叫
 
 ```http
@@ -62,6 +208,8 @@ Content-Type: application/json
 {
   "node": "fs1",
   "endpoint": "user/1000@example.com",
+  "extension": "1000",
+  "role": "callee",
   "caller_id": "2000",
   "timeout": 30,
   "vars": {
@@ -72,9 +220,13 @@ Content-Type: application/json
 
 - `endpoint` 必填，使用 FreeSWITCH origination endpoint 语法，例如
   `user/1000@example.com`、`sofia/gateway/gw1/13800138000`。
+- `extension` 可选；不传时会尝试从 `user/<ext>@domain` 解析。设置后该
+  leg 会关联到分机，并在分机 busy 时返回 `409 EXTENSION_BUSY`。
+- `role` 可选，默认 `callee`，写入 `cc_role`。
 - `node` 可选；不传时选择第一个已连接节点。
 - `timeout` 单位秒，0 表示使用 FreeSWITCH 默认值。
 - `cc_call_id`、`cc_primary` 由 opencc 自动注入，不允许覆盖。
+- `cc_call_id` 会自动加入 `export_vars`，保证 A/B leg 归入同一个 Call。
 - 返回 `202 Accepted`：
 
 ```json
@@ -149,5 +301,5 @@ Content-Type: application/x-www-form-urlencoded
 默认关闭；只有 `fsxml.enabled=true` 且配置了 provider 时才可用。
 `fsxml.allowed_cidrs` 非空时会校验来源 IP。
 
-当前阶段 1 尚未实现 directory/dialplan provider，因此启用后返回 503，
+当前尚未实现 directory/dialplan provider，因此启用后返回 503，
 避免 FreeSWITCH 缓存空配置。阶段 2/4 接入 MySQL 配置。
