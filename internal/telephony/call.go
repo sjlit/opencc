@@ -67,6 +67,13 @@ type CallKey struct {
 	ID   string
 }
 
+// CallSink receives immutable call snapshots. Implementations must not block:
+// they are called from the call actor goroutine.
+type CallSink interface {
+	CallUpdated(info CallInfo)
+	CallClosed(info CallInfo)
+}
+
 type LegInfo struct {
 	ID          string     `json:"id"`
 	State       string     `json:"state"`
@@ -146,10 +153,11 @@ type Call struct {
 
 	closeOnce sync.Once
 	onClose   func(*Call, CallInfo)
+	sink      CallSink
 	timer     *time.Timer
 }
 
-func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), closeGrace, maxDuration time.Duration) *Call {
+func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), sink CallSink, closeGrace, maxDuration time.Duration) *Call {
 	if startedAt.IsZero() {
 		startedAt = time.Now()
 	}
@@ -170,6 +178,7 @@ func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog
 		closeGrace:  closeGrace,
 		maxDuration: maxDuration,
 		onClose:     onClose,
+		sink:        sink,
 	}
 	c.publishSnapshot()
 	return c
@@ -218,6 +227,7 @@ func (c *Call) run() {
 	for {
 		select {
 		case <-c.ctx.Done():
+			c.closeReason = "shutdown"
 			return
 		case <-c.closeSignal:
 			return
@@ -530,13 +540,24 @@ func (c *Call) close() {
 		if c.maxTimer != nil {
 			c.maxTimer.Stop()
 		}
-		c.closeReason = "normal"
+		if c.closeReason == "" {
+			c.closeReason = "normal"
+		}
 		if c.forcedClose.Load() {
 			c.closeReason = "max_lifetime"
+			if c.hangupCause == "" {
+				c.hangupCause = "MAX_LIFETIME"
+			}
+		}
+		if c.hangupAt.IsZero() {
+			c.hangupAt = time.Now()
 		}
 		c.cancel()
 		info := c.buildSnapshot()
 		c.snapshot.Store(info)
+		if c.sink != nil {
+			c.sink.CallClosed(*info)
+		}
 		if c.onClose != nil {
 			c.onClose(c, *info)
 		}
@@ -546,7 +567,11 @@ func (c *Call) close() {
 }
 
 func (c *Call) publishSnapshot() {
-	c.snapshot.Store(c.buildSnapshot())
+	info := c.buildSnapshot()
+	c.snapshot.Store(info)
+	if c.sink != nil {
+		c.sink.CallUpdated(*info)
+	}
 }
 
 func (c *Call) buildSnapshot() *CallInfo {

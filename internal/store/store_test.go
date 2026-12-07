@@ -2,23 +2,38 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 )
 
-// TestMigrate runs against a disposable test database when OPENCC_TEST_DSN is
-// set. It is intentionally skipped by default so unit tests do not mutate a
-// shared development database.
-func TestMigrate(t *testing.T) {
+func TestMigrationsLoad(t *testing.T) {
+	db, err := sql.Open("mysql", "opencc:opencc@tcp(127.0.0.1:1)/opencc_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	provider, err := newMigrationProvider(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := provider.ListSources()
+	if len(sources) < 2 {
+		t.Fatalf("migrations = %d, want at least 2", len(sources))
+	}
+}
+
+func openTestStore(t *testing.T, ctx context.Context) *Store {
+	t.Helper()
 	dsn := os.Getenv("OPENCC_TEST_DSN")
 	if dsn == "" {
 		t.Skip("OPENCC_TEST_DSN is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	st, err := Open(ctx, config.Database{
 		Driver:          "mysql",
 		DSN:             dsn,
@@ -29,11 +44,103 @@ func TestMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 	if err = st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err = st.DB().PingContext(ctx); err != nil {
 		t.Fatal(err)
+	}
+	return st
+}
+
+// TestMigrate runs against a disposable test database when OPENCC_TEST_DSN is
+// set. It is intentionally skipped by default so unit tests do not mutate a
+// shared development database.
+func TestMigrate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	openTestStore(t, ctx)
+}
+
+func TestCDRUpsert(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+
+	suffix := time.Now().UnixNano()
+	callUUID := fmt.Sprintf("test-cdr-%d", suffix)
+	legUUID := callUUID + "-leg"
+	call := cdr.CallRecord{
+		Node:        "fs-test",
+		CallUUID:    callUUID,
+		Domain:      "example.com",
+		Direction:   "inbound",
+		Caller:      "1000",
+		Callee:      "2000",
+		Status:      "ringing",
+		StartEpoch:  time.Now().Unix(),
+		HangupCause: "",
+	}
+	legs := []cdr.LegRecord{{
+		Node:       "fs-test",
+		CallUUID:   callUUID,
+		LegUUID:    legUUID,
+		Direction:  "inbound",
+		Status:     "ringing",
+		StartEpoch: call.StartEpoch,
+	}}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = st.DB().ExecContext(cleanupCtx, "DELETE FROM cdr_legs WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
+		_, _ = st.DB().ExecContext(cleanupCtx, "DELETE FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
+	})
+
+	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+		t.Fatal(err)
+	}
+	call.Status = "completed"
+	call.AnswerEpoch = call.StartEpoch + 5
+	call.HangupEpoch = call.StartEpoch + 30
+	call.BillSeconds = 25
+	legs[0].Status = "destroyed"
+	legs[0].AnswerEpoch = call.AnswerEpoch
+	legs[0].HangupEpoch = call.HangupEpoch
+	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	var billSeconds int
+	var callCount int
+	if err := st.DB().QueryRowContext(ctx,
+		"SELECT status, bill_seconds FROM cdr_calls WHERE node = ? AND call_uuid = ?",
+		call.Node, call.CallUUID,
+	).Scan(&status, &billSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if status != "completed" || billSeconds != 25 {
+		t.Fatalf("unexpected call row status=%q bill=%d", status, billSeconds)
+	}
+	if err := st.DB().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM cdr_calls WHERE node = ? AND call_uuid = ?",
+		call.Node, call.CallUUID,
+	).Scan(&callCount); err != nil {
+		t.Fatal(err)
+	}
+	if callCount != 1 {
+		t.Fatalf("call rows = %d, want 1", callCount)
+	}
+	var legStatus string
+	if err := st.DB().QueryRowContext(ctx,
+		"SELECT status FROM cdr_legs WHERE node = ? AND leg_uuid = ?",
+		legs[0].Node, legs[0].LegUUID,
+	).Scan(&legStatus); err != nil {
+		t.Fatal(err)
+	}
+	if legStatus != "destroyed" {
+		t.Fatalf("unexpected leg status %q", legStatus)
 	}
 }

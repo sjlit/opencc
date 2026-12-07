@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"io/fs"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -38,12 +39,24 @@ func Open(ctx context.Context, cfg config.Database) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-func (s *Store) Migrate(ctx context.Context) error {
-	goose.SetBaseFS(migrations)
-	if err := goose.SetDialect("mysql"); err != nil {
-		return fmt.Errorf("set goose dialect: %w", err)
+func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
+	migrationFS, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded migrations: %w", err)
 	}
-	if err := goose.UpContext(ctx, s.db, "migrations"); err != nil {
+	provider, err := goose.NewProvider(goose.DialectMySQL, db, migrationFS)
+	if err != nil {
+		return nil, fmt.Errorf("init goose provider: %w", err)
+	}
+	return provider, nil
+}
+
+func (s *Store) Migrate(ctx context.Context) error {
+	provider, err := newMigrationProvider(s.db)
+	if err != nil {
+		return err
+	}
+	if _, err = provider.Up(ctx); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
 	}
 	return nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -197,7 +198,7 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-history"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
-	}, 30*time.Second, 0)
+	}, nil, 30*time.Second, 0)
 	call.start()
 
 	bridge := bridgeEvent("leg-a", "call-history", "leg-a", "leg-b")
@@ -260,7 +261,7 @@ func TestCallMaxLifetimeCloseReason(t *testing.T) {
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-max"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
-	}, time.Second, 20*time.Millisecond)
+	}, nil, time.Second, 20*time.Millisecond)
 	call.start()
 
 	select {
@@ -270,6 +271,25 @@ func TestCallMaxLifetimeCloseReason(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for max lifetime close")
+	}
+}
+
+func TestCallShutdownCloseReason(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	closed := make(chan CallInfo, 1)
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-shutdown"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+		closed <- info
+	}, nil, time.Second, 0)
+	call.start()
+	cancel()
+
+	select {
+	case info := <-closed:
+		if info.CloseReason != "shutdown" {
+			t.Fatalf("unexpected close reason %q", info.CloseReason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for shutdown close")
 	}
 }
 
@@ -379,6 +399,54 @@ func TestManagerMaxCallDuration(t *testing.T) {
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-max-lifetime"))
 	waitFor(t, 2*time.Second, func() bool { return mgr.Count() == 0 })
+}
+
+type recordingSink struct {
+	mutex   sync.Mutex
+	updates []CallInfo
+	closed  []CallInfo
+}
+
+func (s *recordingSink) CallUpdated(info CallInfo) {
+	s.mutex.Lock()
+	s.updates = append(s.updates, info)
+	s.mutex.Unlock()
+}
+
+func (s *recordingSink) CallClosed(info CallInfo) {
+	s.mutex.Lock()
+	s.closed = append(s.closed, info)
+	s.mutex.Unlock()
+}
+
+func (s *recordingSink) stats() (int, int) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return len(s.updates), len(s.closed)
+}
+
+func TestManagerEmitsSnapshotsToSink(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sink := &recordingSink{}
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{Sink: sink})
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-sink"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-sink"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
+
+	waitFor(t, time.Second, func() bool {
+		updates, closed := sink.stats()
+		return updates > 0 && closed > 0
+	})
+	_, closed := sink.stats()
+	sink.mutex.Lock()
+	final := sink.closed[len(sink.closed)-1]
+	sink.mutex.Unlock()
+	if final.State != StateClosed.String() || closed != 1 {
+		t.Fatalf("unexpected sink close: state=%q count=%d", final.State, closed)
+	}
 }
 
 func TestManagerDoesNotCreateCallWithoutID(t *testing.T) {

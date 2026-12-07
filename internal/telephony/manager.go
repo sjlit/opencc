@@ -24,6 +24,7 @@ type ManagerOptions struct {
 	PrimaryHangupGrace time.Duration
 	MaxCallDuration    time.Duration
 	ReconcileGrace     time.Duration
+	Sink               CallSink
 }
 
 type Manager struct {
@@ -34,6 +35,7 @@ type Manager struct {
 	primaryHangupGrace time.Duration
 	maxCallDuration    time.Duration
 	reconcileGrace     time.Duration
+	sink               CallSink
 
 	mutex       sync.RWMutex
 	calls       map[CallKey]*Call
@@ -72,6 +74,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		primaryHangupGrace: cfg.PrimaryHangupGrace,
 		maxCallDuration:    cfg.MaxCallDuration,
 		reconcileGrace:     cfg.ReconcileGrace,
+		sink:               cfg.Sink,
 		calls:              make(map[CallKey]*Call),
 		legToCall:          make(map[string]CallKey),
 		callLegs:           make(map[CallKey]map[string]struct{}),
@@ -151,7 +154,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 			}
 			delete(m.closedCalls, key)
 		}
-		call = newCall(m.ctx, key, event.Timestamp(), m.logger, m.onCallClosed,
+		call = newCall(m.ctx, key, event.Timestamp(), m.logger, m.onCallClosed, m.sink,
 			m.primaryHangupGrace, m.maxCallDuration)
 		m.calls[key] = call
 		m.wg.Add(1)

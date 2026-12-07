@@ -51,8 +51,18 @@ func TestParseChannelsRejectsEmptyResponse(t *testing.T) {
 	}
 }
 
+func TestParseChannelsEmptyWithoutRows(t *testing.T) {
+	channels, err := parseChannels([]byte(`{"row_count":0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(channels) != 0 {
+		t.Fatalf("channels = %d, want 0", len(channels))
+	}
+}
+
 func TestParseChannelsRejectsMissingRows(t *testing.T) {
-	if _, err := parseChannels([]byte(`{"row_count":0}`)); err == nil {
+	if _, err := parseChannels([]byte(`{"row_count":2}`)); err == nil {
 		t.Fatal("expected an error when rows is missing")
 	}
 }

@@ -41,7 +41,8 @@ func parseChannels(body []byte) ([]ChannelInfo, error) {
 		}
 	} else {
 		var wrapper struct {
-			Rows []map[string]any `json:"rows"`
+			RowCount *int             `json:"row_count"`
+			Rows     []map[string]any `json:"rows"`
 		}
 		if err := json.Unmarshal(body, &wrapper); err != nil {
 			return nil, fmt.Errorf("parse channels: %w", err)
@@ -52,7 +53,11 @@ func parseChannels(body []byte) ([]ChannelInfo, error) {
 				return nil, fmt.Errorf("parse channels: %w", err)
 			}
 			if _, ok := probe["rows"]; !ok {
-				return nil, fmt.Errorf("parse channels: missing rows field")
+				// FreeSWITCH returns {"row_count":0} with no rows array when
+				// the node is idle.
+				if wrapper.RowCount == nil || *wrapper.RowCount != 0 {
+					return nil, fmt.Errorf("parse channels: missing rows field")
+				}
 			}
 		}
 		rows = wrapper.Rows

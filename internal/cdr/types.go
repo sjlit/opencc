@@ -2,32 +2,40 @@ package cdr
 
 import "context"
 
-type Call struct {
-	CallUUID string
-	Domain   string
-	Caller   string
-	Callee   string
-	Status   string
+type CallRecord struct {
+	Node        string
+	CallUUID    string
+	Domain      string
+	Direction   string
+	Caller      string
+	Callee      string
+	Status      string
+	StartEpoch  int64
+	AnswerEpoch int64
+	HangupEpoch int64
+	BillSeconds int64
+	HangupCause string
 }
 
-type Leg struct {
-	LegUUID string
-	Device  string
-	Status  string
+type LegRecord struct {
+	Node        string
+	CallUUID    string
+	LegUUID     string
+	Direction   string
+	Status      string
+	StartEpoch  int64
+	AnswerEpoch int64
+	HangupEpoch int64
+	HangupCause string
 }
 
-type Flow struct {
-	CallUUID string
-	NodeID   string
-	Name     string
-	Type     string
-	Result   string
-	Error    string
+type Record struct {
+	Call CallRecord
+	Legs []LegRecord
 }
 
-type Sink interface {
-	CallStarted(ctx context.Context, call *Call) error
-	CallUpdated(ctx context.Context, call *Call) error
-	CallFinished(ctx context.Context, call *Call) error
-	Flush(ctx context.Context) error
+// Repository persists one call and its current legs. Implementations must be
+// idempotent: a call can be written multiple times as its state changes.
+type Repository interface {
+	UpsertCall(ctx context.Context, call CallRecord, legs []LegRecord) error
 }

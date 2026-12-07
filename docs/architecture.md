@@ -44,7 +44,8 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 | ESL reader | Node Client | 单读循环 |
 | ESL writer | Node Writer Pool | 命令完成后归还 |
 | HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
-| 配置 / CDR | MySQL | 后续通过 store 访问 |
+| CDR | cdr.Writer | 非阻塞快照队列 + 批量 upsert |
+| 配置 / CDR 存储 | MySQL | 通过 store 访问 |
 
 原则：**一个可变状态只有一个写者。** Call 的内部状态由 actor goroutine 独占；
 对外只发布不可变 `CallInfo` 快照，HTTP/CDR 读取快照时不需要加锁。
@@ -116,6 +117,22 @@ Manager 内部使用 `{node, call_id}` 作为 Call key。`variable_cc_call_id` �
 事件 header 查找是大小写不敏感的，兼容 `Bridge-A-Unique-ID` 这类 FreeSWITCH
 原始 header。
 
+## CDR
+
+Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInfo`。`cdr.Writer`
+按 `{node, call_uuid}` 合并同一通话的最新快照，批量 upsert `cdr_calls` 和
+`cdr_legs`；写失败时保留未成功的记录并退避重试，不阻塞 Call 关闭。
+
+关闭顺序固定为：
+
+```text
+停止事件接入 → 关闭所有 Call Actor → 刷新 CDR → 关闭 MySQL
+```
+
+`cdr_calls` / `cdr_legs` 的唯一键包含 `node`，因此不同节点上的同名
+`cc_call_id` 不会互相覆盖。进行中的通话在开始/状态更新阶段就会落库，
+进程重启后至少保留已写入的部分。
+
 ## 失败处理
 
 - ESL reader 断开：进入重连，不立即销毁 Call；
@@ -131,7 +148,8 @@ Manager 内部使用 `{node, call_id}` 作为 Call key。`variable_cc_call_id` �
   `telephony.primary_hangup_grace` 内没有 DESTROY 则兜底关闭；
 - 通话超过 `telephony.max_call_duration` 后强制关闭，close reason 为
   `max_lifetime`；
-- 数据库失败：启动失败；后续 CDR writer 会引入重试队列；
+- 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
+  缓冲队列满时记录告警并丢弃新到达的快照；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。
 

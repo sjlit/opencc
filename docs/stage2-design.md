@@ -59,12 +59,13 @@ per-call 命令 goroutine；如果出现必须与事件严格排序的复合操�
 
 ## CDR
 
-- Call 关闭时产生领域事件，包含最终 `CallInfo` 和全部 leg；
-- CDR writer 使用内存缓冲队列 + 批量 upsert，按 `call_uuid` 幂等；
-- 在通话开始和状态更新阶段就写 `cdr_calls`，避免进程重启丢失进行中的通话；
-- `cdr_legs` 使用最终 leg 明细，保留 destroyed 状态和时间戳；
-- 写失败进入重试队列并记录日志/指标；不能阻塞 Call 关闭；
-- 进程退出时按“停止事件接入 → 关闭 Call Actor → 刷 CDR → 关闭 DB”的顺序收尾。
+- 基础链路已实现：`CallSink` → `cdr.Writer` → `store.CDRRepository`；
+- Call 每次发布快照都会非阻塞投递，writer 按 `{node, call_uuid}` 合并；
+- `cdr_calls` / `cdr_legs` 使用包含 node 的唯一键，批量 upsert；
+- 进行中的通话在开始/状态更新阶段就会落库，进程重启后保留已写入部分；
+- 失败记录保留在内存中退避重试，不阻塞 Call 关闭；
+- 进程退出时按“停止事件接入 → 关闭 Call Actor → 刷 CDR → 关闭 DB”的顺序收尾；
+- 待补：启动时接管 FreeSWITCH 上已存在的通话、录制文件关联、指标。
 
 ## 失败与背压
 

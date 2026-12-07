@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/httpapi"
@@ -18,12 +19,13 @@ import (
 )
 
 type App struct {
-	cfg    *config.Config
-	logger *slog.Logger
-	store  *store.Store
-	nodes  *esl.NodeManager
-	calls  *telephony.Manager
-	api    *httpapi.Server
+	cfg       *config.Config
+	logger    *slog.Logger
+	store     *store.Store
+	nodes     *esl.NodeManager
+	calls     *telephony.Manager
+	cdrWriter *cdr.Writer
+	api       *httpapi.Server
 }
 
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
@@ -60,10 +62,12 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		}))
 	}
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
+	cdrWriter := cdr.NewWriter(st.CDR(), logger)
 	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
 		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
 		ReconcileGrace:     cfg.Telephony.ReconcileGrace.Duration,
+		Sink:               cdr.NewSink(cdrWriter),
 	})
 	control := telephony.NewService(calls, nodes, logger)
 	api := httpapi.New(httpapi.Deps{
@@ -76,12 +80,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 
 	return &App{
-		cfg:    cfg,
-		logger: logger,
-		store:  st,
-		nodes:  nodes,
-		calls:  calls,
-		api:    api,
+		cfg:       cfg,
+		logger:    logger,
+		store:     st,
+		nodes:     nodes,
+		calls:     calls,
+		cdrWriter: cdrWriter,
+		api:       api,
 	}, nil
 }
 
@@ -89,6 +94,9 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	if a.cdrWriter != nil {
+		a.cdrWriter.Start()
+	}
 	if a.nodes != nil {
 		if err := a.nodes.Start(runCtx); err != nil {
 			a.close()
@@ -198,6 +206,13 @@ func (a *App) close() {
 	}
 	if a.calls != nil {
 		a.calls.Close()
+	}
+	if a.cdrWriter != nil {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := a.cdrWriter.Close(flushCtx); err != nil {
+			a.logger.Warn("cdr flush failed", "error", err)
+		}
+		cancel()
 	}
 	if a.store != nil {
 		_ = a.store.Close()

@@ -12,6 +12,23 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: opencc_test
+          MYSQL_USER: opencc
+          MYSQL_PASSWORD: opencc
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      OPENCC_TEST_DSN: "opencc:opencc@tcp(127.0.0.1:3306)/opencc_test?charset=utf8mb4&parseTime=true&loc=Local"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
