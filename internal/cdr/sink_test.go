@@ -31,6 +31,8 @@ func TestFromCallInfo(t *testing.T) {
 				ID:          "leg-1",
 				State:       string(telephony.LegEnded),
 				Direction:   "inbound",
+				Domain:      "example.com",
+				Extension:   "1000",
 				StartedAt:   start,
 				AnsweredAt:  &legAnswered,
 				HangupAt:    &legHangup,
@@ -42,6 +44,9 @@ func TestFromCallInfo(t *testing.T) {
 	record := FromCallInfo(info)
 	if record.Call.Node != "fs1" || record.Call.CallUUID != "call-1" {
 		t.Fatalf("unexpected call identity: %+v", record.Call)
+	}
+	if record.Call.Device != "1000" {
+		t.Fatalf("unexpected call device %q", record.Call.Device)
 	}
 	if record.Call.Status != "completed" {
 		t.Fatalf("unexpected status %q", record.Call.Status)
@@ -57,6 +62,27 @@ func TestFromCallInfo(t *testing.T) {
 	}
 	if record.Legs[0].LegUUID != "leg-1" || record.Legs[0].Status != string(telephony.LegEnded) {
 		t.Fatalf("unexpected leg: %+v", record.Legs[0])
+	}
+	if record.Legs[0].Device != "1000" {
+		t.Fatalf("unexpected leg device %q", record.Legs[0].Device)
+	}
+}
+
+func TestFromCallInfoPrefersAgentDevice(t *testing.T) {
+	info := telephony.CallInfo{
+		ID:     "call-1",
+		Node:   "fs1",
+		State:  telephony.StateEnded.String(),
+		Caller: "1000",
+		Callee: "2000",
+		LegDetails: []telephony.LegInfo{
+			{ID: "leg-caller", Primary: true, Extension: "1000"},
+			{ID: "leg-agent", Role: "agent", Extension: "2000"},
+		},
+	}
+	record := FromCallInfo(info)
+	if record.Call.Device != "2000" {
+		t.Fatalf("device = %q, want agent 2000", record.Call.Device)
 	}
 }
 

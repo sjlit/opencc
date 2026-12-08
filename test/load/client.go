@@ -581,3 +581,47 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 		t.Fatalf("in_progress CDR = %d, want 0", inProgress)
 	}
 }
+
+// waitForQueueCDR asserts that queue calls produced completed CDR rows and
+// that at least one row carries the agent extension in the device column.
+func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg config, caller string, since time.Time, expected int) {
+	t.Helper()
+	if cfg.dsn == "" {
+		t.Log("OPENCC_LOADTEST_DSN is not set; skipping queue CDR assertions")
+		return
+	}
+	db, err := sql.Open("mysql", cfg.dsn)
+	if err != nil {
+		t.Fatalf("open CDR database: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(15 * time.Second)
+	var completed, inProgress, withDevice int
+	for time.Now().Before(deadline) {
+		query := `SELECT
+			COALESCE(SUM(status = 'completed'), 0),
+			COALESCE(SUM(status = 'in_progress'), 0),
+			COALESCE(SUM(CASE WHEN device <> '' THEN 1 ELSE 0 END), 0)
+			FROM cdr_calls WHERE node = ? AND caller = ? AND start_epoch >= ?`
+		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &inProgress, &withDevice); err != nil {
+			t.Fatalf("query queue CDR: %v", err)
+		}
+		if completed >= expected && inProgress == 0 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if completed < expected {
+		t.Fatalf("completed queue CDR = %d, want at least %d", completed, expected)
+	}
+	if inProgress != 0 {
+		t.Fatalf("in_progress queue CDR = %d, want 0", inProgress)
+	}
+	if withDevice == 0 {
+		t.Fatal("queue CDR has no agent device")
+	}
+	t.Logf("queue CDR: completed=%d with_device=%d", completed, withDevice)
+}

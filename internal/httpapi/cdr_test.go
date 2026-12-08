@@ -1,0 +1,244 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/store"
+)
+
+type fakeCDRStore struct {
+	calls      []store.CDRCall
+	total      int64
+	detail     *store.CDRCallDetail
+	listErr    error
+	getErr     error
+	lastFilter store.CDRCallFilter
+	lastDomain string
+	lastNode   string
+	lastUUID   string
+}
+
+func (f *fakeCDRStore) ListCalls(_ context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error) {
+	f.lastFilter = filter
+	if f.listErr != nil {
+		return nil, 0, f.listErr
+	}
+	return f.calls, f.total, nil
+}
+
+func (f *fakeCDRStore) GetCall(_ context.Context, domain, node, callUUID string) (*store.CDRCallDetail, error) {
+	f.lastDomain = domain
+	f.lastNode = node
+	f.lastUUID = callUUID
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	return f.detail, nil
+}
+
+func newCDRTestServer(cdr CDRStore) *Server {
+	cfg := config.Default()
+	cfg.Auth.APIKey = "secret"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(Deps{Config: cfg, Logger: logger, CDR: cdr})
+}
+
+func cdrRequest(method, path string) *http.Request {
+	req := httptest.NewRequest(method, path, nil)
+	req.Header.Set("X-API-Key", "secret")
+	return req
+}
+
+func TestCDRListAPI(t *testing.T) {
+	created := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+	storeFake := &fakeCDRStore{
+		total: 3,
+		calls: []store.CDRCall{{
+			Node:        "fs1",
+			CallUUID:    "call-1",
+			Domain:      "ssa.dialme.cn",
+			Direction:   "inbound",
+			Caller:      "15626585645",
+			Callee:      "9999",
+			Device:      "15625229038",
+			Status:      "completed",
+			StartEpoch:  1700000000,
+			AnswerEpoch: 1700000005,
+			HangupEpoch: 1700000030,
+			BillSeconds: 25,
+			HangupCause: "NORMAL_CLEARING",
+			CreatedAt:   created,
+			UpdatedAt:   created,
+		}},
+	}
+	s := newCDRTestServer(storeFake)
+
+	req := cdrRequest(http.MethodGet,
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls?caller=15626585645&node=fs1&status=completed&limit=10&offset=5&from=2026-12-01T00:00:00Z")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+
+	var body struct {
+		Items  []cdrCallResponse `json:"items"`
+		Total  int64             `json:"total"`
+		Limit  int               `json:"limit"`
+		Offset int               `json:"offset"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Total != 3 || body.Limit != 10 || body.Offset != 5 {
+		t.Fatalf("unexpected page: %+v", body)
+	}
+	if len(body.Items) != 1 || body.Items[0].CallUUID != "call-1" || body.Items[0].Device != "15625229038" {
+		t.Fatalf("unexpected items: %+v", body.Items)
+	}
+	if body.Items[0].BillSeconds != 25 || body.Items[0].HangupAt == "" {
+		t.Fatalf("unexpected call fields: %+v", body.Items[0])
+	}
+	filter := storeFake.lastFilter
+	if filter.Domain != "ssa.dialme.cn" || filter.Caller != "15626585645" ||
+		filter.Node != "fs1" || filter.Status != "completed" {
+		t.Fatalf("unexpected filter: %+v", filter)
+	}
+	if filter.From == 0 || filter.Limit != 10 || filter.Offset != 5 {
+		t.Fatalf("unexpected filter pagination: %+v", filter)
+	}
+}
+
+func TestCDRListAPIRejectsInvalidInput(t *testing.T) {
+	s := newCDRTestServer(&fakeCDRStore{})
+	cases := []string{
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls?limit=0",
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls?offset=-1",
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls?from=not-a-time",
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z",
+	}
+	for _, path := range cases {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet, path))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d body = %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestCDRDetailAPI(t *testing.T) {
+	created := time.Now()
+	storeFake := &fakeCDRStore{detail: &store.CDRCallDetail{
+		Call: store.CDRCall{
+			Node:       "fs1",
+			CallUUID:   "call-1",
+			Domain:     "ssa.dialme.cn",
+			Status:     "completed",
+			StartEpoch: 1700000000,
+			CreatedAt:  created,
+			UpdatedAt:  created,
+		},
+		Legs: []store.CDRLeg{{
+			Node:      "fs1",
+			LegUUID:   "leg-1",
+			Device:    "1001",
+			Status:    "ended",
+			CreatedAt: created,
+			UpdatedAt: created,
+		}},
+		Flows: []store.CDRFlow{{
+			FSNode:    "fs1",
+			NodeID:    "start",
+			Name:      "start",
+			Type:      "start",
+			Arguments: `{"seconds":5}`,
+			Result:    "success",
+			CreatedAt: created,
+		}},
+	}}
+	s := newCDRTestServer(storeFake)
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls/call-1?node=fs1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Call struct {
+			CallUUID string `json:"call_uuid"`
+		} `json:"call"`
+		Legs  []cdrLegResponse  `json:"legs"`
+		Flows []cdrFlowResponse `json:"flows"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Call.CallUUID != "call-1" || len(body.Legs) != 1 || len(body.Flows) != 1 {
+		t.Fatalf("unexpected detail: %+v", body)
+	}
+	if storeFake.lastNode != "fs1" || storeFake.lastUUID != "call-1" {
+		t.Fatalf("unexpected lookup: %+v", storeFake)
+	}
+	arguments, ok := body.Flows[0].Arguments.(map[string]any)
+	if !ok || arguments["seconds"] != float64(5) {
+		t.Fatalf("arguments not decoded as JSON: %#v", body.Flows[0].Arguments)
+	}
+}
+
+func TestCDRDetailAPIErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"not found", store.ErrCDRNotFound, http.StatusNotFound, "CDR_NOT_FOUND"},
+		{"ambiguous", store.ErrCDRAmbiguous, http.StatusConflict, "CDR_AMBIGUOUS"},
+		{"store", errors.New("db down"), http.StatusInternalServerError, "CDR_STORE_ERROR"},
+	}
+	for _, tc := range cases {
+		s := newCDRTestServer(&fakeCDRStore{getErr: tc.err})
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
+			"/api/v1/domains/ssa.dialme.cn/cdr/calls/call-1"))
+		if rec.Code != tc.status {
+			t.Errorf("%s: status = %d body = %s", tc.name, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["code"] != tc.code {
+			t.Errorf("%s: code = %v, want %s", tc.name, body["code"], tc.code)
+		}
+	}
+}
+
+func TestCDRAPIUnavailableAndInvalidUUID(t *testing.T) {
+	s := newCDRTestServer(nil)
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d", rec.Code)
+	}
+
+	s = newCDRTestServer(&fakeCDRStore{})
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
+		"/api/v1/domains/ssa.dialme.cn/cdr/calls/not%20a%20uuid"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+}

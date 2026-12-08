@@ -172,6 +172,7 @@ func TestP217QueueAgentBusy(t *testing.T) {
 	defer restore()
 
 	const callers = 4
+	start := time.Now()
 	results := runOriginateLoad(ctx, client, cfg, callers, "p217queue")
 	accepted := 0
 	for _, result := range results {
@@ -212,6 +213,7 @@ func TestP217QueueAgentBusy(t *testing.T) {
 		t.Fatalf("hangup all after drain: %v", err)
 	}
 	client.waitChannelsZero(ctx, t, cfg.node, 10*time.Second)
+	client.waitForQueueCDR(ctx, t, cfg, "p217queue", start, callers)
 	for _, extension := range agents {
 		if err := client.agentLogout(ctx, cfg.domain, extension); err != nil {
 			t.Fatalf("logout agent %s: %v", extension, err)

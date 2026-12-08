@@ -9,6 +9,7 @@ type CallRecord struct {
 	Direction   string
 	Caller      string
 	Callee      string
+	Device      string
 	Status      string
 	StartEpoch  int64
 	AnswerEpoch int64
@@ -22,6 +23,7 @@ type LegRecord struct {
 	CallUUID    string
 	LegUUID     string
 	Domain      string
+	Device      string
 	Direction   string
 	Status      string
 	StartEpoch  int64
@@ -39,4 +41,11 @@ type Record struct {
 // idempotent: a call can be written multiple times as its state changes.
 type Repository interface {
 	UpsertCall(ctx context.Context, call CallRecord, legs []LegRecord) error
+}
+
+// BatchRepository is an optional optimization. When implemented, the writer
+// persists a whole flush batch in one transaction instead of one transaction
+// per call.
+type BatchRepository interface {
+	UpsertCalls(ctx context.Context, records []Record) error
 }

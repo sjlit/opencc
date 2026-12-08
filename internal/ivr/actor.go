@@ -159,6 +159,7 @@ func (a *Actor) recordNode(node *Node, result string, start time.Time) {
 		Domain:     a.domain,
 		FSNode:     a.key.Node,
 		CallUUID:   a.key.ID,
+		ExecID:     uuid.NewString(),
 		NodeID:     node.ID,
 		Name:       node.Title,
 		Type:       node.Runable,

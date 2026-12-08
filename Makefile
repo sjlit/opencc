@@ -43,6 +43,10 @@ tidy:
 loadtest:
 	go test -tags load -count=1 -run P217 -v ./test/load
 
+.PHONY: cdr-loadtest
+cdr-loadtest:
+	go test -tags load -count=1 -run P316 -v ./test/load
+
 .PHONY: ci
 ci: fmt-check vet test race build
 

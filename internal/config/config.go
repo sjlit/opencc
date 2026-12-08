@@ -122,6 +122,11 @@ type Media struct {
 	SoundDir     string `yaml:"sound_dir"`
 }
 
+type CDR struct {
+	StaleAfter      Duration `yaml:"stale_after"`
+	JanitorInterval Duration `yaml:"janitor_interval"`
+}
+
 type Config struct {
 	HTTP       HTTP       `yaml:"http"`
 	Log        Log        `yaml:"log"`
@@ -132,6 +137,7 @@ type Config struct {
 	Debug      Debug      `yaml:"debug"`
 	FSXML      FSXML      `yaml:"fsxml"`
 	Media      Media      `yaml:"media"`
+	CDR        CDR        `yaml:"cdr"`
 }
 
 func Default() *Config {
@@ -168,6 +174,10 @@ func Default() *Config {
 			MaxCallDuration:    Duration{24 * time.Hour},
 			ReconcileInterval:  Duration{30 * time.Second},
 			ReconcileGrace:     Duration{30 * time.Second},
+		},
+		CDR: CDR{
+			StaleAfter:      Duration{2 * time.Hour},
+			JanitorInterval: Duration{5 * time.Minute},
 		},
 		FSXML: FSXML{
 			Enabled: false,
@@ -275,6 +285,9 @@ func (c *Config) Validate() error {
 		c.Telephony.ReconcileInterval.Duration < 0 ||
 		c.Telephony.ReconcileGrace.Duration < 0 {
 		return fmt.Errorf("telephony durations must not be negative")
+	}
+	if c.CDR.StaleAfter.Duration < 0 || c.CDR.JanitorInterval.Duration < 0 {
+		return fmt.Errorf("cdr durations must not be negative")
 	}
 	c.Telephony.DefaultDomain = normalizeDomain(c.Telephony.DefaultDomain)
 	if c.Telephony.DefaultDomain == "" {

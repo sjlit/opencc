@@ -672,6 +672,67 @@ POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unmute?node=fs1
 
 控制接口只表示命令已提交；Call 的权威状态始终以 FreeSWITCH 后续事件为准。
 
+## CDR 查询
+
+```http
+GET /api/v1/domains/{domain}/cdr/calls
+GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}
+```
+
+列表过滤：
+
+- `node`、`caller`、`callee`、`device`、`status`、`direction`：精确匹配；
+- `from`、`to`：RFC3339 或 unix 秒，按 `start_epoch` 过滤，包含边界；
+- `limit` 默认 50、最大 500；`offset` 默认 0。
+
+```json
+{
+  "items": [
+    {
+      "node": "fs1",
+      "call_uuid": "17cb513b-c770-4b9a-beae-77f5e4ae3160",
+      "domain": "ssa.dialme.cn",
+      "direction": "inbound",
+      "caller": "15626585645",
+      "callee": "9999",
+      "device": "15625229038",
+      "status": "completed",
+      "start_at": "2026-12-08T21:50:50+08:00",
+      "answer_at": "2026-12-08T21:50:50+08:00",
+      "hangup_at": "2026-12-08T21:50:58+08:00",
+      "bill_seconds": 8,
+      "hangup_cause": "NORMAL_CLEARING",
+      "interrupted": false,
+      "created_at": "2026-12-08T21:50:50.47+08:00",
+      "updated_at": "2026-12-08T21:50:58.61+08:00"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+详情在列表字段之外返回：
+
+- `call`：通话主记录；
+- `legs`：leg 列表；
+- `flows`：IVR 节点执行记录，`arguments` 为 JSON 时返回对象。
+
+`device` 取坐席优先的 leg 分机：ACD 呼叫为坐席分机，外呼为发起分机。
+
+错误码：
+
+- `400 INVALID_ARGUMENT`：时间、分页或 call_uuid 非法；
+- `404 CDR_NOT_FOUND`：CDR 不存在；
+- `409 CDR_AMBIGUOUS`：同一 call_uuid 存在于多个节点，需指定 `node`；
+- `503 CDR_STORE_UNAVAILABLE`：CDR 存储未配置；
+- `500 CDR_STORE_ERROR`：数据库或内部错误。
+
+`cdr.stale_after`（默认 `2h`）和 `cdr.janitor_interval`（默认 `5m`）控制
+超时 `in_progress` 清理：后台任务先用 ESL `show channels` 核对通话是否真实存在，
+确认不存在才标记为 `interrupted`，`hangup_cause=stale_cleanup`。任一项为 0 关闭。
+
 ## FreeSWITCH XML
 
 ```http
@@ -682,12 +743,13 @@ Content-Type: application/x-www-form-urlencoded
 默认关闭；只有 `fsxml.enabled=true` 且配置了 provider 时才可用。
 `fsxml.allowed_cidrs` 非空时会校验来源 IP。
 
-阶段 2.1 只提供最小 dialplan provider：
+`/fs/xml` 提供 directory 和 dialplan 两类 section：
 
+- `section=directory`：从 MySQL `devices` 生成分机 XML，设备不存在或禁用返回
+  `user not found`；
 - `Hunt-Context=opencc`：返回 `opencc` entry dialplan；
 - 其他 context：返回空 `<document type="freeswitch/xml"></document>`，
-  由 FreeSWITCH 回退到本地静态 XML；
-- directory 不绑定，现有静态分机目录保持不变。
+  由 FreeSWITCH 回退到本地静态 XML。
 
 `opencc` entry dialplan 负责：
 

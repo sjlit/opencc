@@ -28,19 +28,27 @@ func TestMigrationsLoad(t *testing.T) {
 	}
 }
 
-func openTestStore(t *testing.T, ctx context.Context) *Store {
-	t.Helper()
-	dsn := os.Getenv("OPENCC_TEST_DSN")
-	if dsn == "" {
-		t.Skip("OPENCC_TEST_DSN is not set")
-	}
-	st, err := Open(ctx, config.Database{
+func testDSN() string {
+	return os.Getenv("OPENCC_TEST_DSN")
+}
+
+func testDatabase(dsn string) config.Database {
+	return config.Database{
 		Driver:          "mysql",
 		DSN:             dsn,
 		MaxOpenConns:    2,
 		MaxIdleConns:    1,
 		ConnMaxLifetime: config.Duration{Duration: time.Minute},
-	})
+	}
+}
+
+func openTestStore(t *testing.T, ctx context.Context) *Store {
+	t.Helper()
+	dsn := testDSN()
+	if dsn == "" {
+		t.Skip("OPENCC_TEST_DSN is not set")
+	}
+	st, err := Open(ctx, testDatabase(dsn))
 	if err != nil {
 		t.Fatal(err)
 	}

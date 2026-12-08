@@ -4,7 +4,7 @@
 
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
-、CDR 异步落库、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
+、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
 基础节点、Go 托管的分机 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
 状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
 `/api/v1/domains/{domain}/extensions/{ext}/...`。ACD 坐席通过

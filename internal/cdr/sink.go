@@ -50,6 +50,7 @@ func FromCallInfo(info telephony.CallInfo) Record {
 			Direction:   info.Direction,
 			Caller:      info.Caller,
 			Callee:      info.Callee,
+			Device:      callDevice(info.LegDetails),
 			Status:      status,
 			StartEpoch:  epoch(info.StartedAt),
 			AnswerEpoch: epochPtr(info.AnsweredAt),
@@ -69,6 +70,7 @@ func FromCallInfo(info telephony.CallInfo) Record {
 			CallUUID:    info.ID,
 			LegUUID:     leg.ID,
 			Domain:      leg.Domain,
+			Device:      leg.Extension,
 			Direction:   leg.Direction,
 			Status:      leg.State,
 			StartEpoch:  epoch(leg.StartedAt),
@@ -78,6 +80,28 @@ func FromCallInfo(info telephony.CallInfo) Record {
 		})
 	}
 	return record
+}
+
+// callDevice picks the extension that identifies the call in CDR queries.
+// ACD/agent legs win over the caller leg; the primary leg is the next best
+// candidate for outbound calls originated from an extension.
+func callDevice(legs []telephony.LegInfo) string {
+	for _, leg := range legs {
+		if leg.Role == "agent" && leg.Extension != "" {
+			return leg.Extension
+		}
+	}
+	for _, leg := range legs {
+		if leg.Primary && leg.Extension != "" {
+			return leg.Extension
+		}
+	}
+	for _, leg := range legs {
+		if leg.Extension != "" {
+			return leg.Extension
+		}
+	}
+	return ""
 }
 
 func epoch(value time.Time) int64 {

@@ -147,3 +147,92 @@ func TestWriterCloseDrainsQueuedRecord(t *testing.T) {
 		t.Fatal("queued record was not flushed during close")
 	}
 }
+
+type fakeBatchRepository struct {
+	*fakeRepository
+	mutex      sync.Mutex
+	batchCalls int
+	batchErr   error
+}
+
+func (f *fakeBatchRepository) UpsertCalls(_ context.Context, records []Record) error {
+	f.mutex.Lock()
+	f.batchCalls++
+	err := f.batchErr
+	f.mutex.Unlock()
+	if err != nil {
+		return err
+	}
+	f.fakeRepository.mutex.Lock()
+	defer f.fakeRepository.mutex.Unlock()
+	for _, record := range records {
+		f.records[recordKey(record)] = record
+		f.writes++
+	}
+	return nil
+}
+
+func (f *fakeBatchRepository) batchCount() int {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	return f.batchCalls
+}
+
+func TestWriterUsesBatchRepository(t *testing.T) {
+	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
+	w := NewWriter(repo, testLogger())
+	w.flushInterval = 10 * time.Millisecond
+	w.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = w.Close(ctx)
+	}()
+
+	first := testRecord("completed")
+	second := testRecord("completed")
+	second.Call.CallUUID = "call-2"
+	w.Enqueue(first)
+	w.Enqueue(second)
+
+	waitFor(t, 2*time.Second, func() bool {
+		_, firstOK := repo.get(recordKey(first))
+		_, secondOK := repo.get(recordKey(second))
+		return firstOK && secondOK
+	})
+	if repo.batchCount() == 0 {
+		t.Fatal("writer did not use the batch repository")
+	}
+	stats := w.Stats()
+	if stats.Written != 2 || stats.Failed != 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}
+
+func TestWriterFallsBackWhenBatchFails(t *testing.T) {
+	repo := &fakeBatchRepository{
+		fakeRepository: newFakeRepository(),
+		batchErr:       errors.New("batch failed"),
+	}
+	w := NewWriter(repo, testLogger())
+	w.flushInterval = 10 * time.Millisecond
+	w.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = w.Close(ctx)
+	}()
+
+	record := testRecord("completed")
+	w.Enqueue(record)
+	waitFor(t, 2*time.Second, func() bool {
+		_, ok := repo.get(recordKey(record))
+		return ok
+	})
+	if repo.batchCount() == 0 {
+		t.Fatal("batch repository was not attempted")
+	}
+	if stats := w.Stats(); stats.Written != 1 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}

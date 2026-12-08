@@ -1,0 +1,293 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
+)
+
+func cdrTestNode(t *testing.T) string {
+	t.Helper()
+	return fmt.Sprintf("cdr-test-%d", time.Now().UnixNano())
+}
+
+func cleanupCDRTest(t *testing.T, st *Store, node string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, statement := range []string{
+		"DELETE FROM cdr_flows WHERE fs_node = ?",
+		"DELETE FROM cdr_legs WHERE node = ?",
+		"DELETE FROM cdr_calls WHERE node = ?",
+	} {
+		if _, err := st.DB().ExecContext(ctx, statement, node); err != nil {
+			t.Logf("cleanup %q: %v", statement, err)
+		}
+	}
+}
+
+func TestCDRCallUpsertAndQuery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	call := cdr.CallRecord{
+		Node:        node,
+		CallUUID:    "call-1",
+		Domain:      domain,
+		Direction:   "inbound",
+		Caller:      "1000",
+		Callee:      "9999",
+		Device:      "2000",
+		Status:      "in_progress",
+		StartEpoch:  1700000000,
+		AnswerEpoch: 1700000005,
+		HangupCause: "",
+	}
+	legs := []cdr.LegRecord{{
+		Node:        node,
+		CallUUID:    "call-1",
+		LegUUID:     "leg-1",
+		Domain:      domain,
+		Device:      "2000",
+		Direction:   "outbound",
+		Status:      "answered",
+		StartEpoch:  1700000001,
+		AnswerEpoch: 1700000005,
+	}}
+	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+		t.Fatal(err)
+	}
+
+	// Upserting the same call must not duplicate it.
+	call.Status = "completed"
+	call.HangupEpoch = 1700000030
+	call.BillSeconds = 25
+	call.HangupCause = "NORMAL_CLEARING"
+	legs[0].Status = "ended"
+	legs[0].HangupEpoch = 1700000030
+	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+		t.Fatal(err)
+	}
+
+	calls, total, err := repo.ListCalls(ctx, CDRCallFilter{Domain: domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(calls) != 1 {
+		t.Fatalf("calls = %d total = %d, want 1", len(calls), total)
+	}
+	if calls[0].Status != "completed" || calls[0].BillSeconds != 25 || calls[0].Device != "2000" {
+		t.Fatalf("unexpected call: %+v", calls[0])
+	}
+
+	filtered, total, err := repo.ListCalls(ctx, CDRCallFilter{
+		Domain: domain,
+		Status: "completed",
+		From:   1699999999,
+		To:     1700000001,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(filtered) != 1 {
+		t.Fatalf("filtered calls = %d total = %d", len(filtered), total)
+	}
+
+	detail, err := repo.GetCall(ctx, domain, node, "call-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Call.CallUUID != "call-1" || len(detail.Legs) != 1 {
+		t.Fatalf("unexpected detail: %+v", detail)
+	}
+	if detail.Legs[0].Device != "2000" || detail.Legs[0].Status != "ended" {
+		t.Fatalf("unexpected leg: %+v", detail.Legs[0])
+	}
+	if _, err = repo.GetCall(ctx, domain, node, "missing"); !errors.Is(err, ErrCDRNotFound) {
+		t.Fatalf("expected not found, got %v", err)
+	}
+}
+
+func TestCDRCallQueryAmbiguousAcrossNodes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	domain := "cdr-test.example.com"
+	nodeA := cdrTestNode(t)
+	nodeB := cdrTestNode(t)
+	t.Cleanup(func() {
+		cleanupCDRTest(t, st, nodeA)
+		cleanupCDRTest(t, st, nodeB)
+	})
+
+	for _, node := range []string{nodeA, nodeB} {
+		err := repo.UpsertCall(ctx, cdr.CallRecord{
+			Node:       node,
+			CallUUID:   "same-call",
+			Domain:     domain,
+			Status:     "completed",
+			StartEpoch: 1700000000,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.GetCall(ctx, domain, "", "same-call"); !errors.Is(err, ErrCDRAmbiguous) {
+		t.Fatalf("expected ambiguous, got %v", err)
+	}
+	detail, err := repo.GetCall(ctx, domain, nodeA, "same-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Call.Node != nodeA {
+		t.Fatalf("node = %s, want %s", detail.Call.Node, nodeA)
+	}
+}
+
+func TestCDRFlowInsertIsIdempotent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	if err := repo.UpsertCall(ctx, cdr.CallRecord{
+		Node:       node,
+		CallUUID:   "call-1",
+		Domain:     domain,
+		Status:     "completed",
+		StartEpoch: 1700000000,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	record := cdr.FlowRecord{
+		Domain:     domain,
+		FSNode:     node,
+		CallUUID:   "call-1",
+		ExecID:     "exec-1",
+		NodeID:     "menu",
+		Name:       "menu",
+		Type:       "menu",
+		Arguments:  `{"prompt":"welcome"}`,
+		Result:     "1",
+		StartEpoch: 1700000000,
+		EndEpoch:   1700000001,
+	}
+	if err := repo.InsertFlow(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	record.Result = "2"
+	record.EndEpoch = 1700000002
+	if err := repo.InsertFlow(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := repo.GetCall(ctx, domain, node, "call-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Flows) != 1 {
+		t.Fatalf("flows = %d, want 1", len(detail.Flows))
+	}
+	if detail.Flows[0].Result != "2" || detail.Flows[0].EndEpoch != 1700000002 {
+		t.Fatalf("unexpected flow: %+v", detail.Flows[0])
+	}
+
+	// The same node can legitimately run again with a new execution id.
+	record.ExecID = "exec-2"
+	if err := repo.InsertFlow(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = repo.GetCall(ctx, domain, node, "call-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Flows) != 2 {
+		t.Fatalf("flows = %d, want 2", len(detail.Flows))
+	}
+}
+
+func TestCDRStaleListAndMark(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	now := time.Now().Unix()
+	err := repo.UpsertCall(ctx, cdr.CallRecord{
+		Node:       node,
+		CallUUID:   "stale-1",
+		Domain:     domain,
+		Status:     "in_progress",
+		StartEpoch: now - 7200,
+	}, []cdr.LegRecord{{
+		Node:       node,
+		CallUUID:   "stale-1",
+		LegUUID:    "stale-leg-1",
+		Domain:     domain,
+		Status:     "answered",
+		StartEpoch: now - 7199,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stale, err := repo.ListStaleCalls(ctx, now-3600, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, call := range stale {
+		if call.CallUUID == "stale-1" && call.Node == node {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stale call not listed: %+v", stale)
+	}
+
+	marked, err := repo.MarkCallInterrupted(ctx, node, "stale-1", now, "stale_cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !marked {
+		t.Fatal("expected stale call to be marked")
+	}
+	marked, err = repo.MarkCallInterrupted(ctx, node, "stale-1", now, "stale_cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marked {
+		t.Fatal("second mark should be a no-op")
+	}
+
+	detail, err := repo.GetCall(ctx, domain, node, "stale-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Call.Status != "interrupted" || !detail.Call.Interrupted {
+		t.Fatalf("unexpected call: %+v", detail.Call)
+	}
+	if detail.Call.HangupCause != "stale_cleanup" {
+		t.Fatalf("unexpected cause %q", detail.Call.HangupCause)
+	}
+	if len(detail.Legs) != 1 || detail.Legs[0].Status != "ended" || detail.Legs[0].HangupCause != "stale_cleanup" {
+		t.Fatalf("unexpected legs: %+v", detail.Legs)
+	}
+}

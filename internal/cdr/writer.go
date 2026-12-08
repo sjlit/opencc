@@ -31,9 +31,35 @@ type Writer struct {
 	started  atomic.Bool
 	closed   atomic.Bool
 
+	enqueued atomic.Uint64
+	written  atomic.Uint64
+	dropped  atomic.Uint64
+	failed   atomic.Uint64
+
 	batchSize     int
 	flushInterval time.Duration
 	writeTimeout  time.Duration
+}
+
+// WriterStats is a monotonically increasing snapshot used by metrics and load
+// tests. Failed counts write attempts, not distinct records.
+type WriterStats struct {
+	Enqueued uint64
+	Written  uint64
+	Dropped  uint64
+	Failed   uint64
+}
+
+func (w *Writer) Stats() WriterStats {
+	if w == nil {
+		return WriterStats{}
+	}
+	return WriterStats{
+		Enqueued: w.enqueued.Load(),
+		Written:  w.written.Load(),
+		Dropped:  w.dropped.Load(),
+		Failed:   w.failed.Load(),
+	}
 }
 
 func NewWriter(repo Repository, logger *slog.Logger) *Writer {
@@ -62,7 +88,9 @@ func (w *Writer) Enqueue(record Record) {
 	}
 	select {
 	case w.queue <- record:
+		w.enqueued.Add(1)
 	default:
+		w.dropped.Add(1)
 		w.logger.Warn("cdr queue full, record dropped",
 			"node", record.Call.Node, "call_id", record.Call.CallUUID)
 	}
@@ -135,11 +163,34 @@ func (w *Writer) drain(pending map[string]Record) {
 }
 
 func (w *Writer) flush(pending map[string]Record) error {
+	if len(pending) == 0 {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), w.writeTimeout)
 	defer cancel()
+
+	// Prefer one transaction for the whole batch. If it fails, fall back to
+	// per-call writes so one bad row cannot block every other call's CDR.
+	if batch, ok := w.repo.(BatchRepository); ok {
+		keys := make([]string, 0, len(pending))
+		records := make([]Record, 0, len(pending))
+		for key, record := range pending {
+			keys = append(keys, key)
+			records = append(records, record)
+		}
+		if err := batch.UpsertCalls(ctx, records); err == nil {
+			w.written.Add(uint64(len(records)))
+			for _, key := range keys {
+				delete(pending, key)
+			}
+			return nil
+		}
+	}
+
 	var firstErr error
 	for key, record := range pending {
 		if err := w.repo.UpsertCall(ctx, record.Call, record.Legs); err != nil {
+			w.failed.Add(1)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -147,6 +198,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 		}
 		// Keep only failed records for the next attempt. One bad row must not
 		// block every other call's CDR.
+		w.written.Add(1)
 		delete(pending, key)
 	}
 	return firstErr

@@ -32,6 +32,7 @@ type App struct {
 	acdMgr     acd.Manager
 	cdrWriter  *cdr.Writer
 	flowWriter *cdr.FlowWriter
+	janitor    *cdr.Janitor
 	api        *httpapi.Server
 }
 
@@ -75,8 +76,16 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	domains := telephony.NewDomainRouter(cfg.Telephony.DefaultDomain, domainRoutes, allNodes)
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
-	cdrWriter := cdr.NewWriter(st.CDR(), logger)
-	flowWriter := cdr.NewFlowWriter(st.CDR(), logger)
+	cdrStore := st.CDR()
+	cdrWriter := cdr.NewWriter(cdrStore, logger)
+	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
+	janitor := cdr.NewJanitor(cdr.JanitorOptions{
+		Repository: cdrStore,
+		Channels:   nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
+		Logger:     logger,
+		StaleAfter: cfg.CDR.StaleAfter.Duration,
+		Interval:   cfg.CDR.JanitorInterval.Duration,
+	})
 	forceHangup := func(info telephony.CallInfo) {
 		hasForceClose := false
 		for _, leg := range info.LegDetails {
@@ -149,6 +158,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ACD:           acdMgr,
 		QueueStates:   acdMgr,
 		Devices:       st.Devices(),
+		CDR:           cdrStore,
 		Flows:         st.Flows(),
 		FlowCache:     flow,
 		FSXML:         fsxml.NewProvider(st.InboundRoutes(), st.Devices()),
@@ -167,6 +177,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		acdMgr:     acdMgr,
 		cdrWriter:  cdrWriter,
 		flowWriter: flowWriter,
+		janitor:    janitor,
 		api:        api,
 	}, nil
 }
@@ -190,6 +201,9 @@ func (a *App) Run(ctx context.Context) error {
 	if a.calls != nil && a.nodes != nil {
 		go a.calls.Run(runCtx, a.nodes.Events())
 		go a.reconcileLoop(runCtx)
+	}
+	if a.janitor != nil {
+		go a.janitor.Run(runCtx)
 	}
 
 	srv := &http.Server{

@@ -265,8 +265,18 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
 
 `cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
 leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在一起。
-`cdr_flows` 记录 `domain` 和 `fs_node`。进行中的通话在开始/状态更新阶段就会
-落库，进程重启后至少保留已写入的部分。
+`cdr_flows` 记录 `domain`、`fs_node` 和每次节点执行的 `exec_id`；唯一键
+`{fs_node, exec_id}` 保证 Writer 重试不会重复插入，同一节点在流程中循环执行
+仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，进程重启后至少
+保留已写入的部分。
+
+查询通过 `GET /domains/{domain}/cdr/calls` 和 `/cdr/calls/{call_uuid}` 提供，
+支持时间、号码、设备、状态过滤和分页；`device` 优先取坐席 leg 的分机。
+
+`cdr.Janitor` 定期扫描超过 `cdr.stale_after` 的 `in_progress` 记录。标记前
+先用 ESL `show channels` 核对 `call_uuid` 是否仍真实存在；节点不可用或查询
+失败时整轮跳过，不把失败的查询当成空通道列表。确认不存在后才标记
+`interrupted` / `stale_cleanup`，不删除记录。
 
 ## FreeSWITCH 入口
 

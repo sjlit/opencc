@@ -43,6 +43,11 @@ type DeviceStore interface {
 	DeleteDevice(ctx context.Context, domain, extension string) error
 }
 
+type CDRStore interface {
+	ListCalls(ctx context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error)
+	GetCall(ctx context.Context, domain, node, callUUID string) (*store.CDRCallDetail, error)
+}
+
 // FlowStore is the persistence surface used by the flow CRUD API.
 type FlowStore interface {
 	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
@@ -76,6 +81,7 @@ type Deps struct {
 	ACD           QueueReloader
 	QueueStates   QueueStateProvider
 	Devices       DeviceStore
+	CDR           CDRStore
 	Flows         FlowStore
 	FlowCache     FlowCache
 	InboundRoutes InboundRouteStore
@@ -94,6 +100,7 @@ type Server struct {
 	acd           QueueReloader
 	queueStates   QueueStateProvider
 	devices       DeviceStore
+	cdr           CDRStore
 	flows         FlowStore
 	flowCache     FlowCache
 	inboundRoutes InboundRouteStore
@@ -119,6 +126,7 @@ func New(deps Deps) *Server {
 		acd:           deps.ACD,
 		queueStates:   deps.QueueStates,
 		devices:       deps.Devices,
+		cdr:           deps.CDR,
 		flows:         deps.Flows,
 		flowCache:     deps.FlowCache,
 		inboundRoutes: deps.InboundRoutes,
@@ -155,6 +163,8 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/domains/{domain}/devices/{extension}", s.handleDevice)
 	api.HandleFunc("PUT /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceUpdate)
 	api.HandleFunc("DELETE /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceDelete)
+	api.HandleFunc("GET /api/v1/domains/{domain}/cdr/calls", s.handleCDRCalls)
+	api.HandleFunc("GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}", s.handleCDRCall)
 	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes", s.handleInboundRoutes)
 	api.HandleFunc("POST /api/v1/domains/{domain}/inbound-routes", s.handleInboundRouteCreate)
 	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRoute)
