@@ -26,6 +26,9 @@ type queueBody struct {
 	MaxWaiting       int               `json:"max_waiting"`
 	ServiceLevel     int               `json:"service_level"`
 	MOH              string            `json:"moh"`
+	TTSEngine        string            `json:"tts_engine"`
+	TTSVoice         string            `json:"tts_voice"`
+	AnnounceTemplate string            `json:"announce_template"`
 	AnnounceInterval int               `json:"announce_interval"`
 	Enabled          *bool             `json:"enabled"`
 	Members          []queueMemberBody `json:"members"`
@@ -42,6 +45,9 @@ type queueResponse struct {
 	MaxWaiting       int               `json:"max_waiting"`
 	ServiceLevel     int               `json:"service_level"`
 	MOH              string            `json:"moh"`
+	TTSEngine        string            `json:"tts_engine"`
+	TTSVoice         string            `json:"tts_voice"`
+	AnnounceTemplate string            `json:"announce_template"`
 	AnnounceInterval int               `json:"announce_interval"`
 	Enabled          bool              `json:"enabled"`
 	Members          []acd.QueueMember `json:"members"`
@@ -232,6 +238,9 @@ func queueDefinitionFromBody(domain string, body queueBody, existing *acd.QueueD
 		MaxWaiting:       body.MaxWaiting,
 		ServiceLevel:     time.Duration(body.ServiceLevel) * time.Second,
 		MOH:              body.MOH,
+		TTSEngine:        body.TTSEngine,
+		TTSVoice:         body.TTSVoice,
+		AnnounceTemplate: body.AnnounceTemplate,
 		AnnounceInterval: time.Duration(body.AnnounceInterval) * time.Second,
 		Enabled:          enabled,
 	}
@@ -287,6 +296,9 @@ func queueResponseFrom(def acd.QueueDefinition) queueResponse {
 		MaxWaiting:       def.MaxWaiting,
 		ServiceLevel:     int(def.ServiceLevel / time.Second),
 		MOH:              def.MOH,
+		TTSEngine:        def.TTSEngine,
+		TTSVoice:         def.TTSVoice,
+		AnnounceTemplate: def.AnnounceTemplate,
 		AnnounceInterval: int(def.AnnounceInterval / time.Second),
 		Enabled:          def.Enabled,
 		Members:          members,

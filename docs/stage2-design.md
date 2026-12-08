@@ -122,7 +122,8 @@ park
 - 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
 - 多实例部署前不引入 Redis/NATS，先保持单进程队列；
 - 等待音乐已接入（默认 `local_stream://default`，每队列可配，`none` 关闭）；
-- TTS 位置播报、队列统计待补。
+- TTS 排位播报已接入（`tts_commandline` + 模板，播报结束后恢复 MOH）；
+- 队列统计待补。
 
 ## CDR
 

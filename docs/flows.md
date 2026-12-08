@@ -78,7 +78,9 @@ cc_flow_version=1
 - 坐席必须先通过 `/extensions/{ext}/agent/login` 登录，`paused/logged_out`
   的坐席不会被分配；
 - caller 等待期间默认播放 `local_stream://default`，队列可用 `moh` 覆盖，
-  设为 `none` 关闭；TTS 位置播报待补。
+  设为 `none` 关闭；
+- 队列可配置 `announce_interval`、`tts_engine`、`tts_voice` 和
+  `announce_template`，通过 FreeSWITCH TTS 播报排位；播报结束后恢复 MOH。
 
 `transfer` 示例节点：
 

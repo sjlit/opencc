@@ -11,8 +11,8 @@
 `/agent/login`、`/agent/pause` 等接口管理，设备运行时状态统一由
 `telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列定义和成员
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
-（默认 `local_stream://default`，可按队列配置），TTS 位置播报、队列统计和流程
-CRUD 待开发。
+（默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
+（`tts_commandline` + 模板），队列统计和流程 CRUD 待开发。
 
 domain 与 node 的关系：
 

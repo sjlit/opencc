@@ -71,6 +71,9 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
   "max_waiting": 100,
   "service_level": 20,
   "moh": "local_stream://default",
+  "tts_engine": "tts_commandline",
+  "tts_voice": "zh",
+  "announce_template": "您当前排在第{position}位，请稍候。",
   "announce_interval": 30,
   "enabled": true,
   "members": [
@@ -85,7 +88,12 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
 - `penalty` 越小优先级越高；
 - `max_wait` 秒；`ring_timeout` 最大 55 秒；`max_waiting=0` 表示不限制；
 - `moh` 默认 `local_stream://default`；设为 `none` 关闭等待音乐；
-- `announce_interval` 已落配置，TTS 位置播报将在后续阶段接入；
+- TTS 播报通过 FreeSWITCH `speak:tts_commandline|<voice>|<text>` 执行，
+  `tts_engine` 默认 `tts_commandline`；
+- `announce_template` 支持 `{position}`、`{wait_seconds}`、`{queue}`；
+- `announce_interval=0` 关闭播报；播报时暂停 MOH，播放结束后恢复；
+- TTS 依赖 FreeSWITCH 上可用的 `tts_commandline` 命令和 voice；合成失败时
+  记录日志并恢复 MOH；
 - 流程 `queue` 节点只引用队列名，配置修改不需要改 flow；
 - 队列删除/禁用后，等待中的 caller 收到 `@overflow` 路由。
 

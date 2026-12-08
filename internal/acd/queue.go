@@ -10,13 +10,19 @@ import (
 )
 
 var (
-	queueNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	queueMOHPattern  = regexp.MustCompile(`^[A-Za-z0-9_./:@%+\-~]{1,255}$`)
+	queueNamePattern       = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	queueMOHPattern        = regexp.MustCompile(`^[A-Za-z0-9_./:@%+\-~]{1,255}$`)
+	queueTTSEnginePattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+	queueTTSVoicePattern   = regexp.MustCompile(`^[A-Za-z0-9_.:+\-]{0,64}$`)
+	queueTemplateDenyChars = "\"|\\\r\n$"
 )
 
 const (
-	defaultQueueMOH = "local_stream://default"
-	queueMOHNone    = "none"
+	defaultQueueMOH      = "local_stream://default"
+	queueMOHNone         = "none"
+	defaultTTSEngine     = "tts_commandline"
+	defaultAnnounceText  = "您当前排在第{position}位，请稍候。"
+	maxAnnounceTextBytes = 255
 )
 
 // NormalizeQueueDefinition applies defaults, validates values and normalizes
@@ -85,6 +91,25 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	}
 	if strings.EqualFold(def.MOH, queueMOHNone) {
 		def.MOH = queueMOHNone
+	}
+
+	def.TTSEngine = strings.TrimSpace(def.TTSEngine)
+	if def.TTSEngine == "" {
+		def.TTSEngine = defaultTTSEngine
+	}
+	if !queueTTSEnginePattern.MatchString(def.TTSEngine) {
+		return fmt.Errorf("%w: invalid tts engine %q", telephony.ErrInvalidArgument, def.TTSEngine)
+	}
+	def.TTSVoice = strings.TrimSpace(def.TTSVoice)
+	if !queueTTSVoicePattern.MatchString(def.TTSVoice) {
+		return fmt.Errorf("%w: invalid tts voice %q", telephony.ErrInvalidArgument, def.TTSVoice)
+	}
+	def.AnnounceTemplate = strings.TrimSpace(def.AnnounceTemplate)
+	if def.AnnounceTemplate == "" {
+		def.AnnounceTemplate = defaultAnnounceText
+	}
+	if len(def.AnnounceTemplate) > maxAnnounceTextBytes || strings.ContainsAny(def.AnnounceTemplate, queueTemplateDenyChars) {
+		return fmt.Errorf("%w: invalid announce template", telephony.ErrInvalidArgument)
 	}
 
 	members, err := normalizeQueueMembers(def.Members)

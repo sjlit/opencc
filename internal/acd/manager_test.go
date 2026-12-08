@@ -349,6 +349,55 @@ func TestQueueMOHStartsAndStops(t *testing.T) {
 	})
 }
 
+func TestQueueTTSAnnouncementRestartsMOH(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:          2 * time.Second,
+		RingTimeout:      time.Second,
+		AnnounceInterval: 50 * time.Millisecond,
+		TTSVoice:         "zh",
+		AnnounceTemplate: "您当前排在第{position}位",
+		Members:          []QueueMember{},
+	})
+	h.createCaller(t, "call-tts", "caller-tts")
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:   telephony.CallKey{Node: "fs1", ID: "call-tts"},
+		CallerLeg: "caller-tts",
+		Domain:    "ssa.dialme.cn",
+		Queue:     "support",
+		OnDone:    func(error) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if strings.Contains(command, `"speak:tts_commandline|zh|您当前排在第1位"`) {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Simulate the PLAYBACK_STOP event for speak; ACD should restart MOH.
+	e := esl.NewEvent()
+	e.Node = "fs1"
+	e.Set("Event-Name", "PLAYBACK_STOP")
+	e.Set("Unique-ID", "caller-tts")
+	e.Set("variable_cc_call_uuid", "call-tts")
+	e.Set("Application", "speak")
+	h.calls.HandleEvent(e)
+
+	waitFor(t, 2*time.Second, func() bool {
+		count := 0
+		for _, command := range h.apiCommands() {
+			if command == "uuid_broadcast caller-tts local_stream://default aleg" {
+				count++
+			}
+		}
+		return count >= 2
+	})
+}
+
 func TestQueueTimeoutReleasesAgent(t *testing.T) {
 	h := newQueueHarness(t)
 	h.setQueue(t, QueueDefinition{

@@ -23,7 +23,8 @@ func (s *Store) Queues() *QueueRepository {
 func (r *QueueRepository) LoadQueue(ctx context.Context, domain, name string) (*acd.QueueDefinition, error) {
 	row := r.db.QueryRowContext(ctx, `
 SELECT id, domain, name, strategy, max_wait, ring_timeout, retry_delay, wrap_up,
-       max_waiting, service_level, moh, announce_interval, enabled
+       max_waiting, service_level, moh, tts_engine, tts_voice, announce_interval,
+       announce_template, enabled
 FROM queues
 WHERE domain = ? AND name = ?`, domain, name)
 	def, id, err := scanQueueRow(row)
@@ -47,7 +48,8 @@ WHERE domain = ? AND name = ?`, domain, name)
 func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]acd.QueueDefinition, error) {
 	rows, err := r.db.QueryContext(ctx, `
 SELECT id, domain, name, strategy, max_wait, ring_timeout, retry_delay, wrap_up,
-       max_waiting, service_level, moh, announce_interval, enabled
+       max_waiting, service_level, moh, tts_engine, tts_voice, announce_interval,
+       announce_template, enabled
 FROM queues
 WHERE domain = ?
 ORDER BY name`, domain)
@@ -99,7 +101,8 @@ func scanQueueRow(row rowScanner) (*acd.QueueDefinition, int64, error) {
 	)
 	if err := row.Scan(
 		&id, &def.Domain, &def.Name, &strategy, &maxWait, &ringTimeout, &retryDelay, &wrapUp,
-		&maxWaiting, &serviceLevel, &def.MOH, &announceSeconds, &enabled,
+		&maxWaiting, &serviceLevel, &def.MOH, &def.TTSEngine, &def.TTSVoice, &announceSeconds,
+		&def.AnnounceTemplate, &enabled,
 	); err != nil {
 		return nil, 0, err
 	}
@@ -152,11 +155,13 @@ func (r *QueueRepository) CreateQueue(ctx context.Context, def acd.QueueDefiniti
 	result, err := tx.ExecContext(ctx, `
 INSERT INTO queues
 (domain, name, strategy, max_wait, ring_timeout, retry_delay, wrap_up,
- max_waiting, service_level, moh, announce_interval, enabled)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+ max_waiting, service_level, moh, tts_engine, tts_voice, announce_interval,
+ announce_template, enabled)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		def.Domain, def.Name, string(def.Strategy), seconds(def.MaxWait), seconds(def.RingTimeout),
 		seconds(def.RetryDelay), seconds(def.WrapUp), def.MaxWaiting, seconds(def.ServiceLevel),
-		def.MOH, seconds(def.AnnounceInterval), boolInt(def.Enabled))
+		def.MOH, def.TTSEngine, def.TTSVoice, seconds(def.AnnounceInterval),
+		def.AnnounceTemplate, boolInt(def.Enabled))
 	if err != nil {
 		if isDuplicateKey(err) {
 			return acd.ErrQueueExists
@@ -193,11 +198,13 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 	if _, err := tx.ExecContext(ctx, `
 UPDATE queues
 SET strategy = ?, max_wait = ?, ring_timeout = ?, retry_delay = ?, wrap_up = ?,
-    max_waiting = ?, service_level = ?, moh = ?, announce_interval = ?, enabled = ?
+    max_waiting = ?, service_level = ?, moh = ?, tts_engine = ?, tts_voice = ?,
+    announce_interval = ?, announce_template = ?, enabled = ?
 WHERE id = ?`,
 		string(def.Strategy), seconds(def.MaxWait), seconds(def.RingTimeout),
 		seconds(def.RetryDelay), seconds(def.WrapUp), def.MaxWaiting,
-		seconds(def.ServiceLevel), def.MOH, seconds(def.AnnounceInterval), boolInt(def.Enabled),
+		seconds(def.ServiceLevel), def.MOH, def.TTSEngine, def.TTSVoice,
+		seconds(def.AnnounceInterval), def.AnnounceTemplate, boolInt(def.Enabled),
 		queueID); err != nil {
 		return fmt.Errorf("update queue %s/%s: %w", def.Domain, def.Name, err)
 	}

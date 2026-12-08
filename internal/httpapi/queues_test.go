@@ -148,6 +148,9 @@ func TestQueueCRUD(t *testing.T) {
 		"max_waiting":50,
 		"service_level":20,
 		"moh":"local_stream://default",
+		"tts_engine":"tts_commandline",
+		"tts_voice":"zh",
+		"announce_template":"您当前排在第{position}位",
 		"announce_interval":30,
 		"enabled":true,
 		"members":[
@@ -162,6 +165,9 @@ func TestQueueCRUD(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"name":"support"`) || !strings.Contains(rec.Body.String(), `"max_wait":60`) {
 		t.Fatalf("unexpected create body %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"tts_voice":"zh"`) || !strings.Contains(rec.Body.String(), `"announce_interval":30`) {
+		t.Fatalf("tts fields missing from response: %s", rec.Body.String())
 	}
 	if len(reloader.reloads) != 1 || reloader.reloads[0] != "example.com/support" {
 		t.Fatalf("reloads = %v", reloader.reloads)

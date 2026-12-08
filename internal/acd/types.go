@@ -39,6 +39,9 @@ type QueueDefinition struct {
 	MaxWaiting       int           `json:"max_waiting"`
 	ServiceLevel     time.Duration `json:"-"`
 	MOH              string        `json:"moh"`
+	TTSEngine        string        `json:"tts_engine"`
+	TTSVoice         string        `json:"tts_voice"`
+	AnnounceTemplate string        `json:"announce_template"`
 	AnnounceInterval time.Duration `json:"-"`
 	Enabled          bool          `json:"enabled"`
 	Members          []QueueMember `json:"members"`

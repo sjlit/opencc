@@ -228,7 +228,9 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
   deadline；队列删除/禁用会释放等待者并走 `@overflow`；
 - 等待音乐已接入：默认 `local_stream://default`，每队列可配 `moh`，`none` 关闭；
-- 位置播报和队列统计是后续工作；单进程内状态，不引入 Redis/NATS。
+- TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
+  `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
+- 队列统计是后续工作；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由

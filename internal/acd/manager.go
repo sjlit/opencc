@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/telephony"
@@ -39,24 +41,32 @@ type agentKey struct {
 }
 
 type waiter struct {
-	id            uint64
-	req           Request
-	deadline      time.Time
-	timer         *time.Timer
-	queued        bool
-	canceled      bool
-	done          bool
-	hasAgent      bool
-	agent         agentKey
-	activeConnect string
-	attempts      int
-	retryDelay    time.Duration
-	ringTimeout   time.Duration
-	wrapUp        time.Duration
-	moh           string
-	mediaMutex    sync.Mutex
-	mohActive     bool
-	once          sync.Once
+	id               uint64
+	req              Request
+	deadline         time.Time
+	timer            *time.Timer
+	queued           bool
+	canceled         bool
+	done             bool
+	hasAgent         bool
+	agent            agentKey
+	activeConnect    string
+	attempts         int
+	retryDelay       time.Duration
+	ringTimeout      time.Duration
+	wrapUp           time.Duration
+	moh              string
+	ttsEngine        string
+	ttsVoice         string
+	announceTemplate string
+	announceInterval time.Duration
+	announceTimer    *time.Timer
+	announceFallback *time.Timer
+	announcePlaying  bool
+	enqueuedAt       time.Time
+	mediaMutex       sync.Mutex
+	mohActive        bool
+	once             sync.Once
 }
 
 func (w *waiter) finish(err error) {
@@ -118,6 +128,7 @@ func WithQueueProvider(provider QueueProvider) Option {
 type QueueMedia interface {
 	Start(ctx context.Context, callKey telephony.CallKey, leg, sound string) error
 	Stop(ctx context.Context, callKey telephony.CallKey, leg string) error
+	Announce(ctx context.Context, callKey telephony.CallKey, leg, engine, voice, text string) error
 }
 
 func WithQueueMedia(media QueueMedia) Option {
@@ -131,13 +142,17 @@ type mediaCommandKind int
 const (
 	mediaStart mediaCommandKind = iota + 1
 	mediaStop
+	mediaAnnounce
 )
 
 type mediaCommand struct {
-	kind  mediaCommandKind
-	key   telephony.CallKey
-	leg   string
-	sound string
+	kind   mediaCommandKind
+	key    telephony.CallKey
+	leg    string
+	sound  string
+	engine string
+	voice  string
+	text   string
 }
 
 // NewManager creates the in-memory ACD. Queue definitions come from the
@@ -192,6 +207,8 @@ func (m *manager) runMedia() {
 				err = m.media.Start(ctx, cmd.key, cmd.leg, cmd.sound)
 			case mediaStop:
 				err = m.media.Stop(ctx, cmd.key, cmd.leg)
+			case mediaAnnounce:
+				err = m.media.Announce(ctx, cmd.key, cmd.leg, cmd.engine, cmd.voice, cmd.text)
 			}
 			cancel()
 			if err != nil {
@@ -248,6 +265,135 @@ func (m *manager) enqueueMedia(cmd mediaCommand) {
 	default:
 		m.logger.Warn("queue media queue full", "call_id", cmd.key.ID, "leg", cmd.leg, "kind", cmd.kind)
 	}
+}
+
+func (m *manager) scheduleAnnounce(w *waiter) {
+	if m == nil || m.media == nil || w == nil || w.announceInterval <= 0 || w.announceTemplate == "" {
+		return
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.waiters[w.id] != w || w.done || w.canceled || w.announcePlaying {
+		return
+	}
+	w.announceTimer = time.AfterFunc(w.announceInterval, func() { m.announce(w.id) })
+}
+
+func (m *manager) announce(id uint64) {
+	m.mutex.Lock()
+	w := m.waiters[id]
+	if w == nil || w.done || w.canceled || w.announceInterval <= 0 {
+		m.mutex.Unlock()
+		return
+	}
+	w.announceTimer = nil
+	if w.announcePlaying {
+		// The previous TTS is still playing; try again next interval.
+		w.announceTimer = time.AfterFunc(w.announceInterval, func() { m.announce(id) })
+		m.mutex.Unlock()
+		return
+	}
+	position := m.positionLocked(w)
+	waitSeconds := int(time.Since(w.enqueuedAt) / time.Second)
+	if waitSeconds < 0 {
+		waitSeconds = 0
+	}
+	text := renderAnnouncement(w.announceTemplate, position, waitSeconds, w.req.Queue)
+	engine, voice := w.ttsEngine, w.ttsVoice
+	w.announcePlaying = true
+	duration := estimateAnnounceDuration(text)
+	w.announceFallback = time.AfterFunc(duration, func() { m.announceDone(id) })
+	// Enqueue stop + announce while holding the state lock. A concurrent
+	// cancel/assign then enqueues any further media command after these.
+	m.stopMedia(w)
+	m.enqueueMedia(mediaCommand{
+		kind:   mediaAnnounce,
+		key:    w.req.CallKey,
+		leg:    w.req.CallerLeg,
+		engine: engine,
+		voice:  voice,
+		text:   text,
+	})
+	m.mutex.Unlock()
+}
+
+func (m *manager) announceDone(id uint64) {
+	m.mutex.Lock()
+	w := m.waiters[id]
+	if w == nil || w.done || w.canceled || !w.announcePlaying {
+		m.mutex.Unlock()
+		return
+	}
+	w.announcePlaying = false
+	if w.announceFallback != nil {
+		w.announceFallback.Stop()
+		w.announceFallback = nil
+	}
+	interval := w.announceInterval
+	// Restart MOH under the state lock; a concurrent cancel will enqueue its
+	// stop after this start.
+	m.startMedia(w)
+	m.mutex.Unlock()
+
+	if interval > 0 {
+		m.scheduleAnnounce(w)
+	}
+}
+
+func (m *manager) announceStopped(key telephony.CallKey, leg string) {
+	var ids []uint64
+	m.mutex.Lock()
+	for id, w := range m.waiters {
+		if w.req.CallKey != key || w.req.CallerLeg != leg || !w.announcePlaying {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	m.mutex.Unlock()
+	for _, id := range ids {
+		m.announceDone(id)
+	}
+}
+
+func (m *manager) positionLocked(w *waiter) int {
+	if w == nil {
+		return 1
+	}
+	qs := m.queues[queueKey{Domain: w.req.Domain, Name: w.req.Queue}]
+	if qs == nil {
+		return 1
+	}
+	position := 0
+	for _, item := range qs.waiters {
+		if item == nil || item.done || item.canceled {
+			continue
+		}
+		position++
+		if item == w {
+			return position
+		}
+	}
+	return 1
+}
+
+func renderAnnouncement(template string, position, waitSeconds int, queue string) string {
+	return strings.NewReplacer(
+		"{position}", strconv.Itoa(position),
+		"{wait_seconds}", strconv.Itoa(waitSeconds),
+		"{queue}", queue,
+	).Replace(template)
+}
+
+func estimateAnnounceDuration(text string) time.Duration {
+	runes := utf8.RuneCountInString(text)
+	d := 3*time.Second + time.Duration(runes)*350*time.Millisecond
+	if d < 4*time.Second {
+		d = 4 * time.Second
+	}
+	if d > 30*time.Second {
+		d = 30 * time.Second
+	}
+	return d
 }
 
 func (m *manager) run() {
@@ -338,19 +484,27 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	}
 	m.nextID++
 	w := &waiter{
-		id:         m.nextID,
-		req:        req,
-		deadline:   time.Now().Add(maxWait),
-		queued:     true,
-		retryDelay: def.RetryDelay,
-		wrapUp:     def.WrapUp,
-		moh:        queueMediaSound(def.MOH),
+		id:               m.nextID,
+		req:              req,
+		deadline:         time.Now().Add(maxWait),
+		queued:           true,
+		retryDelay:       def.RetryDelay,
+		wrapUp:           def.WrapUp,
+		moh:              queueMediaSound(def.MOH),
+		ttsEngine:        def.TTSEngine,
+		ttsVoice:         def.TTSVoice,
+		announceTemplate: def.AnnounceTemplate,
+		announceInterval: def.AnnounceInterval,
+		enqueuedAt:       time.Now(),
 	}
 	m.waiters[w.id] = w
 	qs.waiters = append(qs.waiters, w)
 	w.timer = time.AfterFunc(maxWait, func() { m.expire(w.id) })
-	m.mutex.Unlock()
+	// Start MOH under the state lock so a concurrent cancel/assign observes
+	// mohActive and enqueues its stop after this start.
 	m.startMedia(w)
+	m.mutex.Unlock()
+	m.scheduleAnnounce(w)
 	m.logger.Info("queue enqueued",
 		"call_id", req.CallKey.ID, "domain", domain, "queue", queueName,
 		"members", len(def.Members), "strategy", def.Strategy, "max_wait", maxWait)
@@ -468,7 +622,28 @@ func (m *manager) queueDefinition(ctx context.Context, qk queueKey) (*QueueDefin
 	return def, nil
 }
 
-func (m *manager) CallEvent(telephony.CallKey, *esl.Event) {}
+func (m *manager) CallEvent(key telephony.CallKey, event *esl.Event) {
+	if event == nil {
+		return
+	}
+	switch event.Name() {
+	case "PLAYBACK_STOP", "CHANNEL_EXECUTE_COMPLETE":
+	default:
+		return
+	}
+	application := strings.ToLower(strings.TrimSpace(event.Get("Application")))
+	if application == "" {
+		application = strings.ToLower(strings.TrimSpace(event.Get("variable_current_application")))
+	}
+	if application == "" {
+		application = strings.ToLower(strings.TrimSpace(event.Get("variable_last_app")))
+	}
+	playbackFile := strings.ToLower(event.Get("Playback-File"))
+	if application != "speak" && !strings.Contains(playbackFile, "speak:") {
+		return
+	}
+	m.announceStopped(key, event.UniqueID())
+}
 
 func (m *manager) CallClosed(key telephony.CallKey) {
 	type canceled struct {
@@ -957,9 +1132,22 @@ func (m *manager) cancel(id uint64) {
 }
 
 func (m *manager) cancelTimer(w *waiter) {
-	if w != nil && w.timer != nil {
+	if w == nil {
+		return
+	}
+	if w.timer != nil {
 		w.timer.Stop()
 	}
+	m.mutex.Lock()
+	if w.announceTimer != nil {
+		w.announceTimer.Stop()
+		w.announceTimer = nil
+	}
+	if w.announceFallback != nil {
+		w.announceFallback.Stop()
+		w.announceFallback = nil
+	}
+	m.mutex.Unlock()
 }
 
 type handle struct {
