@@ -3,6 +3,7 @@ package telephony
 import (
 	"context"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 
@@ -11,16 +12,20 @@ import (
 
 // Extension returns the current state of one extension. An unknown or idle
 // extension is reported as idle; control commands will return ErrNoActiveCall.
-func (s *Service) Extension(_ context.Context, extension string) (ExtensionInfo, error) {
+func (s *Service) Extension(_ context.Context, domain, extension string) (ExtensionInfo, error) {
+	domain, err := s.normalizeDomain(domain)
+	if err != nil {
+		return ExtensionInfo{}, err
+	}
 	extension = strings.TrimSpace(extension)
 	if !extensionPattern.MatchString(extension) {
 		return ExtensionInfo{}, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
 	}
-	info := ExtensionInfo{Extension: extension, State: string(ExtensionIdle)}
+	info := ExtensionInfo{Extension: extension, Domain: domain, State: string(ExtensionIdle)}
 	if s.calls == nil {
 		return info, nil
 	}
-	binding, ok := s.calls.ExtensionBinding(extension)
+	binding, ok := s.calls.ExtensionBinding(domain, extension)
 	if !ok {
 		return info, nil
 	}
@@ -35,8 +40,8 @@ func (s *Service) Extension(_ context.Context, extension string) (ExtensionInfo,
 	return extensionInfoFromBinding(binding, call.Snapshot()), nil
 }
 
-func (s *Service) AnswerExtension(ctx context.Context, extension string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(extension)
+func (s *Service) AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
+	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
@@ -50,12 +55,12 @@ func (s *Service) AnswerExtension(ctx context.Context, extension string) (Extens
 	if _, err := node.API(ctx, "uuid_answer "+leg.ID); err != nil {
 		return ExtensionResult{}, fmt.Errorf("answer: %w", err)
 	}
-	s.logger.Info("answer requested", "extension", binding.Extension, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
+	s.logger.Info("answer requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
 
-func (s *Service) HangupExtension(ctx context.Context, extension, cause string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(extension)
+func (s *Service) HangupExtension(ctx context.Context, domain, extension, cause string) (ExtensionResult, error) {
+	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
@@ -71,6 +76,7 @@ func (s *Service) HangupExtension(ctx context.Context, extension, cause string) 
 	}
 	s.logger.Info("extension hangup requested",
 		"extension", binding.Extension,
+		"domain", binding.Domain,
 		"call_id", binding.CallKey.ID,
 		"node", binding.CallKey.Node,
 		"cause", cause,
@@ -78,7 +84,7 @@ func (s *Service) HangupExtension(ctx context.Context, extension, cause string) 
 	return resultFromBinding(binding), nil
 }
 
-func (s *Service) TransferExtension(ctx context.Context, extension string, req TransferRequest) (ExtensionResult, error) {
+func (s *Service) TransferExtension(ctx context.Context, domain, extension string, req TransferRequest) (ExtensionResult, error) {
 	target := strings.TrimSpace(req.Target)
 	if target == "" || len(target) > 128 || !targetPattern.MatchString(target) {
 		return ExtensionResult{}, fmt.Errorf("%w: invalid transfer target", ErrInvalidArgument)
@@ -88,8 +94,21 @@ func (s *Service) TransferExtension(ctx context.Context, extension string, req T
 		return ExtensionResult{}, fmt.Errorf("%w: invalid transfer context", ErrInvalidArgument)
 	}
 
-	binding, info, node, err := s.resolveExtension(extension)
+	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
+		return ExtensionResult{}, err
+	}
+	targetDomain := NormalizeDomain(req.TargetDomain)
+	if targetDomain == "" {
+		targetDomain = NormalizeDomain(binding.Domain)
+	}
+	if targetDomain == "" {
+		targetDomain = s.defaultDomain()
+	}
+	if !domainPattern.MatchString(targetDomain) {
+		return ExtensionResult{}, fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
+	}
+	if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
 		return ExtensionResult{}, err
 	}
 	leg := otherLeg(info, binding.LegID)
@@ -98,6 +117,15 @@ func (s *Service) TransferExtension(ctx context.Context, extension string, req T
 	}
 	if leg == nil || leg.State == string(LegEnded) {
 		return ExtensionResult{}, ErrCallNotActive
+	}
+	currentDomain := NormalizeDomain(leg.Domain)
+	if currentDomain == "" {
+		currentDomain = NormalizeDomain(info.Domain)
+	}
+	if targetDomain != currentDomain {
+		if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
+			return ExtensionResult{}, fmt.Errorf("set transfer domain: %w", err)
+		}
 	}
 	args := []string{"uuid_transfer", leg.ID, target}
 	if contextName != "" {
@@ -108,17 +136,19 @@ func (s *Service) TransferExtension(ctx context.Context, extension string, req T
 	}
 	s.logger.Info("extension transfer requested",
 		"extension", binding.Extension,
+		"domain", binding.Domain,
 		"call_id", binding.CallKey.ID,
 		"node", binding.CallKey.Node,
 		"leg", leg.ID,
 		"target", target,
+		"target_domain", targetDomain,
 		"context", contextName,
 	)
 	return resultFromBinding(binding), nil
 }
 
-func (s *Service) HoldExtension(ctx context.Context, extension string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(extension)
+func (s *Service) HoldExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
+	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
@@ -133,12 +163,12 @@ func (s *Service) HoldExtension(ctx context.Context, extension string) (Extensio
 		return ExtensionResult{}, fmt.Errorf("hold: %w", err)
 	}
 	s.setHeld(binding.CallKey, leg.ID, true)
-	s.logger.Info("extension hold requested", "extension", binding.Extension, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
+	s.logger.Info("extension hold requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
 
-func (s *Service) UnholdExtension(ctx context.Context, extension string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(extension)
+func (s *Service) UnholdExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
+	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
@@ -153,24 +183,24 @@ func (s *Service) UnholdExtension(ctx context.Context, extension string) (Extens
 		return ExtensionResult{}, fmt.Errorf("unhold: %w", err)
 	}
 	s.setHeld(binding.CallKey, leg.ID, false)
-	s.logger.Info("extension unhold requested", "extension", binding.Extension, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
+	s.logger.Info("extension unhold requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
 
-func (s *Service) MuteExtension(ctx context.Context, extension string) (ExtensionResult, error) {
-	return s.extensionSimpleControl(ctx, extension, "mute", func(leg *LegInfo) string {
+func (s *Service) MuteExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
+	return s.extensionSimpleControl(ctx, domain, extension, "mute", func(leg *LegInfo) string {
 		return "uuid_audio " + leg.ID + " start read mute"
 	})
 }
 
-func (s *Service) UnmuteExtension(ctx context.Context, extension string) (ExtensionResult, error) {
-	return s.extensionSimpleControl(ctx, extension, "unmute", func(leg *LegInfo) string {
+func (s *Service) UnmuteExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
+	return s.extensionSimpleControl(ctx, domain, extension, "unmute", func(leg *LegInfo) string {
 		return "uuid_audio " + leg.ID + " stop"
 	})
 }
 
-func (s *Service) extensionSimpleControl(ctx context.Context, extension, action string, command func(*LegInfo) string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(extension)
+func (s *Service) extensionSimpleControl(ctx context.Context, domain, extension, action string, command func(*LegInfo) string) (ExtensionResult, error) {
+	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
@@ -183,6 +213,7 @@ func (s *Service) extensionSimpleControl(ctx context.Context, extension, action 
 	}
 	s.logger.Info("extension "+action+" requested",
 		"extension", binding.Extension,
+		"domain", binding.Domain,
 		"call_id", binding.CallKey.ID,
 		"node", binding.CallKey.Node,
 		"leg", leg.ID,
@@ -201,7 +232,11 @@ func (s *Service) setHeld(key CallKey, legID string, held bool) {
 	}
 }
 
-func (s *Service) resolveExtension(extension string) (ExtensionBinding, CallInfo, *esl.Client, error) {
+func (s *Service) resolveExtension(domain, extension string) (ExtensionBinding, CallInfo, *esl.Client, error) {
+	domain, err := s.normalizeDomain(domain)
+	if err != nil {
+		return ExtensionBinding{}, CallInfo{}, nil, err
+	}
 	extension = strings.TrimSpace(extension)
 	if !extensionPattern.MatchString(extension) {
 		return ExtensionBinding{}, CallInfo{}, nil, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
@@ -209,9 +244,15 @@ func (s *Service) resolveExtension(extension string) (ExtensionBinding, CallInfo
 	if s.calls == nil || s.nodes == nil {
 		return ExtensionBinding{}, CallInfo{}, nil, ErrNodeUnavailable
 	}
-	binding, ok := s.calls.ExtensionBinding(extension)
+	binding, ok := s.calls.ExtensionBinding(domain, extension)
 	if !ok {
 		return ExtensionBinding{}, CallInfo{}, nil, ErrNoActiveCall
+	}
+	if binding.Reserved {
+		// A reservation belongs to an originate that has not created a call
+		// yet. Do not release it from a control request; that would allow a
+		// second allocation for the same extension.
+		return ExtensionBinding{}, CallInfo{}, nil, ErrExtensionBusy
 	}
 	call, ok := s.calls.Get(binding.CallKey)
 	if !ok {
@@ -223,7 +264,7 @@ func (s *Service) resolveExtension(extension string) (ExtensionBinding, CallInfo
 		s.calls.ReleaseExtensionCall(binding.CallKey)
 		return ExtensionBinding{}, CallInfo{}, nil, ErrNoActiveCall
 	}
-	node, err := s.node(binding.CallKey.Node)
+	node, err := s.node(binding.Domain, binding.CallKey.Node)
 	if err != nil {
 		return ExtensionBinding{}, CallInfo{}, nil, err
 	}
@@ -239,6 +280,7 @@ func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) Extension
 			Call: &ExtensionCall{
 				CallID:    binding.CallKey.ID,
 				Node:      binding.CallKey.Node,
+				Domain:    binding.Domain,
 				State:     string(ExtensionReserved),
 				StartedAt: binding.StartedAt,
 			},
@@ -270,6 +312,7 @@ func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) Extension
 		Call: &ExtensionCall{
 			CallID:    binding.CallKey.ID,
 			Node:      binding.CallKey.Node,
+			Domain:    info.Domain,
 			State:     info.State,
 			Direction: binding.Direction,
 			Peer:      binding.Peer,
@@ -283,6 +326,7 @@ func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) Extension
 func resultFromBinding(binding ExtensionBinding) ExtensionResult {
 	return ExtensionResult{
 		Extension: binding.Extension,
+		Domain:    binding.Domain,
 		CallID:    binding.CallKey.ID,
 		Node:      binding.CallKey.Node,
 	}
@@ -335,13 +379,27 @@ func hangupAll(ctx context.Context, node *esl.Client, info CallInfo, cause strin
 
 func extensionFromEndpoint(endpoint string) string {
 	matches := userEndpointRegexp.FindStringSubmatch(strings.TrimSpace(endpoint))
-	if len(matches) != 2 {
+	if len(matches) != 3 {
 		return ""
 	}
 	if !extensionPattern.MatchString(matches[1]) {
 		return ""
 	}
 	return matches[1]
+}
+
+// endpointDomain returns the domain part of a user/<ext>@<domain> endpoint.
+// A port is stripped so user/1000@example.com:5060 matches example.com.
+func endpointDomain(endpoint string) string {
+	matches := userEndpointRegexp.FindStringSubmatch(strings.TrimSpace(endpoint))
+	if len(matches) != 3 || matches[2] == "" {
+		return ""
+	}
+	domain := NormalizeDomain(matches[2])
+	if host, _, err := net.SplitHostPort(domain); err == nil {
+		domain = host
+	}
+	return domain
 }
 
 func addExportVars(vars map[string]string, names ...string) {

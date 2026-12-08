@@ -12,27 +12,27 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/httpapi"
+	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/version"
 )
 
 type App struct {
-	cfg       *config.Config
-	logger    *slog.Logger
-	store     *store.Store
-	nodes     *esl.NodeManager
-	calls     *telephony.Manager
-	cdrWriter *cdr.Writer
-	api       *httpapi.Server
+	cfg        *config.Config
+	logger     *slog.Logger
+	store      *store.Store
+	nodes      *esl.NodeManager
+	calls      *telephony.Manager
+	flow       *ivr.Manager
+	cdrWriter  *cdr.Writer
+	flowWriter *cdr.FlowWriter
+	api        *httpapi.Server
 }
 
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
-	if cfg.FSXML.Enabled {
-		return nil, fmt.Errorf("fsxml is enabled but no provider is configured")
-	}
-
 	st, err := store.Open(ctx, cfg.Database)
 	if err != nil {
 		return nil, err
@@ -43,11 +43,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 
 	clients := make([]*esl.Client, 0, len(cfg.FreeSWITCH.Nodes))
+	allNodes := make([]string, 0, len(cfg.FreeSWITCH.Nodes))
 	for _, node := range cfg.FreeSWITCH.Nodes {
 		if node.Disabled {
 			logger.Info("freeswitch node disabled", "node", node.Name)
 			continue
 		}
+		allNodes = append(allNodes, node.Name)
 		clients = append(clients, esl.NewClient(esl.Options{
 			Name:             node.Name,
 			Addr:             node.Addr,
@@ -61,8 +63,17 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			Logger:           logger,
 		}))
 	}
+	domainRoutes := make([]telephony.DomainRoute, 0, len(cfg.Telephony.Domains))
+	for _, domain := range cfg.Telephony.Domains {
+		domainRoutes = append(domainRoutes, telephony.DomainRoute{
+			Name:  domain.Name,
+			Nodes: domain.Nodes,
+		})
+	}
+	domains := telephony.NewDomainRouter(cfg.Telephony.DefaultDomain, domainRoutes, allNodes)
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
 	cdrWriter := cdr.NewWriter(st.CDR(), logger)
+	flowWriter := cdr.NewFlowWriter(st.CDR(), logger)
 	forceHangup := func(info telephony.CallInfo) {
 		hasForceClose := false
 		for _, leg := range info.LegDetails {
@@ -100,10 +111,17 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
 		ReconcileGrace:     cfg.Telephony.ReconcileGrace.Duration,
+		DefaultDomain:      cfg.Telephony.DefaultDomain,
 		Sink:               cdr.NewSink(cdrWriter),
 		ForceHangup:        forceHangup,
 	})
-	control := telephony.NewService(calls, nodes, logger)
+	flow := ivr.NewManager(ctx, calls, nodes, logger,
+		ivr.WithFlowProvider(st.Flows()),
+		ivr.WithFlowSink(flowWriter),
+		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
+	)
+	calls.SetEventSink(flow)
+	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{Domains: domains})
 	api := httpapi.New(httpapi.Deps{
 		Config:     cfg,
 		Logger:     logger,
@@ -111,17 +129,20 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Calls:      calls,
 		Service:    control,
 		Extensions: control,
+		FSXML:      fsxml.NewStaticProvider(),
 		Store:      st,
 	})
 
 	return &App{
-		cfg:       cfg,
-		logger:    logger,
-		store:     st,
-		nodes:     nodes,
-		calls:     calls,
-		cdrWriter: cdrWriter,
-		api:       api,
+		cfg:        cfg,
+		logger:     logger,
+		store:      st,
+		nodes:      nodes,
+		calls:      calls,
+		flow:       flow,
+		cdrWriter:  cdrWriter,
+		flowWriter: flowWriter,
+		api:        api,
 	}, nil
 }
 
@@ -131,6 +152,9 @@ func (a *App) Run(ctx context.Context) error {
 
 	if a.cdrWriter != nil {
 		a.cdrWriter.Start()
+	}
+	if a.flowWriter != nil {
+		a.flowWriter.Start()
 	}
 	if a.nodes != nil {
 		if err := a.nodes.Start(runCtx); err != nil {
@@ -234,13 +258,24 @@ func (a *App) reconcileOnce(ctx context.Context) {
 }
 
 func (a *App) close() {
-	// Stop event ingestion first, then drain call actors, and finally close
-	// the database. CDR flushing in later stages relies on this order.
+	// Stop flow actors before event ingestion and call actors, then drain
+	// call actors, and finally close the database. CDR flushing in later
+	// stages relies on this order.
+	if a.flow != nil {
+		a.flow.Close()
+	}
 	if a.nodes != nil {
 		a.nodes.Close()
 	}
 	if a.calls != nil {
 		a.calls.Close()
+	}
+	if a.flowWriter != nil {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := a.flowWriter.Close(flushCtx); err != nil {
+			a.logger.Warn("flow cdr flush failed", "error", err)
+		}
+		cancel()
 	}
 	if a.cdrWriter != nil {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

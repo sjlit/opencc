@@ -31,6 +31,14 @@ freeswitch:
       password: "ClueCon"
 
 telephony:
+  default_domain: "default"
+  # 多 domain 时配置 domain -> 可用节点；default_domain 必须是列表中的一项。
+  # 留空 domains 表示单 domain 模式，所有节点通用。
+  # domains:
+  #   - name: "a.example.com"
+  #     nodes: ["fs1", "fs2"]
+  #   - name: "b.example.com"
+  #     nodes: ["fs2"]
   primary_hangup_grace: 30s
   max_call_duration: 24h
   reconcile_interval: 30s

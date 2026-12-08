@@ -68,6 +68,7 @@ func FromCallInfo(info telephony.CallInfo) Record {
 			Node:        info.Node,
 			CallUUID:    info.ID,
 			LegUUID:     leg.ID,
+			Domain:      leg.Domain,
 			Direction:   leg.Direction,
 			Status:      leg.State,
 			StartEpoch:  epoch(leg.StartedAt),

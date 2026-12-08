@@ -18,6 +18,20 @@ func (s *Store) CDR() *CDRRepository {
 
 // UpsertCall writes one call and its current leg snapshots in a single
 // transaction. The unique keys make retries idempotent.
+func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
+	_, err := r.db.ExecContext(ctx, `
+INSERT INTO cdr_flows (
+	domain, fs_node, call_uuid, node_id, name, type, arguments, result, error, start_epoch, end_epoch
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		record.Domain, record.FSNode, record.CallUUID, record.NodeID, record.Name, record.Type,
+		record.Arguments, record.Result, record.Error, record.StartEpoch, record.EndEpoch,
+	)
+	if err != nil {
+		return fmt.Errorf("insert cdr flow %s/%s: %w", record.CallUUID, record.NodeID, err)
+	}
+	return nil
+}
+
 func (r *CDRRepository) UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -57,18 +71,19 @@ ON DUPLICATE KEY UPDATE
 	for _, leg := range legs {
 		_, err = tx.ExecContext(ctx, `
 INSERT INTO cdr_legs (
-	node, call_uuid, leg_uuid, direction, status,
+	node, call_uuid, leg_uuid, domain, direction, status,
 	start_epoch, answer_epoch, hangup_epoch, hangup_cause
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON DUPLICATE KEY UPDATE
 	call_uuid = VALUES(call_uuid),
+	domain = VALUES(domain),
 	direction = VALUES(direction),
 	status = VALUES(status),
 	start_epoch = VALUES(start_epoch),
 	answer_epoch = VALUES(answer_epoch),
 	hangup_epoch = VALUES(hangup_epoch),
 	hangup_cause = VALUES(hangup_cause)`,
-			leg.Node, leg.CallUUID, leg.LegUUID, leg.Direction, leg.Status,
+			leg.Node, leg.CallUUID, leg.LegUUID, leg.Domain, leg.Direction, leg.Status,
 			leg.StartEpoch, leg.AnswerEpoch, leg.HangupEpoch, leg.HangupCause,
 		)
 		if err != nil {

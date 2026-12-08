@@ -21,11 +21,21 @@ const (
 	defaultReconcileGrace     = 30 * time.Second
 )
 
+// CallEventSink receives events after the Manager has routed them. The sink
+// must never block the event loop; Flow Manager implementations enqueue into
+// per-call mailboxes and fail the flow on overflow.
+type CallEventSink interface {
+	CallEvent(key CallKey, event *esl.Event)
+	CallClosed(key CallKey)
+}
+
 type ManagerOptions struct {
 	PrimaryHangupGrace time.Duration
 	MaxCallDuration    time.Duration
 	ReconcileGrace     time.Duration
+	DefaultDomain      string
 	Sink               CallSink
+	EventSink          CallEventSink
 	// ForceHangup is called after a Call closes with legs that still need to
 	// be hung up in FreeSWITCH. Implementations must not block the Call actor.
 	ForceHangup func(CallInfo)
@@ -39,14 +49,16 @@ type Manager struct {
 	primaryHangupGrace time.Duration
 	maxCallDuration    time.Duration
 	reconcileGrace     time.Duration
+	defaultDomain      string
 	sink               CallSink
+	eventSink          CallEventSink
 	forceHangup        func(CallInfo)
 	extensions         *ExtensionRegistry
 
 	mutex       sync.RWMutex
 	calls       map[CallKey]*Call
-	legToCall   map[string]CallKey
-	callLegs    map[CallKey]map[string]struct{}
+	legToCall   map[LegKey]CallKey
+	callLegs    map[CallKey]map[LegKey]struct{}
 	closedCalls map[CallKey]time.Time
 	closed      bool
 
@@ -59,6 +71,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		PrimaryHangupGrace: defaultPrimaryHangupGrace,
 		MaxCallDuration:    defaultMaxCallDuration,
 		ReconcileGrace:     defaultReconcileGrace,
+		DefaultDomain:      DefaultDomain,
 	}
 	if len(opts) > 0 {
 		cfg = opts[0]
@@ -71,6 +84,10 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		if cfg.ReconcileGrace <= 0 {
 			cfg.ReconcileGrace = defaultReconcileGrace
 		}
+		cfg.DefaultDomain = NormalizeDomain(cfg.DefaultDomain)
+		if cfg.DefaultDomain == "" {
+			cfg.DefaultDomain = DefaultDomain
+		}
 	}
 	mgrCtx, cancel := context.WithCancel(ctx)
 	return &Manager{
@@ -80,12 +97,14 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		primaryHangupGrace: cfg.PrimaryHangupGrace,
 		maxCallDuration:    cfg.MaxCallDuration,
 		reconcileGrace:     cfg.ReconcileGrace,
+		defaultDomain:      cfg.DefaultDomain,
 		sink:               cfg.Sink,
+		eventSink:          cfg.EventSink,
 		forceHangup:        cfg.ForceHangup,
 		extensions:         NewExtensionRegistry(),
 		calls:              make(map[CallKey]*Call),
-		legToCall:          make(map[string]CallKey),
-		callLegs:           make(map[CallKey]map[string]struct{}),
+		legToCall:          make(map[LegKey]CallKey),
+		callLegs:           make(map[CallKey]map[LegKey]struct{}),
 		closedCalls:        make(map[CallKey]time.Time),
 	}
 }
@@ -131,6 +150,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 	if event == nil {
 		return
 	}
+	sink := m.eventSinkRef()
 	if event.Name() == "BACKGROUND_JOB" {
 		m.logger.Debug("background job",
 			"node", event.Node,
@@ -171,7 +191,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 			}
 			delete(m.closedCalls, key)
 		}
-		call = newCall(m.ctx, key, event.Timestamp(), m.logger, m.onCallClosed, m.sink,
+		call = newCall(m.ctx, key, DomainFromEvent(event, m.defaultDomain), event.Timestamp(), m.logger, m.onCallClosed, m.sink,
 			m.primaryHangupGrace, m.maxCallDuration)
 		m.calls[key] = call
 		m.wg.Add(1)
@@ -192,7 +212,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 				"call_id", key.ID, "node", key.Node, "event", event.Name(), "error", err)
 		}
 		if event.Name() == "CHANNEL_HANGUP_COMPLETE" || event.Name() == "CHANNEL_DESTROY" {
-			m.extensions.ReleaseLeg(event.UniqueID())
+			m.extensions.ReleaseLeg(LegKey{Node: event.Node, ID: event.UniqueID()})
 		}
 		return
 	}
@@ -208,6 +228,21 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		m.mutex.Unlock()
 	}
 	m.updateExtension(event, key)
+	if sink != nil {
+		sink.CallEvent(key, event)
+	}
+}
+
+func (m *Manager) SetEventSink(sink CallEventSink) {
+	m.mutex.Lock()
+	m.eventSink = sink
+	m.mutex.Unlock()
+}
+
+func (m *Manager) eventSinkRef() CallEventSink {
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	return m.eventSink
 }
 
 // updateExtension keeps the extension -> call registry in sync with the event
@@ -218,10 +253,11 @@ func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
 	if legID == "" {
 		return
 	}
+	legKey := LegKey{Node: event.Node, ID: legID}
 
 	switch event.Name() {
 	case "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
-		m.extensions.ReleaseLeg(legID)
+		m.extensions.ReleaseLeg(legKey)
 		return
 	}
 
@@ -229,13 +265,13 @@ func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
 	if extension == "" {
 		return
 	}
+	domain := DomainFromEvent(event, m.defaultDomain)
 	role := strings.TrimSpace(event.Get("variable_cc_role"))
 	direction := event.Get("Call-Direction")
 	peer := event.Get("Caller-Caller-ID-Number")
 	if direction == "outbound" {
 		peer = event.Get("Caller-Destination-Number")
 	}
-	domain := event.Getter("variable_cc_domain", "variable_domain_name", "Variable-domain_name")
 	if err := m.extensions.Bind(ExtensionBinding{
 		Extension: extension,
 		Domain:    domain,
@@ -248,6 +284,7 @@ func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
 	}); err != nil {
 		m.logger.Warn("extension binding rejected",
 			"extension", extension,
+			"domain", domain,
 			"call_id", key.ID,
 			"node", key.Node,
 			"leg", legID,
@@ -256,20 +293,20 @@ func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
 	}
 }
 
-func (m *Manager) ExtensionBinding(extension string) (ExtensionBinding, bool) {
-	return m.extensions.Get(extension)
+func (m *Manager) ExtensionBinding(domain, extension string) (ExtensionBinding, bool) {
+	return m.extensions.Get(domain, extension)
 }
 
-func (m *Manager) IsExtensionBusy(extension string) bool {
-	return m.extensions.Busy(extension)
+func (m *Manager) IsExtensionBusy(domain, extension string) bool {
+	return m.extensions.Busy(domain, extension)
 }
 
-func (m *Manager) TryReserveExtension(extension, callID string) error {
-	return m.extensions.TryReserve(extension, callID)
+func (m *Manager) TryReserveExtension(domain, extension, callID, node string) error {
+	return m.extensions.TryReserve(domain, extension, callID, node)
 }
 
-func (m *Manager) ReleaseExtensionReservation(extension, callID string) {
-	m.extensions.ReleaseReservation(extension, callID)
+func (m *Manager) ReleaseExtensionReservation(domain, extension, callID string) {
+	m.extensions.ReleaseReservation(domain, extension, callID)
 }
 
 func (m *Manager) ReleaseExtensionCall(key CallKey) {
@@ -292,14 +329,14 @@ func (m *Manager) resolveCallKey(event *esl.Event) (CallKey, bool) {
 		if leg == "" {
 			continue
 		}
-		if key, ok := m.legToCall[leg]; ok {
+		if key, ok := m.legToCall[LegKey{Node: event.Node, ID: leg}]; ok {
 			m.mutex.RUnlock()
 			return key, true
 		}
 	}
 	m.mutex.RUnlock()
 
-	id := event.Getter("variable_cc_call_id", "Channel-Call-UUID", "variable_call_uuid")
+	id := event.Getter("variable_cc_call_uuid", "variable_cc_call_id", "Channel-Call-UUID", "variable_call_uuid")
 	if id == "" {
 		id = event.UniqueID()
 	}
@@ -317,18 +354,19 @@ func (m *Manager) mapLegsLocked(event *esl.Event, key CallKey) {
 	}
 	set := m.callLegs[key]
 	if set == nil {
-		set = make(map[string]struct{}, len(legs))
+		set = make(map[LegKey]struct{}, len(legs))
 		m.callLegs[key] = set
 	}
 	for _, leg := range legs {
 		if leg == "" {
 			continue
 		}
-		if old, ok := m.legToCall[leg]; ok && old != key {
-			delete(m.callLegs[old], leg)
+		legKey := LegKey{Node: event.Node, ID: leg}
+		if old, ok := m.legToCall[legKey]; ok && old != key {
+			delete(m.callLegs[old], legKey)
 		}
-		m.legToCall[leg] = key
-		set[leg] = struct{}{}
+		m.legToCall[legKey] = key
+		set[legKey] = struct{}{}
 	}
 }
 
@@ -362,6 +400,9 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 			if leg.State == string(LegEnded) {
 				continue
 			}
+			if !leg.StartedAt.IsZero() && time.Since(leg.StartedAt) < m.reconcileGrace {
+				continue
+			}
 			if _, ok := liveLegs[leg.ID]; ok {
 				continue
 			}
@@ -374,6 +415,10 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 				m.logger.Warn("reconcile event send failed",
 					"call_id", item.call.ID(), "node", node, "leg", leg.ID, "error", err)
 				continue
+			}
+			m.extensions.ReleaseLeg(LegKey{Node: node, ID: leg.ID})
+			if sink := m.eventSinkRef(); sink != nil {
+				sink.CallEvent(item.call.Key(), event)
 			}
 			m.logger.Info("reconcile: closing missing leg",
 				"call_id", item.call.ID(), "node", node, "leg", leg.ID)
@@ -388,6 +433,7 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 
 func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	key := call.Key()
+	sink := m.eventSinkRef()
 	m.mutex.Lock()
 	if current := m.calls[key]; current == call {
 		delete(m.calls, key)
@@ -402,6 +448,9 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
 	m.extensions.ReleaseCall(key)
+	if sink != nil {
+		sink.CallClosed(key)
+	}
 	if m.forceHangup != nil {
 		m.forceHangup(info)
 	}
@@ -428,14 +477,22 @@ func (m *Manager) Get(key CallKey) (*Call, bool) {
 	return call, ok
 }
 
-func (m *Manager) FindByID(id string) []*Call {
+func (m *Manager) FindByID(domain, id string) []*Call {
+	domain = NormalizeDomain(domain)
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	result := make([]*Call, 0, 1)
 	for key, call := range m.calls {
-		if key.ID == id {
-			result = append(result, call)
+		if key.ID != id {
+			continue
 		}
+		if domain != "" {
+			info := call.Snapshot()
+			if info.Domain != domain {
+				continue
+			}
+		}
+		result = append(result, call)
 	}
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Node() < result[j].Node()
@@ -449,13 +506,21 @@ func (m *Manager) Count() int {
 	return len(m.calls)
 }
 
-func (m *Manager) Snapshots(node string) []CallInfo {
+func (m *Manager) Snapshots(domain, node string) []CallInfo {
+	domain = NormalizeDomain(domain)
 	m.mutex.RLock()
 	calls := make([]*Call, 0, len(m.calls))
 	for key, call := range m.calls {
-		if node == "" || key.Node == node {
-			calls = append(calls, call)
+		if node != "" && key.Node != node {
+			continue
 		}
+		if domain != "" {
+			info := call.Snapshot()
+			if info.Domain != domain {
+				continue
+			}
+		}
+		calls = append(calls, call)
 	}
 	m.mutex.RUnlock()
 

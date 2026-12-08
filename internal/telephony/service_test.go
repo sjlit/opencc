@@ -35,6 +35,113 @@ func TestServiceHangupErrors(t *testing.T) {
 	}
 }
 
+func TestOriginateRejectsEndpointDomainMismatch(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ctx, testLogger())
+	defer mgr.Close()
+	svc := NewService(mgr, esl.NewNodeManager(16), testLogger())
+
+	_, err := svc.Originate(ctx, OriginateRequest{
+		Domain:   "a.example.com",
+		Endpoint: "user/1001@b.example.com",
+	})
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument, got %v", err)
+	}
+	if mgr.IsExtensionBusy("a.example.com", "1001") {
+		t.Fatal("domain mismatch must not reserve the extension")
+	}
+}
+
+func TestEndpointDomain(t *testing.T) {
+	cases := map[string]string{
+		"user/1001@a.example.com":      "a.example.com",
+		"user/1001@A.Example.com:5060": "a.example.com",
+		"user/1001":                    "",
+		"sofia/gateway/trunk/1001":     "",
+	}
+	for endpoint, want := range cases {
+		if got := endpointDomain(endpoint); got != want {
+			t.Fatalf("endpointDomain(%q) = %q, want %q", endpoint, got, want)
+		}
+	}
+}
+
+func TestServiceTransferAcrossDomainsOnSameNode(t *testing.T) {
+	server, err := fake.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	var mutex sync.Mutex
+	var commands []string
+	server.APIHandler = func(command string) (string, error) {
+		mutex.Lock()
+		commands = append(commands, command)
+		mutex.Unlock()
+		return "+OK", nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := esl.NewClient(esl.Options{
+		Name: "fs1", Addr: server.Addr(), Password: "test",
+		EventBuffer: 16, WriterPool: 1, CommandTimeout: time.Second, Logger: testLogger(),
+	})
+	nodes := esl.NewNodeManager(16, client)
+	if err := nodes.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer nodes.Close()
+
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{DefaultDomain: "a.example.com"})
+	defer mgr.Close()
+	create := eventOnNode("CHANNEL_CREATE", "leg-a", "call-domain", "fs1")
+	create.Set("variable_cc_domain", "a.example.com")
+	mgr.HandleEvent(create)
+	createB := eventOnNode("CHANNEL_CREATE", "leg-b", "call-domain", "fs1")
+	createB.Set("variable_cc_domain", "a.example.com")
+	mgr.HandleEvent(createB)
+	bridge := bridgeEvent("leg-a", "call-domain", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "a.example.com")
+	mgr.HandleEvent(bridge)
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-domain"})
+		return ok && call.Snapshot().ActiveLegs == 2
+	})
+
+	router := NewDomainRouter("a.example.com", []DomainRoute{
+		{Name: "a.example.com", Nodes: []string{"fs1"}},
+		{Name: "b.example.com", Nodes: []string{"fs1"}},
+	}, []string{"fs1"})
+	svc := NewService(mgr, nodes, testLogger(), ServiceOptions{Domains: router})
+	if err := svc.Transfer(ctx, CallKey{Node: "fs1", ID: "call-domain"}, TransferRequest{
+		Target:       "2000",
+		TargetDomain: "b.example.com",
+		Context:      "default",
+		Leg:          "a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mutex.Lock()
+	defer mutex.Unlock()
+	want := []string{
+		"uuid_setvar leg-a cc_transfer_domain b.example.com",
+		"uuid_transfer leg-a 2000 XML default",
+	}
+	if len(commands) != len(want) {
+		t.Fatalf("commands = %v, want %v", commands, want)
+	}
+	for i := range want {
+		if commands[i] != want[i] {
+			t.Fatalf("commands = %v, want %v", commands, want)
+		}
+	}
+}
+
 func TestServiceCallControlCommands(t *testing.T) {
 	server, err := fake.Start("127.0.0.1:0")
 	if err != nil {

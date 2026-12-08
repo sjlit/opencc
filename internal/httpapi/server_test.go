@@ -57,6 +57,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		e.Set("Event-Name", "CHANNEL_CREATE")
 		e.Set("Unique-ID", "leg-"+node)
 		e.Set("variable_cc_call_id", "shared")
+		e.Set("variable_cc_domain", "example.com")
 		mgr.HandleEvent(e)
 	}
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr})
@@ -69,7 +70,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		return rec
 	}
 
-	rec := get("/api/v1/calls?node=fs1")
+	rec := get("/api/v1/domains/example.com/calls?node=fs1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -81,7 +82,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("unexpected fs1 calls: %+v", calls)
 	}
 
-	rec = get("/api/v1/calls?node=fs2")
+	rec = get("/api/v1/domains/example.com/calls?node=fs2")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -93,14 +94,14 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("unexpected fs2 calls: %+v", calls)
 	}
 
-	if rec = get("/api/v1/calls/shared?node=fs1"); rec.Code != http.StatusOK {
+	if rec = get("/api/v1/domains/example.com/calls/shared?node=fs1"); rec.Code != http.StatusOK {
 		t.Fatalf("detail status %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec = get("/api/v1/calls/shared"); rec.Code != http.StatusConflict {
+	if rec = get("/api/v1/domains/example.com/calls/shared"); rec.Code != http.StatusConflict {
 		t.Fatalf("ambiguous detail status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = get("/api/v1/calls?limit=1")
+	rec = get("/api/v1/domains/example.com/calls?limit=1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("paginated list status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -111,7 +112,7 @@ func TestCallNodeFiltering(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("paginated calls = %d, want 1", len(calls))
 	}
-	if rec = get("/api/v1/calls?limit=0"); rec.Code != http.StatusBadRequest {
+	if rec = get("/api/v1/domains/example.com/calls?limit=0"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid pagination status %d", rec.Code)
 	}
 }
@@ -182,12 +183,13 @@ func TestHangupAPI(t *testing.T) {
 	e.Set("Event-Name", "CHANNEL_CREATE")
 	e.Set("Unique-ID", "leg-1")
 	e.Set("variable_cc_call_id", "call-hangup")
+	e.Set("variable_cc_domain", "example.com")
 	mgr.HandleEvent(e)
 
 	svc := &fakeCallService{}
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr, Service: svc})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/calls/call-hangup/hangup?node=fs1&cause=USER_BUSY", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls/call-hangup/hangup?node=fs1&cause=USER_BUSY", nil)
 	req.Header.Set("X-API-Key", "secret")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -202,7 +204,7 @@ func TestHangupAPI(t *testing.T) {
 	}
 
 	svc.err = telephony.ErrCallNotFound
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/calls/call-hangup/hangup?node=fs1", nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls/call-hangup/hangup?node=fs1", nil)
 	req.Header.Set("X-API-Key", "secret")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -219,7 +221,7 @@ func TestOriginateAPI(t *testing.T) {
 	s := New(Deps{Config: cfg, Logger: logger, Service: svc})
 
 	body := `{"node":"fs1","endpoint":"user/1000@example.com","caller_id":"2000","timeout":30,"vars":{"x":"y"}}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls", strings.NewReader(body))
 	req.Header.Set("X-API-Key", "secret")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -233,7 +235,7 @@ func TestOriginateAPI(t *testing.T) {
 		t.Fatalf("unexpected originate body %s", rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(`{"endpoint":`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls", strings.NewReader(`{"endpoint":`))
 	req.Header.Set("X-API-Key", "secret")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -254,6 +256,7 @@ func TestTransferAndSimpleControls(t *testing.T) {
 	e.Set("Event-Name", "CHANNEL_CREATE")
 	e.Set("Unique-ID", "leg-1")
 	e.Set("variable_cc_call_id", "call-control")
+	e.Set("variable_cc_domain", "example.com")
 	mgr.HandleEvent(e)
 
 	svc := &fakeCallService{}
@@ -266,7 +269,7 @@ func TestTransferAndSimpleControls(t *testing.T) {
 		return rec
 	}
 
-	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","leg":"both"}`)
+	rec := post("/api/v1/domains/example.com/calls/call-control/transfer", `{"target":"2000","context":"default","leg":"both"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("transfer status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -275,7 +278,7 @@ func TestTransferAndSimpleControls(t *testing.T) {
 	}
 
 	for _, action := range []string{"hold", "unhold", "mute", "unmute"} {
-		rec = post("/api/v1/calls/call-control/"+action, "")
+		rec = post("/api/v1/domains/example.com/calls/call-control/"+action, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s status %d: %s", action, rec.Code, rec.Body.String())
 		}

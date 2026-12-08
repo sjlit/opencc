@@ -21,10 +21,25 @@ const (
 
 const extensionReservationTTL = 60 * time.Second
 
+// ExtensionKey scopes an extension to a domain. The same extension number may
+// exist in different domains, including on the same FreeSWITCH node.
+type ExtensionKey struct {
+	Domain    string
+	Extension string
+}
+
+func NewExtensionKey(domain, extension string) ExtensionKey {
+	return ExtensionKey{
+		Domain:    NormalizeDomain(domain),
+		Extension: strings.TrimSpace(extension),
+	}
+}
+
 // ExtensionCall is the active call currently associated with an extension.
 type ExtensionCall struct {
 	CallID    string    `json:"call_id"`
 	Node      string    `json:"node"`
+	Domain    string    `json:"domain,omitempty"`
 	State     string    `json:"state"`
 	Direction string    `json:"direction,omitempty"`
 	Peer      string    `json:"peer,omitempty"`
@@ -42,14 +57,14 @@ type ExtensionInfo struct {
 	Call      *ExtensionCall `json:"call,omitempty"`
 }
 
-// ExtensionBinding links one extension to one leg of a call. The leg belongs
-// to the extension; the peer leg is the other party.
+// ExtensionBinding links one extension in one domain to one leg of a call.
+// The leg belongs to the extension; the peer leg is the other party.
 type ExtensionBinding struct {
 	Extension string
 	Domain    string
 	CallKey   CallKey
 	LegID     string
-	LegIDs    map[string]struct{}
+	LegIDs    map[LegKey]struct{}
 	Role      string
 	Direction string
 	Peer      string
@@ -62,37 +77,43 @@ type ExtensionBinding struct {
 // "is this extension free?" atomically before a call is originated or queued.
 type ExtensionRegistry struct {
 	mutex       sync.RWMutex
-	byExtension map[string]ExtensionBinding
-	byLeg       map[string]string
+	byExtension map[ExtensionKey]ExtensionBinding
+	byLeg       map[LegKey]ExtensionKey
 }
 
 func NewExtensionRegistry() *ExtensionRegistry {
 	return &ExtensionRegistry{
-		byExtension: make(map[string]ExtensionBinding),
-		byLeg:       make(map[string]string),
+		byExtension: make(map[ExtensionKey]ExtensionBinding),
+		byLeg:       make(map[LegKey]ExtensionKey),
 	}
 }
 
 // Bind associates an extension with a leg. Re-binding the same call and leg is
-// idempotent. A second active call for the same extension is rejected.
+// idempotent. A second active call for the same domain/extension is rejected.
 func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 	binding.Extension = strings.TrimSpace(binding.Extension)
+	binding.Domain = NormalizeDomain(binding.Domain)
 	binding.LegID = strings.TrimSpace(binding.LegID)
-	if binding.Extension == "" || binding.LegID == "" || binding.CallKey.ID == "" {
+	if binding.Extension == "" || binding.Domain == "" || binding.LegID == "" || binding.CallKey.ID == "" {
 		return ErrInvalidArgument
 	}
+	legKey := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
 	if binding.LegIDs == nil {
-		binding.LegIDs = make(map[string]struct{}, 1)
+		binding.LegIDs = make(map[LegKey]struct{}, 1)
 	}
-	binding.LegIDs[binding.LegID] = struct{}{}
+	binding.LegIDs[legKey] = struct{}{}
+	key := NewExtensionKey(binding.Domain, binding.Extension)
 
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.pruneReservationsLocked()
 
-	if existing, ok := r.byExtension[binding.Extension]; ok {
+	if existing, ok := r.byExtension[key]; ok {
 		if existing.Reserved {
 			if existing.CallKey.ID != binding.CallKey.ID {
+				return ErrExtensionBusy
+			}
+			if existing.CallKey.Node != "" && binding.CallKey.Node != "" && existing.CallKey.Node != binding.CallKey.Node {
 				return ErrExtensionBusy
 			}
 			// Keep the reservation timestamp as the start of the allocation.
@@ -101,13 +122,13 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 			// Some endpoints expose the same extension on more than one leg
 			// of one call. Track every leg, but keep the first as the anchor.
 			if existing.LegIDs == nil {
-				existing.LegIDs = make(map[string]struct{}, 1)
-				existing.LegIDs[existing.LegID] = struct{}{}
+				existing.LegIDs = make(map[LegKey]struct{}, 1)
+				existing.LegIDs[LegKey{Node: existing.CallKey.Node, ID: existing.LegID}] = struct{}{}
 			}
-			existing.LegIDs[binding.LegID] = struct{}{}
+			existing.LegIDs[legKey] = struct{}{}
 			if existing.LegID != binding.LegID {
-				r.byExtension[binding.Extension] = existing
-				r.byLeg[binding.LegID] = binding.Extension
+				r.byExtension[key] = existing
+				r.byLeg[legKey] = key
 				return nil
 			}
 			// The binding is refreshed by every call event; keep the original
@@ -132,20 +153,24 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 			return ErrExtensionBusy
 		}
 	}
-	r.byExtension[binding.Extension] = binding
+	r.byExtension[key] = binding
 	for id := range binding.LegIDs {
-		r.byLeg[id] = binding.Extension
+		r.byLeg[id] = key
 	}
 	return nil
 }
 
-func (r *ExtensionRegistry) Get(extension string) (ExtensionBinding, bool) {
+func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, bool) {
+	key := NewExtensionKey(domain, extension)
+	if key.Extension == "" || key.Domain == "" {
+		return ExtensionBinding{}, false
+	}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.pruneReservationsLocked()
-	binding, ok := r.byExtension[strings.TrimSpace(extension)]
+	binding, ok := r.byExtension[key]
 	if ok && binding.LegIDs != nil {
-		legs := make(map[string]struct{}, len(binding.LegIDs))
+		legs := make(map[LegKey]struct{}, len(binding.LegIDs))
 		for legID := range binding.LegIDs {
 			legs[legID] = struct{}{}
 		}
@@ -154,90 +179,98 @@ func (r *ExtensionRegistry) Get(extension string) (ExtensionBinding, bool) {
 	return binding, ok
 }
 
-func (r *ExtensionRegistry) Busy(extension string) bool {
-	_, ok := r.Get(extension)
+func (r *ExtensionRegistry) Busy(domain, extension string) bool {
+	_, ok := r.Get(domain, extension)
 	return ok
 }
 
 // TryReserve marks an extension busy before the corresponding call exists.
 // This closes the check-then-originate race for ACD and outbound originate.
-func (r *ExtensionRegistry) TryReserve(extension, callID string) error {
+// node is the intended FreeSWITCH node; a later CHANNEL_CREATE on another
+// node must not consume the reservation.
+func (r *ExtensionRegistry) TryReserve(domain, extension, callID, node string) error {
+	domain = NormalizeDomain(domain)
 	extension = strings.TrimSpace(extension)
 	callID = strings.TrimSpace(callID)
-	if extension == "" || callID == "" {
+	node = strings.TrimSpace(node)
+	if domain == "" || extension == "" || callID == "" || node == "" {
 		return ErrInvalidArgument
 	}
+	key := NewExtensionKey(domain, extension)
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.pruneReservationsLocked()
-	if _, ok := r.byExtension[extension]; ok {
+	if _, ok := r.byExtension[key]; ok {
 		return ErrExtensionBusy
 	}
-	r.byExtension[extension] = ExtensionBinding{
+	r.byExtension[key] = ExtensionBinding{
 		Extension: extension,
-		CallKey:   CallKey{ID: callID},
+		Domain:    domain,
+		CallKey:   CallKey{Node: node, ID: callID},
 		StartedAt: time.Now(),
 		Reserved:  true,
 	}
 	return nil
 }
 
-func (r *ExtensionRegistry) ReleaseReservation(extension, callID string) {
-	extension = strings.TrimSpace(extension)
+func (r *ExtensionRegistry) ReleaseReservation(domain, extension, callID string) {
+	key := NewExtensionKey(domain, extension)
 	callID = strings.TrimSpace(callID)
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	binding, ok := r.byExtension[extension]
+	binding, ok := r.byExtension[key]
 	if ok && binding.Reserved && binding.CallKey.ID == callID {
-		delete(r.byExtension, extension)
+		delete(r.byExtension, key)
 	}
 }
 
 func (r *ExtensionRegistry) pruneReservationsLocked() {
 	now := time.Now()
-	for extension, binding := range r.byExtension {
+	for key, binding := range r.byExtension {
 		if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
-			delete(r.byExtension, extension)
+			delete(r.byExtension, key)
 		}
 	}
 }
 
 // ReleaseLeg removes the binding for a leg. It is safe to call for legs that
 // are not associated with an extension.
-func (r *ExtensionRegistry) ReleaseLeg(legID string) {
-	legID = strings.TrimSpace(legID)
-	if legID == "" {
+func (r *ExtensionRegistry) ReleaseLeg(leg LegKey) {
+	leg.Node = strings.TrimSpace(leg.Node)
+	leg.ID = strings.TrimSpace(leg.ID)
+	if leg.ID == "" {
 		return
 	}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	extension, ok := r.byLeg[legID]
+	key, ok := r.byLeg[leg]
 	if !ok {
 		return
 	}
-	delete(r.byLeg, legID)
-	binding, ok := r.byExtension[extension]
+	delete(r.byLeg, leg)
+	binding, ok := r.byExtension[key]
 	if !ok {
 		return
 	}
+	anchor := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
 	if binding.LegIDs == nil {
-		if binding.LegID == legID {
-			delete(r.byExtension, extension)
+		if anchor == leg {
+			delete(r.byExtension, key)
 		}
 		return
 	}
-	delete(binding.LegIDs, legID)
+	delete(binding.LegIDs, leg)
 	if len(binding.LegIDs) == 0 {
-		delete(r.byExtension, extension)
+		delete(r.byExtension, key)
 		return
 	}
-	if binding.LegID == legID {
+	if anchor == leg {
 		for id := range binding.LegIDs {
-			binding.LegID = id
+			binding.LegID = id.ID
 			break
 		}
 	}
-	r.byExtension[extension] = binding
+	r.byExtension[key] = binding
 }
 
 // ReleaseCall removes every extension binding for a closed call. It is a
@@ -245,21 +278,22 @@ func (r *ExtensionRegistry) ReleaseLeg(legID string) {
 func (r *ExtensionRegistry) ReleaseCall(key CallKey) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	for extension, binding := range r.byExtension {
+	for extKey, binding := range r.byExtension {
 		if binding.CallKey != key {
 			continue
 		}
 		if binding.LegIDs == nil {
-			if r.byLeg[binding.LegID] == extension {
-				delete(r.byLeg, binding.LegID)
+			legKey := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
+			if r.byLeg[legKey] == extKey {
+				delete(r.byLeg, legKey)
 			}
 		} else {
-			for legID := range binding.LegIDs {
-				if r.byLeg[legID] == extension {
-					delete(r.byLeg, legID)
+			for legKey := range binding.LegIDs {
+				if r.byLeg[legKey] == extKey {
+					delete(r.byLeg, legKey)
 				}
 			}
 		}
-		delete(r.byExtension, extension)
+		delete(r.byExtension, extKey)
 	}
 }

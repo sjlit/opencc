@@ -33,10 +33,12 @@ var (
 	hangupCauseRegex   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	extensionPattern   = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
 	rolePattern        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
-	userEndpointRegexp = regexp.MustCompile(`^user/([^@/]+)(?:@[^/]+)?$`)
+	domainPattern      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
+	userEndpointRegexp = regexp.MustCompile(`^user/([^@/]+)(?:@([^/]+))?$`)
 )
 
 type OriginateRequest struct {
+	Domain    string
 	Node      string
 	Endpoint  string
 	Extension string
@@ -47,6 +49,7 @@ type OriginateRequest struct {
 }
 
 type OriginateResult struct {
+	Domain string
 	Node   string
 	CallID string
 	JobID  string
@@ -54,14 +57,16 @@ type OriginateResult struct {
 
 type ExtensionResult struct {
 	Extension string `json:"extension"`
+	Domain    string `json:"domain,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Node      string `json:"node,omitempty"`
 }
 
 type TransferRequest struct {
-	Target  string
-	Context string
-	Leg     string // a, b or both
+	Target       string
+	TargetDomain string
+	Context      string
+	Leg          string // a, b or both
 }
 
 // CallService is the write-side call control API. New commands should be added
@@ -77,35 +82,80 @@ type CallService interface {
 }
 
 // ExtensionService is the extension-centric control surface. An extension has
-// at most one active call, so a command does not need a call ID.
+// at most one active call inside one domain, so a command does not need a call
+// ID.
 type ExtensionService interface {
-	Extension(ctx context.Context, extension string) (ExtensionInfo, error)
-	AnswerExtension(ctx context.Context, extension string) (ExtensionResult, error)
-	HangupExtension(ctx context.Context, extension, cause string) (ExtensionResult, error)
-	TransferExtension(ctx context.Context, extension string, req TransferRequest) (ExtensionResult, error)
-	HoldExtension(ctx context.Context, extension string) (ExtensionResult, error)
-	UnholdExtension(ctx context.Context, extension string) (ExtensionResult, error)
-	MuteExtension(ctx context.Context, extension string) (ExtensionResult, error)
-	UnmuteExtension(ctx context.Context, extension string) (ExtensionResult, error)
+	Extension(ctx context.Context, domain, extension string) (ExtensionInfo, error)
+	AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
+	HangupExtension(ctx context.Context, domain, extension, cause string) (ExtensionResult, error)
+	TransferExtension(ctx context.Context, domain, extension string, req TransferRequest) (ExtensionResult, error)
+	HoldExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
+	UnholdExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
+	MuteExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
+	UnmuteExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
+}
+
+type ServiceOptions struct {
+	Domains *DomainRouter
 }
 
 type Service struct {
-	calls  *Manager
-	nodes  *esl.NodeManager
-	logger *slog.Logger
+	calls   *Manager
+	nodes   *esl.NodeManager
+	logger  *slog.Logger
+	domains *DomainRouter
 }
 
-func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger) *Service {
+func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...ServiceOptions) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{calls: calls, nodes: nodes, logger: logger}
+	domains := NewDomainRouter(DefaultDomain, nil, nil)
+	if len(opts) > 0 && opts[0].Domains != nil {
+		domains = opts[0].Domains
+	}
+	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains}
+}
+
+func (s *Service) defaultDomain() string {
+	if s.domains == nil {
+		return DefaultDomain
+	}
+	return s.domains.DefaultDomain()
+}
+
+func (s *Service) normalizeDomain(domain string) (string, error) {
+	domain = NormalizeDomain(domain)
+	if domain == "" {
+		domain = s.defaultDomain()
+	}
+	if !domainPattern.MatchString(domain) {
+		return "", fmt.Errorf("%w: invalid domain", ErrInvalidArgument)
+	}
+	if s.domains != nil {
+		if _, ok := s.domains.Nodes(domain); !ok {
+			return "", fmt.Errorf("%w: %s", ErrDomainNotConfigured, domain)
+		}
+	}
+	return domain, nil
 }
 
 func (s *Service) Originate(ctx context.Context, req OriginateRequest) (OriginateResult, error) {
 	endpoint := strings.TrimSpace(req.Endpoint)
 	if endpoint == "" || len(endpoint) > 512 || !endpointPattern.MatchString(endpoint) {
 		return OriginateResult{}, fmt.Errorf("%w: invalid endpoint", ErrInvalidArgument)
+	}
+	epDomain := endpointDomain(endpoint)
+	domain := NormalizeDomain(req.Domain)
+	if domain == "" {
+		if epDomain != "" {
+			domain = epDomain
+		} else {
+			domain = s.defaultDomain()
+		}
+	}
+	if !domainPattern.MatchString(domain) {
+		return OriginateResult{}, fmt.Errorf("%w: invalid domain", ErrInvalidArgument)
 	}
 	if req.Timeout < 0 || req.Timeout > 3600 {
 		return OriginateResult{}, fmt.Errorf("%w: timeout must be between 0 and 3600", ErrInvalidArgument)
@@ -125,6 +175,10 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	if extension != "" && !extensionPattern.MatchString(extension) {
 		return OriginateResult{}, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
 	}
+	if epDomain != "" && epDomain != domain {
+		return OriginateResult{}, fmt.Errorf("%w: endpoint domain %q does not match request domain %q",
+			ErrInvalidArgument, epDomain, domain)
+	}
 	role := strings.TrimSpace(req.Role)
 	if role != "" && !rolePattern.MatchString(role) {
 		return OriginateResult{}, fmt.Errorf("%w: invalid role", ErrInvalidArgument)
@@ -140,7 +194,7 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 		}
 		vars[key] = value
 	}
-	node, err := s.node(req.Node)
+	node, err := s.node(domain, req.Node)
 	if err != nil {
 		return OriginateResult{}, err
 	}
@@ -148,20 +202,22 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	callID := uuid.NewString()
 	reserved := false
 	if extension != "" && s.calls != nil {
-		if err := s.calls.TryReserveExtension(extension, callID); err != nil {
+		if err := s.calls.TryReserveExtension(domain, extension, callID, node.Name()); err != nil {
 			return OriginateResult{}, err
 		}
 		reserved = true
 	}
 	releaseReservation := func() {
 		if reserved {
-			s.calls.ReleaseExtensionReservation(extension, callID)
+			s.calls.ReleaseExtensionReservation(domain, extension, callID)
 		}
 	}
 
+	vars["cc_call_uuid"] = callID
 	vars["cc_call_id"] = callID
+	vars["cc_domain"] = domain
 	vars["cc_primary"] = "true"
-	addExportVars(vars, "cc_call_id")
+	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain")
 	if extension != "" {
 		vars["cc_extension"] = extension
 		if role == "" {
@@ -203,8 +259,8 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 		return OriginateResult{}, fmt.Errorf("originate: %w", err)
 	}
 	s.logger.Info("originate submitted",
-		"node", node.Name(), "call_id", callID, "endpoint", endpoint, "job_id", jobID)
-	return OriginateResult{Node: node.Name(), CallID: callID, JobID: jobID}, nil
+		"domain", domain, "node", node.Name(), "call_id", callID, "endpoint", endpoint, "job_id", jobID)
+	return OriginateResult{Domain: domain, Node: node.Name(), CallID: callID, JobID: jobID}, nil
 }
 
 func (s *Service) Hangup(ctx context.Context, key CallKey, cause string) error {
@@ -246,9 +302,31 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 	if err != nil {
 		return err
 	}
+	targetDomain := NormalizeDomain(req.TargetDomain)
+	if targetDomain == "" {
+		targetDomain = NormalizeDomain(info.Domain)
+	}
+	if targetDomain == "" {
+		targetDomain = s.defaultDomain()
+	}
+	if !domainPattern.MatchString(targetDomain) {
+		return fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
+	}
+	if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
+		return err
+	}
 	leg, err := activeLeg(info, legPreference)
 	if err != nil {
 		return err
+	}
+	currentDomain := NormalizeDomain(leg.Domain)
+	if currentDomain == "" {
+		currentDomain = NormalizeDomain(info.Domain)
+	}
+	if targetDomain != currentDomain {
+		if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
+			return fmt.Errorf("set transfer domain: %w", err)
+		}
 	}
 	args := []string{"uuid_transfer", leg.ID}
 	switch legPreference {
@@ -265,7 +343,8 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 		return fmt.Errorf("transfer: %w", err)
 	}
 	s.logger.Info("transfer requested",
-		"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target, "context", contextName)
+		"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
+		"target_domain", targetDomain, "context", contextName)
 	return nil
 }
 
@@ -327,34 +406,82 @@ func (s *Service) callAndNode(key CallKey) (CallInfo, *esl.Client, error) {
 	if info.State == StateEnded.String() {
 		return CallInfo{}, nil, ErrCallNotFound
 	}
-	node, err := s.node(key.Node)
+	node, err := s.node(info.Domain, key.Node)
 	if err != nil {
 		return CallInfo{}, nil, err
 	}
 	return info, node, nil
 }
 
-func (s *Service) node(name string) (*esl.Client, error) {
+// checkTransferDomain rejects a transfer whose target domain is not served by
+// the node that currently owns the call. Cross-node handoff is intentionally
+// not implemented yet.
+func (s *Service) checkTransferDomain(domain, node string) error {
+	if s.domains == nil {
+		return nil
+	}
+	if _, ok := s.domains.Nodes(domain); !ok {
+		return fmt.Errorf("%w: %s", ErrDomainNotConfigured, domain)
+	}
+	if !s.domains.Allowed(domain, node) {
+		return fmt.Errorf("%w: target domain %s is not served by node %s", ErrCrossNodeTransfer, domain, node)
+	}
+	return nil
+}
+
+func (s *Service) node(domain, name string) (*esl.Client, error) {
 	if s.nodes == nil {
 		return nil, ErrNodeUnavailable
 	}
+	if s.domains == nil {
+		s.domains = NewDomainRouter(DefaultDomain, nil, nil)
+	}
 	name = strings.TrimSpace(name)
 	if name != "" {
+		if !s.domains.Allowed(domain, name) {
+			if _, ok := s.domains.Nodes(domain); !ok {
+				return nil, fmt.Errorf("%w: %s", ErrDomainNotConfigured, domain)
+			}
+			return nil, fmt.Errorf("%w: domain %s is not served by node %s", ErrNodeUnavailable, domain, name)
+		}
 		node, ok := s.nodes.Get(name)
 		if !ok || !node.Connected() {
 			return nil, ErrNodeUnavailable
 		}
 		return node, nil
 	}
+
+	allowed, ok := s.domains.Nodes(domain)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrDomainNotConfigured, domain)
+	}
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, node := range allowed {
+		allowedSet[node] = struct{}{}
+	}
+	var selected *esl.Client
 	for _, stats := range s.nodes.Stats() {
 		if !stats.Connected {
 			continue
 		}
-		if node, ok := s.nodes.Get(stats.Name); ok {
-			return node, nil
+		if len(allowedSet) > 0 {
+			if _, ok := allowedSet[stats.Name]; !ok {
+				continue
+			}
 		}
+		node, ok := s.nodes.Get(stats.Name)
+		if !ok {
+			continue
+		}
+		if selected != nil {
+			return nil, ErrNodeAmbiguous
+		}
+		selected = node
 	}
-	return nil, ErrNodeUnavailable
+	if selected == nil {
+		return nil, ErrNodeUnavailable
+	}
+	return selected, nil
 }
 
 func activeLeg(info CallInfo, preference string) (*LegInfo, error) {

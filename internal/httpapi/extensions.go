@@ -12,6 +12,7 @@ import (
 type extensionActionResponse struct {
 	Status    string `json:"status"`
 	Extension string `json:"extension"`
+	Domain    string `json:"domain,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Node      string `json:"node,omitempty"`
 }
@@ -21,7 +22,7 @@ func (s *Server) handleExtension(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
 		return
 	}
-	info, err := s.extensions.Extension(r.Context(), r.PathValue("ext"))
+	info, err := s.extensions.Extension(r.Context(), r.PathValue("domain"), r.PathValue("ext"))
 	if err != nil {
 		writeExtensionError(w, r, err)
 		return
@@ -30,15 +31,15 @@ func (s *Server) handleExtension(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExtensionAnswer(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "answer_requested", func(ctx context.Context, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.AnswerExtension(ctx, extension)
+	s.handleExtensionAction(w, r, "answer_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
+		return s.extensions.AnswerExtension(ctx, domain, extension)
 	})
 }
 
 func (s *Server) handleExtensionHangup(w http.ResponseWriter, r *http.Request) {
 	cause := strings.TrimSpace(r.URL.Query().Get("cause"))
-	s.handleExtensionAction(w, r, "hangup_requested", func(ctx context.Context, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.HangupExtension(ctx, extension, cause)
+	s.handleExtensionAction(w, r, "hangup_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
+		return s.extensions.HangupExtension(ctx, domain, extension, cause)
 	})
 }
 
@@ -52,9 +53,10 @@ func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	result, err := s.extensions.TransferExtension(r.Context(), r.PathValue("ext"), telephony.TransferRequest{
-		Target:  req.Target,
-		Context: req.Context,
+	result, err := s.extensions.TransferExtension(r.Context(), r.PathValue("domain"), r.PathValue("ext"), telephony.TransferRequest{
+		Target:       req.Target,
+		TargetDomain: req.TargetDomain,
+		Context:      req.Context,
 	})
 	if err != nil {
 		writeExtensionError(w, r, err)
@@ -63,41 +65,42 @@ func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, extensionActionResponse{
 		Status:    "transfer_requested",
 		Extension: result.Extension,
+		Domain:    result.Domain,
 		CallID:    result.CallID,
 		Node:      result.Node,
 	})
 }
 
 func (s *Server) handleExtensionHold(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "hold_requested", func(ctx context.Context, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.HoldExtension(ctx, extension)
+	s.handleExtensionAction(w, r, "hold_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
+		return s.extensions.HoldExtension(ctx, domain, extension)
 	})
 }
 
 func (s *Server) handleExtensionUnhold(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "unhold_requested", func(ctx context.Context, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.UnholdExtension(ctx, extension)
+	s.handleExtensionAction(w, r, "unhold_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
+		return s.extensions.UnholdExtension(ctx, domain, extension)
 	})
 }
 
 func (s *Server) handleExtensionMute(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "mute_requested", func(ctx context.Context, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.MuteExtension(ctx, extension)
+	s.handleExtensionAction(w, r, "mute_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
+		return s.extensions.MuteExtension(ctx, domain, extension)
 	})
 }
 
 func (s *Server) handleExtensionUnmute(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "unmute_requested", func(ctx context.Context, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.UnmuteExtension(ctx, extension)
+	s.handleExtensionAction(w, r, "unmute_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
+		return s.extensions.UnmuteExtension(ctx, domain, extension)
 	})
 }
 
-func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request, status string, action func(context.Context, string) (telephony.ExtensionResult, error)) {
+func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request, status string, action func(context.Context, string, string) (telephony.ExtensionResult, error)) {
 	if s.extensions == nil {
 		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
 		return
 	}
-	result, err := action(r.Context(), r.PathValue("ext"))
+	result, err := action(r.Context(), r.PathValue("domain"), r.PathValue("ext"))
 	if err != nil {
 		writeExtensionError(w, r, err)
 		return
@@ -105,6 +108,7 @@ func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request, s
 	writeJSON(w, http.StatusOK, extensionActionResponse{
 		Status:    status,
 		Extension: result.Extension,
+		Domain:    result.Domain,
 		CallID:    result.CallID,
 		Node:      result.Node,
 	})
@@ -124,6 +128,12 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrNodeAmbiguous):
+		writeError(w, http.StatusConflict, "NODE_AMBIGUOUS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDomainNotConfigured):
+		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrCrossNodeTransfer):
+		writeError(w, http.StatusConflict, "CROSS_NODE_TRANSFER_UNSUPPORTED", err.Error(), requestID(r.Context()))
 	default:
 		writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
 	}

@@ -44,6 +44,9 @@ freeswitch:
 	if cfg.Telephony.MaxCallDuration.Duration == 0 {
 		t.Fatal("expected default max call duration")
 	}
+	if cfg.Telephony.DefaultDomain != "default" {
+		t.Fatalf("unexpected default domain %q", cfg.Telephony.DefaultDomain)
+	}
 }
 
 func TestLoadRejectsUnknownFields(t *testing.T) {
@@ -125,5 +128,46 @@ func TestValidateDuplicateNode(t *testing.T) {
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected duplicate node error")
+	}
+}
+
+func TestValidateDomains(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.APIKey = "test-key"
+	cfg.FreeSWITCH.Nodes = []Node{
+		{Name: "fs1", Addr: "127.0.0.1:8021"},
+		{Name: "fs2", Addr: "127.0.0.1:8022"},
+	}
+	cfg.Telephony.Domains = []Domain{
+		{Name: "A.Example.com", Nodes: []string{"fs1", " fs2 "}},
+	}
+	cfg.Telephony.DefaultDomain = "a.example.com"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid domains rejected: %v", err)
+	}
+	if cfg.Telephony.Domains[0].Name != "a.example.com" {
+		t.Fatalf("domain not normalized: %q", cfg.Telephony.Domains[0].Name)
+	}
+	if cfg.Telephony.Domains[0].Nodes[1] != "fs2" {
+		t.Fatalf("node not trimmed: %q", cfg.Telephony.Domains[0].Nodes[1])
+	}
+
+	cfg.Telephony.Domains = []Domain{{Name: "a.example.com", Nodes: []string{"missing"}}}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected unknown node validation error")
+	}
+
+	cfg.Telephony.Domains = []Domain{
+		{Name: "a.example.com"},
+		{Name: "a.example.com"},
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected duplicate domain validation error")
+	}
+	cfg.Telephony.Domains = []Domain{{Name: "a.example.com"}}
+	cfg.Telephony.DefaultDomain = "missing.example.com"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected default domain validation error")
 	}
 }

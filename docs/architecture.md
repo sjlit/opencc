@@ -51,8 +51,38 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 原则：**一个可变状态只有一个写者。** Call 的内部状态由 actor goroutine 独占；
 对外只发布不可变 `CallInfo` 快照，HTTP/CDR 读取快照时不需要加锁。
 
-Call 的身份是 `{node, call_id}`。`cc_call_id` 可能由业务提供，不能假设跨节点唯一；
-同一 `call_id` 出现在不同 FreeSWITCH 节点时是两个独立 Call。
+Call 的身份是 `{node, call_uuid}`。`cc_call_id` 是业务字段；内部 CallUUID
+由 opencc 生成或取入口 A-leg UUID，不再直接使用业务 ID 作为主键。
+
+`cc_call_uuid` 在入口 dialplan / originate 中注入，并导出给 B-leg。如果
+`CHANNEL_CREATE` 早于 dialplan，Manager 会先以 A-leg Unique-ID 建立 Call，
+后续事件仍通过 leg mapping 归入同一个 Call。
+
+## Domain / Node
+
+domain 是业务隔离边界，node 是 FreeSWITCH 运行实例。两者不是一一对应：
+
+- 一个 domain 可以配置多个 node；
+- 一个 node 可以服务多个 domain；
+- 分机身份是 `{domain, extension}`；
+- 一个 Call 只属于一个 node，但同一节点上的 leg 可以属于不同 domain；
+- 跨 domain 转接只支持同一 node；跨 node 转接暂不支持。
+
+配置：
+
+```yaml
+telephony:
+  default_domain: a.example.com
+  domains:
+    - name: a.example.com
+      nodes: [fs1, fs2]
+    - name: b.example.com
+      nodes: [fs2]
+```
+
+`telephony.domains` 为空时是单 domain 模式，所有 node 都可用。配置了
+domains 后，未知 domain 或 domain 不在目标 node 上会拒绝，不会回退到
+“第一个已连接节点”。
 
 Call 状态由 per-leg 状态聚合：
 
@@ -104,43 +134,51 @@ Call Actor mailbox
 
 阶段 1 的验证结果（FreeSWITCH 1.10.10）：
 
-- `variable_cc_call_id` 可以显式传播到 A/B leg，推荐作为业务 Call ID；
+- `variable_cc_call_uuid` 是 opencc 内部 Call 主键，入口 dialplan / originate
+  设置并导出；业务上的 `cc_call_id` 不再作为主键；
 - B-leg 的 `Channel-Call-UUID` 是它**自己的** UUID，不是父 Call 的 UUID；
   不能只依赖 `Channel-Call-UUID` 合并 A/B leg；
-- 已通过 `originate {cc_call_id=test-123,...}` 验证 A/B leg 能归入同一个 Call；
-- 入呼 dialplan 应在最早的 dialplan 位置设置 `cc_call_id=${uuid}` 并 `export cc_call_id`；
+- 入呼 dialplan 应在最早的 dialplan 位置设置 `cc_call_uuid=${call_uuid}`；
+  需要传给 B-leg 时使用 `export_vars=cc_call_uuid,cc_domain` 或显式赋值导出；
   如果 CHANNEL_CREATE 事件早于 dialplan，Manager 会先以 A-leg Unique-ID 建立 Call，
   后续事件仍通过 leg mapping 归入同一个 Call。
+- `variable_cc_domain` 记录业务 domain，入口和 originate 都必须设置，并导出给 B-leg。
 
 事件路由优先级：
 
 1. 已建立的 leg → Call 映射（保证 B-leg / bridge 事件归入已有 Call）
-2. `variable_cc_call_id`
-3. `Channel-Call-UUID` / `variable_call_uuid`（注意 B-leg 是独立 UUID）
-4. `Unique-ID`
-5. B-leg 通过 `variable_originating_leg_uuid` 反查父 Call
+2. `variable_cc_call_uuid`
+3. `variable_cc_call_id`
+4. `Channel-Call-UUID` / `variable_call_uuid`（注意 B-leg 是独立 UUID）
+5. `Unique-ID`
+6. B-leg 通过 `variable_originating_leg_uuid` 反查父 Call
 
-Manager 内部使用 `{node, call_id}` 作为 Call key。`variable_cc_call_id` 由业务
-设置，可能在不同节点重复，因此不能只用它作为全局唯一标识。
+Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
+`{node, leg_uuid}`。`cc_call_id` 只保留为业务字段。
 
 事件 header 查找是大小写不敏感的，兼容 `Bridge-A-Unique-ID` 这类 FreeSWITCH
 原始 header。
 
 ## 分机控制
 
-业务控制以分机为主键，Call ID 只作为响应和日志字段。约束是：**一个分机同一
-时间最多一个活跃 Call**，振铃、通话、保持都算 busy。
+业务控制以 `{domain, extension}` 为主键，Call ID 只作为响应和日志字段。约束是：
+**同一个 domain 内的分机同一时间最多一个活跃 Call**，振铃、通话、保持都算 busy。
+同一分机号可以在不同 domain 下同时存在。
 
-- `LegInfo.Extension` / `LegInfo.Role` 来自 `variable_cc_extension` /
-  `variable_cc_role`；
-- `ExtensionRegistry` 保存 `extension -> {call_key, leg_ids, anchor_leg_id}`，由 Manager 在
-  `CHANNEL_CREATE/ANSWER/BRIDGE/HANGUP/DESTROY` 时更新；
+- `LegInfo.Extension` / `LegInfo.Role` / `LegInfo.Domain` 来自
+  `variable_cc_extension` / `variable_cc_role` / `variable_cc_domain`；
+- `ExtensionRegistry` 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
+  由 Manager 在 `CHANNEL_CREATE/ANSWER/BRIDGE/HANGUP/DESTROY` 时更新；leg
+  映射使用 `{node, leg_uuid}`，避免不同节点的同名 UUID 冲突；
 - `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
-- 控制命令先按分机解析到 `{call_key, leg_id}`，再复用底层 ESL 命令；
+- 控制命令先按 `{domain, extension}` 解析到 `{call_key, leg_id}`，再复用底层 ESL 命令；
 - `hangup` 默认挂断整个 Call；`hold` 操作对端 leg，`mute` 操作分机自己的 leg；
-- 新呼叫/ACD 分配前用 `TryReserve` 原子占用分机，`CHANNEL_CREATE` 后由
-  `Bind` 替换 reservation；命令失败时释放，未建立呼叫的 reservation 60 秒过期；
-- 这样避免两个分配器同时选中同一分机，也避免“检查后、创建前”的竞态。
+- 新呼叫/ACD 分配前用 `TryReserve(domain, extension, callID, node)` 原子占用分机，
+  `CHANNEL_CREATE` 后由 `Bind` 替换 reservation；命令失败时释放，未建立呼叫的
+  reservation 60 秒过期；
+- reservation 绑定了目标 node，CHANNEL_CREATE 出现在其他 node 时拒绝；
+- `transfer` 的 `target_domain` 默认当前 domain；目标 domain 不在当前 Call
+  的 node 上时返回 `CROSS_NODE_TRANSFER_UNSUPPORTED`。
 
 ## CDR
 
@@ -154,9 +192,62 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
 停止事件接入 → 关闭所有 Call Actor → 刷新 CDR → 关闭 MySQL
 ```
 
-`cdr_calls` / `cdr_legs` 的唯一键包含 `node`，因此不同节点上的同名
-`cc_call_id` 不会互相覆盖。进行中的通话在开始/状态更新阶段就会落库，
-进程重启后至少保留已写入的部分。
+`cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
+leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在一起。
+`cdr_flows` 记录 `domain` 和 `fs_node`。进行中的通话在开始/状态更新阶段就会
+落库，进程重启后至少保留已写入的部分。
+
+## FreeSWITCH 入口
+
+阶段 2.1 的 `/fs/xml` 只提供 `opencc` context 的 entry dialplan，不承载业务流程：
+
+```text
+/fs/xml (dialplan binding)
+  └─ Hunt-Context=opencc
+       set cc_call_uuid=${call_uuid}
+       set cc_call_id=${call_uuid}
+       set cc_domain=<请求 domain>
+       set cc_primary=true
+       set cc_role=caller
+       set cc_flow_id=default
+       set cc_flow_version=1
+       export cc_call_uuid=${call_uuid}
+       export cc_domain=<请求 domain>
+       answer
+       park
+```
+
+- directory 继续走 FreeSWITCH 静态 XML，不绑定 `mod_xml_curl` directory；
+- 其他 dialplan context 返回空文档，由 FreeSWITCH 回退到本地静态 dialplan；
+- `cc_call_uuid` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸
+  `export cc_call_id`；实测 FreeSWITCH 会把裸 export 解释为导出变量并置为
+  `UNDEF`，显式赋值 export 才安全；
+- 真实的流程节点以后由 Go Flow Actor 接管，`/fs/xml` 不生成 IVR 图。
+
+## Flow Actor
+
+阶段 2 的 IVR 由 `internal/ivr` 的 FlowActor 执行：
+
+```text
+Manager
+  ├─ Call Actor       通话状态
+  └─ CallEventSink ──▶ ivr.Manager
+                         └─ FlowActor（每个 Call 一个）
+                              └─ ESL commands / events
+```
+
+- `CHANNEL_PARK` 且 `cc_flow_id` 非空时创建 FlowActor；
+- FlowActor 独立于 Call Actor，Call Actor 不执行媒介应用；
+- 节点执行前设置 `cc_flow_exec=<uuid>`，再发送 ESL 命令；
+- 事件必须带匹配的 `cc_flow_exec` 才被当前节点接受，迟到事件丢弃；
+- 节点超时、挂断、FlowManager 关闭都会取消当前节点；
+- mailbox 满时停止 FlowActor，不做静默丢弃；
+- 流程定义存储在 MySQL `flows`，按 `domain + flow_id + version` 加载并缓存；
+  migration 会 seed `default` domain 的 `default` v1；
+- 真机验证节点为 start/playback/menu/getdigit/condition/assignment/sleep/
+  transfer/hangup；
+- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、fs_node；
+- queue/ACD 和流程 CRUD/reload 仍在后续阶段。
 
 ## 失败处理
 
@@ -175,7 +266,8 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
   `max_duration`；
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
   缓冲队列满时记录告警并丢弃新到达的快照；
-- `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；
+- `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；阶段 2.1 只绑定
+  dialplan，directory 仍走静态 XML；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。
 
 ## 后续阶段

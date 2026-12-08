@@ -4,8 +4,16 @@
 
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
-和 CDR 异步落库已落地。业务控制优先使用
-`/api/v1/extensions/{ext}/...`；IVR/ACD 待开发。
+、CDR 异步落库、`/fs/xml` opencc entry dialplan、MySQL flows 和 FlowActor
+基础节点已落地。分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
+`/api/v1/domains/{domain}/extensions/{ext}/...`。queue/ACD 和流程 CRUD 待开发。
+
+domain 与 node 的关系：
+
+- 一个 domain 可以跨多个 FreeSWITCH 节点；
+- 一个 Call 只在一台 FreeSWITCH 上；
+- 跨 domain 转接只支持同节点，跨节点转接暂不支持；
+- 未配置 `telephony.domains` 时为单 domain 模式，所有节点通用。
 
 安全默认值：
 
@@ -32,6 +40,21 @@ OPENCC_CONFIG=configs/config.local.yaml go run ./cmd/cc
 ```
 
 默认 HTTP 端口：`32180`。
+
+domain 路由在 `telephony` 配置：
+
+```yaml
+telephony:
+  default_domain: "a.example.com"
+  domains:
+    - name: "a.example.com"
+      nodes: ["fs1", "fs2"]
+    - name: "b.example.com"
+      nodes: ["fs2"]
+```
+
+配置了多个节点时，Originate 需要显式指定 `node`；未配置 `domains` 时是
+单 domain 模式，所有节点通用。
 
 健康检查：
 

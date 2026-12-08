@@ -21,13 +21,16 @@ type fakeExtensionService struct {
 	transfer telephony.TransferRequest
 }
 
-func (f *fakeExtensionService) Extension(_ context.Context, extension string) (telephony.ExtensionInfo, error) {
+func (f *fakeExtensionService) Extension(_ context.Context, domain, extension string) (telephony.ExtensionInfo, error) {
 	if f.err != nil {
 		return telephony.ExtensionInfo{}, f.err
 	}
 	info := f.info
 	if info.Extension == "" {
 		info.Extension = extension
+	}
+	if info.Domain == "" {
+		info.Domain = domain
 	}
 	return info, nil
 }
@@ -41,35 +44,38 @@ func (f *fakeExtensionService) action(name string) (telephony.ExtensionResult, e
 	if result.Extension == "" {
 		result.Extension = "1001"
 	}
+	if result.Domain == "" {
+		result.Domain = "example.com"
+	}
 	return result, nil
 }
 
-func (f *fakeExtensionService) AnswerExtension(context.Context, string) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) AnswerExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
 	return f.action("answer")
 }
 
-func (f *fakeExtensionService) HangupExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) HangupExtension(context.Context, string, string, string) (telephony.ExtensionResult, error) {
 	return f.action("hangup")
 }
 
-func (f *fakeExtensionService) TransferExtension(_ context.Context, _ string, req telephony.TransferRequest) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) TransferExtension(_ context.Context, _ string, _ string, req telephony.TransferRequest) (telephony.ExtensionResult, error) {
 	f.transfer = req
 	return f.action("transfer")
 }
 
-func (f *fakeExtensionService) HoldExtension(context.Context, string) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) HoldExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
 	return f.action("hold")
 }
 
-func (f *fakeExtensionService) UnholdExtension(context.Context, string) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) UnholdExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
 	return f.action("unhold")
 }
 
-func (f *fakeExtensionService) MuteExtension(context.Context, string) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) MuteExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
 	return f.action("mute")
 }
 
-func (f *fakeExtensionService) UnmuteExtension(context.Context, string) (telephony.ExtensionResult, error) {
+func (f *fakeExtensionService) UnmuteExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
 	return f.action("unmute")
 }
 
@@ -92,7 +98,7 @@ func TestExtensionAPI(t *testing.T) {
 	}
 	s := newExtensionTestServer(svc)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/1001", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/domains/example.com/extensions/1001", nil)
 	req.Header.Set("X-API-Key", "secret")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -104,7 +110,7 @@ func TestExtensionAPI(t *testing.T) {
 	}
 
 	for _, action := range []string{"answer", "hangup", "hold", "unhold", "mute", "unmute"} {
-		req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/"+action, nil)
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/"+action, nil)
 		req.Header.Set("X-API-Key", "secret")
 		rec = httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
@@ -116,7 +122,7 @@ func TestExtensionAPI(t *testing.T) {
 		t.Fatalf("actions = %v", svc.actions)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/transfer", strings.NewReader(`{"target":"2000","context":"default"}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/transfer", strings.NewReader(`{"target":"2000","context":"default"}`))
 	req.Header.Set("X-API-Key", "secret")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -132,7 +138,7 @@ func TestExtensionAPIErrors(t *testing.T) {
 	svc := &fakeExtensionService{err: telephony.ErrNoActiveCall}
 	s := newExtensionTestServer(svc)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/hangup", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/hangup", nil)
 	req.Header.Set("X-API-Key", "secret")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -141,7 +147,7 @@ func TestExtensionAPIErrors(t *testing.T) {
 	}
 
 	svc.err = telephony.ErrExtensionBusy
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/answer", nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/answer", nil)
 	req.Header.Set("X-API-Key", "secret")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -152,7 +158,7 @@ func TestExtensionAPIErrors(t *testing.T) {
 
 func TestExtensionAPIWithoutControl(t *testing.T) {
 	s := newExtensionTestServer(nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/1001", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/domains/example.com/extensions/1001", nil)
 	req.Header.Set("X-API-Key", "secret")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)

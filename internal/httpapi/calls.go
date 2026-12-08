@@ -22,9 +22,10 @@ type originateRequestBody struct {
 }
 
 type transferRequestBody struct {
-	Target  string `json:"target"`
-	Context string `json:"context"`
-	Leg     string `json:"leg"`
+	Target       string `json:"target"`
+	TargetDomain string `json:"target_domain"`
+	Context      string `json:"context"`
+	Leg          string `json:"leg"`
 }
 
 const (
@@ -42,8 +43,9 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
+	domain := telephony.NormalizeDomain(r.PathValue("domain"))
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
-	calls := s.calls.Snapshots(node)
+	calls := s.calls.Snapshots(domain, node)
 	if offset >= len(calls) {
 		calls = []telephony.CallInfo{}
 	} else {
@@ -79,6 +81,7 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.service.Originate(r.Context(), telephony.OriginateRequest{
+		Domain:    r.PathValue("domain"),
 		Node:      req.Node,
 		Endpoint:  req.Endpoint,
 		Extension: req.Extension,
@@ -93,6 +96,7 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":  "originate_submitted",
+		"domain":  result.Domain,
 		"node":    result.Node,
 		"call_id": result.CallID,
 		"job_id":  result.JobID,
@@ -131,9 +135,10 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.service.Transfer(r.Context(), key, telephony.TransferRequest{
-		Target:  req.Target,
-		Context: req.Context,
-		Leg:     req.Leg,
+		Target:       req.Target,
+		TargetDomain: req.TargetDomain,
+		Context:      req.Context,
+		Leg:          req.Leg,
 	}); err != nil {
 		writeControlError(w, r, err)
 		return
@@ -201,6 +206,12 @@ func writeControlError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, "EXTENSION_BUSY", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrNodeAmbiguous):
+		writeError(w, http.StatusConflict, "NODE_AMBIGUOUS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDomainNotConfigured):
+		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrCrossNodeTransfer):
+		writeError(w, http.StatusConflict, "CROSS_NODE_TRANSFER_UNSUPPORTED", err.Error(), requestID(r.Context()))
 	default:
 		writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
 	}
@@ -212,17 +223,21 @@ func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephon
 		return telephony.CallKey{}, false
 	}
 	id := r.PathValue("id")
+	domain := telephony.NormalizeDomain(r.PathValue("domain"))
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	if node != "" {
 		key := telephony.CallKey{Node: node, ID: id}
-		if _, ok := s.calls.Get(key); !ok {
+		if call, ok := s.calls.Get(key); !ok {
+			writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
+			return telephony.CallKey{}, false
+		} else if info := call.Snapshot(); info.Domain != domain {
 			writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
 			return telephony.CallKey{}, false
 		}
 		return key, true
 	}
 
-	calls := s.calls.FindByID(id)
+	calls := s.calls.FindByID(domain, id)
 	switch len(calls) {
 	case 0:
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))

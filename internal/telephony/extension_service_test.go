@@ -15,6 +15,7 @@ import (
 func extensionEvent(name, leg, callID, extension, role, direction string) *esl.Event {
 	e := eventOnNode(name, leg, callID, "fs1")
 	e.Set("variable_cc_extension", extension)
+	e.Set("variable_cc_domain", "example.com")
 	e.Set("variable_cc_role", role)
 	e.Set("Call-Direction", direction)
 	if direction == "outbound" {
@@ -80,7 +81,7 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		return ok && call.Snapshot().ActiveLegs == 2
 	})
 
-	info, err := svc.Extension(ctx, "1001")
+	info, err := svc.Extension(ctx, "example.com", "1001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,21 +89,21 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		t.Fatalf("unexpected extension info: %+v", info)
 	}
 
-	if _, err := svc.AnswerExtension(ctx, "1001"); err != nil {
+	if _, err := svc.AnswerExtension(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	mgr.HandleEvent(extensionEvent("CHANNEL_ANSWER", "leg-a", "call-1", "1001", "caller", "outbound"))
 	mgr.HandleEvent(extensionEvent("CHANNEL_ANSWER", "leg-b", "call-1", "1002", "callee", "inbound"))
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "1001")
+		info, err := svc.Extension(ctx, "example.com", "1001")
 		return err == nil && info.State == string(ExtensionTalking)
 	})
 
-	if _, err := svc.HoldExtension(ctx, "1001"); err != nil {
+	if _, err := svc.HoldExtension(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "1001")
+		info, err := svc.Extension(ctx, "example.com", "1001")
 		return err == nil && info.State == string(ExtensionHeld)
 	})
 	call, _ := mgr.Get(CallKey{Node: "fs1", ID: "call-1"})
@@ -115,7 +116,7 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		return false
 	})
 
-	if _, err := svc.UnholdExtension(ctx, "1001"); err != nil {
+	if _, err := svc.UnholdExtension(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
@@ -132,27 +133,27 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "1001")
+		info, err := svc.Extension(ctx, "example.com", "1001")
 		return err == nil && info.State == string(ExtensionHeld)
 	})
 	if err := svc.Unhold(ctx, CallKey{Node: "fs1", ID: "call-1"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "1001")
+		info, err := svc.Extension(ctx, "example.com", "1001")
 		return err == nil && info.State == string(ExtensionTalking)
 	})
 
-	if _, err := svc.MuteExtension(ctx, "1001"); err != nil {
+	if _, err := svc.MuteExtension(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UnmuteExtension(ctx, "1001"); err != nil {
+	if _, err := svc.UnmuteExtension(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.TransferExtension(ctx, "1001", TransferRequest{Target: "2000", Context: "default"}); err != nil {
+	if _, err := svc.TransferExtension(ctx, "example.com", "1001", TransferRequest{Target: "2000", Context: "default"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.HangupExtension(ctx, "1001", "USER_BUSY"); err != nil {
+	if _, err := svc.HangupExtension(ctx, "example.com", "1001", "USER_BUSY"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -186,18 +187,34 @@ func TestExtensionIdleAndInvalid(t *testing.T) {
 	defer mgr.Close()
 	svc := NewService(mgr, esl.NewNodeManager(16), testLogger())
 
-	info, err := svc.Extension(context.Background(), "9999")
+	info, err := svc.Extension(context.Background(), "example.com", "9999")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.State != string(ExtensionIdle) || info.Call != nil {
 		t.Fatalf("unexpected idle info: %+v", info)
 	}
-	if _, err := svc.HangupExtension(context.Background(), "9999", ""); !errors.Is(err, ErrNoActiveCall) {
+	if _, err := svc.HangupExtension(context.Background(), "example.com", "9999", ""); !errors.Is(err, ErrNoActiveCall) {
 		t.Fatalf("expected no active call, got %v", err)
 	}
-	if _, err := svc.Extension(context.Background(), "bad extension"); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := svc.Extension(context.Background(), "example.com", "bad extension"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid argument, got %v", err)
+	}
+}
+
+func TestExtensionControlDoesNotReleaseReservation(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(ctx, testLogger())
+	defer mgr.Close()
+	svc := NewService(mgr, esl.NewNodeManager(16), testLogger())
+	if err := mgr.TryReserveExtension("example.com", "1000", "call-reserved", "fs1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.HangupExtension(ctx, "example.com", "1000", ""); !errors.Is(err, ErrExtensionBusy) {
+		t.Fatalf("expected extension busy, got %v", err)
+	}
+	if !mgr.IsExtensionBusy("example.com", "1000") {
+		t.Fatal("control request must not release reservation")
 	}
 }
 
@@ -239,21 +256,22 @@ func TestOriginateExtensionBusyAndExportVars(t *testing.T) {
 	svc := NewService(mgr, nodes, testLogger())
 	mgr.HandleEvent(extensionEvent("CHANNEL_CREATE", "leg-1", "call-1", "1000", "callee", "inbound"))
 
-	if _, err := svc.Originate(ctx, OriginateRequest{Endpoint: "user/1000@example.com"}); !errors.Is(err, ErrExtensionBusy) {
+	if _, err := svc.Originate(ctx, OriginateRequest{Domain: "example.com", Endpoint: "user/1000@example.com"}); !errors.Is(err, ErrExtensionBusy) {
 		t.Fatalf("expected extension busy, got %v", err)
 	}
 
 	if _, err := svc.Originate(ctx, OriginateRequest{
+		Domain:   "example.com",
 		Endpoint: "user/1002@example.com",
 		Vars:     map[string]string{"bad,key": "value"},
 	}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid vars, got %v", err)
 	}
-	if mgr.IsExtensionBusy("1002") {
+	if mgr.IsExtensionBusy("example.com", "1002") {
 		t.Fatal("invalid originate must not leave an extension reservation")
 	}
 
-	if _, err := svc.Originate(ctx, OriginateRequest{Endpoint: "user/1001@example.com"}); err != nil {
+	if _, err := svc.Originate(ctx, OriginateRequest{Domain: "example.com", Endpoint: "user/1001@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	mutex.Lock()

@@ -33,7 +33,7 @@ func TestCallGraceCloseForcesRemainingLegsEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	closed := make(chan CallInfo, 1)
-	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-grace"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-grace"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
 	}, nil, 20*time.Millisecond, 0)
 	call.start()
@@ -76,7 +76,7 @@ func TestCallEndReasonUsesLaterCause(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	closed := make(chan CallInfo, 1)
-	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-cause"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-cause"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
 	}, nil, time.Second, 0)
 	call.start()
@@ -107,7 +107,7 @@ func TestCallEndReasonUsesLaterCause(t *testing.T) {
 func TestCallHeldEventsUpdateLeg(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-held"}, time.Now(), testLogger(), nil, nil, time.Second, 0)
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-held"}, testDomain, time.Now(), testLogger(), nil, nil, time.Second, 0)
 	call.start()
 
 	if err := call.Send(eventOnNode("CHANNEL_CREATE", "leg-a", "call-held", "fs1")); err != nil {

@@ -2,5 +2,6 @@ bin/
 tmp/
 *.log
 .env
+AGENTS.md
 configs/config.local.yaml
 coverage.out

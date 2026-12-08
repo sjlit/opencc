@@ -7,11 +7,18 @@ import (
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+var domainPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
+
+func normalizeDomain(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
 
 const defaultConfigPath = "configs/config.yaml"
 
@@ -82,10 +89,17 @@ type FreeSWITCH struct {
 }
 
 type Telephony struct {
+	DefaultDomain      string   `yaml:"default_domain"`
+	Domains            []Domain `yaml:"domains"`
 	PrimaryHangupGrace Duration `yaml:"primary_hangup_grace"`
 	MaxCallDuration    Duration `yaml:"max_call_duration"`
 	ReconcileInterval  Duration `yaml:"reconcile_interval"`
 	ReconcileGrace     Duration `yaml:"reconcile_grace"`
+}
+
+type Domain struct {
+	Name  string   `yaml:"name"`
+	Nodes []string `yaml:"nodes"`
 }
 
 type Auth struct {
@@ -149,6 +163,7 @@ func Default() *Config {
 			ReconnectMax:     Duration{10 * time.Second},
 		},
 		Telephony: Telephony{
+			DefaultDomain:      "default",
 			PrimaryHangupGrace: Duration{30 * time.Second},
 			MaxCallDuration:    Duration{24 * time.Hour},
 			ReconcileInterval:  Duration{30 * time.Second},
@@ -261,8 +276,16 @@ func (c *Config) Validate() error {
 		c.Telephony.ReconcileGrace.Duration < 0 {
 		return fmt.Errorf("telephony durations must not be negative")
 	}
+	c.Telephony.DefaultDomain = normalizeDomain(c.Telephony.DefaultDomain)
+	if c.Telephony.DefaultDomain == "" {
+		c.Telephony.DefaultDomain = "default"
+	}
+	if !domainPattern.MatchString(c.Telephony.DefaultDomain) {
+		return fmt.Errorf("telephony.default_domain is invalid")
+	}
 
 	seen := make(map[string]struct{}, len(c.FreeSWITCH.Nodes))
+	nodeNames := make(map[string]struct{}, len(c.FreeSWITCH.Nodes))
 	enabledNodes := 0
 	for i := range c.FreeSWITCH.Nodes {
 		n := &c.FreeSWITCH.Nodes[i]
@@ -278,12 +301,40 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate freeswitch node name %q", n.Name)
 		}
 		seen[n.Name] = struct{}{}
+		nodeNames[n.Name] = struct{}{}
 		if !n.Disabled {
 			enabledNodes++
 		}
 	}
 	if enabledNodes == 0 && !c.FreeSWITCH.AllowNoNodes {
 		return fmt.Errorf("at least one enabled freeswitch node is required (set freeswitch.allow_no_nodes=true only when intentional)")
+	}
+
+	seenDomains := make(map[string]struct{}, len(c.Telephony.Domains))
+	for i := range c.Telephony.Domains {
+		d := &c.Telephony.Domains[i]
+		d.Name = normalizeDomain(d.Name)
+		if d.Name == "" {
+			return fmt.Errorf("telephony.domains[%d].name is required", i)
+		}
+		if !domainPattern.MatchString(d.Name) {
+			return fmt.Errorf("telephony.domains[%d].name %q is invalid", i, d.Name)
+		}
+		if _, ok := seenDomains[d.Name]; ok {
+			return fmt.Errorf("duplicate telephony domain %q", d.Name)
+		}
+		seenDomains[d.Name] = struct{}{}
+		for j := range d.Nodes {
+			d.Nodes[j] = strings.TrimSpace(d.Nodes[j])
+			if _, ok := nodeNames[d.Nodes[j]]; !ok {
+				return fmt.Errorf("telephony.domains[%d].nodes[%d] references unknown freeswitch node %q", i, j, d.Nodes[j])
+			}
+		}
+	}
+	if len(c.Telephony.Domains) > 0 {
+		if _, ok := seenDomains[c.Telephony.DefaultDomain]; !ok {
+			return fmt.Errorf("telephony.default_domain %q must be listed in telephony.domains", c.Telephony.DefaultDomain)
+		}
 	}
 
 	if c.FSXML.Enabled {

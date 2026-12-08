@@ -21,6 +21,7 @@ type LegRecord struct {
 	Node        string
 	CallUUID    string
 	LegUUID     string
+	Domain      string
 	Direction   string
 	Status      string
 	StartEpoch  int64

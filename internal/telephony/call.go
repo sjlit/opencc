@@ -66,6 +66,13 @@ type CallKey struct {
 	ID   string
 }
 
+// LegKey identifies a FreeSWITCH channel. The node is part of the key because
+// channel UUIDs are only guaranteed to be unique within one FreeSWITCH node.
+type LegKey struct {
+	Node string
+	ID   string
+}
+
 // CallSink receives immutable call snapshots. Implementations must not block:
 // they are called from the call actor goroutine.
 type CallSink interface {
@@ -77,6 +84,7 @@ type LegInfo struct {
 	ID          string     `json:"id"`
 	State       string     `json:"state"`
 	Direction   string     `json:"direction,omitempty"`
+	Domain      string     `json:"domain,omitempty"`
 	Extension   string     `json:"extension,omitempty"`
 	Role        string     `json:"role,omitempty"`
 	Primary     bool       `json:"primary,omitempty"`
@@ -112,6 +120,7 @@ type leg struct {
 	id          string
 	state       LegState
 	direction   string
+	domain      string
 	extension   string
 	role        string
 	primary     bool
@@ -164,7 +173,7 @@ type Call struct {
 	timer     *time.Timer
 }
 
-func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), sink CallSink, closeGrace, maxDuration time.Duration) *Call {
+func newCall(ctx context.Context, key CallKey, domain string, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), sink CallSink, closeGrace, maxDuration time.Duration) *Call {
 	if startedAt.IsZero() {
 		startedAt = time.Now()
 	}
@@ -180,6 +189,7 @@ func newCall(ctx context.Context, key CallKey, startedAt time.Time, logger *slog
 		ctx:         callCtx,
 		cancel:      cancel,
 		state:       StateInitiated,
+		domain:      NormalizeDomain(domain),
 		startedAt:   startedAt,
 		legs:        make(map[string]*leg),
 		closeGrace:  closeGrace,
@@ -336,9 +346,13 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 			id:        id,
 			state:     LegNew,
 			direction: event.Get("Call-Direction"),
+			domain:    DomainFromEvent(event, c.domain),
 			startedAt: event.Timestamp(),
 		}
 		c.legs[id] = l
+	}
+	if l.domain == "" {
+		l.domain = DomainFromEvent(event, c.domain)
 	}
 	if l.extension == "" {
 		l.extension = strings.TrimSpace(event.Get("variable_cc_extension"))
@@ -528,7 +542,7 @@ func (c *Call) updateMeta(event *esl.Event) {
 		c.callee = event.Getter("Caller-Destination-Number", "variable_destination_number")
 	}
 	if c.domain == "" {
-		c.domain = event.Getter("variable_domain_name", "Variable-domain_name", "Variable-sip_to_host")
+		c.domain = BaseDomainFromEvent(event, "")
 	}
 	if c.direction == "" {
 		c.direction = event.Get("Call-Direction")
@@ -693,6 +707,7 @@ func (c *Call) buildSnapshot() *CallInfo {
 			ID:          l.id,
 			State:       string(l.state),
 			Direction:   l.direction,
+			Domain:      l.domain,
 			Extension:   l.extension,
 			Role:        l.role,
 			Primary:     l.primary,

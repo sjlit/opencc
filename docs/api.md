@@ -8,6 +8,15 @@
 X-API-Key: <auth.api_key>
 ```
 
+除系统和版本接口外，业务接口都带 domain：
+
+```text
+/api/v1/domains/{domain}/...
+```
+
+domain 是业务隔离边界，分机号在 domain 内唯一。现在还没有按 API Key
+限制 domain 的访问范围；接入多租户业务前需要增加 domain scope。
+
 ## 健康检查
 
 ```http
@@ -38,24 +47,25 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 ## 分机控制（推荐）
 
-业务调用方使用分机号控制，不需要保存 `call_id`。一个分机同一时间最多
-一个活跃通话；分机振铃、通话、保持期间都视为 busy。
+业务调用方使用分机号控制，不需要保存 `call_id`。分机在 **domain 内** 唯一；
+同一分机号可以出现在多个 domain。一个 `{domain, extension}` 同一时间最多
+一个活跃通话；振铃、通话、保持期间都视为 busy。
 
 ```http
-GET  /api/v1/extensions/{ext}
-POST /api/v1/extensions/{ext}/answer
-POST /api/v1/extensions/{ext}/hangup
-POST /api/v1/extensions/{ext}/transfer
-POST /api/v1/extensions/{ext}/hold
-POST /api/v1/extensions/{ext}/unhold
-POST /api/v1/extensions/{ext}/mute
-POST /api/v1/extensions/{ext}/unmute
+GET  /api/v1/domains/{domain}/extensions/{ext}
+POST /api/v1/domains/{domain}/extensions/{ext}/answer
+POST /api/v1/domains/{domain}/extensions/{ext}/hangup
+POST /api/v1/domains/{domain}/extensions/{ext}/transfer
+POST /api/v1/domains/{domain}/extensions/{ext}/hold
+POST /api/v1/domains/{domain}/extensions/{ext}/unhold
+POST /api/v1/domains/{domain}/extensions/{ext}/mute
+POST /api/v1/domains/{domain}/extensions/{ext}/unmute
 ```
 
 ### 查询分机状态
 
 ```http
-GET /api/v1/extensions/1001
+GET /api/v1/domains/ssa.dialme.cn/extensions/1001
 ```
 
 空闲：
@@ -94,7 +104,7 @@ GET /api/v1/extensions/1001
 ### 挂断
 
 ```http
-POST /api/v1/extensions/1001/hangup?cause=USER_BUSY
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/hangup?cause=USER_BUSY
 ```
 
 MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客户回队列”的策略。
@@ -102,24 +112,29 @@ MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客�
 ### 转接
 
 ```http
-POST /api/v1/extensions/1001/transfer
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/transfer
 Content-Type: application/json
 
 {
   "target": "1002",
+  "target_domain": "ssa.dialme.cn",
   "context": "default"
 }
 ```
+
+`target_domain` 可选；不传时默认当前分机所在 domain。跨 domain 转接只允许
+目标分机与当前 Call 在同一台 FreeSWITCH 节点；如果目标 domain 不在当前
+节点，返回 `409 CROSS_NODE_TRANSFER_UNSUPPORTED`。
 
 转接操作的是分机的对端 leg（客户），不是坐席自己的 leg。
 
 ### 保持 / 静音
 
 ```http
-POST /api/v1/extensions/1001/hold
-POST /api/v1/extensions/1001/unhold
-POST /api/v1/extensions/1001/mute
-POST /api/v1/extensions/1001/unmute
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/hold
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unhold
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/mute
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
 ```
 
 - `hold/unhold` 操作对端 leg；
@@ -131,6 +146,7 @@ POST /api/v1/extensions/1001/unmute
 {
   "status": "hangup_requested",
   "extension": "1001",
+  "domain": "ssa.dialme.cn",
   "call_id": "2f1c...",
   "node": "fs1"
 }
@@ -140,30 +156,35 @@ POST /api/v1/extensions/1001/unmute
 
 ### 分机错误码
 
-- `400 INVALID_ARGUMENT`：分机号/目标/context 非法；
+- `400 INVALID_ARGUMENT`：domain/分机号/目标/context 非法；
+- `400 DOMAIN_NOT_CONFIGURED`：domain 没有配置对应节点；
 - `409 EXTENSION_IDLE`：分机当前没有活跃通话；
 - `409 EXTENSION_BUSY`：分机已有活跃通话，不能再分配/发起；
 - `409 CALL_NOT_ACTIVE`：分机通话没有可控制的 leg；
+- `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
+- `409 NODE_AMBIGUOUS`：domain 对应多个节点，需要指定节点；
 - `503 ESL_UNAVAILABLE`：节点不可用；
 - `502 ESL_ERROR`：FreeSWITCH 命令执行失败。
 
 ## 呼叫
 
-> `/api/v1/calls/{id}/...` 保留为精确控制和内部调试接口；业务调用方优先使用
+> `/api/v1/domains/ssa.dialme.cn/calls/{id}/...` 保留为精确控制和内部调试接口；业务调用方优先使用
 > 上面的分机接口。
 
 ### 查询
 
 ```http
-GET /api/v1/calls?node=fs1&limit=100&offset=0
-GET /api/v1/calls/{id}?node=fs1
+GET /api/v1/domains/ssa.dialme.cn/calls?node=fs1&limit=100&offset=0
+GET /api/v1/domains/ssa.dialme.cn/calls/{id}?node=fs1
 ```
 
 - `node` 可选；不传时返回所有节点。
 - `limit` 默认 100，最大 1000；`offset` 默认 0。
+- domain 是 Call 的 owner domain；跨 domain 的同节点转接不会改变 owner。
 - Call 的唯一标识是 `{node, id}`。同一个 `id` 可能出现在多个节点，
   此时查询详情必须传 `node`，否则返回 `409 CALL_AMBIGUOUS`。
-- `CallInfo` 中 `legs` 是 leg 总数（包含已销毁的 leg），`active_legs` 是
+- `CallInfo` 中 `domain` 是 owner domain；`leg_details[].domain` 是该 leg
+  实际所属 domain。`legs` 是 leg 总数（包含已销毁的 leg），`active_legs` 是
   当前活跃 leg 数；`leg_details` 保留完整 leg 历史，包含 `destroyed_at` 和
   `hangup_cause`。
 
@@ -206,7 +227,7 @@ new → ringing → answered → bridged → ended
 ### 发起呼叫
 
 ```http
-POST /api/v1/calls
+POST /api/v1/domains/{domain}/calls
 Content-Type: application/json
 
 {
@@ -224,30 +245,34 @@ Content-Type: application/json
 
 - `endpoint` 必填，使用 FreeSWITCH origination endpoint 语法，例如
   `user/1000@example.com`、`sofia/gateway/gw1/13800138000`。
+- domain 由路径提供，写入 `cc_domain`。
 - `extension` 可选；不传时会尝试从 `user/<ext>@domain` 解析。设置后该
-  leg 会关联到分机，并在分机 busy 时返回 `409 EXTENSION_BUSY`。
+  leg 会关联到 `{domain, extension}`，并在分机 busy 时返回 `409 EXTENSION_BUSY`。
 - `role` 可选，默认 `callee`，写入 `cc_role`。
-- `node` 可选；不传时选择第一个已连接节点。
+- `node` 可选；domain 只配置了一个可用节点时可省略；配置多个节点时必须显式指定。
 - `timeout` 单位秒，0 表示使用 FreeSWITCH 默认值。
-- `cc_call_id`、`cc_primary` 由 opencc 自动注入，不允许覆盖。
-- `cc_call_id` 会自动加入 `export_vars`，保证 A/B leg 归入同一个 Call。
+- `cc_call_uuid`、`cc_call_id`、`cc_domain`、`cc_primary` 由 opencc 自动注入，
+  不允许覆盖。
+- `cc_call_uuid`、`cc_domain` 会自动加入 `export_vars`，保证 A/B leg 归入
+  同一个 Call 并保留 domain。
 - 返回 `202 Accepted`：
 
 ```json
 {
   "status": "originate_submitted",
+  "domain": "ssa.dialme.cn",
   "node": "fs1",
-  "call_id": "生成的业务 Call ID",
+  "call_id": "内部 CallUUID",
   "job_id": "FreeSWITCH Job-UUID"
 }
 ```
 
-`bgapi originate` 是异步的；通话出现在 `/api/v1/calls` 后即可继续控制。
+`bgapi originate` 是异步的；通话出现在对应 domain 的 `/calls` 后即可继续控制。
 
 ### 挂断
 
 ```http
-POST /api/v1/calls/{id}/hangup?node=fs1&cause=USER_BUSY
+POST /api/v1/domains/ssa.dialme.cn/calls/{id}/hangup?node=fs1&cause=USER_BUSY
 ```
 
 - `cause` 可选，默认 `NORMAL_CLEARING`。
@@ -257,17 +282,23 @@ POST /api/v1/calls/{id}/hangup?node=fs1&cause=USER_BUSY
 ### 转接
 
 ```http
-POST /api/v1/calls/{id}/transfer?node=fs1
+POST /api/v1/domains/ssa.dialme.cn/calls/{id}/transfer?node=fs1
 Content-Type: application/json
 
 {
   "target": "2000",
+  "target_domain": "ssa.dialme.cn",
   "context": "default",
   "leg": "both"
 }
 ```
 
 - `target` 必填，扩展号/目的地。
+- `target_domain` 可选；默认当前 Call 的 owner domain。
+- 跨 domain 转接仅支持同一台 FreeSWITCH 节点；否则返回
+  `409 CROSS_NODE_TRANSFER_UNSUPPORTED`。
+- 跨 domain 时 opencc 会在被转接 leg 上设置 `cc_transfer_domain`；目标
+  dialplan 应把它写入目标 leg 的 `cc_domain`（或直接保留该变量）。
 - `context` 可选；提供时使用 `XML` dialplan 和该 context。
 - `leg` 可选：`a`（默认）、`b`、`both`。
 - 成功返回 `{"status":"transfer_requested","call_id":"...","node":"..."}`。
@@ -275,10 +306,10 @@ Content-Type: application/json
 ### 保持 / 静音
 
 ```http
-POST /api/v1/calls/{id}/hold?node=fs1
-POST /api/v1/calls/{id}/unhold?node=fs1
-POST /api/v1/calls/{id}/mute?node=fs1
-POST /api/v1/calls/{id}/unmute?node=fs1
+POST /api/v1/domains/ssa.dialme.cn/calls/{id}/hold?node=fs1
+POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unhold?node=fs1
+POST /api/v1/domains/ssa.dialme.cn/calls/{id}/mute?node=fs1
+POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unmute?node=fs1
 ```
 
 - 均无需请求体。
@@ -287,10 +318,13 @@ POST /api/v1/calls/{id}/unmute?node=fs1
 
 ### 控制类错误码
 
-- `400 INVALID_ARGUMENT`：endpoint/target/cause/context 等参数非法；
+- `400 INVALID_ARGUMENT`：endpoint/target/target_domain/cause/context 等参数非法；
+- `400 DOMAIN_NOT_CONFIGURED`：domain 没有配置对应节点；
 - `404 CALL_NOT_FOUND`：Call 不存在；
 - `409 CALL_NOT_ACTIVE`：Call 没有可控制的活跃 leg；
 - `409 CALL_AMBIGUOUS`：多节点存在同名 Call，未指定 `node`；
+- `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
+- `409 NODE_AMBIGUOUS`：domain 对应多个节点，Originate 未指定 node；
 - `503 ESL_UNAVAILABLE`：节点不可用；
 - `502 ESL_ERROR`：FreeSWITCH 命令执行失败。
 
@@ -306,5 +340,36 @@ Content-Type: application/x-www-form-urlencoded
 默认关闭；只有 `fsxml.enabled=true` 且配置了 provider 时才可用。
 `fsxml.allowed_cidrs` 非空时会校验来源 IP。
 
-当前尚未实现 directory/dialplan provider，因此启用后返回 503，
-避免 FreeSWITCH 缓存空配置。阶段 2/4 接入 MySQL 配置。
+阶段 2.1 只提供最小 dialplan provider：
+
+- `Hunt-Context=opencc`：返回 `opencc` entry dialplan；
+- 其他 context：返回空 `<document type="freeswitch/xml"></document>`，
+  由 FreeSWITCH 回退到本地静态 XML；
+- directory 不绑定，现有静态分机目录保持不变。
+
+`opencc` entry dialplan 负责：
+
+```text
+set cc_call_uuid=${call_uuid}
+set cc_call_id=${call_uuid}
+set cc_domain=<请求的 domain>
+set cc_primary=true
+set cc_role=caller
+set cc_flow_id=default
+set cc_flow_version=1
+export cc_call_uuid=${call_uuid}
+export cc_domain=<请求的 domain>
+answer
+park
+```
+
+注意：不要在 XML dialplan 中使用裸 `export cc_call_id`；FreeSWITCH 会把
+`cc_call_id` 当作导出变量并置为 `UNDEF`。需要传给 B-leg 时，应在
+`originate` 中使用 `export_vars=cc_call_id,cc_call_uuid,cc_domain`，或显式
+`export cc_call_id=${call_uuid}`。
+
+`/fs/xml` 的 domain 参数会写入 `cc_domain`，后续 Flow 按
+`{domain, flow_id, version}` 加载。当前 `/fs/xml` 仍统一设置
+`cc_flow_id=default`，按 domain 的默认流程选择是后续工作。
+
+`mod_xml_curl` 只绑定 `bindings="dialplan"`，不绑定 directory。

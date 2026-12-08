@@ -231,7 +231,7 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 	defer cancel()
 
 	closed := make(chan CallInfo, 1)
-	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-history"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-history"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
 	}, nil, 30*time.Second, 0)
 	call.start()
@@ -294,7 +294,7 @@ func TestCallMaxLifetimeEndReason(t *testing.T) {
 	defer cancel()
 
 	closed := make(chan CallInfo, 1)
-	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-max"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-max"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
 	}, nil, time.Second, 20*time.Millisecond)
 	call.start()
@@ -312,7 +312,7 @@ func TestCallMaxLifetimeEndReason(t *testing.T) {
 func TestCallShutdownEndReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	closed := make(chan CallInfo, 1)
-	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-shutdown"}, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-shutdown"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
 	}, nil, time.Second, 0)
 	call.start()
@@ -369,13 +369,13 @@ func TestManagerKeepsSameCallIDOnDifferentNodes(t *testing.T) {
 	if _, ok := mgr.Get(CallKey{Node: "fs2", ID: "shared"}); !ok {
 		t.Fatal("call on fs2 not found")
 	}
-	if got := len(mgr.FindByID("shared")); got != 2 {
+	if got := len(mgr.FindByID("", "shared")); got != 2 {
 		t.Fatalf("FindByID returned %d calls, want 2", got)
 	}
-	if got := len(mgr.Snapshots("fs1")); got != 1 {
+	if got := len(mgr.Snapshots("", "fs1")); got != 1 {
 		t.Fatalf("fs1 snapshots = %d, want 1", got)
 	}
-	if got := len(mgr.Snapshots("")); got != 2 {
+	if got := len(mgr.Snapshots("", "")); got != 2 {
 		t.Fatalf("all snapshots = %d, want 2", got)
 	}
 

@@ -20,6 +20,7 @@ type Deps struct {
 	Calls      *telephony.Manager
 	Service    telephony.CallService
 	Extensions telephony.ExtensionService
+	FSXML      fsxml.Provider
 	Store      *store.Store
 }
 
@@ -30,6 +31,7 @@ type Server struct {
 	calls      *telephony.Manager
 	service    telephony.CallService
 	extensions telephony.ExtensionService
+	fsxml      fsxml.Provider
 	store      *store.Store
 	handler    http.Handler
 	startAt    time.Time
@@ -47,6 +49,7 @@ func New(deps Deps) *Server {
 		calls:      deps.Calls,
 		service:    deps.Service,
 		extensions: deps.Extensions,
+		fsxml:      deps.FSXML,
 		store:      deps.Store,
 		startAt:    time.Now(),
 	}
@@ -62,7 +65,7 @@ func (s *Server) routes() http.Handler {
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", s.handleHealth)
 	root.HandleFunc("GET /readyz", s.handleReady)
-	root.Handle("/fs/xml", fsxml.New(s.logger, nil, fsxml.Options{
+	root.Handle("/fs/xml", fsxml.New(s.logger, s.fsxml, fsxml.Options{
 		Enabled:      s.cfg.FSXML.Enabled,
 		AllowAll:     s.cfg.FSXML.AllowAll,
 		AllowedCIDRs: s.cfg.FSXML.AllowedCIDRs,
@@ -74,23 +77,23 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
 	}
-	api.HandleFunc("GET /api/v1/calls", s.handleCalls)
-	api.HandleFunc("GET /api/v1/calls/{id}", s.handleCall)
-	api.HandleFunc("POST /api/v1/calls", s.handleOriginate)
-	api.HandleFunc("POST /api/v1/calls/{id}/hangup", s.handleHangup)
-	api.HandleFunc("POST /api/v1/calls/{id}/transfer", s.handleTransfer)
-	api.HandleFunc("POST /api/v1/calls/{id}/hold", s.handleHold)
-	api.HandleFunc("POST /api/v1/calls/{id}/unhold", s.handleUnhold)
-	api.HandleFunc("POST /api/v1/calls/{id}/mute", s.handleMute)
-	api.HandleFunc("POST /api/v1/calls/{id}/unmute", s.handleUnmute)
-	api.HandleFunc("GET /api/v1/extensions/{ext}", s.handleExtension)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/answer", s.handleExtensionAnswer)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/hangup", s.handleExtensionHangup)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/transfer", s.handleExtensionTransfer)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/hold", s.handleExtensionHold)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/unhold", s.handleExtensionUnhold)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/mute", s.handleExtensionMute)
-	api.HandleFunc("POST /api/v1/extensions/{ext}/unmute", s.handleExtensionUnmute)
+	api.HandleFunc("GET /api/v1/domains/{domain}/calls", s.handleCalls)
+	api.HandleFunc("GET /api/v1/domains/{domain}/calls/{id}", s.handleCall)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls", s.handleOriginate)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/hangup", s.handleHangup)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/transfer", s.handleTransfer)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/hold", s.handleHold)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/unhold", s.handleUnhold)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/mute", s.handleMute)
+	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/unmute", s.handleUnmute)
+	api.HandleFunc("GET /api/v1/domains/{domain}/extensions/{ext}", s.handleExtension)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/answer", s.handleExtensionAnswer)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/hangup", s.handleExtensionHangup)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/transfer", s.handleExtensionTransfer)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/hold", s.handleExtensionHold)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/unhold", s.handleExtensionUnhold)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/mute", s.handleExtensionMute)
+	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/unmute", s.handleExtensionUnmute)
 	root.Handle("/api/v1/", auth.APIKey(s.cfg.Auth.APIKey, api))
 
 	return s.middleware(root)

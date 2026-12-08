@@ -29,7 +29,7 @@ telephony.Service ──▶ Node Client (writer pool) ──▶ FreeSWITCH
 
 阶段 2 的控制 API 遵循以下顺序：
 
-1. HTTP handler 解析 `{node, call_id}`；
+1. HTTP handler 解析 `{domain, node, call_uuid}`；
 2. `Service` 读取 Call 快照并校验状态；
 3. 通过节点 writer pool 发送 ESL 命令；
 4. 返回“命令已提交”，真实状态由后续事件更新。
@@ -43,28 +43,61 @@ per-call 命令 goroutine。如果出现必须与事件严格排序的复合操�
 业务调用方优先使用分机接口：
 
 ```text
-GET  /api/v1/extensions/{ext}
-POST /api/v1/extensions/{ext}/answer
-POST /api/v1/extensions/{ext}/hangup
-POST /api/v1/extensions/{ext}/transfer
-POST /api/v1/extensions/{ext}/hold
-POST /api/v1/extensions/{ext}/unhold
-POST /api/v1/extensions/{ext}/mute
-POST /api/v1/extensions/{ext}/unmute
+GET  /api/v1/domains/{domain}/extensions/{ext}
+POST /api/v1/domains/{domain}/extensions/{ext}/answer
+POST /api/v1/domains/{domain}/extensions/{ext}/hangup
+POST /api/v1/domains/{domain}/extensions/{ext}/transfer
+POST /api/v1/domains/{domain}/extensions/{ext}/hold
+POST /api/v1/domains/{domain}/extensions/{ext}/unhold
+POST /api/v1/domains/{domain}/extensions/{ext}/mute
+POST /api/v1/domains/{domain}/extensions/{ext}/unmute
 ```
 
-分机同一时间只允许一个活跃 Call。`ExtensionRegistry` 保存
-`extension -> {call_key, leg_id}`；`TryReserve` 在呼出/ACD 分配前原子占用，
-60 秒未建呼自动过期。Call ID 只作为响应和内部跟踪字段。
+分机同一时间只允许一个活跃 Call（按 domain 隔离）。`ExtensionRegistry` 保存
+`{domain, extension} -> {call_key, leg_id}`；`TryReserve` 在呼出/ACD 分配前
+原子占用，并绑定目标 node；60 秒未建呼自动过期。Call ID 只作为响应和内部
+跟踪字段。
+
+domain 可以跨多个 FreeSWITCH 节点，但一个 Call 只属于一个节点。转接的
+`target_domain` 默认当前 domain；跨 domain 目标必须在同一节点，否则返回
+`CROSS_NODE_TRANSFER_UNSUPPORTED`。
+
+## `/fs/xml` 入口
+
+`/fs/xml` 只提供 `opencc` context 的 entry dialplan：
+
+```text
+set cc_call_uuid=${call_uuid}
+set cc_call_id=${call_uuid}
+set cc_domain=<请求 domain>
+set cc_primary=true
+set cc_role=caller
+set cc_flow_id=default
+set cc_flow_version=1
+export cc_call_uuid=${call_uuid}
+export cc_domain=<请求 domain>
+answer
+park
+```
+
+- directory 继续静态；
+- 非 opencc context 返回空文档，依赖 FreeSWITCH 静态回退；
+- 不在 XML 里裸 `export cc_call_id`，需要传 B-leg 时使用 originate 的
+  `export_vars=cc_call_uuid,cc_domain` 或显式赋值 export；
+- 后续 `cc_flow_id` 从 inbound route/MySQL 选择，Flow Actor 从 `CHANNEL_PARK`
+  接管。
 
 ## IVR
 
-- 每个通话最多一个 IVR 实例，由 IVR Engine 管理；
-- IVR 订阅 Manager 产生的通话事件或轮询 Call 快照；
-- IVR 发起播放、收号、转接时通过 `Service` 发送命令；
-- IVR 不保存 Call 的权威状态，Call Actor 仍是唯一状态源；
-- IVR 节点定义使用 JSON，落 `ivrs.data`，支持版本号；
-- 播放/DTMF 结果通过 ESL 事件回到 Engine，失败的节点要记录到 `cdr_flows`。
+- 每个通话最多一个 FlowActor，由 `ivr.Manager` 管理；
+- FlowActor 独立于 Call Actor，Call Actor 仍是通话状态唯一权威；
+- FlowActor 通过 `CallEventSink` 订阅 Manager 事件；
+- 节点执行前先设置 `cc_flow_exec=<uuid>`，再发 ESL 命令；事件按 token 匹配；
+- FlowActor 不保存 Call 的权威状态，只保存流程变量和当前节点；
+- Flow 节点定义使用 JSON，存 MySQL `flows`，按 `flow_id + version` 加载并缓存；
+- 播放/DTMF 结果通过 ESL 事件回到 FlowActor，失败/超时要走 error/timeout 边；
+- 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `cdr_flows`；
+- `transfer` 节点结束 Flow 但不挂断通话，控制权交回 FreeSWITCH dialplan。
 
 ## ACD
 
@@ -81,7 +114,8 @@ POST /api/v1/extensions/{ext}/unmute
 
 - 基础链路已实现：`CallSink` → `cdr.Writer` → `store.CDRRepository`；
 - Call 每次发布快照都会非阻塞投递，writer 按 `{node, call_uuid}` 合并；
-- `cdr_calls` / `cdr_legs` 使用包含 node 的唯一键，批量 upsert；
+- `cdr_calls` 记录 owner domain，`cdr_legs` 记录每个 leg 的 domain；
+- `cdr_flows` 记录 `domain + fs_node`；
 - 进行中的通话在开始/状态更新阶段就会落库，进程重启后保留已写入部分；
 - 失败记录保留在内存中退避重试，不阻塞 Call 关闭；
 - 进程退出时按“停止事件接入 → 关闭 Call Actor → 刷 CDR → 关闭 DB”的顺序收尾；
