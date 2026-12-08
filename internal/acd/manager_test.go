@@ -124,7 +124,11 @@ func newQueueHarness(t *testing.T) *queueHarness {
 	domains := telephony.NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"})
 	h.connect = telephony.NewConnectManager(h.ctx, h.calls, nodes, domains, logger)
 	h.provider = newFakeQueueProvider()
-	h.acd = NewManager(h.ctx, h.calls, h.connect, logger, WithQueueProvider(h.provider))
+	media := telephony.NewQueueMedia(nodes, logger)
+	h.acd = NewManager(h.ctx, h.calls, h.connect, logger,
+		WithQueueProvider(h.provider),
+		WithQueueMedia(media),
+	)
 	h.calls.SetEventSink(h.connect)
 	h.calls.AddEventSink(h.acd)
 	t.Cleanup(func() {
@@ -291,6 +295,57 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 		mgr.mutex.Lock()
 		defer mgr.mutex.Unlock()
 		return len(mgr.waiters) == 0
+	})
+}
+
+func TestQueueMOHStartsAndStops(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:     2 * time.Second,
+		RingTimeout: time.Second,
+		Members:     enabledMembers("1001"),
+	})
+	h.login(t, "1001")
+	h.createCaller(t, "call-moh", "caller-moh")
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:   telephony.CallKey{Node: "fs1", ID: "call-moh"},
+		CallerLeg: "caller-moh",
+		Domain:    "ssa.dialme.cn",
+		Queue:     "support",
+		OnDone:    func(error) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_broadcast caller-moh local_stream://default aleg" {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_extension=1001") })
+	match := connectIDPattern.FindStringSubmatch(h.bgapi())
+	if len(match) != 2 {
+		t.Fatalf("connect id missing from command: %s", h.bgapi())
+	}
+	h.answerAgent(t, "call-moh", "agent-moh", "1001", match[1])
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_bridge caller-moh agent-moh" {
+				return true
+			}
+		}
+		return false
+	})
+	h.bridge("call-moh", "caller-moh", "agent-moh")
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_break caller-moh all" {
+				return true
+			}
+		}
+		return false
 	})
 }
 

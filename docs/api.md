@@ -84,7 +84,8 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
 - `strategy` 支持 `longest-idle-agent`、`round-robin`；
 - `penalty` 越小优先级越高；
 - `max_wait` 秒；`ring_timeout` 最大 55 秒；`max_waiting=0` 表示不限制；
-- `moh`/`announce_interval` 已落配置，等待音乐播放将在后续阶段接入；
+- `moh` 默认 `local_stream://default`；设为 `none` 关闭等待音乐；
+- `announce_interval` 已落配置，TTS 位置播报将在后续阶段接入；
 - 流程 `queue` 节点只引用队列名，配置修改不需要改 flow；
 - 队列删除/禁用后，等待中的 caller 收到 `@overflow` 路由。
 

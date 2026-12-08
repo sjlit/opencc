@@ -77,7 +77,8 @@ cc_flow_version=1
 - 超时返回 `@timeout`；队列不存在/禁用/满返回 `@overflow`；
 - 坐席必须先通过 `/extensions/{ext}/agent/login` 登录，`paused/logged_out`
   的坐席不会被分配；
-- MVP 没有等待音乐，caller 在分配期间保持静音。
+- caller 等待期间默认播放 `local_stream://default`，队列可用 `moh` 覆盖，
+  设为 `none` 关闭；TTS 位置播报待补。
 
 `transfer` 示例节点：
 

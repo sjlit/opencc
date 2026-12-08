@@ -9,7 +9,15 @@ import (
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
-var queueNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+var (
+	queueNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	queueMOHPattern  = regexp.MustCompile(`^[A-Za-z0-9_./:@%+\-~]{1,255}$`)
+)
+
+const (
+	defaultQueueMOH = "local_stream://default"
+	queueMOHNone    = "none"
+)
 
 // NormalizeQueueDefinition applies defaults, validates values and normalizes
 // members. It is shared by the DB loader, the HTTP API and the ACD scheduler so
@@ -69,8 +77,14 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 		def.AnnounceInterval = 0
 	}
 	def.MOH = strings.TrimSpace(def.MOH)
-	if len(def.MOH) > 255 || strings.ContainsAny(def.MOH, "\r\n") {
-		return fmt.Errorf("%w: invalid moh", telephony.ErrInvalidArgument)
+	if def.MOH == "" {
+		def.MOH = defaultQueueMOH
+	}
+	if !strings.EqualFold(def.MOH, queueMOHNone) && !queueMOHPattern.MatchString(def.MOH) {
+		return fmt.Errorf("%w: invalid moh %q", telephony.ErrInvalidArgument, def.MOH)
+	}
+	if strings.EqualFold(def.MOH, queueMOHNone) {
+		def.MOH = queueMOHNone
 	}
 
 	members, err := normalizeQueueMembers(def.Members)
@@ -79,6 +93,14 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	}
 	def.Members = members
 	return nil
+}
+
+func queueMediaSound(moh string) string {
+	moh = strings.TrimSpace(moh)
+	if moh == "" || strings.EqualFold(moh, queueMOHNone) {
+		return ""
+	}
+	return moh
 }
 
 func normalizeQueueMembers(members []QueueMember) ([]QueueMember, error) {

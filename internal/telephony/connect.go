@@ -46,6 +46,10 @@ type ConnectRequest struct {
 	// DeviceRegistry (ACD does this atomically with agent selection). Connect
 	// must not create a second reservation.
 	PreReserved bool
+	// OnAnswered runs after the target answers and before uuid_bridge is
+	// submitted. It lets ACD stop waiting media before the bridge. It runs on
+	// a ConnectManager goroutine and must not block.
+	OnAnswered func(ConnectResult)
 	// OnComplete is called once when the connect succeeds or fails. It runs
 	// on a ConnectManager goroutine and must not block.
 	OnComplete func(ConnectResult, error)
@@ -69,6 +73,7 @@ type pendingConnect struct {
 	bridgeSubmitted bool
 	bridged         bool
 	timer           *time.Timer
+	onAnswered      func(ConnectResult)
 	onComplete      func(ConnectResult, error)
 }
 
@@ -179,6 +184,7 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		result:     result,
 		sourceLeg:  req.SourceLeg,
 		releaseLeg: strings.TrimSpace(req.ReleaseLeg),
+		onAnswered: req.OnAnswered,
 		onComplete: req.OnComplete,
 	}
 
@@ -292,7 +298,12 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 		connectID = pending.result.ConnectID
 		sourceLeg := pending.sourceLeg
 		targetLeg := pending.targetLeg
+		result := pending.result
+		onAnswered := pending.onAnswered
 		m.mutex.Unlock()
+		if onAnswered != nil {
+			onAnswered(result)
+		}
 		go m.bridge(connectID, sourceLeg, targetLeg)
 	case "CHANNEL_BRIDGE":
 		if pending.bridged || pending.targetLeg == "" || !eventHasLeg(event, pending.targetLeg) {
