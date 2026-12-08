@@ -89,6 +89,15 @@ func (h *queueHarness) bgapi() string {
 	return h.bgapiCmd
 }
 
+func (h *queueHarness) login(t *testing.T, extensions ...string) {
+	t.Helper()
+	for _, extension := range extensions {
+		if _, err := h.calls.Devices().Login("ssa.dialme.cn", extension); err != nil {
+			t.Fatalf("login %s: %v", extension, err)
+		}
+	}
+}
+
 func (h *queueHarness) createCaller(t *testing.T, callID, leg string) {
 	t.Helper()
 	e := esl.NewEvent()
@@ -156,6 +165,7 @@ func waitFor(t *testing.T, d time.Duration, fn func() bool) {
 
 func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	h := newQueueHarness(t)
+	h.login(t, "1001", "1002")
 	h.createCaller(t, "call-queue", "caller-leg")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
@@ -198,10 +208,17 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	if binding, ok := h.calls.ExtensionBinding("ssa.dialme.cn", "1001"); !ok || binding.LegID != "agent-leg" {
 		t.Fatalf("agent binding = %+v, ok=%v", binding, ok)
 	}
+	mgr := h.acd.(*manager)
+	waitFor(t, time.Second, func() bool {
+		mgr.mutex.Lock()
+		defer mgr.mutex.Unlock()
+		return len(mgr.waiters) == 0
+	})
 }
 
 func TestQueueTimeoutReleasesAgent(t *testing.T) {
 	h := newQueueHarness(t)
+	h.login(t, "1003")
 	h.createCaller(t, "call-timeout", "caller-timeout")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
@@ -229,8 +246,94 @@ func TestQueueTimeoutReleasesAgent(t *testing.T) {
 	}
 }
 
+func TestQueueSkipsBusyDevice(t *testing.T) {
+	h := newQueueHarness(t)
+	h.login(t, "1001", "1002")
+	if err := h.calls.TryReserveExtension("ssa.dialme.cn", "1001", "direct-call", "fs1"); err != nil {
+		t.Fatal(err)
+	}
+	h.createCaller(t, "call-busy", "caller-busy")
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-busy"},
+		CallerLeg:   "caller-busy",
+		Domain:      "ssa.dialme.cn",
+		Queue:       "support",
+		Agents:      []string{"1001", "1002"},
+		MaxWait:     2 * time.Second,
+		RingTimeout: time.Second,
+		OnDone:      func(error) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_extension=1002") })
+	if strings.Contains(h.bgapi(), "cc_extension=1001") {
+		t.Fatalf("busy device must not be offered: %s", h.bgapi())
+	}
+}
+
+func TestQueuePausedAgentStaysQueued(t *testing.T) {
+	h := newQueueHarness(t)
+	h.login(t, "1001")
+	if _, err := h.calls.Devices().Pause("ssa.dialme.cn", "1001", "break"); err != nil {
+		t.Fatal(err)
+	}
+	h.createCaller(t, "call-paused", "caller-paused")
+	done := make(chan error, 1)
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-paused"},
+		CallerLeg:   "caller-paused",
+		Domain:      "ssa.dialme.cn",
+		Queue:       "support",
+		Agents:      []string{"1001"},
+		MaxWait:     120 * time.Millisecond,
+		RingTimeout: time.Second,
+		OnDone:      func(err error) { done <- err },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrQueueTimeout) {
+			t.Fatalf("expected queue timeout, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("paused agent should not be offered")
+	}
+	if h.bgapi() != "" {
+		t.Fatalf("paused agent was offered: %s", h.bgapi())
+	}
+}
+
+func TestQueueTickerWakesAfterDirectCall(t *testing.T) {
+	h := newQueueHarness(t)
+	h.login(t, "1001")
+	if err := h.calls.TryReserveExtension("ssa.dialme.cn", "1001", "direct-call", "fs1"); err != nil {
+		t.Fatal(err)
+	}
+	h.createCaller(t, "call-wake", "caller-wake")
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-wake"},
+		CallerLeg:   "caller-wake",
+		Domain:      "ssa.dialme.cn",
+		Queue:       "support",
+		Agents:      []string{"1001"},
+		MaxWait:     3 * time.Second,
+		RingTimeout: time.Second,
+		OnDone:      func(error) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if h.bgapi() != "" {
+		t.Fatalf("busy agent was offered: %s", h.bgapi())
+	}
+	h.calls.ReleaseExtensionReservation("ssa.dialme.cn", "1001", "direct-call")
+	waitFor(t, 2*time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_extension=1001") })
+}
+
 func TestQueueRetriesNextAgent(t *testing.T) {
 	h := newQueueHarness(t)
+	h.login(t, "1001", "1002")
 	h.createCaller(t, "call-retry", "caller-retry")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{

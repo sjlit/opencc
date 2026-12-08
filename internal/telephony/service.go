@@ -88,6 +88,11 @@ type CallService interface {
 // ID.
 type ExtensionService interface {
 	Extension(ctx context.Context, domain, extension string) (ExtensionInfo, error)
+	Agents(ctx context.Context, domain string) ([]AgentInfo, error)
+	AgentLogin(ctx context.Context, domain, extension string) (AgentInfo, error)
+	AgentLogout(ctx context.Context, domain, extension string) (AgentInfo, error)
+	AgentPause(ctx context.Context, domain, extension, reason string) (AgentInfo, error)
+	AgentResume(ctx context.Context, domain, extension string) (AgentInfo, error)
 	AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
 	HangupExtension(ctx context.Context, domain, extension, cause string) (ExtensionResult, error)
 	TransferExtension(ctx context.Context, domain, extension string, req TransferRequest) (ExtensionResult, error)

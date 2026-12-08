@@ -50,6 +50,49 @@ func (f *fakeExtensionService) action(name string) (telephony.ExtensionResult, e
 	return result, nil
 }
 
+func (f *fakeExtensionService) Agents(context.Context, string) ([]telephony.AgentInfo, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []telephony.AgentInfo{{
+		Extension: "1001",
+		Domain:    "example.com",
+		State:     telephony.AgentAvailable,
+	}}, nil
+}
+
+func (f *fakeExtensionService) AgentLogin(context.Context, string, string) (telephony.AgentInfo, error) {
+	if f.err != nil {
+		return telephony.AgentInfo{}, f.err
+	}
+	f.actions = append(f.actions, "login")
+	return telephony.AgentInfo{Extension: "1001", Domain: "example.com", State: telephony.AgentAvailable}, nil
+}
+
+func (f *fakeExtensionService) AgentLogout(context.Context, string, string) (telephony.AgentInfo, error) {
+	if f.err != nil {
+		return telephony.AgentInfo{}, f.err
+	}
+	f.actions = append(f.actions, "logout")
+	return telephony.AgentInfo{Extension: "1001", Domain: "example.com", State: telephony.AgentLoggedOut}, nil
+}
+
+func (f *fakeExtensionService) AgentPause(_ context.Context, _, _, reason string) (telephony.AgentInfo, error) {
+	if f.err != nil {
+		return telephony.AgentInfo{}, f.err
+	}
+	f.actions = append(f.actions, "pause:"+reason)
+	return telephony.AgentInfo{Extension: "1001", Domain: "example.com", State: telephony.AgentPaused, PauseReason: reason}, nil
+}
+
+func (f *fakeExtensionService) AgentResume(context.Context, string, string) (telephony.AgentInfo, error) {
+	if f.err != nil {
+		return telephony.AgentInfo{}, f.err
+	}
+	f.actions = append(f.actions, "resume")
+	return telephony.AgentInfo{Extension: "1001", Domain: "example.com", State: telephony.AgentAvailable}, nil
+}
+
 func (f *fakeExtensionService) AnswerExtension(context.Context, string, string) (telephony.ExtensionResult, error) {
 	return f.action("answer")
 }
@@ -131,6 +174,59 @@ func TestExtensionAPI(t *testing.T) {
 	}
 	if svc.transfer.Target != "2000" || svc.transfer.Context != "default" || svc.transfer.Mode != "dialplan" {
 		t.Fatalf("unexpected transfer %+v", svc.transfer)
+	}
+}
+
+func TestAgentAPI(t *testing.T) {
+	svc := &fakeExtensionService{}
+	s := newExtensionTestServer(svc)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/domains/example.com/agents", nil)
+	req.Header.Set("X-API-Key", "secret")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"extension":"1001"`) {
+		t.Fatalf("agents status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	cases := []struct {
+		path   string
+		status string
+		action string
+	}{
+		{"/agent/login", "agent_logged_in", "login"},
+		{"/agent/pause?reason=break", "agent_paused", "pause:break"},
+		{"/agent/resume", "agent_resumed", "resume"},
+		{"/agent/logout", "agent_logged_out", "logout"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001"+tc.path, nil)
+		req.Header.Set("X-API-Key", "secret")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"status":"`+tc.status+`"`) {
+			t.Fatalf("%s unexpected body %s", tc.path, rec.Body.String())
+		}
+	}
+	if len(svc.actions) != len(cases) {
+		t.Fatalf("actions = %v", svc.actions)
+	}
+	for i, tc := range cases {
+		if svc.actions[i] != tc.action {
+			t.Fatalf("actions = %v, want %s", svc.actions, tc.action)
+		}
+	}
+
+	svc.err = telephony.ErrAgentBusy
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/agent/logout", nil)
+	req.Header.Set("X-API-Key", "secret")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "AGENT_BUSY") {
+		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

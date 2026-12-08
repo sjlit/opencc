@@ -101,6 +101,59 @@ GET /api/v1/domains/ssa.dialme.cn/extensions/1001
 `state` 取值：`idle`、`reserved`、`ringing`、`talking`、`held`。
 `reserved` 表示分机已被某个待建立的呼叫占用，通常只出现很短暂的时间。
 
+如果该分机已作为 ACD 坐席登录，响应会额外带 `agent`：
+
+```json
+{
+  "extension": "1001",
+  "domain": "ssa.dialme.cn",
+  "state": "idle",
+  "agent": {
+    "domain": "ssa.dialme.cn",
+    "extension": "1001",
+    "state": "available",
+    "since": "2026-12-08T10:00:00+08:00",
+    "stats": {"answered": 12, "missed": 1, "talk_seconds": 3600}
+  }
+}
+```
+
+`agent.state` 取值：`logged_out`、`available`、`paused`、`wrap_up`。
+`wrap_up` 由 `wrap_up_until` 派生，不是持久状态。分机的 `state` 和
+`agent.state` 是正交的：例如坐席已登录但正在接普通呼叫时，`state=talking`、
+`agent.state=available`。
+
+### 坐席登录 / 暂停
+
+```http
+GET  /api/v1/domains/ssa.dialme.cn/agents
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/login
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/logout
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/pause?reason=break
+POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/resume
+```
+
+- `login` 后坐席才参与 ACD 分配；默认新设备是 `logged_out`；
+- `pause` 只影响 ACD 分配，不阻止直接转接/呼入；
+- 正在振铃或通话中的坐席不能 `logout/pause`，返回 `409 AGENT_BUSY`；
+- 话后处理期间坐席保持 `wrap_up`，到期后自动回到 `available`。
+
+响应：
+
+```json
+{
+  "status": "agent_paused",
+  "agent": {
+    "extension": "1001",
+    "domain": "ssa.dialme.cn",
+    "state": "paused",
+    "pause_reason": "break",
+    "since": "2026-12-08T10:05:00+08:00",
+    "stats": {"answered": 12, "missed": 1, "talk_seconds": 3600}
+  }
+}
+```
+
 ### 挂断
 
 ```http
@@ -179,6 +232,9 @@ POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
 - `400 DOMAIN_NOT_CONFIGURED`：domain 没有配置对应节点；
 - `409 EXTENSION_IDLE`：分机当前没有活跃通话；
 - `409 EXTENSION_BUSY`：分机已有活跃通话，不能再分配/发起；
+- `409 AGENT_BUSY`：坐席正在振铃/通话，不能 logout/pause；
+- `409 AGENT_NOT_LOGGED_IN`：坐席尚未 login；
+- `404 AGENT_NOT_FOUND`：坐席状态不存在（从未 login 且没有运行状态）；
 - `409 CALL_NOT_ACTIVE`：分机通话没有可控制的 leg；
 - `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
 - `409 NODE_AMBIGUOUS`：domain 对应多个节点，需要指定节点；

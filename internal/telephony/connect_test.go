@@ -209,6 +209,63 @@ func TestConnectTimeoutReleasesReservation(t *testing.T) {
 	})
 }
 
+func TestConnectBridgeTimeoutUsesCallSnapshot(t *testing.T) {
+	h := newConnectHarness(t)
+	h.createSource(t, "call-bridge-timeout")
+	done := make(chan error, 1)
+	result, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:         CallKey{Node: "fs1", ID: "call-bridge-timeout"},
+		SourceLeg:       "leg-a",
+		TargetDomain:    "ssa.dialme.cn",
+		TargetExtension: "1006",
+		Timeout:         200 * time.Millisecond,
+		OnComplete:      func(_ ConnectResult, err error) { done <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := eventOnNode("CHANNEL_CREATE", "leg-b", "call-bridge-timeout", "fs1")
+	target.Set("variable_cc_call_uuid", "call-bridge-timeout")
+	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_extension", "1006")
+	target.Set("variable_cc_role", "callee")
+	target.Set("variable_cc_connect_id", result.ConnectID)
+	h.calls.HandleEvent(target)
+	answer := eventOnNode("CHANNEL_ANSWER", "leg-b", "call-bridge-timeout", "fs1")
+	answer.Set("variable_cc_call_uuid", "call-bridge-timeout")
+	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_extension", "1006")
+	answer.Set("variable_cc_role", "callee")
+	answer.Set("variable_cc_connect_id", result.ConnectID)
+	h.calls.HandleEvent(answer)
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_bridge leg-a leg-b" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Remove ConnectManager from the event sinks so the bridge confirmation
+	// event cannot reach it, but still update the Call snapshot.
+	h.calls.SetEventSink(nil)
+	bridge := bridgeEvent("leg-a", "call-bridge-timeout", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	h.calls.HandleEvent(bridge)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("bridge snapshot confirmation failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect callback was not delivered")
+	}
+	waitFor(t, time.Second, func() bool { return h.pendingCount() == 0 })
+}
+
 func TestConnectRejectsSecondPendingForCall(t *testing.T) {
 	h := newConnectHarness(t)
 	h.createSource(t, "call-busy")

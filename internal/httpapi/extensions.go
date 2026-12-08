@@ -31,6 +31,60 @@ func (s *Server) handleExtension(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
+	if s.extensions == nil {
+		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
+		return
+	}
+	agents, err := s.extensions.Agents(r.Context(), r.PathValue("domain"))
+	if err != nil {
+		writeExtensionError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+}
+
+func (s *Server) handleExtensionAgentLogin(w http.ResponseWriter, r *http.Request) {
+	s.handleAgentAction(w, r, "agent_logged_in", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
+		return s.extensions.AgentLogin(ctx, domain, extension)
+	})
+}
+
+func (s *Server) handleExtensionAgentLogout(w http.ResponseWriter, r *http.Request) {
+	s.handleAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
+		return s.extensions.AgentLogout(ctx, domain, extension)
+	})
+}
+
+func (s *Server) handleExtensionAgentPause(w http.ResponseWriter, r *http.Request) {
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	s.handleAgentAction(w, r, "agent_paused", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
+		return s.extensions.AgentPause(ctx, domain, extension, reason)
+	})
+}
+
+func (s *Server) handleExtensionAgentResume(w http.ResponseWriter, r *http.Request) {
+	s.handleAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
+		return s.extensions.AgentResume(ctx, domain, extension)
+	})
+}
+
+func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, status string, action func(context.Context, string, string) (telephony.AgentInfo, error)) {
+	if s.extensions == nil {
+		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
+		return
+	}
+	info, err := action(r.Context(), r.PathValue("domain"), r.PathValue("ext"))
+	if err != nil {
+		writeExtensionError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": status,
+		"agent":  info,
+	})
+}
+
 func (s *Server) handleExtensionAnswer(w http.ResponseWriter, r *http.Request) {
 	s.handleExtensionAction(w, r, "answer_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
 		return s.extensions.AnswerExtension(ctx, domain, extension)
@@ -125,6 +179,16 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, "EXTENSION_IDLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrExtensionBusy):
 		writeError(w, http.StatusConflict, "EXTENSION_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentBusy):
+		writeError(w, http.StatusConflict, "AGENT_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentNotLoggedIn):
+		writeError(w, http.StatusConflict, "AGENT_NOT_LOGGED_IN", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentNotFound):
+		writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentPaused):
+		writeError(w, http.StatusConflict, "AGENT_PAUSED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentCooldown), errors.Is(err, telephony.ErrAgentWrapUp):
+		writeError(w, http.StatusConflict, "AGENT_NOT_AVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCallNotActive):
 		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCallNotFound):

@@ -44,7 +44,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 | ESL reader | Node Client | 单读循环 |
 | ESL writer | Node Writer Pool | 命令完成后归还 |
 | HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
-| 分机 ↔ 活跃 Call | ExtensionRegistry | 读写锁保护的唯一映射，业务以分机为主键 |
+| 设备/坐席运行时（含分机 ↔ 活跃 Call） | DeviceRegistry | 同一把锁下的呼叫占用、预留、坐席状态、assignment 和统计 |
 | CDR | cdr.Writer | 非阻塞快照队列 + 批量 upsert |
 | 配置 / CDR 存储 | MySQL | 通过 store 访问 |
 
@@ -209,16 +209,32 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 
 ## ACD
 
-`internal/acd` 维护单进程内的等待队列和坐席状态：
+设备运行时状态只有一个 owner：`telephony.DeviceRegistry`（由
+`ExtensionRegistry` 扩展而来）。ACD 不再保存第二份坐席状态：
 
-- queue 节点把 `{call_key, caller_leg, domain, queue, agents, strategy}` 交给 ACD；
-- 支持 `longest-idle-agent` 和 `round-robin`；
-- 分配前检查 `ExtensionRegistry`，并通过 `ConnectManager` originate 坐席；
-- 坐席应答后由 ConnectManager `uuid_bridge`，成功回调队列节点；
-- 无应答/忙/超时释放坐席并尝试下一个；caller 挂断/取消时释放 reservation；
-- 坐席状态在 `CallClosed` 时回收；
-- 当前队列成员内联在 flow 节点，MySQL `queues`/`queue_members` 和等待音乐是
+- `DeviceRegistry` 同时维护呼叫占用/预留、坐席登录/暂停、当前队列分配、
+  话后处理截止时间和坐席统计；
+- 呼叫状态由 telephony 事件路径写入，ACD 只读；
+- 坐席登录/暂停由 telephony 的坐席接口写入，呼叫路径只读；
+- `TryAcquireForACD` 在一次加锁中同时检查 `agent=available`、无呼叫占用、
+  无话后、无冷却，并写入 reservation + assignment；
+- `ConnectManager` 接受 `PreReserved`，不再对同一个分机做第二次预留；
+- 分配后由 `ConnectManager` originate + `uuid_bridge`，成功回调 ACD；
+- 无应答/忙/超时释放 assignment 并设置冷却；caller 挂断/取消时释放 assignment；
+- `CallClosed` 时由 registry 计算话后处理截止时间和通话统计；
+- ACD 只保留等待队列、策略游标和 `call -> agent` 的即时任务；
+- 队列成员目前仍内联在 flow 节点，MySQL `queues`/`queue_members` 和等待音乐是
   后续工作；单进程内状态，不引入 Redis/NATS。
+
+坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
+`AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由
+`WrapUpUntil` 派生；对外查询可以同时看到 `state`（呼叫状态）和
+`agent.state`（坐席状态），不要把它们压成一个枚举。
+
+`devices` 表只保存设备配置（domain、extension、display_name、enabled 等），
+不再保存运行时 `status`；运行时状态只存在 `DeviceRegistry`。如果以后需要
+重启恢复坐席登录状态，应新增 session/audit 表，并以 registry 为实时权威，
+不能反过来让 DB 状态参与路由。
 
 ## CDR
 

@@ -42,6 +42,10 @@ type ConnectRequest struct {
 	Timeout         time.Duration
 	Role            string
 	Vars            map[string]string
+	// PreReserved means the caller already reserved the target extension in
+	// DeviceRegistry (ACD does this atomically with agent selection). Connect
+	// must not create a second reservation.
+	PreReserved bool
 	// OnComplete is called once when the connect succeeds or fails. It runs
 	// on a ConnectManager goroutine and must not block.
 	OnComplete func(ConnectResult, error)
@@ -195,7 +199,13 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	m.byLeg[LegKey{Node: req.CallKey.Node, ID: req.SourceLeg}] = connectID
 	m.mutex.Unlock()
 
-	if err := m.calls.TryReserveExtension(domain, target, req.CallKey.ID, node.Name()); err != nil {
+	if req.PreReserved {
+		binding, ok := m.calls.ExtensionBinding(domain, target)
+		if !ok || !binding.Reserved || binding.CallKey.ID != req.CallKey.ID || binding.CallKey.Node != req.CallKey.Node {
+			m.removePending(connectID, "reservation missing")
+			return ConnectResult{}, ErrExtensionBusy
+		}
+	} else if err := m.calls.TryReserveExtension(domain, target, req.CallKey.ID, node.Name()); err != nil {
 		m.removePending(connectID, "reserve failed")
 		return ConnectResult{}, err
 	}
@@ -405,14 +415,26 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 	m.mutex.Unlock()
 	if bridgeSubmitted {
 		// The bridge command was accepted but the confirmation event did not
-		// arrive. Do not tear down a possibly working call; report a failure
-		// so a caller can inspect the Call state and decide.
+		// arrive. The authoritative state is the Call snapshot: if it is
+		// already bridged, report success; otherwise tear the target down so
+		// ACD can safely try another agent.
+		if call, ok := m.calls.Get(CallKey{Node: pending.result.Node, ID: pending.result.CallID}); ok {
+			if call.Snapshot().State == StateBridged.String() {
+				m.logger.Info("connect bridge confirmed by snapshot",
+					"call_id", pending.result.CallID,
+					"connect_id", connectID,
+					"extension", pending.result.Extension,
+				)
+				m.notify(pending, nil)
+				return
+			}
+		}
 		m.logger.Warn("connect bridge confirmation missing",
 			"call_id", pending.result.CallID,
 			"connect_id", connectID,
 			"extension", pending.result.Extension,
 		)
-		m.notify(pending, ErrConnectTimeout)
+		m.cleanup(pending, "bridge confirmation timeout")
 		return
 	}
 	m.cleanup(pending, "timeout")

@@ -26,18 +26,86 @@ func (s *Service) Extension(_ context.Context, domain, extension string) (Extens
 		return info, nil
 	}
 	binding, ok := s.calls.ExtensionBinding(domain, extension)
-	if !ok {
-		return info, nil
+	if ok {
+		if binding.Reserved {
+			info = extensionInfoFromBinding(binding, CallInfo{})
+		} else if call, found := s.calls.Get(binding.CallKey); found {
+			info = extensionInfoFromBinding(binding, call.Snapshot())
+		} else {
+			s.calls.ReleaseExtensionCall(binding.CallKey)
+		}
 	}
-	if binding.Reserved {
-		return extensionInfoFromBinding(binding, CallInfo{}), nil
+	if agent, found := s.calls.Devices().AgentInfo(domain, extension); found {
+		info.Agent = &agent
 	}
-	call, ok := s.calls.Get(binding.CallKey)
-	if !ok {
-		s.calls.ReleaseExtensionCall(binding.CallKey)
-		return info, nil
+	return info, nil
+}
+
+func (s *Service) Agents(_ context.Context, domain string) ([]AgentInfo, error) {
+	domain, err := s.normalizeDomain(domain)
+	if err != nil {
+		return nil, err
 	}
-	return extensionInfoFromBinding(binding, call.Snapshot()), nil
+	if s.calls == nil {
+		return nil, ErrNodeUnavailable
+	}
+	return s.calls.Devices().Agents(domain), nil
+}
+
+func (s *Service) AgentLogin(_ context.Context, domain, extension string) (AgentInfo, error) {
+	domain, extension, err := s.normalizeAgent(domain, extension)
+	if err != nil {
+		return AgentInfo{}, err
+	}
+	if s.calls == nil {
+		return AgentInfo{}, ErrNodeUnavailable
+	}
+	return s.calls.Devices().Login(domain, extension)
+}
+
+func (s *Service) AgentLogout(_ context.Context, domain, extension string) (AgentInfo, error) {
+	domain, extension, err := s.normalizeAgent(domain, extension)
+	if err != nil {
+		return AgentInfo{}, err
+	}
+	if s.calls == nil {
+		return AgentInfo{}, ErrNodeUnavailable
+	}
+	return s.calls.Devices().Logout(domain, extension)
+}
+
+func (s *Service) AgentPause(_ context.Context, domain, extension, reason string) (AgentInfo, error) {
+	domain, extension, err := s.normalizeAgent(domain, extension)
+	if err != nil {
+		return AgentInfo{}, err
+	}
+	if s.calls == nil {
+		return AgentInfo{}, ErrNodeUnavailable
+	}
+	return s.calls.Devices().Pause(domain, extension, reason)
+}
+
+func (s *Service) AgentResume(_ context.Context, domain, extension string) (AgentInfo, error) {
+	domain, extension, err := s.normalizeAgent(domain, extension)
+	if err != nil {
+		return AgentInfo{}, err
+	}
+	if s.calls == nil {
+		return AgentInfo{}, ErrNodeUnavailable
+	}
+	return s.calls.Devices().Resume(domain, extension)
+}
+
+func (s *Service) normalizeAgent(domain, extension string) (string, string, error) {
+	domain, err := s.normalizeDomain(domain)
+	if err != nil {
+		return "", "", err
+	}
+	extension = strings.TrimSpace(extension)
+	if !extensionPattern.MatchString(extension) {
+		return "", "", fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
+	}
+	return domain, extension, nil
 }
 
 func (s *Service) AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {

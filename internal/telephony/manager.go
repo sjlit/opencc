@@ -338,6 +338,16 @@ func (m *Manager) ExtensionBinding(domain, extension string) (ExtensionBinding, 
 	return m.extensions.Get(domain, extension)
 }
 
+// Devices returns the single device-state registry shared by call control,
+// ConnectManager and ACD. Callers must use its methods instead of keeping a
+// second agent/busy state.
+func (m *Manager) Devices() *DeviceRegistry {
+	if m == nil {
+		return nil
+	}
+	return m.extensions
+}
+
 func (m *Manager) IsExtensionBusy(domain, extension string) bool {
 	return m.extensions.Busy(domain, extension)
 }

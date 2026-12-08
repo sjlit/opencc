@@ -106,15 +106,21 @@ park
 
 ## ACD
 
-- 队列状态（等待列表、坐席状态）由 `internal/acd` 管理，不放进 Call Actor；
+- 队列等待列表和策略游标由 `internal/acd` 管理，不放进 Call Actor；
+- 坐席/设备运行时状态统一由 `telephony.DeviceRegistry` 管理，ACD 不保存
+  `ringing/talking/queue` 副本；
+- `DeviceRegistry` 同时保存呼叫占用/预留、坐席登录/暂停、当前 assignment、
+  话后处理截止时间和坐席统计；
+- `TryAcquireForACD` 原子完成可用性检查和 reservation + assignment；
+  `ConnectManager` 接受 `PreReserved`，避免二次预留；
 - 已实现 `longest-idle-agent` 和 `round-robin`；
 - queue 节点入队/取消，成功桥接后结束 Flow 但不挂断；
-- 坐席状态由 ConnectManager 回调和 `CallClosed` 驱动；
+- 已提供坐席 login/logout/pause/resume 接口；pause 只影响 ACD 分配；
 - 当前队列成员内联在 flow 节点；MySQL `queues`/`queue_members` 是后续工作；
-- 分配坐席前必须 `TryReserve` 分机；无应答、忙、超时都会释放并尝试下一个；
+- 无应答、忙、超时会释放 assignment 并设置冷却，caller 继续排队到 max_wait；
 - 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
 - 多实例部署前不引入 Redis/NATS，先保持单进程队列；
-- 等待音乐、坐席登录/登出 API 待补。
+- 等待音乐、队列统计和位置播报待补。
 
 ## CDR
 

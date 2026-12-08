@@ -33,6 +33,8 @@ type Request struct {
 	Strategy    Strategy
 	MaxWait     time.Duration
 	RingTimeout time.Duration
+	RetryDelay  time.Duration
+	WrapUp      time.Duration
 	OnDone      func(error)
 }
 

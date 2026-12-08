@@ -5,10 +5,12 @@
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
 、CDR 异步落库、`/fs/xml` opencc entry dialplan、MySQL flows 和 FlowActor
-基础节点、Go 托管的分机 originate+bridge 转接、queue/ACD MVP 已落地。
-分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
-`/api/v1/domains/{domain}/extensions/{ext}/...`。队列成员目前内联在 flow 节点，
-MySQL 队列配置、等待音乐和流程 CRUD 待开发。
+基础节点、Go 托管的分机 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
+状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
+`/api/v1/domains/{domain}/extensions/{ext}/...`。ACD 坐席通过
+`/agent/login`、`/agent/pause` 等接口管理，设备运行时状态统一由
+`telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列成员目前内联
+在 flow 节点，MySQL 队列配置、等待音乐和流程 CRUD 待开发。
 
 domain 与 node 的关系：
 

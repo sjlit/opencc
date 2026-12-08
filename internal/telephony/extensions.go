@@ -54,6 +54,7 @@ type ExtensionInfo struct {
 	Extension string         `json:"extension"`
 	Domain    string         `json:"domain,omitempty"`
 	State     string         `json:"state"`
+	Agent     *AgentInfo     `json:"agent,omitempty"`
 	Call      *ExtensionCall `json:"call,omitempty"`
 }
 
@@ -72,19 +73,24 @@ type ExtensionBinding struct {
 	Reserved  bool
 }
 
-// ExtensionRegistry is the single owner of the extension -> active call map.
-// It is intentionally separate from the Call Actor: the registry answers
-// "is this extension free?" atomically before a call is originated or queued.
+// ExtensionRegistry is the single owner of per-device runtime state: the
+// extension -> active call map, reservations, ACD agent availability and the
+// current queue assignment. It is intentionally separate from the Call Actor:
+// the registry answers "is this device free for this purpose?" atomically
+// before a call is originated or queued. ACD must never keep a second copy of
+// these fields.
 type ExtensionRegistry struct {
 	mutex       sync.RWMutex
 	byExtension map[ExtensionKey]ExtensionBinding
 	byLeg       map[LegKey]ExtensionKey
+	agents      map[ExtensionKey]*agentRuntime
 }
 
 func NewExtensionRegistry() *ExtensionRegistry {
 	return &ExtensionRegistry{
 		byExtension: make(map[ExtensionKey]ExtensionBinding),
 		byLeg:       make(map[LegKey]ExtensionKey),
+		agents:      make(map[ExtensionKey]*agentRuntime),
 	}
 }
 
@@ -227,8 +233,18 @@ func (r *ExtensionRegistry) ReleaseReservation(domain, extension, callID string)
 func (r *ExtensionRegistry) pruneReservationsLocked() {
 	now := time.Now()
 	for key, binding := range r.byExtension {
-		if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
-			delete(r.byExtension, key)
+		if !binding.Reserved || now.Sub(binding.StartedAt) < extensionReservationTTL {
+			continue
+		}
+		delete(r.byExtension, key)
+		agent := r.agents[key]
+		if agent == nil || agent.assignment == nil || agent.assignment.CallKey.ID != binding.CallKey.ID {
+			continue
+		}
+		if agent.assignment.ConnectedAt.IsZero() {
+			agent.assignment = nil
+			agent.stats.Missed++
+			agent.nextEligibleAt = now.Add(defaultAgentRetryDelay)
 		}
 	}
 }
@@ -253,29 +269,38 @@ func (r *ExtensionRegistry) ReleaseLeg(leg LegKey) {
 		return
 	}
 	anchor := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
+	removed := false
 	if binding.LegIDs == nil {
 		if anchor == leg {
 			delete(r.byExtension, key)
+			removed = true
 		}
-		return
-	}
-	delete(binding.LegIDs, leg)
-	if len(binding.LegIDs) == 0 {
-		delete(r.byExtension, key)
-		return
-	}
-	if anchor == leg {
-		for id := range binding.LegIDs {
-			binding.LegID = id.ID
-			break
+	} else {
+		delete(binding.LegIDs, leg)
+		if len(binding.LegIDs) == 0 {
+			delete(r.byExtension, key)
+			removed = true
+		} else {
+			if anchor == leg {
+				for id := range binding.LegIDs {
+					binding.LegID = id.ID
+					break
+				}
+			}
+			r.byExtension[key] = binding
 		}
 	}
-	r.byExtension[key] = binding
+	if removed {
+		if agent := r.agents[key]; agent != nil {
+			r.finishAssignmentLocked(key, agent, time.Now(), binding.CallKey)
+		}
+	}
 }
 
 // ReleaseCall removes every extension binding for a closed call. It is a
 // safety net for missed hangup/destroy events.
 func (r *ExtensionRegistry) ReleaseCall(key CallKey) {
+	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	for extKey, binding := range r.byExtension {
@@ -295,5 +320,15 @@ func (r *ExtensionRegistry) ReleaseCall(key CallKey) {
 			}
 		}
 		delete(r.byExtension, extKey)
+		if agent := r.agents[extKey]; agent != nil {
+			r.finishAssignmentLocked(extKey, agent, now, key)
+		}
+	}
+	// A reservation can disappear before the call is materialised; make sure
+	// no agent assignment is left behind for a closed call.
+	for extKey, agent := range r.agents {
+		if agent.assignment != nil && agent.assignment.CallKey == key {
+			r.finishAssignmentLocked(extKey, agent, now, key)
+		}
 	}
 }
