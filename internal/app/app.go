@@ -148,9 +148,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Queues:        st.Queues(),
 		ACD:           acdMgr,
 		QueueStates:   acdMgr,
+		Devices:       st.Devices(),
 		Flows:         st.Flows(),
 		FlowCache:     flow,
-		FSXML:         fsxml.NewStaticProvider(st.InboundRoutes()),
+		FSXML:         fsxml.NewProvider(st.InboundRoutes(), st.Devices()),
 		InboundRoutes: st.InboundRoutes(),
 		Store:         st,
 	})

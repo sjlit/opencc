@@ -35,6 +35,14 @@ type QueueStateProvider interface {
 	QueueState(ctx context.Context, domain, name string) (acd.QueueState, error)
 }
 
+type DeviceStore interface {
+	GetDevice(ctx context.Context, domain, extension string) (*store.Device, error)
+	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
+	CreateDevice(ctx context.Context, device store.Device) error
+	UpdateDevice(ctx context.Context, device store.Device) error
+	DeleteDevice(ctx context.Context, domain, extension string) error
+}
+
 // FlowStore is the persistence surface used by the flow CRUD API.
 type FlowStore interface {
 	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
@@ -67,6 +75,7 @@ type Deps struct {
 	Queues        QueueStore
 	ACD           QueueReloader
 	QueueStates   QueueStateProvider
+	Devices       DeviceStore
 	Flows         FlowStore
 	FlowCache     FlowCache
 	InboundRoutes InboundRouteStore
@@ -84,6 +93,7 @@ type Server struct {
 	queues        QueueStore
 	acd           QueueReloader
 	queueStates   QueueStateProvider
+	devices       DeviceStore
 	flows         FlowStore
 	flowCache     FlowCache
 	inboundRoutes InboundRouteStore
@@ -108,6 +118,7 @@ func New(deps Deps) *Server {
 		queues:        deps.Queues,
 		acd:           deps.ACD,
 		queueStates:   deps.QueueStates,
+		devices:       deps.Devices,
 		flows:         deps.Flows,
 		flowCache:     deps.FlowCache,
 		inboundRoutes: deps.InboundRoutes,
@@ -139,6 +150,11 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
 	}
+	api.HandleFunc("GET /api/v1/domains/{domain}/devices", s.handleDevices)
+	api.HandleFunc("POST /api/v1/domains/{domain}/devices", s.handleDeviceCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/devices/{extension}", s.handleDevice)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceUpdate)
+	api.HandleFunc("DELETE /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceDelete)
 	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes", s.handleInboundRoutes)
 	api.HandleFunc("POST /api/v1/domains/{domain}/inbound-routes", s.handleInboundRouteCreate)
 	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRoute)

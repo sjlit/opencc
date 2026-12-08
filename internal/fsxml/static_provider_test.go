@@ -2,8 +2,11 @@ package fsxml
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sjlit/opencc/internal/store"
 )
 
 func TestStaticProviderDialplanContexts(t *testing.T) {
@@ -100,5 +103,119 @@ func TestStaticProviderFallsBackToDefaultFlow(t *testing.T) {
 	if !strings.Contains(string(body), `data="cc_flow_id=default"`) ||
 		!strings.Contains(string(body), `data="cc_flow_version=0"`) {
 		t.Fatalf("unexpected fallback dialplan: %s", body)
+	}
+}
+
+type fakeDeviceProvider struct {
+	devices map[string]store.Device
+	list    []store.Device
+	err     error
+}
+
+func (f fakeDeviceProvider) GetDevice(_ context.Context, domain, extension string) (*store.Device, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	device, ok := f.devices[domain+"/"+extension]
+	if !ok {
+		return nil, store.ErrDeviceNotFound
+	}
+	return &device, nil
+}
+
+func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]store.Device, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.list, nil
+}
+
+func TestStaticProviderDynamicDirectory(t *testing.T) {
+	provider := NewProvider(nil, fakeDeviceProvider{
+		devices: map[string]store.Device{
+			"ssa.dialme.cn/15626585645": {
+				Domain:         "ssa.dialme.cn",
+				Extension:      "15626585645",
+				DisplayName:    `pjsua <A> & co`,
+				Password:       "Pwd#15626585645",
+				CallTimeout:    45,
+				UserContext:    "default",
+				CallerIDName:   `pjsua <A> & co`,
+				CallerIDNumber: "15626585645",
+				Enabled:        true,
+			},
+		},
+	})
+	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "15626585645")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	for _, fragment := range []string{
+		`<section name="directory">`,
+		`<domain name="ssa.dialme.cn" alias="true">`,
+		`<user id="15626585645">`,
+		`<param name="password" value="Pwd#15626585645"></param>`,
+		`<param name="vm-password" value="Pwd#15626585645"></param>`,
+		`<variable name="user_context" value="default"></variable>`,
+		`<variable name="effective_caller_id_name" value="pjsua &lt;A&gt; &amp; co"></variable>`,
+		`<variable name="ring_timeout" value="45"></variable>`,
+	} {
+		if !strings.Contains(text, fragment) {
+			t.Fatalf("directory missing %q:\n%s", fragment, text)
+		}
+	}
+}
+
+func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
+	provider := NewProvider(nil, fakeDeviceProvider{})
+	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `section name="result"`) ||
+		!strings.Contains(string(body), `status="user not found"`) {
+		t.Fatalf("unexpected not-found directory: %s", body)
+	}
+
+	disabled := NewProvider(nil, fakeDeviceProvider{
+		devices: map[string]store.Device{
+			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Extension: "1001", Password: "x", Enabled: false},
+		},
+	})
+	body, err = disabled.Directory(context.Background(), "ssa.dialme.cn", "1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `status="user not found"`) {
+		t.Fatalf("disabled device should be not found: %s", body)
+	}
+}
+
+func TestStaticProviderDynamicDirectoryListsEnabled(t *testing.T) {
+	provider := NewProvider(nil, fakeDeviceProvider{
+		list: []store.Device{
+			{Domain: "ssa.dialme.cn", Extension: "1001", Password: "a", Enabled: true},
+			{Domain: "ssa.dialme.cn", Extension: "1002", Password: "b", Enabled: false},
+		},
+	})
+	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !strings.Contains(text, `<user id="1001">`) {
+		t.Fatalf("enabled device missing: %s", text)
+	}
+	if strings.Contains(text, `<user id="1002">`) {
+		t.Fatalf("disabled device should be omitted: %s", text)
+	}
+}
+
+func TestStaticProviderDynamicDirectoryError(t *testing.T) {
+	sentinel := errors.New("db down")
+	provider := NewProvider(nil, fakeDeviceProvider{err: sentinel})
+	if _, err := provider.Directory(context.Background(), "ssa.dialme.cn", "1001"); !errors.Is(err, sentinel) {
+		t.Fatalf("expected provider error, got %v", err)
 	}
 }

@@ -4,7 +4,7 @@
 
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
-、CDR 异步落库、`/fs/xml` opencc entry dialplan、MySQL flows 和 FlowActor
+、CDR 异步落库、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
 基础节点、Go 托管的分机 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
 状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
 `/api/v1/domains/{domain}/extensions/{ext}/...`。ACD 坐席通过
@@ -13,7 +13,7 @@
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
 （`tts_commandline` + 模板）；流程 CRUD/reload 和 inbound route 已接入，
-分机 SIP 注册状态和队列实时状态 API 已接入。
+分机 SIP 注册状态、设备 CRUD、动态 directory 和队列实时状态 API 已接入。
 
 domain 与 node 的关系：
 

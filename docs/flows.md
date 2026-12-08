@@ -99,7 +99,7 @@ flow 的 domain。
 
 - 队列成员、strategy、max_wait、ring_timeout、retry_delay、wrap_up 全部来自
   MySQL `queues`/`queue_members`，按 `domain + name` 严格隔离；
-- 当前按单 FS/本地 directory 设计，坐席用 `user/<ext>@<domain>` originate；
+- 当前按单 FS/MySQL directory 设计，坐席用 `user/<ext>@<domain>` originate；
   设备注册在 Kamailio 时，endpoint 路由需要后续单独扩展；
 - flow 节点只用队列名；`max_wait` 可以作为可选覆盖参数；
 - `queue` 成功桥接后结束 Flow，但不挂断通话；

@@ -45,6 +45,53 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 仅用于阶段 1 调试；默认不注册，生产环境不要开启。
 
+## 设备 / directory
+
+设备配置存 MySQL `devices` 表，`/fs/xml` 的 `directory` 从这里生成。
+运行时注册/坐席状态不在这里，仍由 `DeviceRegistry` 维护。
+
+```http
+GET    /api/v1/domains/{domain}/devices
+POST   /api/v1/domains/{domain}/devices
+GET    /api/v1/domains/{domain}/devices/{extension}
+PUT    /api/v1/domains/{domain}/devices/{extension}
+DELETE /api/v1/domains/{domain}/devices/{extension}
+```
+
+创建：
+
+```json
+POST /api/v1/domains/ssa.dialme.cn/devices
+{
+  "extension": "15626585645",
+  "display_name": "pjsua A",
+  "password": "Pwd#15626585645",
+  "call_timeout": 30,
+  "contact": "",
+  "user_context": "default",
+  "caller_id_name": "pjsua A",
+  "caller_id_number": "15626585645",
+  "enabled": true
+}
+```
+
+- 响应不返回 `password`，只返回 `password_set: true/false`；
+- 列表会返回 disabled 设备；`/fs/xml` directory 只返回 enabled 设备；
+- `PUT` 时 `password` 为空表示保留原密码，`enabled` 省略表示保留原值，其他字段按请求替换；
+- `contact` 目前只保存，directory 的 domain dial-string 仍使用默认值；
+- 新增/修改后下一次 REGISTER/认证立即生效；已经存在的注册不会被主动踢掉，
+  需要等待过期或手工 `flush_inbound_reg`；
+- 禁用/删除设备后，后续认证返回 user not found。
+
+错误码：
+
+- `404 DEVICE_NOT_FOUND`：设备不存在；
+- `409 DEVICE_EXISTS`：同 domain/extension 已存在；
+- `400 INVALID_ARGUMENT`：extension/password/timeout 等非法；
+- `503 DEVICE_STORE_UNAVAILABLE`：设备存储未配置；
+- `504 DEVICE_STORE_TIMEOUT`：数据库请求超时；
+- `500 DEVICE_STORE_ERROR`：数据库或内部错误。
+
 ## Inbound route
 
 被叫号码到 flow 的路由按 `domain + destination` 精确匹配；没有命中时回退到

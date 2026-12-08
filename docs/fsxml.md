@@ -1,7 +1,89 @@
-# FreeSWITCH `/fs/xml` entry dialplan
+# FreeSWITCH `/fs/xml`
 
-阶段 2.1 只让 `/fs/xml` 提供 `opencc` context 的入口 dialplan。业务 IVR/ACD
-流程后续由 opencc Flow Engine 通过 ESL 接管，不写进 XML。
+`/fs/xml` 现在提供两部分：
+
+- `section=directory`：从 MySQL `devices` 生成 SIP 分机目录；
+- `section=dialplan`：只提供 `opencc` context 的入口 dialplan。
+
+业务 IVR/ACD 仍由 opencc Flow Engine 通过 ESL 执行，不写进 XML。
+
+## Directory
+
+数据来源：
+
+```text
+devices 表
+  domain, extension, display_name, password, call_timeout, contact,
+  user_context, caller_id_name, caller_id_number, enabled
+```
+
+请求：
+
+```text
+POST /fs/xml
+section=directory
+domain=ssa.dialme.cn
+user=15626585645
+```
+
+- `user` 非空：返回该分机；
+- `user` 为空：返回该 domain 下所有 enabled 分机；
+- 设备不存在或 disabled：返回
+
+```xml
+<document type="freeswitch/xml">
+  <section name="result">
+    <result status="user not found"/>
+  </section>
+</document>
+```
+
+生成的目录示例：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml">
+  <section name="directory">
+    <domain name="ssa.dialme.cn" alias="true">
+      <params>
+        <param name="dial-string"
+               value="{^^:sip_invite_domain=${dialed_domain}:presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(*/${dialed_user}@${dialed_domain})}"/>
+      </params>
+      <groups>
+        <group name="default">
+          <users>
+            <user id="15626585645">
+              <params>
+                <param name="password" value="..."/>
+                <param name="vm-password" value="..."/>
+              </params>
+              <variables>
+                <variable name="toll_allow" value="domestic,international,local"/>
+                <variable name="accountcode" value="15626585645"/>
+                <variable name="user_context" value="default"/>
+                <variable name="effective_caller_id_name" value="15626585645"/>
+                <variable name="effective_caller_id_number" value="15626585645"/>
+                <variable name="outbound_caller_id_name" value="$${outbound_caller_name}"/>
+                <variable name="outbound_caller_id_number" value="$${outbound_caller_id}"/>
+                <variable name="callgroup" value="techsupport"/>
+                <variable name="ring_timeout" value="30"/>
+              </variables>
+            </user>
+          </users>
+        </group>
+      </groups>
+    </domain>
+  </section>
+</document>
+```
+
+说明：
+
+- 设备配置通过 `/api/v1/domains/{domain}/devices` 管理；
+- 密码目前为明文存储，API 不返回密码；
+- 修改/禁用/删除后，下一次 REGISTER/认证生效；已经成立的注册不会被主动踢掉，
+  需要等过期或手工清理；
+- directory 请求每次都查 MySQL，当前没有缓存。
 
 ## opencc 返回的 dialplan
 
@@ -46,7 +128,7 @@
 
 ### `xml_curl.conf.xml`
 
-只绑定 dialplan：
+同时绑定 dialplan 和 directory：
 
 ```xml
 <configuration name="xml_curl.conf" description="cURL XML Gateway">
@@ -54,14 +136,14 @@
     <binding name="opencc">
       <param name="gateway-url"
              value="http://192.168.6.76:32180/fs/xml"
-             bindings="dialplan"/>
+             bindings="dialplan directory"/>
       <param name="timeout" value="5"/>
     </binding>
   </bindings>
 </configuration>
 ```
 
-directory 保持静态，不绑定 `mod_xml_curl`。
+切换前先把现有分机写入 `devices` 表，否则会无法注册。
 
 ### `default.xml` 测试入口
 
@@ -90,12 +172,27 @@ fs_cli -x "reloadxml"
 从 FreeSWITCH 主机请求：
 
 ```bash
+# directory
+curl -X POST \
+  -d "section=directory&domain=ssa.dialme.cn&user=15626585645" \
+  http://192.168.6.76:32180/fs/xml
+
+# dialplan
 curl -X POST \
   -d "section=dialplan&Hunt-Context=opencc&domain=ssa.dialme.cn" \
   http://192.168.6.76:32180/fs/xml
 ```
 
-应返回 `opencc` context。
+directory 应返回 `<section name="directory">`，dialplan 应返回 `opencc` context。
+
+测试注册：
+
+```bash
+pjsua --id 'sip:15626585645@ssa.dialme.cn' \
+  --registrar 'sip:192.168.9.199:5060' \
+  --realm '*' --username 15626585645 --password '<password>' \
+  --local-port 5062 --null-audio
+```
 
 测试呼叫：
 
@@ -103,24 +200,19 @@ curl -X POST \
 fs_cli -x "originate {origination_caller_id_number=1000}loopback/9999 &park()"
 ```
 
-预期：
-
-- `loopback/9999-b` 的 `context=opencc`；
-- `cc_call_uuid`、`cc_call_id`、`cc_domain`、`cc_primary`、`cc_role`、
-  `cc_flow_id`、`cc_flow_version` 已设置；
-- opencc `/api/v1/domains/{domain}/calls` 能看到 `answered` 的 Call；
-- 默认 context 的呼叫仍走 `router.lua`。
-
 ## 回滚
 
 备份文件：
 
+- `/apps/simulate/conf/autoload_configs/xml_curl.conf.xml.bak.20261208`
 - `/apps/simulate/conf/autoload_configs/xml_curl.conf.xml.bak.20261207`
 - `/apps/simulate/conf/dialplan/default.xml.bak.20261207b`
 
-恢复后执行：
+回滚 directory 时，把 binding 改回 `bindings="dialplan"`，然后执行：
 
 ```bash
 fs_cli -x "reload mod_xml_curl"
 fs_cli -x "reloadxml"
 ```
+
+静态 directory 文件保留在 `/apps/simulate/conf/directory/default/`，可作为回退。

@@ -237,7 +237,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
   `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
 - 坐席应答/取消时会取消 TTS 定时器并发送无条件停止媒体命令，避免 TTS 进入 bridge；
-- 当前按单 FS/本地 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
+- 当前按单 FS/MySQL directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；
 - 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
 
@@ -270,10 +270,13 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 
 ## FreeSWITCH 入口
 
-阶段 2.1 的 `/fs/xml` 只提供 `opencc` context 的 entry dialplan，不承载业务流程：
+`/fs/xml` 提供 `opencc` context 的 entry dialplan 和 MySQL-backed directory，
+不承载业务流程：
 
 ```text
-/fs/xml (dialplan binding)
+/fs/xml (dialplan + directory binding)
+  ├─ section=directory
+  │    └─ devices 表 -> 分机 XML
   └─ Hunt-Context=opencc
        set cc_call_uuid=${call_uuid}
        set cc_call_id=${call_uuid}
@@ -288,7 +291,8 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
        park
 ```
 
-- directory 继续走 FreeSWITCH 静态 XML，不绑定 `mod_xml_curl` directory；
+- directory 从 MySQL `devices` 生成 XML；`/api/v1/domains/{domain}/devices` 管理
+  配置，设备不存在/禁用返回 `user not found`；
 - 其他 dialplan context 返回空文档，由 FreeSWITCH 回退到本地静态 dialplan；
 - `cc_call_uuid` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸
   `export cc_call_id`；实测 FreeSWITCH 会把裸 export 解释为导出变量并置为
@@ -341,12 +345,12 @@ Manager
   `max_duration`；
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
   缓冲队列满时记录告警并丢弃新到达的快照；
-- `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；阶段 2.1 只绑定
-  dialplan，directory 仍走静态 XML；
+- `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；当前同时绑定
+  dialplan 和 directory，directory 依赖 MySQL `devices` 表；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。
 
 ## 后续阶段
 
-- 阶段 2：IVR / ACD / 呼叫控制 API / 最小 `/fs/xml`；
-- 阶段 3：CDR 落库与查询；
-- 阶段 4：动态配置与完整 directory/dialplan。
+- 阶段 2：补 metrics 并完成验收；
+- 阶段 3：CDR 查询、录音/清理、场景测试与对账；
+- 阶段 4：outbound route/trunk、配置版本/审计、reloadxml 策略。
