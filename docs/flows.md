@@ -18,7 +18,7 @@ flows (
 
 ```text
 cc_flow_id=default
-cc_flow_version=1
+cc_flow_version=0
 ```
 
 `ivr.Manager` 按 `domain + flow_id + version` 从 MySQL 加载并缓存；运行中的
@@ -28,6 +28,30 @@ cc_flow_version=1
 `default` flow 允许跨 domain 回退：某个 domain 没有自己的 `default` flow 时，
 先使用 `domain='default'` 的行，再回退到代码内置 flow。非 `default` 的 flow
 不会跨 domain 回退。
+
+## CRUD / reload
+
+流程通过 API 管理，版本不可变：
+
+```http
+GET    /api/v1/domains/{domain}/flows
+POST   /api/v1/domains/{domain}/flows
+GET    /api/v1/domains/{domain}/flows/{flow_id}
+POST   /api/v1/domains/{domain}/flows/{flow_id}/versions
+PUT    /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}/enabled
+DELETE /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}
+POST   /api/v1/domains/{domain}/flows/{flow_id}/reload
+```
+
+- 新版本默认 `enabled=1`；
+- 最新 enabled 版本是当前版本，`cc_flow_version=0` 会加载它；
+- `DELETE` 是软禁用版本，不物理删除历史；
+- 写操作成功后由 API 调用 `ivr.Manager.InvalidateFlow`；
+- 运行中的 FlowActor 继续使用已加载的 `*Flow`，只有新通话重新加载；
+- `POST .../reload` 用于手工改库后强制清缓存。
+
+共享的 `default` flow 存放在 `default` domain；修改它会影响所有回退到默认
+flow 的 domain。
 
 ## FlowActor
 
@@ -124,8 +148,8 @@ start_epoch, end_epoch
 ## 当前限制
 
 - queue/ACD 已实现 MVP，坐席登录/暂停接口已提供，坐席状态由
-  `DeviceRegistry` 统一持有；队列配置已落 MySQL，等待音乐和队列统计待补；
-- 流程定义没有 CRUD/reload API，运行中修改需重启缓存；
-- 真实 SIP 分机上的 bridge/DTMF 还需要验证；
+  `DeviceRegistry` 统一持有；队列配置已落 MySQL，等待音乐已接入，队列统计待补；
+- 流程 CRUD/reload 已接入；共享 `default` flow 存放在 `default` domain；
+- pjsua 已验证真实 SIP 的 playback/DTMF/bridge/queue；
 - FlowActor 目前同步发送 ESL 命令（等待命令回复，不等待媒体），后续可拆
   command executor。

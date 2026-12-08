@@ -23,6 +23,7 @@ func TestStaticProviderDialplanContexts(t *testing.T) {
 		`data="cc_call_id=${call_uuid}"`,
 		`data="cc_domain=a.example.com"`,
 		`data="cc_flow_id=default"`,
+		`data="cc_flow_version=0"`,
 		`application="answer"`,
 		`application="park"`,
 	} {

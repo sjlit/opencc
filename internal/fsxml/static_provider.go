@@ -51,7 +51,7 @@ func openccEntryDialplan(domain string) string {
           <action application="set" data="cc_primary=true"/>
           <action application="set" data="cc_role=caller"/>
           <action application="set" data="cc_flow_id=default"/>
-          <action application="set" data="cc_flow_version=1"/>
+          <action application="set" data="cc_flow_version=0"/>
           <action application="export" data="cc_call_uuid=${call_uuid}"/>
           <action application="export" data="cc_domain=` + domain + `"/>
           <action application="answer"/>

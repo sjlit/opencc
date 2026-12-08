@@ -147,6 +147,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Extensions: control,
 		Queues:     st.Queues(),
 		ACD:        acdMgr,
+		Flows:      st.Flows(),
+		FlowCache:  flow,
 		FSXML:      fsxml.NewStaticProvider(),
 		Store:      st,
 	})

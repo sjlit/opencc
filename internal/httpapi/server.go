@@ -11,6 +11,7 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
+	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -30,6 +31,20 @@ type QueueReloader interface {
 	ReloadQueue(ctx context.Context, domain, name string) error
 }
 
+// FlowStore is the persistence surface used by the flow CRUD API.
+type FlowStore interface {
+	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
+	ListFlowVersions(ctx context.Context, domain, flowID string) ([]store.FlowVersionInfo, error)
+	LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*store.FlowVersion, error)
+	CreateFlow(ctx context.Context, domain string, flow ivr.Flow) (*store.FlowVersion, error)
+	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.Flow) (*store.FlowVersion, error)
+	SetFlowVersionEnabled(ctx context.Context, domain, flowID string, version int, enabled bool) error
+}
+
+type FlowCache interface {
+	InvalidateFlow(domain, flowID string)
+}
+
 type Deps struct {
 	Config     *config.Config
 	Logger     *slog.Logger
@@ -39,6 +54,8 @@ type Deps struct {
 	Extensions telephony.ExtensionService
 	Queues     QueueStore
 	ACD        QueueReloader
+	Flows      FlowStore
+	FlowCache  FlowCache
 	FSXML      fsxml.Provider
 	Store      *store.Store
 }
@@ -52,6 +69,8 @@ type Server struct {
 	extensions telephony.ExtensionService
 	queues     QueueStore
 	acd        QueueReloader
+	flows      FlowStore
+	flowCache  FlowCache
 	fsxml      fsxml.Provider
 	store      *store.Store
 	handler    http.Handler
@@ -72,6 +91,8 @@ func New(deps Deps) *Server {
 		extensions: deps.Extensions,
 		queues:     deps.Queues,
 		acd:        deps.ACD,
+		flows:      deps.Flows,
+		flowCache:  deps.FlowCache,
 		fsxml:      deps.FSXML,
 		store:      deps.Store,
 		startAt:    time.Now(),
@@ -100,6 +121,15 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
 	}
+	api.HandleFunc("GET /api/v1/domains/{domain}/flows", s.handleFlows)
+	api.HandleFunc("POST /api/v1/domains/{domain}/flows", s.handleFlowCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}", s.handleFlow)
+	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}/versions", s.handleFlowVersions)
+	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}", s.handleFlowVersion)
+	api.HandleFunc("POST /api/v1/domains/{domain}/flows/{flow_id}/versions", s.handleFlowVersionCreate)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}/enabled", s.handleFlowVersionEnabled)
+	api.HandleFunc("DELETE /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}", s.handleFlowVersionDelete)
+	api.HandleFunc("POST /api/v1/domains/{domain}/flows/{flow_id}/reload", s.handleFlowReload)
 	api.HandleFunc("GET /api/v1/domains/{domain}/queues", s.handleQueues)
 	api.HandleFunc("POST /api/v1/domains/{domain}/queues", s.handleQueueCreate)
 	api.HandleFunc("GET /api/v1/domains/{domain}/queues/{name}", s.handleQueue)

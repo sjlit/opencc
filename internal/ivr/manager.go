@@ -260,6 +260,38 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	return flow, nil
 }
 
+// InvalidateFlow drops every cached version of one flow. Running actors keep
+// the *Flow they already loaded; only future calls reload from the provider.
+func (m *Manager) InvalidateFlow(domain, flowID string) {
+	domain = telephony.NormalizeDomain(domain)
+	if domain == "" {
+		domain = m.defaultDomain
+	}
+	m.flowMutex.Lock()
+	for key := range m.flows {
+		// The default flow can fall back to the default domain, so a change
+		// there affects every domain that uses the shared fallback.
+		if key.id == flowID && (key.domain == domain || (flowID == "default" && domain == "default")) {
+			delete(m.flows, key)
+		}
+	}
+	m.flowMutex.Unlock()
+}
+
+func (m *Manager) InvalidateDomain(domain string) {
+	domain = telephony.NormalizeDomain(domain)
+	if domain == "" {
+		domain = m.defaultDomain
+	}
+	m.flowMutex.Lock()
+	for key := range m.flows {
+		if key.domain == domain || (domain == "default" && key.id == "default") {
+			delete(m.flows, key)
+		}
+	}
+	m.flowMutex.Unlock()
+}
+
 func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {
 	m.mutex.Lock()
 	delete(m.actors, key)

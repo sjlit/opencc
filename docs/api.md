@@ -45,6 +45,56 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 仅用于阶段 1 调试；默认不注册，生产环境不要开启。
 
+## 流程管理
+
+流程严格按 `domain + flow_id` 隔离，版本不可变。
+
+```http
+GET    /api/v1/domains/{domain}/flows
+POST   /api/v1/domains/{domain}/flows
+GET    /api/v1/domains/{domain}/flows/{flow_id}
+GET    /api/v1/domains/{domain}/flows/{flow_id}/versions
+GET    /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}
+POST   /api/v1/domains/{domain}/flows/{flow_id}/versions
+PUT    /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}/enabled
+DELETE /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}
+POST   /api/v1/domains/{domain}/flows/{flow_id}/reload
+```
+
+创建流程：
+
+```json
+POST /api/v1/domains/ssa.dialme.cn/flows
+{
+  "flow_id": "support",
+  "name": "support ivr",
+  "start": "start",
+  "nodes": [
+    {"id":"start","runable":"start","nexts":[{"result":"@success","target":"queue"}]},
+    {"id":"queue","runable":"queue","args":{"queue":"support"},
+     "nexts":[{"result":"@timeout","target":"hangup"}]},
+    {"id":"hangup","runable":"hangup","args":{"cause":"NORMAL_CLEARING"}}
+  ]
+}
+```
+
+- 初始版本为 `version=1`；新版本用 `POST .../versions` 自动递增；
+- `GET /flows/{flow_id}` 默认返回最新 enabled 版本，`?version=N` 查指定版本；
+- `GET /flows` 返回每个 flow 的 `latest_version` 和 `active_version`；
+- `PUT .../enabled` 控制版本启用；`DELETE` 是软禁用，不删除历史；
+- 写操作成功后立即清缓存，新通话生效；进行中的 FlowActor 固定使用已加载版本；
+- `POST .../reload` 用于手工改库后强制清缓存；
+- 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
+- 当前 `/fs/xml` 仍固定 `cc_flow_id=default`，inbound route 选择是后续工作。
+
+流程错误码：
+
+- `404 FLOW_NOT_FOUND`：流程或版本不存在；
+- `409 FLOW_EXISTS`：同 domain 下 flow_id 已存在；
+- `400 FLOW_INVALID`：节点、目标、runable 或 queue 参数非法；
+- `503 FLOW_STORE_UNAVAILABLE`：流程存储未配置；
+- `500 FLOW_STORE_ERROR`：数据库或内部错误。
+
 ## 队列管理
 
 队列严格按 `domain + name` 隔离，同名队列在不同 domain 下互相独立。
@@ -499,7 +549,7 @@ set cc_domain=<请求的 domain>
 set cc_primary=true
 set cc_role=caller
 set cc_flow_id=default
-set cc_flow_version=1
+set cc_flow_version=0
 export cc_call_uuid=${call_uuid}
 export cc_domain=<请求的 domain>
 answer

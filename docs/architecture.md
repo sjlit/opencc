@@ -308,11 +308,13 @@ Manager
 - 节点超时、挂断、FlowManager 关闭都会取消当前节点；
 - mailbox 满时停止 FlowActor，不做静默丢弃；
 - 流程定义存储在 MySQL `flows`，按 `domain + flow_id + version` 加载并缓存；
-  migration 会 seed `default` domain 的 `default` v1；
+  `cc_flow_version=0` 取最新 enabled 版本；migration 会 seed `default` domain
+  的 `default` v1；
+- 流程 CRUD 写入后调用 `ivr.Manager.InvalidateFlow`，新通话重新加载；运行中的
+  FlowActor 继续使用已加载的 `*Flow`；
 - 真机验证节点为 start/playback/menu/getdigit/condition/assignment/sleep/
-  transfer/hangup；
-- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、fs_node；
-- queue/ACD 和流程 CRUD/reload 仍在后续阶段。
+  queue/transfer/hangup；
+- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、fs_node。
 
 ## 失败处理
 

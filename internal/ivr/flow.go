@@ -3,9 +3,23 @@ package ivr
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var ErrFlowNotFound = errors.New("flow not found")
+
+var knownRunables = map[string]struct{}{
+	"start":      {},
+	"playback":   {},
+	"menu":       {},
+	"getdigit":   {},
+	"condition":  {},
+	"assignment": {},
+	"sleep":      {},
+	"transfer":   {},
+	"hangup":     {},
+	"queue":      {},
+}
 
 const (
 	ResultSuccess  = "@success"
@@ -65,7 +79,19 @@ func (f *Flow) Validate() error {
 		if node.Runable == "" {
 			return fmt.Errorf("flow node %q has no runable", node.ID)
 		}
+		if _, ok := knownRunables[node.Runable]; !ok {
+			return fmt.Errorf("flow node %q has unknown runable %q", node.ID, node.Runable)
+		}
+		if node.Runable == "queue" {
+			value, ok := node.Args["queue"]
+			if !ok || strings.TrimSpace(fmt.Sprint(value)) == "" {
+				return fmt.Errorf("flow node %q queue is required", node.ID)
+			}
+		}
 		for _, next := range node.Nexts {
+			if strings.TrimSpace(next.Result) == "" {
+				return fmt.Errorf("flow node %q has empty next result", node.ID)
+			}
 			if f.Node(next.Target) == nil {
 				return fmt.Errorf("flow node %q references missing target %q", node.ID, next.Target)
 			}
