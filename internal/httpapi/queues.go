@@ -107,7 +107,7 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	def, err := queueDefinitionFromBody(domain, body, nil)
+	def, err := queueDefinitionFromBody(domain, body)
 	if err != nil {
 		writeQueueError(w, r, err)
 		return
@@ -138,15 +138,13 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	def, err := queueDefinitionFromBody(existing.Domain, body, existing)
+	body.Name = existing.Name
+	def, err := queueDefinitionFromBody(existing.Domain, body)
 	if err != nil {
 		writeQueueError(w, r, err)
 		return
 	}
 	def.Name = existing.Name
-	if body.Members == nil {
-		def.Members = existing.Members
-	}
 	if err := s.queues.UpdateQueue(r.Context(), def); err != nil {
 		writeQueueError(w, r, err)
 		return
@@ -220,12 +218,14 @@ func (s *Server) loadQueue(r *http.Request) (*acd.QueueDefinition, error) {
 	return s.queues.LoadQueue(r.Context(), domain, name)
 }
 
-func queueDefinitionFromBody(domain string, body queueBody, existing *acd.QueueDefinition) (acd.QueueDefinition, error) {
+// queueDefinitionFromBody implements full-replacement PUT semantics: fields
+// omitted from the body are reset to their defaults, and an omitted members
+// array clears the queue membership. Use PUT /members for a members-only
+// update.
+func queueDefinitionFromBody(domain string, body queueBody) (acd.QueueDefinition, error) {
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
-	} else if existing != nil {
-		enabled = existing.Enabled
 	}
 	def := acd.QueueDefinition{
 		Domain:           domain,
@@ -243,9 +243,6 @@ func queueDefinitionFromBody(domain string, body queueBody, existing *acd.QueueD
 		AnnounceTemplate: body.AnnounceTemplate,
 		AnnounceInterval: time.Duration(body.AnnounceInterval) * time.Second,
 		Enabled:          enabled,
-	}
-	if existing != nil {
-		def.Name = existing.Name
 	}
 	if body.Members != nil {
 		members, err := queueMembersFromBody(body.Members)

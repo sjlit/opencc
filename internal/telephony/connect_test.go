@@ -287,3 +287,66 @@ func TestConnectRejectsSecondPendingForCall(t *testing.T) {
 		t.Fatal("rejected connect must not reserve the second target")
 	}
 }
+
+func TestConnectTimeoutDoesNotTrustExistingCallBridge(t *testing.T) {
+	h := newConnectHarness(t)
+	createA := eventOnNode("CHANNEL_CREATE", "leg-a", "call-two-leg", "fs1")
+	createA.Set("variable_cc_domain", "ssa.dialme.cn")
+	createA.Set("variable_cc_extension", "1000")
+	createA.Set("variable_cc_primary", "true")
+	h.calls.HandleEvent(createA)
+	createB := eventOnNode("CHANNEL_CREATE", "leg-b", "call-two-leg", "fs1")
+	createB.Set("variable_cc_domain", "ssa.dialme.cn")
+	createB.Set("variable_cc_extension", "1001")
+	h.calls.HandleEvent(createB)
+	bridge := bridgeEvent("leg-a", "call-two-leg", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	h.calls.HandleEvent(bridge)
+	waitFor(t, time.Second, func() bool {
+		call, ok := h.calls.Get(CallKey{Node: "fs1", ID: "call-two-leg"})
+		return ok && call.Snapshot().State == StateBridged.String()
+	})
+
+	done := make(chan error, 1)
+	result, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:         CallKey{Node: "fs1", ID: "call-two-leg"},
+		SourceLeg:       "leg-a",
+		TargetDomain:    "ssa.dialme.cn",
+		TargetExtension: "1006",
+		Timeout:         200 * time.Millisecond,
+		OnComplete:      func(_ ConnectResult, err error) { done <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := eventOnNode("CHANNEL_CREATE", "leg-c", "call-two-leg", "fs1")
+	target.Set("variable_cc_call_uuid", "call-two-leg")
+	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_extension", "1006")
+	target.Set("variable_cc_connect_id", result.ConnectID)
+	h.calls.HandleEvent(target)
+	answer := eventOnNode("CHANNEL_ANSWER", "leg-c", "call-two-leg", "fs1")
+	answer.Set("variable_cc_call_uuid", "call-two-leg")
+	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_extension", "1006")
+	answer.Set("variable_cc_connect_id", result.ConnectID)
+	h.calls.HandleEvent(answer)
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_bridge leg-a leg-c" {
+				return true
+			}
+		}
+		return false
+	})
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("existing A/B bridge must not confirm the new target")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect timeout callback was not delivered")
+	}
+}

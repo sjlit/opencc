@@ -116,6 +116,21 @@ type CallInfo struct {
 	EndReason   string     `json:"end_reason,omitempty"`
 }
 
+// HasBridgedLeg reports whether legID is in the bridged state in this
+// snapshot. It is used to confirm that this specific connect target reached
+// bridge, rather than relying on the whole Call being bridged.
+func (info CallInfo) HasBridgedLeg(legID string) bool {
+	if legID == "" {
+		return false
+	}
+	for i := range info.LegDetails {
+		if info.LegDetails[i].ID == legID {
+			return info.LegDetails[i].State == string(LegBridged)
+		}
+	}
+	return false
+}
+
 type leg struct {
 	id          string
 	state       LegState

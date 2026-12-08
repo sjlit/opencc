@@ -61,6 +61,7 @@ type ConnectResult struct {
 	Domain    string
 	Extension string
 	Node      string
+	TargetLeg string
 	JobID     string
 }
 
@@ -277,6 +278,7 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 		}
 		if pending.targetLeg == "" && event.UniqueID() != "" {
 			pending.targetLeg = event.UniqueID()
+			pending.result.TargetLeg = pending.targetLeg
 			m.byLeg[LegKey{Node: event.Node, ID: event.UniqueID()}] = pending.result.ConnectID
 		}
 		m.mutex.Unlock()
@@ -294,6 +296,7 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 			pending.targetLeg = event.UniqueID()
 			m.byLeg[LegKey{Node: event.Node, ID: event.UniqueID()}] = pending.result.ConnectID
 		}
+		pending.result.TargetLeg = pending.targetLeg
 		pending.bridgeSubmitted = true
 		connectID = pending.result.ConnectID
 		sourceLeg := pending.sourceLeg
@@ -430,11 +433,12 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 		// already bridged, report success; otherwise tear the target down so
 		// ACD can safely try another agent.
 		if call, ok := m.calls.Get(CallKey{Node: pending.result.Node, ID: pending.result.CallID}); ok {
-			if call.Snapshot().State == StateBridged.String() {
+			if info := call.Snapshot(); info.HasBridgedLeg(pending.targetLeg) {
 				m.logger.Info("connect bridge confirmed by snapshot",
 					"call_id", pending.result.CallID,
 					"connect_id", connectID,
 					"extension", pending.result.Extension,
+					"target_leg", pending.targetLeg,
 				)
 				m.notify(pending, nil)
 				return

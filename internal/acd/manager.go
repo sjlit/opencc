@@ -63,9 +63,11 @@ type waiter struct {
 	announceTimer    *time.Timer
 	announceFallback *time.Timer
 	announcePlaying  bool
+	answered         bool
 	enqueuedAt       time.Time
 	mediaMutex       sync.Mutex
 	mohActive        bool
+	mediaGeneration  uint64
 	once             sync.Once
 }
 
@@ -146,13 +148,15 @@ const (
 )
 
 type mediaCommand struct {
-	kind   mediaCommandKind
-	key    telephony.CallKey
-	leg    string
-	sound  string
-	engine string
-	voice  string
-	text   string
+	kind       mediaCommandKind
+	key        telephony.CallKey
+	leg        string
+	sound      string
+	engine     string
+	voice      string
+	text       string
+	generation uint64
+	done       chan error
 }
 
 // NewManager creates the in-memory ACD. Queue definitions come from the
@@ -211,6 +215,9 @@ func (m *manager) runMedia() {
 				err = m.media.Announce(ctx, cmd.key, cmd.leg, cmd.engine, cmd.voice, cmd.text)
 			}
 			cancel()
+			if cmd.done != nil {
+				cmd.done <- err
+			}
 			if err != nil {
 				m.logger.Warn("queue media command failed",
 					"call_id", cmd.key.ID, "leg", cmd.leg, "kind", cmd.kind, "error", err)
@@ -229,13 +236,29 @@ func (m *manager) startMedia(w *waiter) {
 		return
 	}
 	w.mohActive = true
+	w.mediaGeneration++
+	generation := w.mediaGeneration
 	w.mediaMutex.Unlock()
+	done := make(chan error, 1)
 	m.enqueueMedia(mediaCommand{
-		kind:  mediaStart,
-		key:   w.req.CallKey,
-		leg:   w.req.CallerLeg,
-		sound: w.moh,
+		kind:       mediaStart,
+		key:        w.req.CallKey,
+		leg:        w.req.CallerLeg,
+		sound:      w.moh,
+		generation: generation,
+		done:       done,
 	})
+	go m.mediaStartResult(w, generation, done)
+}
+
+func (m *manager) mediaStartResult(w *waiter, generation uint64, done <-chan error) {
+	if err := <-done; err != nil {
+		w.mediaMutex.Lock()
+		if w.mediaGeneration == generation {
+			w.mohActive = false
+		}
+		w.mediaMutex.Unlock()
+	}
 }
 
 func (m *manager) stopMedia(w *waiter) {
@@ -248,6 +271,40 @@ func (m *manager) stopMedia(w *waiter) {
 		return
 	}
 	w.mohActive = false
+	w.mediaGeneration++
+	w.mediaMutex.Unlock()
+	m.enqueueMedia(mediaCommand{
+		kind: mediaStop,
+		key:  w.req.CallKey,
+		leg:  w.req.CallerLeg,
+	})
+}
+
+// stopWaitingMedia stops both MOH and an in-flight TTS announcement. Unlike
+// stopMedia it is not gated on mohActive: announce() sets mohActive=false
+// before speaking, so answer/cancel must still send a uuid_break.
+// final marks the waiter as answered so late announce timers cannot restart
+// media; a recoverable connect failure passes final=false.
+func (m *manager) stopWaitingMedia(w *waiter, final bool) {
+	if m == nil || m.media == nil || w == nil {
+		return
+	}
+	m.mutex.Lock()
+	w.answered = final
+	if w.announceTimer != nil {
+		w.announceTimer.Stop()
+		w.announceTimer = nil
+	}
+	if w.announceFallback != nil {
+		w.announceFallback.Stop()
+		w.announceFallback = nil
+	}
+	w.announcePlaying = false
+	m.mutex.Unlock()
+
+	w.mediaMutex.Lock()
+	w.mohActive = false
+	w.mediaGeneration++
 	w.mediaMutex.Unlock()
 	m.enqueueMedia(mediaCommand{
 		kind: mediaStop,
@@ -258,11 +315,20 @@ func (m *manager) stopMedia(w *waiter) {
 
 func (m *manager) enqueueMedia(cmd mediaCommand) {
 	if m.mediaCmds == nil {
+		if cmd.done != nil {
+			cmd.done <- fmt.Errorf("queue media is not configured")
+		}
 		return
 	}
 	select {
 	case m.mediaCmds <- cmd:
 	default:
+		if cmd.done != nil {
+			select {
+			case cmd.done <- fmt.Errorf("queue media queue is full"):
+			default:
+			}
+		}
 		m.logger.Warn("queue media queue full", "call_id", cmd.key.ID, "leg", cmd.leg, "kind", cmd.kind)
 	}
 }
@@ -273,7 +339,7 @@ func (m *manager) scheduleAnnounce(w *waiter) {
 	}
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	if m.waiters[w.id] != w || w.done || w.canceled || w.announcePlaying {
+	if m.waiters[w.id] != w || w.done || w.canceled || w.answered || w.announcePlaying {
 		return
 	}
 	w.announceTimer = time.AfterFunc(w.announceInterval, func() { m.announce(w.id) })
@@ -282,7 +348,7 @@ func (m *manager) scheduleAnnounce(w *waiter) {
 func (m *manager) announce(id uint64) {
 	m.mutex.Lock()
 	w := m.waiters[id]
-	if w == nil || w.done || w.canceled || w.announceInterval <= 0 {
+	if w == nil || w.done || w.canceled || w.answered || w.announceInterval <= 0 {
 		m.mutex.Unlock()
 		return
 	}
@@ -306,6 +372,7 @@ func (m *manager) announce(id uint64) {
 	// Enqueue stop + announce while holding the state lock. A concurrent
 	// cancel/assign then enqueues any further media command after these.
 	m.stopMedia(w)
+	done := make(chan error, 1)
 	m.enqueueMedia(mediaCommand{
 		kind:   mediaAnnounce,
 		key:    w.req.CallKey,
@@ -313,14 +380,46 @@ func (m *manager) announce(id uint64) {
 		engine: engine,
 		voice:  voice,
 		text:   text,
+		done:   done,
 	})
 	m.mutex.Unlock()
+	go m.announceResult(w, done)
+}
+
+func (m *manager) announceResult(w *waiter, done <-chan error) {
+	if err := <-done; err == nil {
+		return
+	}
+	m.mutex.Lock()
+	if m.waiters[w.id] != w || w.done || w.canceled || w.answered || !w.announcePlaying {
+		m.mutex.Unlock()
+		return
+	}
+	w.announcePlaying = false
+	if w.announceFallback != nil {
+		w.announceFallback.Stop()
+		w.announceFallback = nil
+	}
+	m.mutex.Unlock()
+	m.startMedia(w)
+	m.scheduleAnnounce(w)
+	m.logger.Warn("queue tts announcement failed",
+		"call_id", w.req.CallKey.ID, "queue", w.req.Queue, "leg", w.req.CallerLeg)
 }
 
 func (m *manager) announceDone(id uint64) {
 	m.mutex.Lock()
 	w := m.waiters[id]
 	if w == nil || w.done || w.canceled || !w.announcePlaying {
+		m.mutex.Unlock()
+		return
+	}
+	if w.answered {
+		w.announcePlaying = false
+		if w.announceFallback != nil {
+			w.announceFallback.Stop()
+			w.announceFallback = nil
+		}
 		m.mutex.Unlock()
 		return
 	}
@@ -590,7 +689,7 @@ func (m *manager) takeQueueWaitersLocked(qk queueKey) []canceledQueueWaiter {
 func (m *manager) finishQueueWaiters(canceled []canceledQueueWaiter, err error) {
 	for _, item := range canceled {
 		m.cancelTimer(item.w)
-		m.stopMedia(item.w)
+		m.stopWaitingMedia(item.w, true)
 		if item.hadAgent {
 			m.devices.ReleaseOffer(item.w.req.Domain, item.w.agent.Extension, item.w.req.CallKey, item.w.retryDelay, false)
 			m.connect.CancelCall(item.w.req.CallKey)
@@ -673,7 +772,7 @@ func (m *manager) CallClosed(key telephony.CallKey) {
 	m.mutex.Unlock()
 	for _, item := range finished {
 		m.cancelTimer(item.w)
-		m.stopMedia(item.w)
+		m.stopWaitingMedia(item.w, true)
 		if item.hadAgent {
 			// DeviceRegistry.ReleaseCall already ran before CallClosed was
 			// delivered; cancel the in-flight originate if it is still there.
@@ -718,7 +817,7 @@ func (m *manager) Close() {
 	m.mutex.Unlock()
 	for _, item := range finished {
 		m.cancelTimer(item.w)
-		m.stopMedia(item.w)
+		m.stopWaitingMedia(item.w, true)
 		if item.hadAgent {
 			m.connect.CancelCall(item.w.req.CallKey)
 		}
@@ -768,7 +867,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			m.mutex.Unlock()
 			for _, item := range expired {
 				m.cancelTimer(item.w)
-				m.stopMedia(item.w)
+				m.stopWaitingMedia(item.w, true)
 				if item.hadAgent {
 					m.devices.ReleaseOffer(item.w.req.Domain, item.agent.Extension, item.w.req.CallKey, 0, false)
 					m.connect.CancelCall(item.w.req.CallKey)
@@ -797,7 +896,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			delete(m.waiters, w.id)
 			m.mutex.Unlock()
 			m.cancelTimer(w)
-			m.stopMedia(w)
+			m.stopWaitingMedia(w, true)
 			w.finish(ErrQueueTimeout)
 			continue
 		}
@@ -815,12 +914,12 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			Role:            "agent",
 			PreReserved:     true,
 			OnAnswered: func(_ telephony.ConnectResult) {
-				// Stop MOH before uuid_bridge. On bridge failure the error
-				// path restarts it when the caller is requeued.
-				m.stopMedia(w)
+				// Stop MOH and any active TTS before uuid_bridge. On bridge
+				// failure the error path restarts waiting media.
+				m.stopWaitingMedia(w, true)
 			},
-			OnComplete: func(_ telephony.ConnectResult, err error) {
-				m.connectDone(w, agent, err)
+			OnComplete: func(result telephony.ConnectResult, err error) {
+				m.connectDone(w, agent, result, err)
 			},
 		})
 		m.mutex.Lock()
@@ -837,7 +936,11 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			}
 			m.mutex.Unlock()
 			if requeued {
+				m.stopWaitingMedia(w, false)
 				m.startMedia(w)
+				m.scheduleAnnounce(w)
+			} else {
+				m.stopWaitingMedia(w, true)
 			}
 			m.logger.Warn("queue agent originate failed",
 				"call_id", w.req.CallKey.ID, "queue", qk.Name, "agent", agent.Extension, "error", err)
@@ -845,7 +948,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 		}
 		if w.canceled {
 			m.mutex.Unlock()
-			m.stopMedia(w)
+			m.stopWaitingMedia(w, true)
 			m.connect.CancelCall(w.req.CallKey)
 			m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, 0, false)
 			continue
@@ -866,14 +969,14 @@ func (m *manager) dispatchLoop(qk queueKey) {
 	}
 }
 
-func (m *manager) connectDone(w *waiter, agent agentKey, err error) {
+func (m *manager) connectDone(w *waiter, agent agentKey, result telephony.ConnectResult, err error) {
 	m.mutex.Lock()
 	if m.closed || w == nil || w.done {
 		m.mutex.Unlock()
 		return
 	}
 	if err != nil {
-		if call, ok := m.calls.Get(w.req.CallKey); ok && call.Snapshot().State == telephony.StateBridged.String() {
+		if call, ok := m.calls.Get(w.req.CallKey); ok && call.Snapshot().HasBridgedLeg(result.TargetLeg) {
 			err = nil
 		}
 	}
@@ -884,7 +987,7 @@ func (m *manager) connectDone(w *waiter, agent agentKey, err error) {
 		w.attempts++
 		if w.canceled || w.done {
 			m.mutex.Unlock()
-			m.stopMedia(w)
+			m.stopWaitingMedia(w, true)
 			return
 		}
 		if time.Now().After(w.deadline) {
@@ -893,7 +996,7 @@ func (m *manager) connectDone(w *waiter, agent agentKey, err error) {
 			delete(m.waiters, w.id)
 			m.mutex.Unlock()
 			m.cancelTimer(w)
-			m.stopMedia(w)
+			m.stopWaitingMedia(w, true)
 			w.finish(ErrQueueTimeout)
 			return
 		}
@@ -902,7 +1005,9 @@ func (m *manager) connectDone(w *waiter, agent agentKey, err error) {
 		qs := m.queueLocked(qk)
 		qs.waiters = append([]*waiter{w}, qs.waiters...)
 		m.mutex.Unlock()
+		m.stopWaitingMedia(w, false)
 		m.startMedia(w)
+		m.scheduleAnnounce(w)
 		m.logger.Warn("queue agent failed",
 			"call_id", w.req.CallKey.ID, "queue", w.req.Queue, "agent", agent.Extension, "error", err)
 		m.dispatch(qk)
@@ -1097,7 +1202,7 @@ func (m *manager) expire(id uint64) {
 	delete(m.waiters, id)
 	m.mutex.Unlock()
 	m.cancelTimer(w)
-	m.stopMedia(w)
+	m.stopWaitingMedia(w, true)
 	if hadAgent {
 		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.retryDelay, true)
 		m.connect.CancelCall(w.req.CallKey)
@@ -1122,7 +1227,7 @@ func (m *manager) cancel(id uint64) {
 	delete(m.waiters, id)
 	m.mutex.Unlock()
 	m.cancelTimer(w)
-	m.stopMedia(w)
+	m.stopWaitingMedia(w, true)
 	if hadAgent {
 		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.retryDelay, false)
 		m.connect.CancelCall(w.req.CallKey)

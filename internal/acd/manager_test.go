@@ -767,3 +767,107 @@ func TestQueueRetriesNextAgent(t *testing.T) {
 		t.Fatal("queue OnDone not called after retry")
 	}
 }
+
+func TestQueueStopsTTSOnAgentAnswer(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:          2 * time.Second,
+		RingTimeout:      time.Second,
+		AnnounceInterval: 50 * time.Millisecond,
+		TTSVoice:         "zh",
+		AnnounceTemplate: "您当前排在第{position}位",
+		Members:          enabledMembers("1001"),
+	})
+	h.login(t, "1001")
+	h.createCaller(t, "call-tts-answer", "caller-tts-answer")
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:   telephony.CallKey{Node: "fs1", ID: "call-tts-answer"},
+		CallerLeg: "caller-tts-answer",
+		Domain:    "ssa.dialme.cn",
+		Queue:     "support",
+		OnDone:    func(error) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if strings.Contains(command, `"speak:tts_commandline|zh|您当前排在第1位"`) {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_extension=1001") })
+	match := connectIDPattern.FindStringSubmatch(h.bgapi())
+	if len(match) != 2 {
+		t.Fatalf("connect id missing from command: %s", h.bgapi())
+	}
+	h.answerAgent(t, "call-tts-answer", "agent-tts-answer", "1001", match[1])
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_bridge caller-tts-answer agent-tts-answer" {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if command == "uuid_break caller-tts-answer all" {
+				return true
+			}
+		}
+		return false
+	})
+	h.bridge("call-tts-answer", "caller-tts-answer", "agent-tts-answer")
+	time.Sleep(200 * time.Millisecond)
+	speaks := 0
+	for _, command := range h.apiCommands() {
+		if strings.Contains(command, `"speak:`) {
+			speaks++
+		}
+	}
+	if speaks != 1 {
+		t.Fatalf("TTS continued after answer: %d speak commands", speaks)
+	}
+}
+
+func TestQueueTTSFailureRestoresMOH(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:          2 * time.Second,
+		RingTimeout:      time.Second,
+		AnnounceInterval: 50 * time.Millisecond,
+		TTSVoice:         "zh",
+		AnnounceTemplate: "您当前排在第{position}位",
+		Members:          []QueueMember{},
+	})
+	h.server.APIHandler = func(command string) (string, error) {
+		h.mutex.Lock()
+		h.apiCmds = append(h.apiCmds, command)
+		h.mutex.Unlock()
+		if strings.Contains(command, "speak:") {
+			return "", errors.New("tts failed")
+		}
+		return "+OK", nil
+	}
+	h.createCaller(t, "call-tts-fail", "caller-tts-fail")
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:   telephony.CallKey{Node: "fs1", ID: "call-tts-fail"},
+		CallerLeg: "caller-tts-fail",
+		Domain:    "ssa.dialme.cn",
+		Queue:     "support",
+		OnDone:    func(error) {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, func() bool {
+		count := 0
+		for _, command := range h.apiCommands() {
+			if command == "uuid_broadcast caller-tts-fail local_stream://default aleg" {
+				count++
+			}
+		}
+		return count >= 2
+	})
+}

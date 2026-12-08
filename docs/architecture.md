@@ -230,6 +230,9 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 等待音乐已接入：默认 `local_stream://default`，每队列可配 `moh`，`none` 关闭；
 - TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
   `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
+- 坐席应答/取消时会取消 TTS 定时器并发送无条件停止媒体命令，避免 TTS 进入 bridge；
+- 当前按单 FS/本地 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
+  设备注册在 Kamailio 时的 endpoint 路由后续扩展；
 - 队列统计是后续工作；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里

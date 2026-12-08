@@ -83,6 +83,8 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
 }
 ```
 
+- `PUT` 是完整替换：未提供的字段使用默认值，未提供 `members` 会清空成员；
+  仅更新成员请使用 `PUT .../members`；
 - 服务写入 `queues`/`queue_members` 后调用 ACD `ReloadQueue`；
 - `strategy` 支持 `longest-idle-agent`、`round-robin`；
 - `penalty` 越小优先级越高；

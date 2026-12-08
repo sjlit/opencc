@@ -197,8 +197,11 @@ func TestQueueCRUD(t *testing.T) {
 	if store.defs["example.com/support"].MaxWait.String() != "1m30s" {
 		t.Fatalf("queue was not updated: %+v", store.defs["example.com/support"])
 	}
-	if len(store.defs["example.com/support"].Members) != 2 {
-		t.Fatalf("omitted members should be preserved: %+v", store.defs["example.com/support"])
+	if len(store.defs["example.com/support"].Members) != 0 {
+		t.Fatalf("PUT should replace members: %+v", store.defs["example.com/support"])
+	}
+	if got := store.defs["example.com/support"]; got.MOH != "local_stream://default" || got.TTSVoice != "" {
+		t.Fatalf("PUT should reset omitted fields: %+v", got)
 	}
 
 	members := `{"members":[{"extension":"1002","penalty":0,"enabled":true}]}`
