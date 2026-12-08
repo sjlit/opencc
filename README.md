@@ -9,8 +9,9 @@
 状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
 `/api/v1/domains/{domain}/extensions/{ext}/...`。ACD 坐席通过
 `/agent/login`、`/agent/pause` 等接口管理，设备运行时状态统一由
-`telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列成员目前内联
-在 flow 节点，MySQL 队列配置、等待音乐和流程 CRUD 待开发。
+`telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列定义和成员
+已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐、队列统计和流程
+CRUD 待开发。
 
 domain 与 node 的关系：
 

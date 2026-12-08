@@ -119,7 +119,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ForceHangup:        forceHangup,
 	})
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
-	acdMgr := acd.NewManager(ctx, calls, connect, logger)
+	acdMgr := acd.NewManager(ctx, calls, connect, logger, acd.WithQueueProvider(st.Queues()))
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithFlowSink(flowWriter),
@@ -141,6 +141,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Calls:      calls,
 		Service:    control,
 		Extensions: control,
+		Queues:     st.Queues(),
+		ACD:        acdMgr,
 		FSXML:      fsxml.NewStaticProvider(),
 		Store:      st,
 	})

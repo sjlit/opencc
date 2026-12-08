@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
@@ -13,6 +15,21 @@ import (
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
+// QueueStore is the persistence surface used by the queue CRUD API. The
+// concrete implementation is store.QueueRepository.
+type QueueStore interface {
+	LoadQueue(ctx context.Context, domain, name string) (*acd.QueueDefinition, error)
+	ListQueues(ctx context.Context, domain string) ([]acd.QueueDefinition, error)
+	CreateQueue(ctx context.Context, def acd.QueueDefinition) error
+	UpdateQueue(ctx context.Context, def acd.QueueDefinition) error
+	ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember) error
+	DeleteQueue(ctx context.Context, domain, name string) error
+}
+
+type QueueReloader interface {
+	ReloadQueue(ctx context.Context, domain, name string) error
+}
+
 type Deps struct {
 	Config     *config.Config
 	Logger     *slog.Logger
@@ -20,6 +37,8 @@ type Deps struct {
 	Calls      *telephony.Manager
 	Service    telephony.CallService
 	Extensions telephony.ExtensionService
+	Queues     QueueStore
+	ACD        QueueReloader
 	FSXML      fsxml.Provider
 	Store      *store.Store
 }
@@ -31,6 +50,8 @@ type Server struct {
 	calls      *telephony.Manager
 	service    telephony.CallService
 	extensions telephony.ExtensionService
+	queues     QueueStore
+	acd        QueueReloader
 	fsxml      fsxml.Provider
 	store      *store.Store
 	handler    http.Handler
@@ -49,6 +70,8 @@ func New(deps Deps) *Server {
 		calls:      deps.Calls,
 		service:    deps.Service,
 		extensions: deps.Extensions,
+		queues:     deps.Queues,
+		acd:        deps.ACD,
 		fsxml:      deps.FSXML,
 		store:      deps.Store,
 		startAt:    time.Now(),
@@ -77,6 +100,12 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
 	}
+	api.HandleFunc("GET /api/v1/domains/{domain}/queues", s.handleQueues)
+	api.HandleFunc("POST /api/v1/domains/{domain}/queues", s.handleQueueCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/queues/{name}", s.handleQueue)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}", s.handleQueueUpdate)
+	api.HandleFunc("DELETE /api/v1/domains/{domain}/queues/{name}", s.handleQueueDelete)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}/members", s.handleQueueMembers)
 	api.HandleFunc("GET /api/v1/domains/{domain}/calls", s.handleCalls)
 	api.HandleFunc("GET /api/v1/domains/{domain}/calls/{id}", s.handleCall)
 	api.HandleFunc("POST /api/v1/domains/{domain}/calls", s.handleOriginate)

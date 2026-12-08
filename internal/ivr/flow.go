@@ -8,10 +8,11 @@ import (
 var ErrFlowNotFound = errors.New("flow not found")
 
 const (
-	ResultSuccess = "@success"
-	ResultError   = "@error"
-	ResultTimeout = "@timeout"
-	ResultHangup  = "@hangup"
+	ResultSuccess  = "@success"
+	ResultError    = "@error"
+	ResultTimeout  = "@timeout"
+	ResultOverflow = "@overflow"
+	ResultHangup   = "@hangup"
 )
 
 func (f *Flow) StartNode() *Node {
@@ -85,9 +86,9 @@ func (f *Flow) Next(current *Node, result string) (*Node, bool) {
 			}
 		}
 	}
-	// A node with an explicit error edge should also catch timeouts unless it
-	// defines a dedicated timeout edge.
-	if result == ResultTimeout {
+	// A node with an explicit error edge should also catch timeout/overflow
+	// unless it defines a dedicated edge.
+	if result == ResultTimeout || result == ResultOverflow {
 		for _, next := range current.Nexts {
 			if next.Result == ResultError {
 				if node := f.Node(next.Target); node != nil {

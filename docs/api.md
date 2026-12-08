@@ -45,6 +45,56 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 仅用于阶段 1 调试；默认不注册，生产环境不要开启。
 
+## 队列管理
+
+队列严格按 `domain + name` 隔离，同名队列在不同 domain 下互相独立。
+
+```http
+GET    /api/v1/domains/{domain}/queues
+POST   /api/v1/domains/{domain}/queues
+GET    /api/v1/domains/{domain}/queues/{name}
+PUT    /api/v1/domains/{domain}/queues/{name}
+DELETE /api/v1/domains/{domain}/queues/{name}
+PUT    /api/v1/domains/{domain}/queues/{name}/members
+```
+
+创建 / 更新：
+
+```json
+{
+  "name": "support",
+  "strategy": "longest-idle-agent",
+  "max_wait": 120,
+  "ring_timeout": 30,
+  "retry_delay": 5,
+  "wrap_up": 15,
+  "max_waiting": 100,
+  "service_level": 20,
+  "moh": "local_stream://default",
+  "announce_interval": 30,
+  "enabled": true,
+  "members": [
+    {"extension": "1001", "penalty": 0, "enabled": true},
+    {"extension": "1002", "penalty": 1, "enabled": true}
+  ]
+}
+```
+
+- 服务写入 `queues`/`queue_members` 后调用 ACD `ReloadQueue`；
+- `strategy` 支持 `longest-idle-agent`、`round-robin`；
+- `penalty` 越小优先级越高；
+- `max_wait` 秒；`ring_timeout` 最大 55 秒；`max_waiting=0` 表示不限制；
+- `moh`/`announce_interval` 已落配置，等待音乐播放将在后续阶段接入；
+- 流程 `queue` 节点只引用队列名，配置修改不需要改 flow；
+- 队列删除/禁用后，等待中的 caller 收到 `@overflow` 路由。
+
+队列错误码：
+
+- `404 QUEUE_NOT_FOUND`：队列不存在；
+- `409 QUEUE_EXISTS`：同 domain 下队列名已存在；
+- `400 INVALID_ARGUMENT`：名称/strategy/成员/时长非法；
+- `503 QUEUE_UNAVAILABLE`：队列服务未配置或不可用。
+
 ## 分机控制（推荐）
 
 业务调用方使用分机号控制，不需要保存 `call_id`。分机在 **domain 内** 唯一；

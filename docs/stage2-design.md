@@ -116,7 +116,8 @@ park
 - 已实现 `longest-idle-agent` 和 `round-robin`；
 - queue 节点入队/取消，成功桥接后结束 Flow 但不挂断；
 - 已提供坐席 login/logout/pause/resume 接口；pause 只影响 ACD 分配；
-- 当前队列成员内联在 flow 节点；MySQL `queues`/`queue_members` 是后续工作；
+- 队列定义和成员存 MySQL `queues`/`queue_members`，按 `domain + name` 严格隔离；
+  flow 节点只引用队列名；
 - 无应答、忙、超时会释放 assignment 并设置冷却，caller 继续排队到 max_wait；
 - 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
 - 多实例部署前不引入 Redis/NATS，先保持单进程队列；

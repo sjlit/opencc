@@ -2,6 +2,7 @@ package acd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -49,6 +50,9 @@ type waiter struct {
 	agent         agentKey
 	activeConnect string
 	attempts      int
+	retryDelay    time.Duration
+	ringTimeout   time.Duration
+	wrapUp        time.Duration
 	once          sync.Once
 }
 
@@ -66,6 +70,7 @@ func (w *waiter) finish(err error) {
 type queueState struct {
 	waiters []*waiter
 	cursor  int
+	def     *QueueDefinition
 }
 
 type expiredWaiter struct {
@@ -86,17 +91,27 @@ type manager struct {
 	closed      bool
 	stopOnce    sync.Once
 	nextID      uint64
+	provider    QueueProvider
 	waiters     map[uint64]*waiter
 	queues      map[queueKey]*queueState
 	dispatching map[queueKey]bool
 	dirty       map[queueKey]bool
 }
 
-// NewManager creates the in-memory ACD. Queue definitions (agent lists and
-// strategy) currently come from the queue Flow node; a MySQL-backed queue
-// repository can replace this later without changing the Flow interface.
-// Agent availability is never stored here: it lives in DeviceRegistry.
-func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephony.ConnectManager, logger *slog.Logger) Manager {
+type Option func(*manager)
+
+// WithQueueProvider supplies the domain-scoped queue repository. Without a
+// provider Enqueue returns ErrQueueUnavailable.
+func WithQueueProvider(provider QueueProvider) Option {
+	return func(m *manager) {
+		m.provider = provider
+	}
+}
+
+// NewManager creates the in-memory ACD. Queue definitions come from the
+// domain-scoped QueueProvider; agent availability is never stored here: it
+// lives in DeviceRegistry.
+func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephony.ConnectManager, logger *slog.Logger, opts ...Option) Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -118,6 +133,9 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 		queues:      make(map[queueKey]*queueState),
 		dispatching: make(map[queueKey]bool),
 		dirty:       make(map[queueKey]bool),
+	}
+	for _, opt := range opts {
+		opt(m)
 	}
 	go m.run()
 	return m
@@ -156,8 +174,8 @@ func (m *manager) dispatchWaiting() {
 	}
 }
 
-func (m *manager) Enqueue(_ context.Context, req Request) (Handle, error) {
-	if m == nil || m.calls == nil || m.devices == nil || m.connect == nil {
+func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
+	if m == nil || m.calls == nil || m.devices == nil || m.connect == nil || m.provider == nil {
 		return nil, ErrQueueUnavailable
 	}
 	domain := telephony.NormalizeDomain(req.Domain)
@@ -168,81 +186,174 @@ func (m *manager) Enqueue(_ context.Context, req Request) (Handle, error) {
 	if queueName == "" {
 		return nil, fmt.Errorf("%w: queue is required", telephony.ErrInvalidArgument)
 	}
-	agents := normalizeAgents(req.Agents)
-	if len(agents) == 0 {
-		return nil, fmt.Errorf("%w: queue has no agents", telephony.ErrInvalidArgument)
-	}
 	if req.CallKey.ID == "" || req.CallKey.Node == "" || req.CallerLeg == "" {
 		return nil, fmt.Errorf("%w: missing caller", telephony.ErrInvalidArgument)
 	}
-	strategy := Strategy(strings.ToLower(strings.TrimSpace(string(req.Strategy))))
-	switch strategy {
-	case "":
-		strategy = StrategyLongestIdle
-	case StrategyLongestIdle, StrategyRoundRobin:
-	default:
-		return nil, fmt.Errorf("%w: invalid strategy %q", telephony.ErrInvalidArgument, req.Strategy)
+	qk := queueKey{Domain: domain, Name: queueName}
+	def, err := m.queueDefinition(ctx, qk)
+	if err != nil {
+		return nil, err
 	}
-	maxWait := req.MaxWait
-	if maxWait <= 0 {
-		maxWait = defaultMaxWait
-	}
-	if maxWait > maxQueueWait {
-		maxWait = maxQueueWait
-	}
-	ringTimeout := req.RingTimeout
-	if ringTimeout <= 0 {
-		ringTimeout = defaultRingTimeout
-	}
-	if ringTimeout > maxRingTimeout {
-		ringTimeout = maxRingTimeout
-	}
-	retryDelay := req.RetryDelay
-	if retryDelay <= 0 {
-		retryDelay = defaultRetryDelay
-	}
-	if retryDelay > maxRetryDelay {
-		retryDelay = maxRetryDelay
-	}
-	wrapUp := req.WrapUp
-	if wrapUp < 0 {
-		wrapUp = 0
-	}
-	if wrapUp > maxWrapUp {
-		wrapUp = maxWrapUp
+	if def == nil || !def.Enabled {
+		return nil, ErrQueueUnavailable
 	}
 	req.Domain = domain
 	req.Queue = queueName
-	req.Agents = agents
-	req.Strategy = strategy
-	req.MaxWait = maxWait
-	req.RingTimeout = ringTimeout
-	req.RetryDelay = retryDelay
-	req.WrapUp = wrapUp
 
-	qk := queueKey{Domain: domain, Name: queueName}
 	m.mutex.Lock()
 	if m.closed {
 		m.mutex.Unlock()
 		return nil, ErrQueueUnavailable
 	}
+	qs := m.queueLocked(qk)
+	if qs.def != nil {
+		def = qs.def
+	} else {
+		qs.def = def
+	}
+	if def == nil || !def.Enabled {
+		m.mutex.Unlock()
+		return nil, ErrQueueUnavailable
+	}
+	maxWait := def.MaxWait
+	if req.MaxWait > 0 {
+		maxWait = req.MaxWait
+	}
+	if maxWait > maxQueueWait {
+		maxWait = maxQueueWait
+	}
+	req.MaxWait = maxWait
+	if def.MaxWaiting > 0 && len(qs.waiters) >= def.MaxWaiting {
+		m.mutex.Unlock()
+		return nil, ErrQueueFull
+	}
 	m.nextID++
 	w := &waiter{
-		id:       m.nextID,
-		req:      req,
-		deadline: time.Now().Add(maxWait),
-		queued:   true,
+		id:         m.nextID,
+		req:        req,
+		deadline:   time.Now().Add(maxWait),
+		queued:     true,
+		retryDelay: def.RetryDelay,
+		wrapUp:     def.WrapUp,
 	}
 	m.waiters[w.id] = w
-	qs := m.queueLocked(qk)
 	qs.waiters = append(qs.waiters, w)
 	w.timer = time.AfterFunc(maxWait, func() { m.expire(w.id) })
 	m.mutex.Unlock()
 	m.logger.Info("queue enqueued",
 		"call_id", req.CallKey.ID, "domain", domain, "queue", queueName,
-		"agents", len(agents), "strategy", strategy, "max_wait", maxWait)
+		"members", len(def.Members), "strategy", def.Strategy, "max_wait", maxWait)
 	m.dispatch(qk)
 	return &handle{manager: m, id: w.id, qk: qk}, nil
+}
+
+// ReloadQueue refreshes one queue definition after a repository write. If the
+// queue was deleted or disabled, queued callers are released with
+// ErrQueueUnavailable so the flow can route to an overflow branch.
+func (m *manager) ReloadQueue(ctx context.Context, domain, name string) error {
+	if m == nil || m.provider == nil {
+		return ErrQueueUnavailable
+	}
+	domain = telephony.NormalizeDomain(domain)
+	name = strings.TrimSpace(name)
+	if domain == "" || name == "" {
+		return fmt.Errorf("%w: domain and queue are required", telephony.ErrInvalidArgument)
+	}
+	qk := queueKey{Domain: domain, Name: name}
+	def, err := m.provider.LoadQueue(ctx, domain, name)
+	if err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			m.removeQueue(qk)
+			return nil
+		}
+		return err
+	}
+	if err := NormalizeQueueDefinition(def); err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	if m.closed {
+		m.mutex.Unlock()
+		return ErrQueueUnavailable
+	}
+	qs := m.queueLocked(qk)
+	qs.def = def
+	var canceled []canceledQueueWaiter
+	if !def.Enabled {
+		canceled = m.takeQueueWaitersLocked(qk)
+	}
+	m.mutex.Unlock()
+	m.finishQueueWaiters(canceled, ErrQueueUnavailable)
+	if def.Enabled {
+		m.dispatch(qk)
+	}
+	return nil
+}
+
+func (m *manager) removeQueue(qk queueKey) {
+	m.mutex.Lock()
+	delete(m.queues, qk)
+	canceled := m.takeQueueWaitersLocked(qk)
+	m.mutex.Unlock()
+	m.finishQueueWaiters(canceled, ErrQueueUnavailable)
+}
+
+type canceledQueueWaiter struct {
+	w        *waiter
+	hadAgent bool
+}
+
+func (m *manager) takeQueueWaitersLocked(qk queueKey) []canceledQueueWaiter {
+	if qs := m.queues[qk]; qs != nil {
+		qs.waiters = nil
+	}
+	canceled := make([]canceledQueueWaiter, 0)
+	for id, w := range m.waiters {
+		if w == nil || w.req.Domain != qk.Domain || w.req.Queue != qk.Name {
+			continue
+		}
+		w.done = true
+		w.canceled = true
+		hadAgent := w.hasAgent
+		w.hasAgent = false
+		delete(m.waiters, id)
+		canceled = append(canceled, canceledQueueWaiter{w: w, hadAgent: hadAgent})
+	}
+	return canceled
+}
+
+func (m *manager) finishQueueWaiters(canceled []canceledQueueWaiter, err error) {
+	for _, item := range canceled {
+		m.cancelTimer(item.w)
+		if item.hadAgent {
+			m.devices.ReleaseOffer(item.w.req.Domain, item.w.agent.Extension, item.w.req.CallKey, item.w.retryDelay, false)
+			m.connect.CancelCall(item.w.req.CallKey)
+		}
+		item.w.finish(err)
+	}
+}
+
+func (m *manager) queueDefinition(ctx context.Context, qk queueKey) (*QueueDefinition, error) {
+	m.mutex.Lock()
+	if qs := m.queues[qk]; qs != nil && qs.def != nil {
+		def := qs.def
+		m.mutex.Unlock()
+		return def, nil
+	}
+	m.mutex.Unlock()
+
+	def, err := m.provider.LoadQueue(ctx, qk.Domain, qk.Name)
+	if err != nil {
+		return nil, err
+	}
+	if err = NormalizeQueueDefinition(def); err != nil {
+		return nil, err
+	}
+	m.mutex.Lock()
+	qs := m.queueLocked(qk)
+	qs.def = def
+	m.mutex.Unlock()
+	return def, nil
 }
 
 func (m *manager) CallEvent(telephony.CallKey, *esl.Event) {}
@@ -328,7 +439,7 @@ func (m *manager) Close() {
 
 func (m *manager) dispatch(qk queueKey) {
 	m.mutex.Lock()
-	if m.closed {
+	if m.closed || m.queues[qk] == nil {
 		m.mutex.Unlock()
 		return
 	}
@@ -351,6 +462,18 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			return
 		}
 		m.dirty[qk] = false
+		qs := m.queues[qk]
+		if qs == nil || qs.def == nil {
+			m.dispatching[qk] = false
+			m.mutex.Unlock()
+			return
+		}
+		def := qs.def
+		if !def.Enabled {
+			m.dispatching[qk] = false
+			m.mutex.Unlock()
+			return
+		}
 		expired := m.expireWaitersLocked(qk)
 		if len(expired) > 0 {
 			m.mutex.Unlock()
@@ -364,7 +487,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			}
 			continue
 		}
-		w, agent, ok := m.pickLocked(qk)
+		w, agent, ok := m.pickLocked(qk, def)
 		if !ok {
 			m.dispatching[qk] = false
 			dirty := m.dirty[qk]
@@ -374,7 +497,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			}
 			return
 		}
-		timeout := w.req.RingTimeout
+		timeout := w.ringTimeout
 		remaining := time.Until(w.deadline)
 		if remaining <= 0 {
 			m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, 0, false)
@@ -406,7 +529,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 		})
 		m.mutex.Lock()
 		if err != nil {
-			m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.req.RetryDelay, true)
+			m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.retryDelay, true)
 			w.hasAgent = false
 			w.activeConnect = ""
 			w.attempts++
@@ -454,7 +577,7 @@ func (m *manager) connectDone(w *waiter, agent agentKey, err error) {
 		}
 	}
 	if err != nil {
-		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.req.RetryDelay, true)
+		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.retryDelay, true)
 		w.hasAgent = false
 		w.activeConnect = ""
 		w.attempts++
@@ -520,7 +643,7 @@ func (m *manager) expireWaitersLocked(qk queueKey) []expiredWaiter {
 	return expired
 }
 
-func (m *manager) pickLocked(qk queueKey) (*waiter, agentKey, bool) {
+func (m *manager) pickLocked(qk queueKey, def *QueueDefinition) (*waiter, agentKey, bool) {
 	qs := m.queueLocked(qk)
 	for len(qs.waiters) > 0 {
 		w := qs.waiters[0]
@@ -528,7 +651,7 @@ func (m *manager) pickLocked(qk queueKey) (*waiter, agentKey, bool) {
 			qs.waiters = qs.waiters[1:]
 			continue
 		}
-		agent, ok := m.pickAgentLocked(qs, w)
+		agent, ok := m.pickAgentLocked(qs, w, def)
 		if !ok {
 			return nil, agentKey{}, false
 		}
@@ -541,62 +664,90 @@ func (m *manager) pickLocked(qk queueKey) (*waiter, agentKey, bool) {
 	return nil, agentKey{}, false
 }
 
-func (m *manager) pickAgentLocked(qs *queueState, w *waiter) (agentKey, bool) {
-	if len(w.req.Agents) == 0 {
+type queueCandidate struct {
+	extension string
+	penalty   int
+	last      time.Time
+}
+
+func (m *manager) pickAgentLocked(qs *queueState, w *waiter, def *QueueDefinition) (agentKey, bool) {
+	candidates := m.queueCandidatesLocked(def)
+	if len(candidates) == 0 {
 		return agentKey{}, false
 	}
-	order := m.candidateOrderLocked(qs, w)
+	order := make([]int, 0, len(candidates))
+	if def.Strategy == StrategyRoundRobin {
+		start := qs.cursor % len(candidates)
+		for i := 0; i < len(candidates); i++ {
+			order = append(order, (start+i)%len(candidates))
+		}
+	} else {
+		indices := make([]int, 0, len(candidates))
+		for i := range candidates {
+			indices = append(indices, i)
+		}
+		sort.SliceStable(indices, func(i, j int) bool {
+			return candidates[indices[i]].last.Before(candidates[indices[j]].last)
+		})
+		order = indices
+	}
 	for _, index := range order {
-		key := agentKey{Domain: w.req.Domain, Extension: w.req.Agents[index]}
+		candidate := candidates[index]
+		key := agentKey{Domain: def.Domain, Extension: candidate.extension}
 		if !m.devices.AgentAvailable(key.Domain, key.Extension) {
 			continue
 		}
 		if _, err := m.devices.TryAcquireForACD(key.Domain, key.Extension, telephony.AcquireRequest{
-			Queue:   w.req.Queue,
+			Queue:   def.Name,
 			CallKey: w.req.CallKey,
-			WrapUp:  w.req.WrapUp,
+			WrapUp:  def.WrapUp,
 		}); err != nil {
 			continue
 		}
-		if w.req.Strategy == StrategyRoundRobin {
-			qs.cursor = (index + 1) % len(w.req.Agents)
-		}
+		w.retryDelay = def.RetryDelay
+		w.ringTimeout = def.RingTimeout
+		w.wrapUp = def.WrapUp
+		qs.cursor = (index + 1) % len(candidates)
 		return key, true
 	}
 	return agentKey{}, false
 }
 
-func (m *manager) candidateOrderLocked(qs *queueState, w *waiter) []int {
-	order := make([]int, 0, len(w.req.Agents))
-	if w.req.Strategy == StrategyRoundRobin {
-		start := qs.cursor % len(w.req.Agents)
-		for i := 0; i < len(w.req.Agents); i++ {
-			order = append(order, (start+i)%len(w.req.Agents))
-		}
-		return order
-	}
-	type candidate struct {
-		index int
-		last  time.Time
-	}
-	candidates := make([]candidate, 0, len(w.req.Agents))
-	for i, extension := range w.req.Agents {
-		if !m.devices.AgentAvailable(w.req.Domain, extension) {
+// queueCandidatesLocked returns enabled, currently available members in the
+// lowest available penalty group. Lower penalty wins; a busy group falls
+// through to the next penalty instead of blocking the queue.
+func (m *manager) queueCandidatesLocked(def *QueueDefinition) []queueCandidate {
+	var (
+		candidates  []queueCandidate
+		bestPenalty = -1
+	)
+	for _, member := range def.Members {
+		if !member.Enabled || !m.devices.AgentAvailable(def.Domain, member.Extension) {
 			continue
 		}
+		if bestPenalty == -1 || member.Penalty < bestPenalty {
+			bestPenalty = member.Penalty
+		}
 		var last time.Time
-		if info, ok := m.devices.AgentInfo(w.req.Domain, extension); ok && info.LastAssignedAt != nil {
+		if info, ok := m.devices.AgentInfo(def.Domain, member.Extension); ok && info.LastAssignedAt != nil {
 			last = *info.LastAssignedAt
 		}
-		candidates = append(candidates, candidate{index: i, last: last})
+		candidates = append(candidates, queueCandidate{
+			extension: member.Extension,
+			penalty:   member.Penalty,
+			last:      last,
+		})
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return candidates[i].last.Before(candidates[j].last)
-	})
-	for _, item := range candidates {
-		order = append(order, item.index)
+	if bestPenalty == -1 {
+		return nil
 	}
-	return order
+	filtered := candidates[:0]
+	for _, candidate := range candidates {
+		if candidate.penalty == bestPenalty {
+			filtered = append(filtered, candidate)
+		}
+	}
+	return filtered
 }
 
 func (m *manager) queueLocked(qk queueKey) *queueState {
@@ -642,7 +793,7 @@ func (m *manager) expire(id uint64) {
 	m.mutex.Unlock()
 	m.cancelTimer(w)
 	if hadAgent {
-		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.req.RetryDelay, true)
+		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.retryDelay, true)
 		m.connect.CancelCall(w.req.CallKey)
 	}
 	w.finish(ErrQueueTimeout)
@@ -666,7 +817,7 @@ func (m *manager) cancel(id uint64) {
 	m.mutex.Unlock()
 	m.cancelTimer(w)
 	if hadAgent {
-		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.req.RetryDelay, false)
+		m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, w.retryDelay, false)
 		m.connect.CancelCall(w.req.CallKey)
 	}
 	w.finish(ErrQueueCanceled)
@@ -677,23 +828,6 @@ func (m *manager) cancelTimer(w *waiter) {
 	if w != nil && w.timer != nil {
 		w.timer.Stop()
 	}
-}
-
-func normalizeAgents(agents []string) []string {
-	seen := make(map[string]struct{}, len(agents))
-	out := make([]string, 0, len(agents))
-	for _, raw := range agents {
-		extension := strings.TrimSpace(raw)
-		if extension == "" || !agentPattern.MatchString(extension) {
-			continue
-		}
-		if _, ok := seen[extension]; ok {
-			continue
-		}
-		seen[extension] = struct{}{}
-		out = append(out, extension)
-	}
-	return out
 }
 
 type handle struct {

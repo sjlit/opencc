@@ -367,30 +367,17 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 		a.logger.Warn("queue node missing queue", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
 	}
-	agents := argStrings(node.Args, "agents")
-	if len(agents) == 0 {
-		a.logger.Warn("queue node missing agents", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
-		return ResultError, false
-	}
-	strategy := acd.Strategy(argString(node.Args, "strategy", string(acd.StrategyLongestIdle)))
-	maxWait := durationArg(node.Args, "max_wait", 120*time.Second)
-	if maxWait <= 0 {
-		maxWait = 120 * time.Second
-	}
-	ringTimeout := durationArg(node.Args, "ring_timeout", 30*time.Second)
-	if ringTimeout <= 0 {
-		ringTimeout = 30 * time.Second
-	}
+	// Queue configuration (members, strategy, ring/retry timeouts) comes from
+	// the domain-scoped repository. max_wait is only an optional per-flow
+	// override for special cases.
+	maxWait := durationArg(node.Args, "max_wait", 0)
 	done := make(chan error, 1)
 	handle, err := a.queue.Enqueue(a.ctx, acd.Request{
-		CallKey:     a.key,
-		CallerLeg:   a.legID,
-		Domain:      a.domain,
-		Queue:       queueName,
-		Agents:      agents,
-		Strategy:    strategy,
-		MaxWait:     maxWait,
-		RingTimeout: ringTimeout,
+		CallKey:   a.key,
+		CallerLeg: a.legID,
+		Domain:    a.domain,
+		Queue:     queueName,
+		MaxWait:   maxWait,
 		OnDone: func(err error) {
 			select {
 			case done <- err:
@@ -401,9 +388,20 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 	if err != nil {
 		a.logger.Warn("queue enqueue failed", "call_id", a.key.ID, "node", node.ID,
 			"queue", queueName, "error", err)
-		return ResultError, false
+		switch {
+		case errors.Is(err, acd.ErrQueueNotFound),
+			errors.Is(err, acd.ErrQueueUnavailable),
+			errors.Is(err, acd.ErrQueueFull):
+			return ResultOverflow, false
+		default:
+			return ResultError, false
+		}
 	}
-	timer := time.NewTimer(maxWait + 5*time.Second)
+	wait := maxWait
+	if wait <= 0 {
+		wait = time.Hour
+	}
+	timer := time.NewTimer(wait + 5*time.Second)
 	defer timer.Stop()
 	select {
 	case <-a.stop:
@@ -424,6 +422,12 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 		case errors.Is(err, acd.ErrQueueTimeout):
 			a.logger.Info("queue timed out", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
 			return ResultTimeout, false
+		case errors.Is(err, acd.ErrQueueFull),
+			errors.Is(err, acd.ErrQueueUnavailable),
+			errors.Is(err, acd.ErrQueueNotFound):
+			a.logger.Warn("queue overflow", "call_id", a.key.ID, "node", node.ID,
+				"queue", queueName, "error", err)
+			return ResultOverflow, false
 		case errors.Is(err, acd.ErrQueueCanceled):
 			return ResultHangup, true
 		default:
@@ -540,36 +544,6 @@ func argString(args map[string]any, key, fallback string) string {
 		return fallback
 	}
 	return fmt.Sprint(value)
-}
-
-func argStrings(args map[string]any, key string) []string {
-	value, ok := args[key]
-	if !ok || value == nil {
-		return nil
-	}
-	switch v := value.(type) {
-	case []string:
-		return v
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if item != nil {
-				out = append(out, fmt.Sprint(item))
-			}
-		}
-		return out
-	case string:
-		parts := strings.Split(v, ",")
-		out := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if part = strings.TrimSpace(part); part != "" {
-				out = append(out, part)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
 }
 
 func argInt(args map[string]any, key string, fallback int) int {

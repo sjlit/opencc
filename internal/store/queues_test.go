@@ -1,0 +1,99 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjlit/opencc/internal/acd"
+)
+
+func TestQueueRepositoryCRUD(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.Queues()
+	domain := fmt.Sprintf("queue-test-%d.example.com", time.Now().UnixNano())
+	name := "support"
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = repo.DeleteQueue(cleanupCtx, domain, name)
+	})
+
+	def := acd.QueueDefinition{
+		Domain:       domain,
+		Name:         name,
+		Strategy:     acd.StrategyRoundRobin,
+		MaxWait:      time.Minute,
+		RingTimeout:  20 * time.Second,
+		RetryDelay:   5 * time.Second,
+		WrapUp:       15 * time.Second,
+		MaxWaiting:   50,
+		ServiceLevel: 20 * time.Second,
+		MOH:          "local_stream://default",
+		Enabled:      true,
+		Members: []acd.QueueMember{
+			{Extension: "1002", Penalty: 1, Enabled: true},
+			{Extension: "1001", Penalty: 0, Enabled: true},
+		},
+	}
+	if err := repo.CreateQueue(ctx, def); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.LoadQueue(ctx, domain, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Strategy != acd.StrategyRoundRobin || loaded.MaxWait != time.Minute || len(loaded.Members) != 2 {
+		t.Fatalf("unexpected queue: %+v", loaded)
+	}
+	if loaded.Members[0].Extension != "1001" {
+		t.Fatalf("members should be ordered by penalty: %+v", loaded.Members)
+	}
+	if err := repo.CreateQueue(ctx, def); !errors.Is(err, acd.ErrQueueExists) {
+		t.Fatalf("expected queue exists, got %v", err)
+	}
+
+	def.Strategy = acd.StrategyLongestIdle
+	def.MaxWait = 90 * time.Second
+	def.Members = []acd.QueueMember{{Extension: "1003", Penalty: 0, Enabled: true}}
+	if err := repo.UpdateQueue(ctx, def); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = repo.LoadQueue(ctx, domain, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Strategy != acd.StrategyLongestIdle || loaded.MaxWait != 90*time.Second || len(loaded.Members) != 1 {
+		t.Fatalf("unexpected updated queue: %+v", loaded)
+	}
+
+	if err := repo.ReplaceMembers(ctx, domain, name, []acd.QueueMember{{Extension: "1004", Penalty: 0, Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = repo.LoadQueue(ctx, domain, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Members) != 1 || loaded.Members[0].Extension != "1004" {
+		t.Fatalf("unexpected members: %+v", loaded.Members)
+	}
+
+	list, err := repo.ListQueues(ctx, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Name != name {
+		t.Fatalf("unexpected list: %+v", list)
+	}
+
+	if err := repo.DeleteQueue(ctx, domain, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.LoadQueue(ctx, domain, name); !errors.Is(err, acd.ErrQueueNotFound) {
+		t.Fatalf("expected not found, got %v", err)
+	}
+}

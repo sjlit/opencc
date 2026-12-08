@@ -223,8 +223,11 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 无应答/忙/超时释放 assignment 并设置冷却；caller 挂断/取消时释放 assignment；
 - `CallClosed` 时由 registry 计算话后处理截止时间和通话统计；
 - ACD 只保留等待队列、策略游标和 `call -> agent` 的即时任务；
-- 队列成员目前仍内联在 flow 节点，MySQL `queues`/`queue_members` 和等待音乐是
-  后续工作；单进程内状态，不引入 Redis/NATS。
+- 队列定义和成员存 MySQL `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
+  flow 节点只引用队列名，修改成员不需要改 flow；
+- 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
+  deadline；队列删除/禁用会释放等待者并走 `@overflow`；
+- 等待音乐、位置播报和队列统计是后续工作；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由

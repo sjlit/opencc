@@ -60,25 +60,23 @@ cc_flow_version=1
 {
   "id": "queue_support",
   "runable": "queue",
-  "args": {
-    "queue": "support",
-    "agents": ["1001", "1002"],
-    "strategy": "longest-idle-agent",
-    "max_wait": 60,
-    "ring_timeout": 20
-  },
+  "args": {"queue": "support"},
   "nexts": [
+    {"result": "@success", "target": "hangup"},
     {"result": "@timeout", "target": "busy"},
-    {"result": "@error", "target": "busy"}
+    {"result": "@overflow", "target": "busy"},
+    {"result": "@error", "target": "hangup"}
   ]
 }
 ```
 
+- 队列成员、strategy、max_wait、ring_timeout、retry_delay、wrap_up 全部来自
+  MySQL `queues`/`queue_members`，按 `domain + name` 严格隔离；
+- flow 节点只用队列名；`max_wait` 可以作为可选覆盖参数；
 - `queue` 成功桥接后结束 Flow，但不挂断通话；
-- 超时返回 `@timeout`，可路由到忙音/留言；
+- 超时返回 `@timeout`；队列不存在/禁用/满返回 `@overflow`；
 - 坐席必须先通过 `/extensions/{ext}/agent/login` 登录，`paused/logged_out`
   的坐席不会被分配；
-- 当前队列成员内联在 flow 节点里，MySQL `queues`/`queue_members` 接入是后续工作；
 - MVP 没有等待音乐，caller 在分配期间保持静音。
 
 `transfer` 示例节点：
@@ -121,8 +119,7 @@ start_epoch, end_epoch
 ## 当前限制
 
 - queue/ACD 已实现 MVP，坐席登录/暂停接口已提供，坐席状态由
-  `DeviceRegistry` 统一持有；队列成员目前内联在 flow 节点，等待音乐和 MySQL
-  队列配置待补；
+  `DeviceRegistry` 统一持有；队列配置已落 MySQL，等待音乐和队列统计待补；
 - 流程定义没有 CRUD/reload API，运行中修改需重启缓存；
 - 真实 SIP 分机上的 bridge/DTMF 还需要验证；
 - FlowActor 目前同步发送 ESL 命令（等待命令回复，不等待媒体），后续可拆

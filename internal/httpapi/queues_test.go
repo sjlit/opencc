@@ -1,0 +1,251 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/config"
+)
+
+type fakeQueueStore struct {
+	defs      map[string]acd.QueueDefinition
+	err       error
+	lastWrite acd.QueueDefinition
+}
+
+func newFakeQueueStore() *fakeQueueStore {
+	return &fakeQueueStore{defs: make(map[string]acd.QueueDefinition)}
+}
+
+func queueStoreKey(domain, name string) string {
+	return domain + "/" + name
+}
+
+func (f *fakeQueueStore) LoadQueue(_ context.Context, domain, name string) (*acd.QueueDefinition, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	def, ok := f.defs[queueStoreKey(domain, name)]
+	if !ok {
+		return nil, acd.ErrQueueNotFound
+	}
+	clone := def
+	clone.Members = append([]acd.QueueMember(nil), def.Members...)
+	return &clone, nil
+}
+
+func (f *fakeQueueStore) ListQueues(_ context.Context, domain string) ([]acd.QueueDefinition, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	result := make([]acd.QueueDefinition, 0)
+	for key, def := range f.defs {
+		if strings.HasPrefix(key, domain+"/") {
+			result = append(result, def)
+		}
+	}
+	return result, nil
+}
+
+func (f *fakeQueueStore) CreateQueue(_ context.Context, def acd.QueueDefinition) error {
+	if f.err != nil {
+		return f.err
+	}
+	key := queueStoreKey(def.Domain, def.Name)
+	if _, ok := f.defs[key]; ok {
+		return acd.ErrQueueExists
+	}
+	f.defs[key] = def
+	f.lastWrite = def
+	return nil
+}
+
+func (f *fakeQueueStore) UpdateQueue(_ context.Context, def acd.QueueDefinition) error {
+	if f.err != nil {
+		return f.err
+	}
+	key := queueStoreKey(def.Domain, def.Name)
+	if _, ok := f.defs[key]; !ok {
+		return acd.ErrQueueNotFound
+	}
+	f.defs[key] = def
+	f.lastWrite = def
+	return nil
+}
+
+func (f *fakeQueueStore) ReplaceMembers(_ context.Context, domain, name string, members []acd.QueueMember) error {
+	if f.err != nil {
+		return f.err
+	}
+	key := queueStoreKey(domain, name)
+	def, ok := f.defs[key]
+	if !ok {
+		return acd.ErrQueueNotFound
+	}
+	def.Members = members
+	f.defs[key] = def
+	return nil
+}
+
+func (f *fakeQueueStore) DeleteQueue(_ context.Context, domain, name string) error {
+	if f.err != nil {
+		return f.err
+	}
+	key := queueStoreKey(domain, name)
+	if _, ok := f.defs[key]; !ok {
+		return acd.ErrQueueNotFound
+	}
+	delete(f.defs, key)
+	return nil
+}
+
+type fakeQueueReloader struct {
+	reloads []string
+	err     error
+}
+
+func (f *fakeQueueReloader) ReloadQueue(_ context.Context, domain, name string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.reloads = append(f.reloads, queueStoreKey(domain, name))
+	return nil
+}
+
+func newQueueTestServer(store QueueStore, reloader QueueReloader) *Server {
+	cfg := config.Default()
+	cfg.Auth.APIKey = "secret"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(Deps{Config: cfg, Logger: logger, Queues: store, ACD: reloader})
+}
+
+func queueRequest(method, path, body string) *http.Request {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("X-API-Key", "secret")
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func TestQueueCRUD(t *testing.T) {
+	store := newFakeQueueStore()
+	reloader := &fakeQueueReloader{}
+	s := newQueueTestServer(store, reloader)
+
+	body := `{
+		"name":"support",
+		"strategy":"round-robin",
+		"max_wait":60,
+		"ring_timeout":20,
+		"retry_delay":5,
+		"wrap_up":10,
+		"max_waiting":50,
+		"service_level":20,
+		"moh":"local_stream://default",
+		"announce_interval":30,
+		"enabled":true,
+		"members":[
+			{"extension":"1001","penalty":0,"enabled":true},
+			{"extension":"1002","penalty":1,"enabled":true}
+		]
+	}`
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/domains/example.com/queues", body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"name":"support"`) || !strings.Contains(rec.Body.String(), `"max_wait":60`) {
+		t.Fatalf("unexpected create body %s", rec.Body.String())
+	}
+	if len(reloader.reloads) != 1 || reloader.reloads[0] != "example.com/support" {
+		t.Fatalf("reloads = %v", reloader.reloads)
+	}
+	if len(store.defs["example.com/support"].Members) != 2 {
+		t.Fatalf("members not stored: %+v", store.defs["example.com/support"])
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"support"`) {
+		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/support", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"strategy":"round-robin"`) {
+		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	update := `{"strategy":"longest-idle-agent","max_wait":90,"ring_timeout":25,"enabled":true}`
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/domains/example.com/queues/support", update))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
+	}
+	if store.defs["example.com/support"].MaxWait.String() != "1m30s" {
+		t.Fatalf("queue was not updated: %+v", store.defs["example.com/support"])
+	}
+	if len(store.defs["example.com/support"].Members) != 2 {
+		t.Fatalf("omitted members should be preserved: %+v", store.defs["example.com/support"])
+	}
+
+	members := `{"members":[{"extension":"1002","penalty":0,"enabled":true}]}`
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/domains/example.com/queues/support/members", members))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("members status %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(store.defs["example.com/support"].Members) != 1 {
+		t.Fatalf("members not replaced: %+v", store.defs["example.com/support"])
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/domains/example.com/queues/support", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := store.defs["example.com/support"]; ok {
+		t.Fatal("queue was not deleted")
+	}
+}
+
+func TestQueueAPIErrors(t *testing.T) {
+	store := newFakeQueueStore()
+	reloader := &fakeQueueReloader{}
+	s := newQueueTestServer(store, reloader)
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/missing", ""))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "QUEUE_NOT_FOUND") {
+		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
+	}
+
+	store.defs["example.com/support"] = acd.QueueDefinition{Domain: "example.com", Name: "support", Enabled: true}
+	body := `{"name":"support","strategy":"longest-idle-agent","enabled":true}`
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/domains/example.com/queues", body))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "QUEUE_EXISTS") {
+		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body = `{"name":"bad name","strategy":"unknown"}`
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/domains/example.com/queues", body))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_ARGUMENT") {
+		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reloader.err = errors.New("reload failed")
+	store.defs["example.com/reload"] = acd.QueueDefinition{Domain: "example.com", Name: "reload", Enabled: true}
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/domains/example.com/queues/reload", ""))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
+	}
+}
