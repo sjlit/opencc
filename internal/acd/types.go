@@ -61,6 +61,42 @@ const (
 	StrategyRoundRobin  Strategy = "round-robin"
 )
 
+// QueueAgentCounts summarizes the live state of the enabled members of one
+// queue. Agents are counted from DeviceRegistry, so the numbers include direct
+// calls and manual pause state.
+type QueueAgentCounts struct {
+	Total     int `json:"total"`
+	Available int `json:"available"`
+	Paused    int `json:"paused"`
+	WrapUp    int `json:"wrap_up"`
+	Busy      int `json:"busy"`
+	LoggedOut int `json:"logged_out"`
+}
+
+// QueueStats are process-lifetime counters for one queue. They reset when the
+// queue is removed/recreated or the service restarts; persistent reporting is
+// out of scope for the MVP.
+type QueueStats struct {
+	Offered   uint64 `json:"offered"`
+	Answered  uint64 `json:"answered"`
+	Abandoned uint64 `json:"abandoned"`
+	Timeout   uint64 `json:"timeout"`
+	Overflow  uint64 `json:"overflow"`
+}
+
+// QueueState is the live state snapshot returned by the queue state API.
+type QueueState struct {
+	Domain             string           `json:"domain"`
+	Name               string           `json:"name"`
+	Enabled            bool             `json:"enabled"`
+	Strategy           Strategy         `json:"strategy"`
+	Waiting            int              `json:"waiting"`
+	LongestWaitSeconds int64            `json:"longest_wait_seconds"`
+	Assigned           int              `json:"assigned"`
+	Agents             QueueAgentCounts `json:"agents"`
+	Stats              QueueStats       `json:"stats"`
+}
+
 // Request asks the ACD manager to find an agent for one waiting caller. The
 // queue definition supplies members, strategy and timing; MaxWait is an
 // optional per-call override. OnDone is called exactly once when the caller is
@@ -80,6 +116,7 @@ type Handle interface {
 
 type Manager interface {
 	Enqueue(ctx context.Context, req Request) (Handle, error)
+	QueueState(ctx context.Context, domain, name string) (QueueState, error)
 	ReloadQueue(ctx context.Context, domain, name string) error
 	Close()
 	telephony.CallEventSink

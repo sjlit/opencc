@@ -234,3 +234,51 @@ func TestExtensionRegistrySameBindingIsIdempotent(t *testing.T) {
 		t.Fatalf("unexpected binding: %+v", got)
 	}
 }
+
+func TestExtensionRegistryRegistration(t *testing.T) {
+	reg := NewExtensionRegistry()
+	registeredAt := time.Now()
+	expiresAt := registeredAt.Add(time.Hour)
+	reg.SetRegistration(testDomain, "1001", Registration{
+		Contact:      "sip:1001@192.168.6.76:5062",
+		UserAgent:    "pjsua",
+		Profile:      "default",
+		Node:         "fs1",
+		NetworkIP:    "192.168.6.76",
+		NetworkPort:  5062,
+		RegisteredAt: &registeredAt,
+		ExpiresAt:    &expiresAt,
+	})
+
+	got, ok := reg.Registration(testDomain, "1001")
+	if !ok || !got.Registered || got.Contact != "sip:1001@192.168.6.76:5062" {
+		t.Fatalf("unexpected registration: %+v, ok=%v", got, ok)
+	}
+
+	reg.ClearRegistration(testDomain, "1001")
+	if _, ok := reg.Registration(testDomain, "1001"); ok {
+		t.Fatal("registration should be cleared")
+	}
+}
+
+func TestExtensionRegistryRegistrationExpires(t *testing.T) {
+	reg := NewExtensionRegistry()
+	registeredAt := time.Now().Add(-2 * time.Hour)
+	expiresAt := time.Now().Add(-time.Hour)
+	reg.SetRegistration(testDomain, "1001", Registration{
+		RegisteredAt: &registeredAt,
+		ExpiresAt:    &expiresAt,
+	})
+
+	if _, ok := reg.Registration(testDomain, "1001"); ok {
+		t.Fatal("expired registration should not be returned")
+	}
+	// The lazy cleanup must remove the entry as well.
+	key := NewExtensionKey(testDomain, "1001")
+	reg.mutex.RLock()
+	_, exists := reg.registrations[key]
+	reg.mutex.RUnlock()
+	if exists {
+		t.Fatal("expired registration should be removed")
+	}
+}

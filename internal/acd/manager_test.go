@@ -264,6 +264,13 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_extension=1001") })
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Waiting != 0 || state.Assigned != 1 || state.Agents.Busy != 1 {
+		t.Fatalf("unexpected ringing state: %+v", state)
+	}
 	command := h.bgapi()
 	match := connectIDPattern.FindStringSubmatch(command)
 	if len(match) != 2 {
@@ -287,6 +294,13 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queue OnDone not called")
 	}
+	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Stats.Offered != 1 || state.Stats.Answered != 1 || state.Stats.Timeout != 0 {
+		t.Fatalf("unexpected queue stats: %+v", state.Stats)
+	}
 	if binding, ok := h.calls.ExtensionBinding("ssa.dialme.cn", "1001"); !ok || binding.LegID != "agent-leg" {
 		t.Fatalf("agent binding = %+v, ok=%v", binding, ok)
 	}
@@ -296,6 +310,91 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 		defer mgr.mutex.Unlock()
 		return len(mgr.waiters) == 0
 	})
+}
+
+func TestQueueStateSnapshot(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:     2 * time.Second,
+		RingTimeout: time.Second,
+		Members:     []QueueMember{},
+	})
+	h.createCaller(t, "call-state", "caller-state")
+	handle, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:   telephony.CallKey{Node: "fs1", ID: "call-state"},
+		CallerLeg: "caller-state",
+		Domain:    "ssa.dialme.cn",
+		Queue:     "support",
+		OnDone:    func(error) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Cancel()
+
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Waiting != 1 {
+		t.Fatalf("waiting = %d, want 1", state.Waiting)
+	}
+	if state.Stats.Offered != 1 {
+		t.Fatalf("offered = %d, want 1", state.Stats.Offered)
+	}
+	if state.Agents.Total != 0 || state.Agents.Available != 0 {
+		t.Fatalf("unexpected agent counts: %+v", state.Agents)
+	}
+	if state.LongestWaitSeconds < 0 {
+		t.Fatalf("longest wait = %d", state.LongestWaitSeconds)
+	}
+}
+
+func TestQueueStateCountsAgentStates(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:     2 * time.Second,
+		RingTimeout: time.Second,
+		Members:     enabledMembers("1001"),
+	})
+	h.login(t, "1001")
+
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Agents.Total != 1 || state.Agents.Available != 1 {
+		t.Fatalf("unexpected available state: %+v", state.Agents)
+	}
+
+	if _, err := h.calls.Devices().Pause("ssa.dialme.cn", "1001", "break"); err != nil {
+		t.Fatal(err)
+	}
+	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Agents.Paused != 1 || state.Agents.Available != 0 {
+		t.Fatalf("unexpected paused state: %+v", state.Agents)
+	}
+
+	if _, err := h.calls.Devices().Resume("ssa.dialme.cn", "1001"); err != nil {
+		t.Fatal(err)
+	}
+	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Agents.Available != 1 || state.Agents.Paused != 0 {
+		t.Fatalf("unexpected resumed state: %+v", state.Agents)
+	}
+}
+
+func TestQueueStateReturnsNotFound(t *testing.T) {
+	h := newQueueHarness(t)
+	if _, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "missing"); !errors.Is(err, ErrQueueNotFound) {
+		t.Fatalf("expected queue not found, got %v", err)
+	}
 }
 
 func TestQueueMOHStartsAndStops(t *testing.T) {
@@ -424,6 +523,13 @@ func TestQueueTimeoutReleasesAgent(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("queue timeout not delivered")
+	}
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Stats.Offered != 1 || state.Stats.Timeout != 1 || state.Stats.Answered != 0 {
+		t.Fatalf("unexpected queue stats: %+v", state.Stats)
 	}
 	if h.calls.IsExtensionBusy("ssa.dialme.cn", "1003") {
 		t.Fatal("agent reservation leaked after timeout")

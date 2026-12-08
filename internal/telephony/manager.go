@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -151,6 +152,10 @@ func (m *Manager) handleEventSafely(event *esl.Event) {
 
 func (m *Manager) HandleEvent(event *esl.Event) {
 	if event == nil {
+		return
+	}
+	if kind, ok := registrationEventKind(event); ok {
+		m.handleRegistrationEvent(event, kind)
 		return
 	}
 	if event.Name() == "BACKGROUND_JOB" {
@@ -362,6 +367,178 @@ func (m *Manager) ReleaseExtensionReservation(domain, extension, callID string) 
 
 func (m *Manager) ReleaseExtensionCall(key CallKey) {
 	m.extensions.ReleaseCall(key)
+}
+
+func registrationEventKind(event *esl.Event) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(event.Name()))
+	subclass := strings.ToLower(strings.TrimSpace(event.Subclass()))
+	switch {
+	case name == "sofia::register" || subclass == "sofia::register":
+		return "register", true
+	case name == "sofia::unregister" || subclass == "sofia::unregister":
+		return "unregister", true
+	case name == "sofia::expire" || subclass == "sofia::expire":
+		return "expire", true
+	default:
+		return "", false
+	}
+}
+
+func (m *Manager) handleRegistrationEvent(event *esl.Event, kind string) {
+	extension := registrationExtension(event)
+	domain := registrationDomain(event)
+	if domain == "" {
+		domain = m.defaultDomain
+	}
+	if extension == "" || !extensionPattern.MatchString(extension) {
+		m.logger.Debug("registration event without valid extension",
+			"event", event.Name(),
+			"subclass", event.Subclass(),
+			"node", event.Node,
+			"extension", extension,
+			"domain", domain,
+		)
+		return
+	}
+	if kind == "unregister" || kind == "expire" {
+		m.extensions.ClearRegistration(domain, extension)
+		m.logger.Info("device unregistered",
+			"node", event.Node,
+			"domain", domain,
+			"extension", extension,
+			"event", kind,
+		)
+		return
+	}
+
+	expires, hasExpires := registrationExpires(event)
+	if hasExpires && expires <= 0 {
+		m.extensions.ClearRegistration(domain, extension)
+		m.logger.Info("device unregistered",
+			"node", event.Node,
+			"domain", domain,
+			"extension", extension,
+			"event", "expires=0",
+		)
+		return
+	}
+	registeredAt := event.Timestamp()
+	reg := Registration{
+		Contact:      strings.TrimSpace(event.Get("contact")),
+		UserAgent:    strings.TrimSpace(event.Getter("user-agent", "user_agent")),
+		Profile:      strings.TrimSpace(event.Getter("profile-name", "profile_name")),
+		Node:         event.Node,
+		NetworkIP:    strings.TrimSpace(event.Getter("network-ip", "network_ip")),
+		NetworkPort:  registrationNetworkPort(event),
+		RegisteredAt: &registeredAt,
+	}
+	if hasExpires {
+		expiresAt := registeredAt.Add(time.Duration(expires) * time.Second)
+		reg.ExpiresAt = &expiresAt
+	}
+	m.extensions.SetRegistration(domain, extension, reg)
+	m.logger.Info("device registered",
+		"node", event.Node,
+		"domain", domain,
+		"extension", extension,
+		"contact", reg.Contact,
+		"expires", expires,
+	)
+}
+
+func registrationExtension(event *esl.Event) string {
+	raw := strings.TrimSpace(event.Getter("from-user", "sip-user", "username", "user"))
+	if raw == "" {
+		raw = sipURIUser(event.Get("contact"))
+	}
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(raw), "sip:") {
+		raw = raw[4:]
+	}
+	if idx := strings.IndexByte(raw, '@'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	return strings.TrimSpace(raw)
+}
+
+func registrationDomain(event *esl.Event) string {
+	raw := strings.TrimSpace(event.Getter("from-host", "sip-host", "realm", "domain"))
+	if raw == "" {
+		raw = sipURIHost(event.Get("contact"))
+	}
+	return NormalizeDomain(raw)
+}
+
+func registrationExpires(event *esl.Event) (int, bool) {
+	raw := strings.TrimSpace(event.Getter("expires", "sip-expires", "sip_expires"))
+	if raw == "" {
+		return 0, false
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
+}
+
+func registrationNetworkPort(event *esl.Event) int {
+	raw := strings.TrimSpace(event.Getter("network-port", "network_port"))
+	if raw == "" {
+		return 0
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 || value > 65535 {
+		return 0
+	}
+	return value
+}
+
+func sipURIUser(raw string) string {
+	raw = sipURI(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(raw), "sip:") {
+		raw = raw[4:]
+	}
+	if idx := strings.IndexByte(raw, '@'); idx >= 0 {
+		return raw[:idx]
+	}
+	return raw
+}
+
+func sipURIHost(raw string) string {
+	raw = sipURI(raw)
+	if raw == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(raw, '@'); idx >= 0 {
+		raw = raw[idx+1:]
+	}
+	raw = strings.TrimPrefix(strings.ToLower(raw), "sip:")
+	if idx := strings.IndexAny(raw, ";>"); idx >= 0 {
+		raw = raw[:idx]
+	}
+	// Strip a single trailing :port while keeping bracketed IPv6 intact.
+	if strings.Count(raw, ":") == 1 {
+		if idx := strings.LastIndexByte(raw, ':'); idx > 0 {
+			raw = raw[:idx]
+		}
+	}
+	return raw
+}
+
+func sipURI(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if start := strings.IndexByte(raw, '<'); start >= 0 {
+		if end := strings.IndexByte(raw[start+1:], '>'); end >= 0 {
+			raw = raw[start+1 : start+1+end]
+		}
+	}
+	return strings.TrimSpace(raw)
 }
 
 func (m *Manager) resolveCallKey(event *esl.Event) (CallKey, bool) {

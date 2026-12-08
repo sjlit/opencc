@@ -119,11 +119,30 @@ func (f *fakeQueueReloader) ReloadQueue(_ context.Context, domain, name string) 
 	return nil
 }
 
-func newQueueTestServer(store QueueStore, reloader QueueReloader) *Server {
+type fakeQueueStateProvider struct {
+	state acd.QueueState
+	err   error
+}
+
+func (f *fakeQueueStateProvider) QueueState(_ context.Context, domain, name string) (acd.QueueState, error) {
+	if f.err != nil {
+		return acd.QueueState{}, f.err
+	}
+	state := f.state
+	state.Domain = domain
+	state.Name = name
+	return state, nil
+}
+
+func newQueueTestServer(store QueueStore, reloader QueueReloader, states ...QueueStateProvider) *Server {
 	cfg := config.Default()
 	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return New(Deps{Config: cfg, Logger: logger, Queues: store, ACD: reloader})
+	deps := Deps{Config: cfg, Logger: logger, Queues: store, ACD: reloader}
+	if len(states) > 0 {
+		deps.QueueStates = states[0]
+	}
+	return New(deps)
 }
 
 func queueRequest(method, path, body string) *http.Request {
@@ -221,6 +240,42 @@ func TestQueueCRUD(t *testing.T) {
 	}
 	if _, ok := store.defs["example.com/support"]; ok {
 		t.Fatal("queue was not deleted")
+	}
+}
+
+func TestQueueStateAPI(t *testing.T) {
+	store := newFakeQueueStore()
+	reloader := &fakeQueueReloader{}
+	states := &fakeQueueStateProvider{state: acd.QueueState{
+		Enabled:            true,
+		Strategy:           acd.StrategyRoundRobin,
+		Waiting:            2,
+		LongestWaitSeconds: 42,
+		Assigned:           1,
+		Agents: acd.QueueAgentCounts{
+			Total: 3, Available: 1, Paused: 1, Busy: 1,
+		},
+		Stats: acd.QueueStats{Offered: 9, Answered: 5, Timeout: 2, Abandoned: 1, Overflow: 1},
+	}}
+	s := newQueueTestServer(store, reloader, states)
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/support/state", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("state status %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"waiting":2`, `"longest_wait_seconds":42`, `"answered":5`, `"available":1`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("state body missing %s: %s", want, body)
+		}
+	}
+
+	states.err = acd.ErrQueueNotFound
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/missing/state", ""))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "QUEUE_NOT_FOUND") {
+		t.Fatalf("unexpected missing state response %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

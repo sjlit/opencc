@@ -151,7 +151,8 @@ start_epoch, end_epoch
 ## 当前限制
 
 - queue/ACD 已实现 MVP，坐席登录/暂停接口已提供，坐席状态由
-  `DeviceRegistry` 统一持有；队列配置已落 MySQL，等待音乐已接入，队列统计待补；
+  `DeviceRegistry` 统一持有；队列配置已落 MySQL，等待音乐已接入，队列实时
+  状态 API（waiting/assigned/坐席计数/统计）已接入；
 - 流程 CRUD/reload 已接入；共享 `default` flow 存放在 `default` domain；
 - pjsua 已验证真实 SIP 的 playback/DTMF/bridge/queue；
 - FlowActor 目前同步发送 ESL 命令（等待命令回复，不等待媒体），后续可拆

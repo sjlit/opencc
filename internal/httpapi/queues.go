@@ -92,6 +92,25 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, queueResponseFrom(*def))
 }
 
+func (s *Server) handleQueueState(w http.ResponseWriter, r *http.Request) {
+	if s.queueStates == nil {
+		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", "queue state is not configured", requestID(r.Context()))
+		return
+	}
+	domain := telephony.NormalizeDomain(r.PathValue("domain"))
+	name := strings.TrimSpace(r.PathValue("name"))
+	if domain == "" || name == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain and queue name are required", requestID(r.Context()))
+		return
+	}
+	state, err := s.queueStates.QueueState(r.Context(), domain, name)
+	if err != nil {
+		writeQueueError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
 func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 	if s.queues == nil || s.acd == nil {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))

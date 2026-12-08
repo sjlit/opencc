@@ -28,6 +28,25 @@ func extensionEvent(name, leg, callID, extension, role, direction string) *esl.E
 	return e
 }
 
+func TestExtensionRegistrationInfo(t *testing.T) {
+	mgr := NewManager(context.Background(), testLogger())
+	defer mgr.Close()
+	svc := NewService(mgr, nil, testLogger())
+
+	mgr.Devices().SetRegistration("example.com", "1001", Registration{
+		Contact:   "sip:1001@192.168.6.76:5062",
+		UserAgent: "pjsua",
+		Node:      "fs1",
+	})
+	info, err := svc.Extension(context.Background(), "example.com", "1001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Registration.Registered || info.Registration.Contact != "sip:1001@192.168.6.76:5062" {
+		t.Fatalf("unexpected registration: %+v", info.Registration)
+	}
+}
+
 func TestExtensionLifecycleAndControls(t *testing.T) {
 	server, err := fake.Start("127.0.0.1:0")
 	if err != nil {

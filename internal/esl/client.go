@@ -27,6 +27,7 @@ var defaultSubscriptions = []string{
 	"HEARTBEAT",
 	"sofia::register",
 	"sofia::unregister",
+	"sofia::expire",
 }
 
 type Stats struct {

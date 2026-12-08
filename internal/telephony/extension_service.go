@@ -35,6 +35,9 @@ func (s *Service) Extension(_ context.Context, domain, extension string) (Extens
 			s.calls.ReleaseExtensionCall(binding.CallKey)
 		}
 	}
+	if registration, found := s.calls.Devices().Registration(domain, extension); found {
+		info.Registration = registration
+	}
 	if agent, found := s.calls.Devices().AgentInfo(domain, extension); found {
 		info.Agent = &agent
 	}

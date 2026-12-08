@@ -31,6 +31,10 @@ type QueueReloader interface {
 	ReloadQueue(ctx context.Context, domain, name string) error
 }
 
+type QueueStateProvider interface {
+	QueueState(ctx context.Context, domain, name string) (acd.QueueState, error)
+}
+
 // FlowStore is the persistence surface used by the flow CRUD API.
 type FlowStore interface {
 	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
@@ -62,6 +66,7 @@ type Deps struct {
 	Extensions    telephony.ExtensionService
 	Queues        QueueStore
 	ACD           QueueReloader
+	QueueStates   QueueStateProvider
 	Flows         FlowStore
 	FlowCache     FlowCache
 	InboundRoutes InboundRouteStore
@@ -78,6 +83,7 @@ type Server struct {
 	extensions    telephony.ExtensionService
 	queues        QueueStore
 	acd           QueueReloader
+	queueStates   QueueStateProvider
 	flows         FlowStore
 	flowCache     FlowCache
 	inboundRoutes InboundRouteStore
@@ -101,6 +107,7 @@ func New(deps Deps) *Server {
 		extensions:    deps.Extensions,
 		queues:        deps.Queues,
 		acd:           deps.ACD,
+		queueStates:   deps.QueueStates,
 		flows:         deps.Flows,
 		flowCache:     deps.FlowCache,
 		inboundRoutes: deps.InboundRoutes,
@@ -149,6 +156,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/domains/{domain}/queues", s.handleQueues)
 	api.HandleFunc("POST /api/v1/domains/{domain}/queues", s.handleQueueCreate)
 	api.HandleFunc("GET /api/v1/domains/{domain}/queues/{name}", s.handleQueue)
+	api.HandleFunc("GET /api/v1/domains/{domain}/queues/{name}/state", s.handleQueueState)
 	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}", s.handleQueueUpdate)
 	api.HandleFunc("DELETE /api/v1/domains/{domain}/queues/{name}", s.handleQueueDelete)
 	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}/members", s.handleQueueMembers)

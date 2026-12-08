@@ -140,6 +140,7 @@ POST /api/v1/domains/ssa.dialme.cn/flows
 GET    /api/v1/domains/{domain}/queues
 POST   /api/v1/domains/{domain}/queues
 GET    /api/v1/domains/{domain}/queues/{name}
+GET    /api/v1/domains/{domain}/queues/{name}/state
 PUT    /api/v1/domains/{domain}/queues/{name}
 DELETE /api/v1/domains/{domain}/queues/{name}
 PUT    /api/v1/domains/{domain}/queues/{name}/members
@@ -186,6 +187,45 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
 - 流程 `queue` 节点只引用队列名，配置修改不需要改 flow；
 - 队列删除/禁用后，等待中的 caller 收到 `@overflow` 路由。
 
+### 队列实时状态
+
+```http
+GET /api/v1/domains/{domain}/queues/{name}/state
+```
+
+```json
+{
+  "domain": "ssa.dialme.cn",
+  "name": "support",
+  "enabled": true,
+  "strategy": "longest-idle-agent",
+  "waiting": 2,
+  "longest_wait_seconds": 42,
+  "assigned": 1,
+  "agents": {
+    "total": 3,
+    "available": 1,
+    "paused": 1,
+    "wrap_up": 0,
+    "busy": 1,
+    "logged_out": 0
+  },
+  "stats": {
+    "offered": 9,
+    "answered": 5,
+    "abandoned": 1,
+    "timeout": 2,
+    "overflow": 1
+  }
+}
+```
+
+- `waiting` 是当前在队列中等待的 caller 数；已经分配给坐席、正在振铃/通话的不算 waiting；
+- `assigned` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
+- `agents.total` 只统计 enabled 的队列成员；`available` 表示当前可被 ACD 分配；
+- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；
+- `longest_wait_seconds` 是当前 waiting caller 中最长等待秒数。
+
 队列错误码：
 
 - `404 QUEUE_NOT_FOUND`：队列不存在；
@@ -222,7 +262,31 @@ GET /api/v1/domains/ssa.dialme.cn/extensions/1001
 {
   "extension": "1001",
   "domain": "ssa.dialme.cn",
-  "state": "idle"
+  "state": "idle",
+  "registration": {
+    "registered": true,
+    "contact": "sip:1001@192.168.6.76:5062",
+    "user_agent": "pjsua",
+    "profile": "default",
+    "node": "fs1",
+    "network_ip": "192.168.6.76",
+    "network_port": 5062,
+    "registered_at": "2026-12-08T10:00:00+08:00",
+    "expires_at": "2026-12-08T11:00:00+08:00"
+  }
+}
+```
+
+`registration` 来自 FreeSWITCH `sofia::register` / `sofia::unregister` 事件，
+是运行时状态；服务重启后需要分机重新注册才会恢复。未注册时
+`registration.registered=false`，其余字段省略。
+
+```json
+{
+  "extension": "1001",
+  "domain": "ssa.dialme.cn",
+  "state": "idle",
+  "registration": {"registered": false}
 }
 ```
 
@@ -233,6 +297,7 @@ GET /api/v1/domains/ssa.dialme.cn/extensions/1001
   "extension": "1001",
   "domain": "ssa.dialme.cn",
   "state": "talking",
+  "registration": {"registered": true},
   "call": {
     "call_id": "2f1c...",
     "node": "fs1",

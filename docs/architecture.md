@@ -44,7 +44,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 | ESL reader | Node Client | 单读循环 |
 | ESL writer | Node Writer Pool | 命令完成后归还 |
 | HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
-| 设备/坐席运行时（含分机 ↔ 活跃 Call） | DeviceRegistry | 同一把锁下的呼叫占用、预留、坐席状态、assignment 和统计 |
+| 设备/坐席运行时（含分机 ↔ 活跃 Call、SIP 注册） | DeviceRegistry | 同一把锁下的呼叫占用、预留、坐席状态、assignment、SIP 注册和统计 |
 | CDR | cdr.Writer | 非阻塞快照队列 + 批量 upsert |
 | 配置 / CDR 存储 | MySQL | 通过 store 访问 |
 
@@ -169,6 +169,9 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 **同一个 domain 内的分机同一时间最多一个活跃 Call**，振铃、通话、保持都算 busy。
 同一分机号可以在不同 domain 下同时存在。
 
+- `sofia::register` / `sofia::unregister` / `sofia::expire` 在 `Manager` 里先于
+  call-id 路由处理，写入 `DeviceRegistry`；分机查询接口返回 `registration`
+  快照，过期注册在读取时惰性清理；
 - `LegInfo.Extension` / `LegInfo.Role` / `LegInfo.Domain` 来自
   `variable_cc_extension` / `variable_cc_role` / `variable_cc_domain`；
 - `ExtensionRegistry` 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
@@ -227,13 +230,16 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   flow 节点只引用队列名，修改成员不需要改 flow；
 - 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
   deadline；队列删除/禁用会释放等待者并走 `@overflow`；
+- `GET /domains/{domain}/queues/{name}/state` 返回实时快照：waiting、最长
+  等待、assigned、坐席状态计数和 offered/answered/abandoned/timeout/overflow
+  计数；计数是进程内累计，重启后归零；
 - 等待音乐已接入：默认 `local_stream://default`，每队列可配 `moh`，`none` 关闭；
 - TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
   `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
 - 坐席应答/取消时会取消 TTS 定时器并发送无条件停止媒体命令，避免 TTS 进入 bridge；
 - 当前按单 FS/本地 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；
-- 队列统计是后续工作；单进程内状态，不引入 Redis/NATS。
+- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由

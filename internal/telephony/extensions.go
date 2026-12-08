@@ -48,14 +48,30 @@ type ExtensionCall struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
+// Registration is the last SIP registration state reported by FreeSWITCH for
+// one extension. It is runtime state: it is not persisted and is rebuilt from
+// sofia::register / sofia::unregister events after a restart.
+type Registration struct {
+	Registered   bool       `json:"registered"`
+	Contact      string     `json:"contact,omitempty"`
+	UserAgent    string     `json:"user_agent,omitempty"`
+	Profile      string     `json:"profile,omitempty"`
+	Node         string     `json:"node,omitempty"`
+	NetworkIP    string     `json:"network_ip,omitempty"`
+	NetworkPort  int        `json:"network_port,omitempty"`
+	RegisteredAt *time.Time `json:"registered_at,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+}
+
 // ExtensionInfo is the public extension state. An extension can have at most
 // one active call; Call is nil while the extension is idle.
 type ExtensionInfo struct {
-	Extension string         `json:"extension"`
-	Domain    string         `json:"domain,omitempty"`
-	State     string         `json:"state"`
-	Agent     *AgentInfo     `json:"agent,omitempty"`
-	Call      *ExtensionCall `json:"call,omitempty"`
+	Extension    string         `json:"extension"`
+	Domain       string         `json:"domain,omitempty"`
+	State        string         `json:"state"`
+	Registration Registration   `json:"registration"`
+	Agent        *AgentInfo     `json:"agent,omitempty"`
+	Call         *ExtensionCall `json:"call,omitempty"`
 }
 
 // ExtensionBinding links one extension in one domain to one leg of a call.
@@ -74,23 +90,26 @@ type ExtensionBinding struct {
 }
 
 // ExtensionRegistry is the single owner of per-device runtime state: the
-// extension -> active call map, reservations, ACD agent availability and the
-// current queue assignment. It is intentionally separate from the Call Actor:
+// extension -> active call map, reservations, ACD agent availability, the
+// current queue assignment and SIP registration state. It is intentionally
+// separate from the Call Actor:
 // the registry answers "is this device free for this purpose?" atomically
 // before a call is originated or queued. ACD must never keep a second copy of
 // these fields.
 type ExtensionRegistry struct {
-	mutex       sync.RWMutex
-	byExtension map[ExtensionKey]ExtensionBinding
-	byLeg       map[LegKey]ExtensionKey
-	agents      map[ExtensionKey]*agentRuntime
+	mutex         sync.RWMutex
+	byExtension   map[ExtensionKey]ExtensionBinding
+	byLeg         map[LegKey]ExtensionKey
+	agents        map[ExtensionKey]*agentRuntime
+	registrations map[ExtensionKey]Registration
 }
 
 func NewExtensionRegistry() *ExtensionRegistry {
 	return &ExtensionRegistry{
-		byExtension: make(map[ExtensionKey]ExtensionBinding),
-		byLeg:       make(map[LegKey]ExtensionKey),
-		agents:      make(map[ExtensionKey]*agentRuntime),
+		byExtension:   make(map[ExtensionKey]ExtensionBinding),
+		byLeg:         make(map[LegKey]ExtensionKey),
+		agents:        make(map[ExtensionKey]*agentRuntime),
+		registrations: make(map[ExtensionKey]Registration),
 	}
 }
 
@@ -183,6 +202,56 @@ func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, boo
 		binding.LegIDs = legs
 	}
 	return binding, ok
+}
+
+// SetRegistration records the latest SIP registration for an extension. The
+// caller is responsible for filtering unregister/expire events first.
+func (r *ExtensionRegistry) SetRegistration(domain, extension string, reg Registration) {
+	key := NewExtensionKey(domain, extension)
+	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+		return
+	}
+	reg.Registered = true
+	if reg.RegisteredAt == nil {
+		now := time.Now()
+		reg.RegisteredAt = &now
+	}
+	r.mutex.Lock()
+	r.registrations[key] = reg
+	r.mutex.Unlock()
+}
+
+// ClearRegistration removes the SIP registration state for an extension.
+func (r *ExtensionRegistry) ClearRegistration(domain, extension string) {
+	key := NewExtensionKey(domain, extension)
+	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+		return
+	}
+	r.mutex.Lock()
+	delete(r.registrations, key)
+	r.mutex.Unlock()
+}
+
+// Registration returns the current registration. Expired registrations are
+// removed lazily on read, so a missed sofia::expire event cannot leave an
+// extension permanently "registered".
+func (r *ExtensionRegistry) Registration(domain, extension string) (Registration, bool) {
+	key := NewExtensionKey(domain, extension)
+	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+		return Registration{}, false
+	}
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	reg, ok := r.registrations[key]
+	if !ok {
+		return Registration{}, false
+	}
+	if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
+		delete(r.registrations, key)
+		return Registration{}, false
+	}
+	return reg, true
 }
 
 func (r *ExtensionRegistry) Busy(domain, extension string) bool {

@@ -13,7 +13,7 @@
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
 （`tts_commandline` + 模板）；流程 CRUD/reload 和 inbound route 已接入，
-队列统计待开发。
+分机 SIP 注册状态和队列实时状态 API 已接入。
 
 domain 与 node 的关系：
 
