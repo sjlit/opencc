@@ -45,6 +45,44 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 仅用于阶段 1 调试；默认不注册，生产环境不要开启。
 
+## Inbound route
+
+被叫号码到 flow 的路由按 `domain + destination` 精确匹配；没有命中时回退到
+`default` flow。
+
+```http
+GET    /api/v1/domains/{domain}/inbound-routes
+POST   /api/v1/domains/{domain}/inbound-routes
+GET    /api/v1/domains/{domain}/inbound-routes/{destination}
+PUT    /api/v1/domains/{domain}/inbound-routes/{destination}
+DELETE /api/v1/domains/{domain}/inbound-routes/{destination}
+```
+
+创建：
+
+```json
+POST /api/v1/domains/ssa.dialme.cn/inbound-routes
+{
+  "destination": "4008001234",
+  "flow_id": "support",
+  "flow_version": 0,
+  "enabled": true
+}
+```
+
+- `destination` 是精确被叫号码，允许 `+ * # . @ - _` 等字符；
+- `flow_version=0` 表示该 flow 的最新 enabled 版本；
+- 路由禁用或删除后，该被叫号码回到 `default` flow；
+- `/fs/xml` 每次请求直接查 MySQL，修改后不需要重启；当前没有路由缓存；
+- flow 必须存在，否则通话进入 flow 加载失败流程；API 暂不做引用校验。
+
+错误码：
+
+- `404 INBOUND_ROUTE_NOT_FOUND`：路由不存在；
+- `409 INBOUND_ROUTE_EXISTS`：同 domain/destination 已存在；
+- `400 INVALID_ARGUMENT`：destination/flow_id/version 非法；
+- `503 INBOUND_ROUTE_STORE_UNAVAILABLE`：路由存储未配置。
+
 ## 流程管理
 
 流程严格按 `domain + flow_id` 隔离，版本不可变。
@@ -85,7 +123,6 @@ POST /api/v1/domains/ssa.dialme.cn/flows
 - 写操作成功后立即清缓存，新通话生效；进行中的 FlowActor 固定使用已加载版本；
 - `POST .../reload` 用于手工改库后强制清缓存；
 - 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
-- 当前 `/fs/xml` 仍固定 `cc_flow_id=default`，inbound route 选择是后续工作。
 
 流程错误码：
 
@@ -548,8 +585,8 @@ set cc_call_id=${call_uuid}
 set cc_domain=<请求的 domain>
 set cc_primary=true
 set cc_role=caller
-set cc_flow_id=default
-set cc_flow_version=0
+set cc_flow_id=<route flow_id，fallback default>
+set cc_flow_version=<route flow_version，fallback 0>
 export cc_call_uuid=${call_uuid}
 export cc_domain=<请求的 domain>
 answer
@@ -561,8 +598,11 @@ park
 `originate` 中使用 `export_vars=cc_call_id,cc_call_uuid,cc_domain`，或显式
 `export cc_call_id=${call_uuid}`。
 
-`/fs/xml` 的 domain 参数会写入 `cc_domain`，后续 Flow 按
-`{domain, flow_id, version}` 加载。当前 `/fs/xml` 仍统一设置
-`cc_flow_id=default`，按 domain 的默认流程选择是后续工作。
+`/fs/xml` 从 channel 变量提取 domain（`variable_cc_transfer_domain`、
+`variable_cc_domain`、`variable_domain_name`、`variable_sip_to_host`），并写入
+`cc_domain`。被叫号码来自 `Caller-Destination-Number` /
+`Hunt-Destination-Number`；opencc 按 `domain + destination` 查询
+`inbound_routes`，命中时使用 route 的 `flow_id/flow_version`，否则回退
+`default` flow。后续 Flow 按 `{domain, flow_id, version}` 加载。
 
 `mod_xml_curl` 只绑定 `bindings="dialplan"`，不绑定 directory。

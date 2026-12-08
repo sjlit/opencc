@@ -45,36 +45,46 @@ type FlowCache interface {
 	InvalidateFlow(domain, flowID string)
 }
 
+type InboundRouteStore interface {
+	ListInboundRoutes(ctx context.Context, domain string) ([]store.InboundRoute, error)
+	GetInboundRoute(ctx context.Context, domain, destination string) (*store.InboundRoute, error)
+	CreateInboundRoute(ctx context.Context, route store.InboundRoute) error
+	UpdateInboundRoute(ctx context.Context, route store.InboundRoute) error
+	DeleteInboundRoute(ctx context.Context, domain, destination string) error
+}
+
 type Deps struct {
-	Config     *config.Config
-	Logger     *slog.Logger
-	Nodes      *esl.NodeManager
-	Calls      *telephony.Manager
-	Service    telephony.CallService
-	Extensions telephony.ExtensionService
-	Queues     QueueStore
-	ACD        QueueReloader
-	Flows      FlowStore
-	FlowCache  FlowCache
-	FSXML      fsxml.Provider
-	Store      *store.Store
+	Config        *config.Config
+	Logger        *slog.Logger
+	Nodes         *esl.NodeManager
+	Calls         *telephony.Manager
+	Service       telephony.CallService
+	Extensions    telephony.ExtensionService
+	Queues        QueueStore
+	ACD           QueueReloader
+	Flows         FlowStore
+	FlowCache     FlowCache
+	InboundRoutes InboundRouteStore
+	FSXML         fsxml.Provider
+	Store         *store.Store
 }
 
 type Server struct {
-	cfg        *config.Config
-	logger     *slog.Logger
-	nodes      *esl.NodeManager
-	calls      *telephony.Manager
-	service    telephony.CallService
-	extensions telephony.ExtensionService
-	queues     QueueStore
-	acd        QueueReloader
-	flows      FlowStore
-	flowCache  FlowCache
-	fsxml      fsxml.Provider
-	store      *store.Store
-	handler    http.Handler
-	startAt    time.Time
+	cfg           *config.Config
+	logger        *slog.Logger
+	nodes         *esl.NodeManager
+	calls         *telephony.Manager
+	service       telephony.CallService
+	extensions    telephony.ExtensionService
+	queues        QueueStore
+	acd           QueueReloader
+	flows         FlowStore
+	flowCache     FlowCache
+	inboundRoutes InboundRouteStore
+	fsxml         fsxml.Provider
+	store         *store.Store
+	handler       http.Handler
+	startAt       time.Time
 }
 
 func New(deps Deps) *Server {
@@ -83,19 +93,20 @@ func New(deps Deps) *Server {
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:        deps.Config,
-		logger:     logger,
-		nodes:      deps.Nodes,
-		calls:      deps.Calls,
-		service:    deps.Service,
-		extensions: deps.Extensions,
-		queues:     deps.Queues,
-		acd:        deps.ACD,
-		flows:      deps.Flows,
-		flowCache:  deps.FlowCache,
-		fsxml:      deps.FSXML,
-		store:      deps.Store,
-		startAt:    time.Now(),
+		cfg:           deps.Config,
+		logger:        logger,
+		nodes:         deps.Nodes,
+		calls:         deps.Calls,
+		service:       deps.Service,
+		extensions:    deps.Extensions,
+		queues:        deps.Queues,
+		acd:           deps.ACD,
+		flows:         deps.Flows,
+		flowCache:     deps.FlowCache,
+		inboundRoutes: deps.InboundRoutes,
+		fsxml:         deps.FSXML,
+		store:         deps.Store,
+		startAt:       time.Now(),
 	}
 	s.handler = s.routes()
 	return s
@@ -121,6 +132,11 @@ func (s *Server) routes() http.Handler {
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
 	}
+	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes", s.handleInboundRoutes)
+	api.HandleFunc("POST /api/v1/domains/{domain}/inbound-routes", s.handleInboundRouteCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRoute)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRouteUpdate)
+	api.HandleFunc("DELETE /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRouteDelete)
 	api.HandleFunc("GET /api/v1/domains/{domain}/flows", s.handleFlows)
 	api.HandleFunc("POST /api/v1/domains/{domain}/flows", s.handleFlowCreate)
 	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}", s.handleFlow)

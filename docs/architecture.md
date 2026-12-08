@@ -274,8 +274,8 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
        set cc_domain=<业务 domain>
        set cc_primary=true
        set cc_role=caller
-       set cc_flow_id=default
-       set cc_flow_version=1
+       set cc_flow_id=<inbound route flow_id，fallback default>
+       set cc_flow_version=<inbound route version，fallback 0>
        export cc_call_uuid=${call_uuid}
        export cc_domain=<业务 domain>
        answer
@@ -287,7 +287,9 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 - `cc_call_uuid` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸
   `export cc_call_id`；实测 FreeSWITCH 会把裸 export 解释为导出变量并置为
   `UNDEF`，显式赋值 export 才安全；
-- 真实的流程节点以后由 Go Flow Actor 接管，`/fs/xml` 不生成 IVR 图。
+- `/fs/xml` 按 `domain + Caller-Destination-Number` 查询 `inbound_routes`；
+  命中时选择对应 flow/version，未命中回退 `default` flow；
+- 真实的流程节点由 Go Flow Actor 执行，`/fs/xml` 不生成 IVR 图。
 
 ## Flow Actor
 

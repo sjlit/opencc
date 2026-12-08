@@ -72,10 +72,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	section := strings.TrimSpace(r.FormValue("section"))
 	domain, domainSource := requestDomain(r)
+	destination := requestDestination(r)
 	user := strings.TrimSpace(r.FormValue("user"))
 
 	h.logger.Debug("fs xml request", "section", section, "domain", domain, "domain_source", domainSource,
-		"user", user, "key_name", r.FormValue("key_name"))
+		"destination", destination, "user", user, "key_name", r.FormValue("key_name"))
 
 	switch section {
 	case "directory":
@@ -96,10 +97,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params := map[string]string{
-			"domain":  domain,
-			"user":    user,
-			"context": r.FormValue("Hunt-Context"),
-			"section": section,
+			"domain":      domain,
+			"destination": destination,
+			"user":        user,
+			"context":     r.FormValue("Hunt-Context"),
+			"section":     section,
 		}
 		body, err := h.provider.Dialplan(r.Context(), params)
 		if err != nil {
@@ -132,6 +134,20 @@ func requestDomain(r *http.Request) (string, string) {
 		}
 	}
 	return "default", "default"
+}
+
+func requestDestination(r *http.Request) string {
+	for _, key := range []string{
+		"Caller-Destination-Number",
+		"Hunt-Destination-Number",
+		"variable_destination_number",
+		"destination_number",
+	} {
+		if value := strings.TrimSpace(r.FormValue(key)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (h *Handler) allowedSource(r *http.Request) bool {

@@ -1,0 +1,170 @@
+package httpapi
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/store"
+)
+
+type fakeInboundRouteStore struct {
+	mutex  sync.Mutex
+	routes map[string]store.InboundRoute
+}
+
+func newFakeInboundRouteStore() *fakeInboundRouteStore {
+	return &fakeInboundRouteStore{routes: make(map[string]store.InboundRoute)}
+}
+
+func inboundRouteKey(domain, destination string) string { return domain + "/" + destination }
+
+func (f *fakeInboundRouteStore) ListInboundRoutes(_ context.Context, domain string) ([]store.InboundRoute, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	result := make([]store.InboundRoute, 0)
+	for _, route := range f.routes {
+		if route.Domain == domain {
+			result = append(result, route)
+		}
+	}
+	return result, nil
+}
+
+func (f *fakeInboundRouteStore) GetInboundRoute(_ context.Context, domain, destination string) (*store.InboundRoute, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	route, ok := f.routes[inboundRouteKey(domain, destination)]
+	if !ok {
+		return nil, store.ErrInboundRouteNotFound
+	}
+	return &route, nil
+}
+
+func (f *fakeInboundRouteStore) CreateInboundRoute(_ context.Context, route store.InboundRoute) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := inboundRouteKey(route.Domain, route.Destination)
+	if _, ok := f.routes[key]; ok {
+		return store.ErrInboundRouteExists
+	}
+	now := time.Now()
+	route.CreatedAt = now
+	route.UpdatedAt = now
+	f.routes[key] = route
+	return nil
+}
+
+func (f *fakeInboundRouteStore) UpdateInboundRoute(_ context.Context, route store.InboundRoute) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := inboundRouteKey(route.Domain, route.Destination)
+	existing, ok := f.routes[key]
+	if !ok {
+		return store.ErrInboundRouteNotFound
+	}
+	route.CreatedAt = existing.CreatedAt
+	route.UpdatedAt = time.Now()
+	f.routes[key] = route
+	return nil
+}
+
+func (f *fakeInboundRouteStore) DeleteInboundRoute(_ context.Context, domain, destination string) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := inboundRouteKey(domain, destination)
+	if _, ok := f.routes[key]; !ok {
+		return store.ErrInboundRouteNotFound
+	}
+	delete(f.routes, key)
+	return nil
+}
+
+func newInboundRouteTestServer(routes InboundRouteStore) *Server {
+	cfg := config.Default()
+	cfg.Auth.APIKey = "secret"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(Deps{Config: cfg, Logger: logger, InboundRoutes: routes})
+}
+
+func inboundRouteRequest(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("X-API-Key", "secret")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestInboundRouteCRUDAPI(t *testing.T) {
+	routes := newFakeInboundRouteStore()
+	s := newInboundRouteTestServer(routes)
+
+	rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/inbound-routes",
+		`{"destination":"9999","flow_id":"default","flow_version":0}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"destination":"9999"`) {
+		t.Fatalf("unexpected create body %s", rec.Body.String())
+	}
+
+	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"routes"`) {
+		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes/9999", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"flow_id":"default"`) {
+		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = inboundRouteRequest(t, s, http.MethodPut, "/api/v1/domains/example.com/inbound-routes/9999",
+		`{"flow_id":"support","flow_version":2,"enabled":false}`)
+	if rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"flow_id":"support"`) ||
+		!strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = inboundRouteRequest(t, s, http.MethodDelete, "/api/v1/domains/example.com/inbound-routes/9999", "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes/9999", "")
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "INBOUND_ROUTE_NOT_FOUND") {
+		t.Fatalf("deleted get status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
+	s := newInboundRouteTestServer(newFakeInboundRouteStore())
+	cases := []string{
+		`{"destination":"bad destination","flow_id":"default"}`,
+		`{"destination":"9999","flow_id":"Bad ID"}`,
+		`{"destination":"9999","flow_id":"default","flow_version":-1}`,
+	}
+	for _, body := range cases {
+		rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/inbound-routes", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %s -> status %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestInboundRouteAPIUnavailable(t *testing.T) {
+	s := newInboundRouteTestServer(nil)
+	rec := inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes", "")
+	if rec.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(rec.Body.String(), "INBOUND_ROUTE_STORE_UNAVAILABLE") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+}

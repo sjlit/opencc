@@ -12,7 +12,8 @@
 `telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列定义和成员
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
-（`tts_commandline` + 模板）；流程 CRUD/reload 已接入，队列统计待开发。
+（`tts_commandline` + 模板）；流程 CRUD/reload 和 inbound route 已接入，
+队列统计待开发。
 
 domain 与 node 的关系：
 

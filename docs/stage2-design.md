@@ -76,8 +76,8 @@ set cc_call_id=${call_uuid}
 set cc_domain=<业务 domain>
 set cc_primary=true
 set cc_role=caller
-set cc_flow_id=default
-set cc_flow_version=1
+set cc_flow_id=<inbound route flow_id，fallback default>
+set cc_flow_version=<inbound route version，fallback 0>
 export cc_call_uuid=${call_uuid}
 export cc_domain=<业务 domain>
 answer
@@ -88,8 +88,8 @@ park
 - 非 opencc context 返回空文档，依赖 FreeSWITCH 静态回退；
 - 不在 XML 里裸 `export cc_call_id`，需要传 B-leg 时使用 originate 的
   `export_vars=cc_call_uuid,cc_domain` 或显式赋值 export；
-- 后续 `cc_flow_id` 从 inbound route/MySQL 选择，Flow Actor 从 `CHANNEL_PARK`
-  接管。
+- `cc_flow_id/cc_flow_version` 从 MySQL `inbound_routes` 按 domain + 被叫号码
+  选择；未命中回退 default；Flow Actor 从 `CHANNEL_PARK` 接管。
 
 ## IVR
 

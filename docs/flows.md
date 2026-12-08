@@ -14,16 +14,19 @@ flows (
 唯一键：`(domain, flow_id, version)`。migration `00003_flows.sql` 会插入
 `default` v1 流程。
 
-`/fs/xml` entry dialplan 设置：
+`/fs/xml` entry dialplan 根据 inbound route 设置：
 
 ```text
-cc_flow_id=default
-cc_flow_version=0
+cc_flow_id=<route flow_id，fallback default>
+cc_flow_version=<route flow_version，fallback 0>
 ```
 
+`InboundRouteProvider` 按 `domain + destination_number` 查
+`inbound_routes`；没有命中或路由禁用时回退到 `default` flow。route 的
+`flow_version=0` 表示最新 enabled 版本。
+
 `ivr.Manager` 按 `domain + flow_id + version` 从 MySQL 加载并缓存；运行中的
-通话固定使用启动时的版本。`/fs/xml` 目前统一设置 `cc_flow_id=default`，后续
-再按 domain 配置默认流程。
+通话固定使用启动时的版本。修改 flow 或 inbound route 后，新通话立即生效。
 
 `default` flow 允许跨 domain 回退：某个 domain 没有自己的 `default` flow 时，
 先使用 `domain='default'` 的行，再回退到代码内置 flow。非 `default` 的 flow

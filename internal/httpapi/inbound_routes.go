@@ -1,0 +1,258 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/sjlit/opencc/internal/store"
+)
+
+var inboundDestinationPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.@\-]{1,64}$`)
+
+type inboundRouteBody struct {
+	Destination string `json:"destination"`
+	FlowID      string `json:"flow_id"`
+	FlowVersion int    `json:"flow_version"`
+	Enabled     *bool  `json:"enabled"`
+}
+
+type inboundRouteResponse struct {
+	Domain      string    `json:"domain"`
+	Destination string    `json:"destination"`
+	FlowID      string    `json:"flow_id"`
+	FlowVersion int       `json:"flow_version"`
+	Enabled     bool      `json:"enabled"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func (s *Server) handleInboundRoutes(w http.ResponseWriter, r *http.Request) {
+	if s.inboundRoutes == nil {
+		writeInboundRouteUnavailable(w, r)
+		return
+	}
+	domain, ok := flowDomain(w, r)
+	if !ok {
+		return
+	}
+	routes, err := s.inboundRoutes.ListInboundRoutes(r.Context(), domain)
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	result := make([]inboundRouteResponse, 0, len(routes))
+	for _, route := range routes {
+		result = append(result, inboundRouteResponseFrom(route))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"routes": result})
+}
+
+func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
+	if s.inboundRoutes == nil {
+		writeInboundRouteUnavailable(w, r)
+		return
+	}
+	domain, ok := flowDomain(w, r)
+	if !ok {
+		return
+	}
+	destination, ok := inboundRouteDestination(w, r)
+	if !ok {
+		return
+	}
+	route, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inboundRouteResponseFrom(*route))
+}
+
+func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request) {
+	if s.inboundRoutes == nil {
+		writeInboundRouteUnavailable(w, r)
+		return
+	}
+	domain, ok := flowDomain(w, r)
+	if !ok {
+		return
+	}
+	var body inboundRouteBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	route, err := inboundRouteFromBody(domain, body, true, store.InboundRoute{})
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	if err := s.inboundRoutes.CreateInboundRoute(r.Context(), route); err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	created, err := s.inboundRoutes.GetInboundRoute(r.Context(), route.Domain, route.Destination)
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, inboundRouteResponseFrom(*created))
+}
+
+func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.inboundRoutes == nil {
+		writeInboundRouteUnavailable(w, r)
+		return
+	}
+	domain, ok := flowDomain(w, r)
+	if !ok {
+		return
+	}
+	destination, ok := inboundRouteDestination(w, r)
+	if !ok {
+		return
+	}
+	existing, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	var body inboundRouteBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	if body.Destination != "" && strings.TrimSpace(body.Destination) != destination {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "destination does not match path", requestID(r.Context()))
+		return
+	}
+	route, err := inboundRouteFromBody(domain, body, false, *existing)
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	route.Destination = destination
+	if err := s.inboundRoutes.UpdateInboundRoute(r.Context(), route); err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	updated, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
+	if err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inboundRouteResponseFrom(*updated))
+}
+
+func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request) {
+	if s.inboundRoutes == nil {
+		writeInboundRouteUnavailable(w, r)
+		return
+	}
+	domain, ok := flowDomain(w, r)
+	if !ok {
+		return
+	}
+	destination, ok := inboundRouteDestination(w, r)
+	if !ok {
+		return
+	}
+	if err := s.inboundRoutes.DeleteInboundRoute(r.Context(), domain, destination); err != nil {
+		writeInboundRouteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, existing store.InboundRoute) (store.InboundRoute, error) {
+	destination := strings.TrimSpace(body.Destination)
+	if destination == "" && !creating {
+		destination = existing.Destination
+	}
+	if !inboundDestinationPattern.MatchString(destination) {
+		return store.InboundRoute{}, errInboundRouteInvalid("invalid destination")
+	}
+	flowID := strings.TrimSpace(body.FlowID)
+	if flowID == "" {
+		flowID = existing.FlowID
+	}
+	if !flowIDPattern.MatchString(flowID) {
+		return store.InboundRoute{}, errInboundRouteInvalid("invalid flow_id")
+	}
+	version := body.FlowVersion
+	if version == 0 && !creating && body.FlowVersion == 0 && existing.FlowVersion != 0 && body.FlowID == "" {
+		// Preserve the existing version when the caller only changes enabled.
+		version = existing.FlowVersion
+	}
+	if version < 0 {
+		return store.InboundRoute{}, errInboundRouteInvalid("flow_version must be >= 0")
+	}
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	} else if !creating {
+		enabled = existing.Enabled
+	}
+	return store.InboundRoute{
+		Domain:      domain,
+		Destination: destination,
+		FlowID:      flowID,
+		FlowVersion: version,
+		Enabled:     enabled,
+	}, nil
+}
+
+func inboundRouteDestination(w http.ResponseWriter, r *http.Request) (string, bool) {
+	destination := strings.TrimSpace(r.PathValue("destination"))
+	if !inboundDestinationPattern.MatchString(destination) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid destination", requestID(r.Context()))
+		return "", false
+	}
+	return destination, true
+}
+
+func inboundRouteResponseFrom(route store.InboundRoute) inboundRouteResponse {
+	return inboundRouteResponse{
+		Domain:      route.Domain,
+		Destination: route.Destination,
+		FlowID:      route.FlowID,
+		FlowVersion: route.FlowVersion,
+		Enabled:     route.Enabled,
+		CreatedAt:   route.CreatedAt,
+		UpdatedAt:   route.UpdatedAt,
+	}
+}
+
+func errInboundRouteInvalid(message string) error {
+	return &inboundRouteError{message: message}
+}
+
+type inboundRouteError struct {
+	message string
+}
+
+func (e *inboundRouteError) Error() string { return e.message }
+
+func writeInboundRouteUnavailable(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusServiceUnavailable, "INBOUND_ROUTE_STORE_UNAVAILABLE", "inbound route store is not configured", requestID(r.Context()))
+}
+
+func writeInboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
+	var invalid *inboundRouteError
+	switch {
+	case errors.As(err, &invalid):
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", invalid.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrInboundRouteNotFound):
+		writeError(w, http.StatusNotFound, "INBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrInboundRouteExists):
+		writeError(w, http.StatusConflict, "INBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusGatewayTimeout, "INBOUND_ROUTE_TIMEOUT", err.Error(), requestID(r.Context()))
+	default:
+		writeError(w, http.StatusInternalServerError, "INBOUND_ROUTE_STORE_ERROR", err.Error(), requestID(r.Context()))
+	}
+}

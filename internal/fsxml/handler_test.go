@@ -23,7 +23,7 @@ func (fakeProvider) Directory(_ context.Context, domain, user string) ([]byte, e
 
 func (fakeProvider) Dialplan(_ context.Context, params map[string]string) ([]byte, error) {
 	return []byte(`<document type="freeswitch/xml"><section name="dialplan"><context name="` +
-		params["context"] + `" data-domain="` + params["domain"] + `"/></section></document>`), nil
+		params["context"] + `" data-domain="` + params["domain"] + `" data-destination="` + params["destination"] + `"/></section></document>`), nil
 }
 
 func postForm(t *testing.T, h *Handler, values url.Values, remote string) *httptest.ResponseRecorder {
@@ -79,6 +79,21 @@ func TestDialplanTransferDomainWins(t *testing.T) {
 	}, "")
 	if !strings.Contains(rec.Body.String(), `data-domain="b.example.com"`) {
 		t.Fatalf("transfer domain not preferred: %s", rec.Body.String())
+	}
+}
+
+func TestDialplanDestinationFromCaller(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true, AllowAll: true})
+	rec := postForm(t, h, url.Values{
+		"section":                   {"dialplan"},
+		"Hunt-Context":              {DefaultDialplanContext},
+		"Caller-Destination-Number": {"9999"},
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `data-destination="9999"`) {
+		t.Fatalf("destination not propagated: %s", rec.Body.String())
 	}
 }
 

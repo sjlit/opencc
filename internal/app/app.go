@@ -139,18 +139,19 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Connect: connect,
 	})
 	api := httpapi.New(httpapi.Deps{
-		Config:     cfg,
-		Logger:     logger,
-		Nodes:      nodes,
-		Calls:      calls,
-		Service:    control,
-		Extensions: control,
-		Queues:     st.Queues(),
-		ACD:        acdMgr,
-		Flows:      st.Flows(),
-		FlowCache:  flow,
-		FSXML:      fsxml.NewStaticProvider(),
-		Store:      st,
+		Config:        cfg,
+		Logger:        logger,
+		Nodes:         nodes,
+		Calls:         calls,
+		Service:       control,
+		Extensions:    control,
+		Queues:        st.Queues(),
+		ACD:           acdMgr,
+		Flows:         st.Flows(),
+		FlowCache:     flow,
+		FSXML:         fsxml.NewStaticProvider(st.InboundRoutes()),
+		InboundRoutes: st.InboundRoutes(),
+		Store:         st,
 	})
 
 	return &App{
