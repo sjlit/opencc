@@ -39,6 +39,10 @@ fmt-check:
 tidy:
 	go mod tidy
 
+.PHONY: loadtest
+loadtest:
+	go test -tags load -count=1 -run P217 -v ./test/load
+
 .PHONY: ci
 ci: fmt-check vet test race build
 

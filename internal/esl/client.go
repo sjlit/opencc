@@ -10,7 +10,12 @@ import (
 	"time"
 )
 
+// defaultSubscriptions must keep HEARTBEAT before CUSTOM: FreeSWITCH treats
+// the tokens after CUSTOM as custom-event subclass filters, so putting CUSTOM
+// in the middle of the list silently stops HEARTBEAT delivery. The custom
+// filters themselves must follow CUSTOM.
 var defaultSubscriptions = []string{
+	"HEARTBEAT",
 	"CHANNEL_CREATE",
 	"CHANNEL_ANSWER",
 	"CHANNEL_BRIDGE",
@@ -22,9 +27,8 @@ var defaultSubscriptions = []string{
 	"CHANNEL_UNPARK",
 	"PLAYBACK_STOP",
 	"DTMF",
-	"CUSTOM",
 	"BACKGROUND_JOB",
-	"HEARTBEAT",
+	"CUSTOM",
 	"sofia::register",
 	"sofia::unregister",
 	"sofia::expire",

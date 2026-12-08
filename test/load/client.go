@@ -1,0 +1,583 @@
+//go:build load
+
+package load
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+)
+
+type config struct {
+	baseURL     string
+	apiKey      string
+	domain      string
+	node        string
+	dsn         string
+	count       int
+	concurrency int
+	rate        int
+	timeout     time.Duration
+}
+
+func loadConfig(t *testing.T) config {
+	t.Helper()
+	cfg := config{
+		baseURL:     strings.TrimRight(envOr("OPENCC_LOADTEST_URL", "http://127.0.0.1:32180"), "/"),
+		apiKey:      os.Getenv("OPENCC_LOADTEST_API_KEY"),
+		domain:      envOr("OPENCC_LOADTEST_DOMAIN", "ssa.dialme.cn"),
+		node:        envOr("OPENCC_LOADTEST_NODE", "fs1"),
+		dsn:         os.Getenv("OPENCC_LOADTEST_DSN"),
+		count:       envInt("OPENCC_LOADTEST_COUNT", 50),
+		concurrency: envInt("OPENCC_LOADTEST_CONCURRENCY", 20),
+		rate:        envInt("OPENCC_LOADTEST_RATE", 10),
+		timeout:     10 * time.Second,
+	}
+	if cfg.apiKey == "" {
+		t.Skip("OPENCC_LOADTEST_API_KEY is not set")
+	}
+	if cfg.count <= 0 {
+		cfg.count = 50
+	}
+	if cfg.concurrency <= 0 {
+		cfg.concurrency = 20
+	}
+	return cfg
+}
+
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+type apiClient struct {
+	baseURL string
+	apiKey  string
+	client  *http.Client
+}
+
+func newAPIClient(cfg config) *apiClient {
+	return &apiClient{
+		baseURL: cfg.baseURL,
+		apiKey:  cfg.apiKey,
+		client:  &http.Client{Timeout: cfg.timeout},
+	}
+}
+
+func (c *apiClient) do(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("X-API-Key", c.apiKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if readErr != nil {
+		return resp.StatusCode, nil, readErr
+	}
+	return resp.StatusCode, data, nil
+}
+
+func (c *apiClient) getJSON(ctx context.Context, path string, out any) (int, error) {
+	status, data, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return 0, err
+	}
+	if out != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			return status, fmt.Errorf("decode %s: %w: %s", path, err, truncate(data))
+		}
+	}
+	return status, nil
+}
+
+func (c *apiClient) postJSON(ctx context.Context, path string, body, out any) (int, error) {
+	status, data, err := c.do(ctx, http.MethodPost, path, body)
+	if err != nil {
+		return 0, err
+	}
+	if out != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			return status, fmt.Errorf("decode %s: %w: %s", path, err, truncate(data))
+		}
+	}
+	return status, nil
+}
+
+func truncate(data []byte) string {
+	const limit = 300
+	if len(data) <= limit {
+		return string(data)
+	}
+	return string(data[:limit]) + "..."
+}
+
+type systemStatus struct {
+	ActiveCalls int `json:"active_calls"`
+}
+
+func (c *apiClient) status(ctx context.Context) (systemStatus, error) {
+	var out systemStatus
+	status, err := c.getJSON(ctx, "/api/v1/system/status", &out)
+	if err != nil {
+		return out, err
+	}
+	if status != http.StatusOK {
+		return out, fmt.Errorf("system status: HTTP %d", status)
+	}
+	return out, nil
+}
+
+type eslAPIResponse struct {
+	Node   string `json:"node"`
+	Output string `json:"output"`
+}
+
+func (c *apiClient) eslCommand(ctx context.Context, node, command string) (string, int, error) {
+	var out eslAPIResponse
+	status, err := c.postJSON(ctx, "/api/v1/system/esl/api", map[string]string{
+		"node":    node,
+		"command": command,
+	}, &out)
+	return out.Output, status, err
+}
+
+var channelCountPattern = regexp.MustCompile(`(?m)^\s*(\d+)\s+total\.?\s*$`)
+
+func (c *apiClient) channelCount(ctx context.Context, node string) (int, bool, error) {
+	output, status, err := c.eslCommand(ctx, node, "show channels count")
+	if err != nil {
+		return 0, false, err
+	}
+	if status == http.StatusNotFound {
+		return 0, false, nil
+	}
+	if status != http.StatusOK {
+		return 0, false, fmt.Errorf("esl api: HTTP %d", status)
+	}
+	match := channelCountPattern.FindStringSubmatch(output)
+	if len(match) != 2 {
+		return 0, false, fmt.Errorf("unexpected show channels count output: %q", strings.TrimSpace(output))
+	}
+	count, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, false, err
+	}
+	return count, true, nil
+}
+
+func (c *apiClient) waitActiveCallsZero(ctx context.Context, t *testing.T, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		status, err := c.status(ctx)
+		if err == nil && status.ActiveCalls == 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	status, err := c.status(ctx)
+	t.Fatalf("active calls did not return to zero: status=%+v err=%v", status, err)
+}
+
+func (c *apiClient) waitChannelsZero(ctx context.Context, t *testing.T, node string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		count, supported, err := c.channelCount(ctx, node)
+		if err != nil {
+			t.Fatalf("query channels: %v", err)
+		}
+		if !supported {
+			t.Log("debug ESL API is disabled; skipping channel count assertion")
+			return
+		}
+		if count == 0 {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	count, supported, err := c.channelCount(ctx, node)
+	if err != nil {
+		t.Fatalf("query channels: %v", err)
+	}
+	if supported {
+		t.Fatalf("channels after load = %d, want 0", count)
+	}
+}
+
+type flowNext struct {
+	Result string `json:"result"`
+	Target string `json:"target"`
+}
+
+type flowNode struct {
+	ID      string         `json:"id"`
+	Title   string         `json:"title,omitempty"`
+	Runable string         `json:"runable"`
+	Args    map[string]any `json:"args,omitempty"`
+	Nexts   []flowNext     `json:"nexts,omitempty"`
+}
+
+type flowDefinition struct {
+	FlowID string     `json:"flow_id"`
+	Name   string     `json:"name"`
+	Start  string     `json:"start"`
+	Nodes  []flowNode `json:"nodes"`
+}
+
+func (c *apiClient) ensureFlow(ctx context.Context, domain, flowID, name string, nodes []flowNode) error {
+	// Reuse the existing test flow so repeated runs do not accumulate versions.
+	status, data, err := c.do(ctx, http.MethodGet, "/api/v1/domains/"+domain+"/flows/"+flowID, nil)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK {
+		return nil
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("get flow %s: HTTP %d %s", flowID, status, truncate(data))
+	}
+
+	body := flowDefinition{FlowID: flowID, Name: name, Start: "start", Nodes: nodes}
+	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/flows", body)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusCreated {
+		return nil
+	}
+	if status != http.StatusConflict {
+		return fmt.Errorf("create flow %s: HTTP %d %s", flowID, status, truncate(data))
+	}
+	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/flows/"+flowID+"/versions", body)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusCreated {
+		return fmt.Errorf("create flow version %s: HTTP %d %s", flowID, status, truncate(data))
+	}
+	return nil
+}
+
+type inboundRoute struct {
+	Destination string `json:"destination"`
+	FlowID      string `json:"flow_id"`
+	FlowVersion int    `json:"flow_version"`
+	Enabled     bool   `json:"enabled"`
+}
+
+func (c *apiClient) getRoute(ctx context.Context, domain, destination string) (*inboundRoute, error) {
+	var route inboundRoute
+	status, err := c.getJSON(ctx, "/api/v1/domains/"+domain+"/inbound-routes/"+destination, &route)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+		return &route, nil
+	case http.StatusNotFound:
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("get route %s: HTTP %d", destination, status)
+	}
+}
+
+func (c *apiClient) setRoute(ctx context.Context, domain, destination, flowID string) error {
+	return c.setRouteVersion(ctx, domain, inboundRoute{
+		Destination: destination,
+		FlowID:      flowID,
+		FlowVersion: 0,
+		Enabled:     true,
+	})
+}
+
+func (c *apiClient) setRouteVersion(ctx context.Context, domain string, route inboundRoute) error {
+	if route.Destination == "" {
+		return fmt.Errorf("route destination is required")
+	}
+	status, data, err := c.do(ctx, http.MethodPut, "/api/v1/domains/"+domain+"/inbound-routes/"+route.Destination, route)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK {
+		return nil
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("update route %s: HTTP %d %s", route.Destination, status, truncate(data))
+	}
+	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/inbound-routes", route)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusCreated {
+		return fmt.Errorf("create route %s: HTTP %d %s", route.Destination, status, truncate(data))
+	}
+	return nil
+}
+
+func (c *apiClient) deleteRoute(ctx context.Context, domain, destination string) error {
+	status, data, err := c.do(ctx, http.MethodDelete, "/api/v1/domains/"+domain+"/inbound-routes/"+destination, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusNotFound {
+		return fmt.Errorf("delete route %s: HTTP %d %s", destination, status, truncate(data))
+	}
+	return nil
+}
+
+type queueMemberBody struct {
+	Extension string `json:"extension"`
+	Penalty   int    `json:"penalty"`
+	Enabled   bool   `json:"enabled"`
+}
+
+type queueBody struct {
+	Name             string            `json:"name"`
+	Strategy         string            `json:"strategy"`
+	MaxWait          int               `json:"max_wait"`
+	RingTimeout      int               `json:"ring_timeout"`
+	RetryDelay       int               `json:"retry_delay"`
+	WrapUp           int               `json:"wrap_up"`
+	MaxWaiting       int               `json:"max_waiting"`
+	ServiceLevel     int               `json:"service_level"`
+	MOH              string            `json:"moh"`
+	AnnounceInterval int               `json:"announce_interval"`
+	Enabled          bool              `json:"enabled"`
+	Members          []queueMemberBody `json:"members"`
+}
+
+func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, members []string) error {
+	body := queueBody{
+		Name:             name,
+		Strategy:         "longest-idle-agent",
+		MaxWait:          15,
+		RingTimeout:      10,
+		RetryDelay:       2,
+		MaxWaiting:       0,
+		ServiceLevel:     20,
+		MOH:              "local_stream://default",
+		AnnounceInterval: 0,
+		Enabled:          true,
+	}
+	for _, extension := range members {
+		body.Members = append(body.Members, queueMemberBody{Extension: extension, Penalty: 0, Enabled: true})
+	}
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/queues", body)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusCreated {
+		return nil
+	}
+	if status != http.StatusConflict {
+		return fmt.Errorf("create queue %s: HTTP %d %s", name, status, truncate(data))
+	}
+	status, data, err = c.do(ctx, http.MethodPut, "/api/v1/domains/"+domain+"/queues/"+name, body)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("update queue %s: HTTP %d %s", name, status, truncate(data))
+	}
+	return nil
+}
+
+func (c *apiClient) deleteQueue(ctx context.Context, domain, name string) error {
+	status, data, err := c.do(ctx, http.MethodDelete, "/api/v1/domains/"+domain+"/queues/"+name, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusNotFound {
+		return fmt.Errorf("delete queue %s: HTTP %d %s", name, status, truncate(data))
+	}
+	return nil
+}
+
+func (c *apiClient) agentLogin(ctx context.Context, domain, extension string) error {
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/extensions/"+extension+"/agent/login", nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("agent login %s: HTTP %d %s", extension, status, truncate(data))
+	}
+	return nil
+}
+
+func (c *apiClient) agentLogout(ctx context.Context, domain, extension string) error {
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/extensions/"+extension+"/agent/logout", nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusConflict {
+		return fmt.Errorf("agent logout %s: HTTP %d %s", extension, status, truncate(data))
+	}
+	return nil
+}
+
+func (c *apiClient) hangupAll(ctx context.Context, node string) error {
+	_, status, err := c.eslCommand(ctx, node, "hupall NORMAL_CLEARING")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusNotFound {
+		return fmt.Errorf("hupall: HTTP %d", status)
+	}
+	return nil
+}
+
+type originateBody struct {
+	Node     string            `json:"node"`
+	Endpoint string            `json:"endpoint"`
+	CallerID string            `json:"caller_id"`
+	Timeout  int               `json:"timeout"`
+	Vars     map[string]string `json:"vars,omitempty"`
+}
+
+func (c *apiClient) originate(ctx context.Context, domain, node, caller string) (int, time.Duration, error) {
+	start := time.Now()
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/calls", originateBody{
+		Node:     node,
+		Endpoint: "loopback/9999",
+		CallerID: caller,
+		Timeout:  30,
+		Vars:     map[string]string{"cc_loadtest": caller},
+	})
+	if err != nil {
+		return 0, time.Since(start), err
+	}
+	if status != http.StatusAccepted {
+		return status, time.Since(start), fmt.Errorf("originate: HTTP %d %s", status, truncate(data))
+	}
+	return status, time.Since(start), nil
+}
+
+type queueState struct {
+	Waiting  int `json:"waiting"`
+	Assigned int `json:"assigned"`
+	Agents   struct {
+		Total     int `json:"total"`
+		Available int `json:"available"`
+		Paused    int `json:"paused"`
+		WrapUp    int `json:"wrap_up"`
+		Busy      int `json:"busy"`
+		LoggedOut int `json:"logged_out"`
+	} `json:"agents"`
+	Stats struct {
+		Offered   uint64 `json:"offered"`
+		Answered  uint64 `json:"answered"`
+		Abandoned uint64 `json:"abandoned"`
+		Timeout   uint64 `json:"timeout"`
+		Overflow  uint64 `json:"overflow"`
+	} `json:"stats"`
+}
+
+func (c *apiClient) queueState(ctx context.Context, domain, name string) (queueState, error) {
+	var state queueState
+	status, err := c.getJSON(ctx, "/api/v1/domains/"+domain+"/queues/"+name+"/state", &state)
+	if err != nil {
+		return state, err
+	}
+	if status != http.StatusOK {
+		return state, fmt.Errorf("queue state %s: HTTP %d", name, status)
+	}
+	return state, nil
+}
+
+type extensionInfo struct {
+	Extension    string `json:"extension"`
+	Registration struct {
+		Registered bool `json:"registered"`
+	} `json:"registration"`
+}
+
+func (c *apiClient) extension(ctx context.Context, domain, extension string) (extensionInfo, error) {
+	var info extensionInfo
+	status, err := c.getJSON(ctx, "/api/v1/domains/"+domain+"/extensions/"+extension, &info)
+	if err != nil {
+		return info, err
+	}
+	if status != http.StatusOK {
+		return info, fmt.Errorf("extension %s: HTTP %d", extension, status)
+	}
+	return info, nil
+}
+
+func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, caller string, since time.Time, expected int) {
+	t.Helper()
+	if cfg.dsn == "" {
+		t.Log("OPENCC_LOADTEST_DSN is not set; skipping CDR assertions")
+		return
+	}
+	db, err := sql.Open("mysql", cfg.dsn)
+	if err != nil {
+		t.Fatalf("open CDR database: %v", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var completed, inProgress int
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		query := `SELECT
+			COALESCE(SUM(status = 'completed'), 0),
+			COALESCE(SUM(status = 'in_progress'), 0)
+			FROM cdr_calls WHERE node = ? AND caller = ? AND start_epoch >= ?`
+		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &inProgress); err != nil {
+			t.Fatalf("query CDR: %v", err)
+		}
+		if completed >= expected {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if completed < expected {
+		t.Fatalf("completed CDR = %d, want at least %d", completed, expected)
+	}
+	if inProgress != 0 {
+		t.Fatalf("in_progress CDR = %d, want 0", inProgress)
+	}
+}

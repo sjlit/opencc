@@ -76,6 +76,14 @@ curl http://127.0.0.1:32180/readyz
 curl -H 'X-API-Key: dev-api-key' http://127.0.0.1:32180/api/v1/system/status
 ```
 
+并发压测需要真实 FreeSWITCH 和已注册的 pjsua 分机，默认不进入 CI：
+
+```bash
+OPENCC_LOADTEST_API_KEY=dev-api-key make loadtest
+```
+
+参数、场景和清理说明见 `test/load/README.md`。
+
 ## 目录
 
 ```text
