@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/telephony"
@@ -23,6 +24,10 @@ type FlowSink interface {
 
 type ConnectService interface {
 	Connect(ctx context.Context, req telephony.ConnectRequest) (telephony.ConnectResult, error)
+}
+
+type QueueService interface {
+	Enqueue(ctx context.Context, req acd.Request) (acd.Handle, error)
 }
 
 type Option func(*Manager)
@@ -51,6 +56,12 @@ func WithConnectService(connect ConnectService) Option {
 	}
 }
 
+func WithQueueService(queue QueueService) Option {
+	return func(m *Manager) {
+		m.queue = queue
+	}
+}
+
 // Manager owns all per-call Flow Actors. It is wired into telephony.Manager as
 // a CallEventSink and starts a flow when a call with cc_flow_id parks.
 type Manager struct {
@@ -61,6 +72,7 @@ type Manager struct {
 	provider      FlowProvider
 	flowSink      FlowSink
 	connect       ConnectService
+	queue         QueueService
 	defaultDomain string
 
 	mutex     sync.Mutex
@@ -177,7 +189,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		m.failStart(key, park.UniqueID(), "call closed while loading flow")
 		return
 	}
-	actor := newActor(m, key, domain, park.UniqueID(), node, flow, m.logger, m.flowSink, m.connect)
+	actor := newActor(m, key, domain, park.UniqueID(), node, flow, m.logger, m.flowSink, m.connect, m.queue)
 	m.mutex.Lock()
 	if m.closed {
 		m.mutex.Unlock()

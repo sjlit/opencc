@@ -3,6 +3,7 @@ package ivr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/telephony"
@@ -38,6 +40,7 @@ type Actor struct {
 	logger  *slog.Logger
 	sink    FlowSink
 	connect ConnectService
+	queue   QueueService
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -49,7 +52,7 @@ type Actor struct {
 	vars     map[string]string
 }
 
-func newActor(manager *Manager, key telephony.CallKey, domain, legID string, client *esl.Client, flow *Flow, logger *slog.Logger, sink FlowSink, connect ConnectService) *Actor {
+func newActor(manager *Manager, key telephony.CallKey, domain, legID string, client *esl.Client, flow *Flow, logger *slog.Logger, sink FlowSink, connect ConnectService, queue QueueService) *Actor {
 	ctx, cancel := context.WithCancel(manager.ctx)
 	return &Actor{
 		manager: manager,
@@ -61,6 +64,7 @@ func newActor(manager *Manager, key telephony.CallKey, domain, legID string, cli
 		logger:  logger,
 		sink:    sink,
 		connect: connect,
+		queue:   queue,
 		ctx:     ctx,
 		cancel:  cancel,
 		inbox:   make(chan actorMessage, 128),
@@ -179,6 +183,8 @@ func (a *Actor) executeNode(node *Node) (string, bool) {
 		return a.assignment(node)
 	case "sleep":
 		return a.sleep(node)
+	case "queue":
+		return a.queueCall(node)
 	case "transfer":
 		return a.transfer(node)
 	case "hangup":
@@ -351,6 +357,83 @@ func (a *Actor) sleep(node *Node) (string, bool) {
 	}
 }
 
+func (a *Actor) queueCall(node *Node) (string, bool) {
+	if a.queue == nil {
+		a.logger.Warn("queue node service unavailable", "call_id", a.key.ID, "node", node.ID)
+		return ResultError, false
+	}
+	queueName := strings.TrimSpace(argString(node.Args, "queue", ""))
+	if queueName == "" {
+		a.logger.Warn("queue node missing queue", "call_id", a.key.ID, "node", node.ID)
+		return ResultError, false
+	}
+	agents := argStrings(node.Args, "agents")
+	if len(agents) == 0 {
+		a.logger.Warn("queue node missing agents", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+		return ResultError, false
+	}
+	strategy := acd.Strategy(argString(node.Args, "strategy", string(acd.StrategyLongestIdle)))
+	maxWait := durationArg(node.Args, "max_wait", 120*time.Second)
+	if maxWait <= 0 {
+		maxWait = 120 * time.Second
+	}
+	ringTimeout := durationArg(node.Args, "ring_timeout", 30*time.Second)
+	if ringTimeout <= 0 {
+		ringTimeout = 30 * time.Second
+	}
+	done := make(chan error, 1)
+	handle, err := a.queue.Enqueue(a.ctx, acd.Request{
+		CallKey:     a.key,
+		CallerLeg:   a.legID,
+		Domain:      a.domain,
+		Queue:       queueName,
+		Agents:      agents,
+		Strategy:    strategy,
+		MaxWait:     maxWait,
+		RingTimeout: ringTimeout,
+		OnDone: func(err error) {
+			select {
+			case done <- err:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		a.logger.Warn("queue enqueue failed", "call_id", a.key.ID, "node", node.ID,
+			"queue", queueName, "error", err)
+		return ResultError, false
+	}
+	timer := time.NewTimer(maxWait + 5*time.Second)
+	defer timer.Stop()
+	select {
+	case <-a.stop:
+		handle.Cancel()
+		return ResultHangup, true
+	case <-a.ctx.Done():
+		handle.Cancel()
+		return ResultHangup, true
+	case <-timer.C:
+		handle.Cancel()
+		a.logger.Warn("queue node timeout", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+		return ResultTimeout, false
+	case err := <-done:
+		switch {
+		case err == nil:
+			a.logger.Info("queue connected", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+			return ResultSuccess, true
+		case errors.Is(err, acd.ErrQueueTimeout):
+			a.logger.Info("queue timed out", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+			return ResultTimeout, false
+		case errors.Is(err, acd.ErrQueueCanceled):
+			return ResultHangup, true
+		default:
+			a.logger.Warn("queue failed", "call_id", a.key.ID, "node", node.ID,
+				"queue", queueName, "error", err)
+			return ResultError, false
+		}
+	}
+}
+
 func (a *Actor) transfer(node *Node) (string, bool) {
 	target := strings.TrimSpace(argString(node.Args, "target", ""))
 	if target == "" {
@@ -457,6 +540,36 @@ func argString(args map[string]any, key, fallback string) string {
 		return fallback
 	}
 	return fmt.Sprint(value)
+}
+
+func argStrings(args map[string]any, key string) []string {
+	value, ok := args[key]
+	if !ok || value == nil {
+		return nil
+	}
+	switch v := value.(type) {
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if item != nil {
+				out = append(out, fmt.Sprint(item))
+			}
+		}
+		return out
+	case string:
+		parts := strings.Split(v, ",")
+		out := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func argInt(args map[string]any, key string, fallback int) int {

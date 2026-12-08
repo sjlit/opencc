@@ -50,8 +50,34 @@ cc_flow_version=1
 | `condition` | `variable` + `equals` / `value` 判断 |
 | `assignment` | 设置流程变量 |
 | `sleep` | 暂停 |
+| `queue` | 将当前 leg 放入 ACD 队列，分配坐席后 ConnectManager 桥接 |
 | `transfer` | 分机目标走 ConnectManager originate+bridge；`mode=dialplan` 走 `uuid_transfer` |
 | `hangup` | 挂断当前 leg 并结束 Flow |
+
+`queue` 示例节点：
+
+```json
+{
+  "id": "queue_support",
+  "runable": "queue",
+  "args": {
+    "queue": "support",
+    "agents": ["1001", "1002"],
+    "strategy": "longest-idle-agent",
+    "max_wait": 60,
+    "ring_timeout": 20
+  },
+  "nexts": [
+    {"result": "@timeout", "target": "busy"},
+    {"result": "@error", "target": "busy"}
+  ]
+}
+```
+
+- `queue` 成功桥接后结束 Flow，但不挂断通话；
+- 超时返回 `@timeout`，可路由到忙音/留言；
+- 当前队列成员内联在 flow 节点里，MySQL `queues`/`queue_members` 接入是后续工作；
+- MVP 没有等待音乐，caller 在分配期间保持静音。
 
 `transfer` 示例节点：
 
@@ -92,7 +118,7 @@ start_epoch, end_epoch
 
 ## 当前限制
 
-- queue / ACD 节点尚未实现；
+- queue/ACD 已实现 MVP，队列成员目前内联在 flow 节点；等待音乐、MySQL 队列配置和坐席登录/登出 API 待补；
 - 流程定义没有 CRUD/reload API，运行中修改需重启缓存；
 - 真实 SIP 分机上的 bridge/DTMF 还需要验证；
 - FlowActor 目前同步发送 ESL 命令（等待命令回复，不等待媒体），后续可拆

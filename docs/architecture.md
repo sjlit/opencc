@@ -203,8 +203,22 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 ```
 
 目标 leg 注入 `cc_call_uuid`、`cc_call_id`、`cc_domain`、`cc_extension`、
-`cc_connect_id`。`ConnectManager` 和 `ivr.Manager` 都作为 `CallEventSink`
-挂在 `telephony.Manager` 上；事件按注册顺序分发，sink 内部必须非阻塞。
+`cc_connect_id`。`ConnectManager`、`ivr.Manager` 和 ACD Manager 都作为
+`CallEventSink` 挂在 `telephony.Manager` 上；事件按注册顺序分发，sink 内部
+必须非阻塞。
+
+## ACD
+
+`internal/acd` 维护单进程内的等待队列和坐席状态：
+
+- queue 节点把 `{call_key, caller_leg, domain, queue, agents, strategy}` 交给 ACD；
+- 支持 `longest-idle-agent` 和 `round-robin`；
+- 分配前检查 `ExtensionRegistry`，并通过 `ConnectManager` originate 坐席；
+- 坐席应答后由 ConnectManager `uuid_bridge`，成功回调队列节点；
+- 无应答/忙/超时释放坐席并尝试下一个；caller 挂断/取消时释放 reservation；
+- 坐席状态在 `CallClosed` 时回收；
+- 当前队列成员内联在 flow 节点，MySQL `queues`/`queue_members` 和等待音乐是
+  后续工作；单进程内状态，不引入 Redis/NATS。
 
 ## CDR
 

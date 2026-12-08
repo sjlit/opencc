@@ -106,14 +106,15 @@ park
 
 ## ACD
 
-- 队列状态（等待列表、座席状态）由独立的 Queue Actor 拥有，不放进 Call Actor；
-- 队列策略先实现 `longest-idle-agent` 和 `round-robin`；
-- 入队/取消通过命令发送给 Queue Actor；
-- 座席状态由登录/登出、通话事件驱动；
-- 队列配置来自 MySQL，运行期状态保存在进程内；
-- 分配坐席前必须 `TryReserve` 分机；坐席无应答、忙、超时都要释放；
+- 队列状态（等待列表、坐席状态）由 `internal/acd` 管理，不放进 Call Actor；
+- 已实现 `longest-idle-agent` 和 `round-robin`；
+- queue 节点入队/取消，成功桥接后结束 Flow 但不挂断；
+- 坐席状态由 ConnectManager 回调和 `CallClosed` 驱动；
+- 当前队列成员内联在 flow 节点；MySQL `queues`/`queue_members` 是后续工作；
+- 分配坐席前必须 `TryReserve` 分机；无应答、忙、超时都会释放并尝试下一个；
 - 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
-- 多实例部署前不引入 Redis/NATS，先保持单进程队列。
+- 多实例部署前不引入 Redis/NATS，先保持单进程队列；
+- 等待音乐、坐席登录/登出 API 待补。
 
 ## CDR
 

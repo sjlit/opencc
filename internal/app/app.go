@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
@@ -28,6 +29,7 @@ type App struct {
 	calls      *telephony.Manager
 	flow       *ivr.Manager
 	connect    *telephony.ConnectManager
+	acdMgr     acd.Manager
 	cdrWriter  *cdr.Writer
 	flowWriter *cdr.FlowWriter
 	api        *httpapi.Server
@@ -117,14 +119,17 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ForceHangup:        forceHangup,
 	})
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
+	acdMgr := acd.NewManager(ctx, calls, connect, logger)
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithFlowSink(flowWriter),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
 		ivr.WithConnectService(connect),
+		ivr.WithQueueService(acdMgr),
 	)
 	calls.SetEventSink(flow)
 	calls.AddEventSink(connect)
+	calls.AddEventSink(acdMgr)
 	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
 		Domains: domains,
 		Connect: connect,
@@ -148,6 +153,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		calls:      calls,
 		flow:       flow,
 		connect:    connect,
+		acdMgr:     acdMgr,
 		cdrWriter:  cdrWriter,
 		flowWriter: flowWriter,
 		api:        api,
@@ -271,6 +277,9 @@ func (a *App) close() {
 	// stages relies on this order.
 	if a.flow != nil {
 		a.flow.Close()
+	}
+	if a.acdMgr != nil {
+		a.acdMgr.Close()
 	}
 	if a.connect != nil {
 		a.connect.Close()

@@ -1,6 +1,18 @@
 package acd
 
-import "context"
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/sjlit/opencc/internal/telephony"
+)
+
+var (
+	ErrQueueUnavailable = errors.New("queue is not available")
+	ErrQueueTimeout     = errors.New("queue wait timeout")
+	ErrQueueCanceled    = errors.New("queue wait canceled")
+)
 
 type Strategy string
 
@@ -9,32 +21,27 @@ const (
 	StrategyRoundRobin  Strategy = "round-robin"
 )
 
-type Queue struct {
-	ID           uint64
-	Domain       string
-	Name         string
-	Strategy     Strategy
-	RingTimeout  int
-	RingInterval int
-	MaxWait      int
+// Request asks the ACD manager to find an agent for one waiting caller. Agents
+// are extension numbers in Domain. OnDone is called exactly once when the
+// caller is connected, times out, or is canceled.
+type Request struct {
+	CallKey     telephony.CallKey
+	CallerLeg   string
+	Domain      string
+	Queue       string
+	Agents      []string
+	Strategy    Strategy
+	MaxWait     time.Duration
+	RingTimeout time.Duration
+	OnDone      func(error)
 }
 
-type AgentState string
-
-const (
-	AgentReady   AgentState = "ready"
-	AgentRinging AgentState = "ringing"
-	AgentTalking AgentState = "talking"
-	AgentWrapUp  AgentState = "wrapup"
-	AgentOffline AgentState = "offline"
-)
-
-type Agent struct {
-	Device string
-	State  AgentState
+type Handle interface {
+	Cancel()
 }
 
 type Manager interface {
-	Enqueue(ctx context.Context, callID string, queueID string) error
-	Cancel(ctx context.Context, callID string) error
+	Enqueue(ctx context.Context, req Request) (Handle, error)
+	Close()
+	telephony.CallEventSink
 }
