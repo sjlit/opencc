@@ -22,7 +22,8 @@ func (fakeProvider) Directory(_ context.Context, domain, user string) ([]byte, e
 }
 
 func (fakeProvider) Dialplan(_ context.Context, params map[string]string) ([]byte, error) {
-	return []byte(`<document type="freeswitch/xml"><section name="dialplan"><context name="` + params["context"] + `"/></section></document>`), nil
+	return []byte(`<document type="freeswitch/xml"><section name="dialplan"><context name="` +
+		params["context"] + `" data-domain="` + params["domain"] + `"/></section></document>`), nil
 }
 
 func postForm(t *testing.T, h *Handler, values url.Values, remote string) *httptest.ResponseRecorder {
@@ -49,6 +50,35 @@ func TestDirectory(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `name="example.com"`) {
 		t.Fatalf("unexpected body %s", rec.Body.String())
+	}
+}
+
+func TestDialplanDomainFromChannelVariable(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true, AllowAll: true})
+	rec := postForm(t, h, url.Values{
+		"section":              {"dialplan"},
+		"Hunt-Context":         {DefaultDialplanContext},
+		"variable_domain_name": {"ssa.dialme.cn"},
+		"variable_sip_to_host": {"ssa.dialme.cn"},
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `data-domain="ssa.dialme.cn"`) {
+		t.Fatalf("domain not propagated: %s", rec.Body.String())
+	}
+}
+
+func TestDialplanTransferDomainWins(t *testing.T) {
+	h := New(testLogger(), fakeProvider{}, Options{Enabled: true, AllowAll: true})
+	rec := postForm(t, h, url.Values{
+		"section":                     {"dialplan"},
+		"Hunt-Context":                {DefaultDialplanContext},
+		"variable_cc_transfer_domain": {"b.example.com"},
+		"variable_domain_name":        {"a.example.com"},
+	}, "")
+	if !strings.Contains(rec.Body.String(), `data-domain="b.example.com"`) {
+		t.Fatalf("transfer domain not preferred: %s", rec.Body.String())
 	}
 }
 

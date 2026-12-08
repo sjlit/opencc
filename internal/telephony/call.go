@@ -340,25 +340,39 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 	if id == "" {
 		return nil
 	}
+	// A CHANNEL_BRIDGE event carries the metadata of the leg that triggered
+	// it. Do not copy that leg's extension/role/domain onto the other leg.
+	self := event.UniqueID() == id
 	l, ok := c.legs[id]
 	if !ok {
 		l = &leg{
 			id:        id,
 			state:     LegNew,
-			direction: event.Get("Call-Direction"),
-			domain:    DomainFromEvent(event, c.domain),
+			domain:    c.domain,
 			startedAt: event.Timestamp(),
+		}
+		if self {
+			l.direction = event.Get("Call-Direction")
+			l.domain = DomainFromEvent(event, c.domain)
 		}
 		c.legs[id] = l
 	}
-	if l.domain == "" {
-		l.domain = DomainFromEvent(event, c.domain)
-	}
-	if l.extension == "" {
-		l.extension = strings.TrimSpace(event.Get("variable_cc_extension"))
-	}
-	if l.role == "" {
-		l.role = strings.TrimSpace(event.Get("variable_cc_role"))
+	if self {
+		if l.direction == "" {
+			l.direction = event.Get("Call-Direction")
+		}
+		if domain := DomainFromEvent(event, ""); domain != "" {
+			l.domain = domain
+		}
+		if l.domain == "" {
+			l.domain = c.domain
+		}
+		if l.extension == "" {
+			l.extension = strings.TrimSpace(event.Get("variable_cc_extension"))
+		}
+		if l.role == "" {
+			l.role = strings.TrimSpace(event.Get("variable_cc_role"))
+		}
 	}
 
 	if l.state == LegEnded {

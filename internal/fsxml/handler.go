@@ -71,16 +71,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	section := strings.TrimSpace(r.FormValue("section"))
-	domain := strings.TrimSpace(r.FormValue("domain"))
-	if domain == "" {
-		domain = strings.TrimSpace(r.FormValue("key_value"))
-	}
-	if domain == "" {
-		domain = "default"
-	}
+	domain, domainSource := requestDomain(r)
 	user := strings.TrimSpace(r.FormValue("user"))
 
-	h.logger.Debug("fs xml request", "section", section, "domain", domain, "user", user, "key_name", r.FormValue("key_name"))
+	h.logger.Debug("fs xml request", "section", section, "domain", domain, "domain_source", domainSource,
+		"user", user, "key_name", r.FormValue("key_name"))
 
 	switch section {
 	case "directory":
@@ -116,6 +111,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeXML(w, []byte(emptyXML))
 	}
+}
+
+// requestDomain returns the business domain for an xml_curl request. The
+// dialplan binding does not send a "domain" form field; FreeSWITCH exposes it
+// as channel variables instead. Prefer the same variables as the telephony
+// event path so the dialplan and Call owner agree.
+func requestDomain(r *http.Request) (string, string) {
+	for _, key := range []string{
+		"variable_cc_transfer_domain",
+		"variable_cc_domain",
+		"variable_domain_name",
+		"variable_requested_domain_name",
+		"variable_sip_to_host",
+		"domain",
+		"key_value",
+	} {
+		if value := strings.TrimSpace(r.FormValue(key)); value != "" {
+			return value, key
+		}
+	}
+	return "default", "default"
 }
 
 func (h *Handler) allowedSource(r *http.Request) bool {

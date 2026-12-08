@@ -159,6 +159,10 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 事件 header 查找是大小写不敏感的，兼容 `Bridge-A-Unique-ID` 这类 FreeSWITCH
 原始 header。
 
+`CHANNEL_BRIDGE` 事件只把触发 leg 的 `cc_extension` / `cc_role` /
+`cc_domain` 应用到该 leg；对端 leg 必须等自己的事件再填充元数据，避免把主叫
+分机信息复制到被叫 leg。
+
 ## 分机控制
 
 业务控制以 `{domain, extension}` 为主键，Call ID 只作为响应和日志字段。约束是：
@@ -206,13 +210,13 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
   └─ Hunt-Context=opencc
        set cc_call_uuid=${call_uuid}
        set cc_call_id=${call_uuid}
-       set cc_domain=<请求 domain>
+       set cc_domain=<业务 domain>
        set cc_primary=true
        set cc_role=caller
        set cc_flow_id=default
        set cc_flow_version=1
        export cc_call_uuid=${call_uuid}
-       export cc_domain=<请求 domain>
+       export cc_domain=<业务 domain>
        answer
        park
 ```

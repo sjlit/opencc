@@ -197,6 +197,69 @@ func TestManagerBridgeHeaderMapsBothLegs(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
 }
 
+func TestBridgeDoesNotCopyLegMetadata(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewManager(ctx, testLogger())
+	defer mgr.Close()
+
+	createA := eventOnNode("CHANNEL_CREATE", "leg-a", "call-bridge-meta", "fs1")
+	createA.Set("variable_cc_extension", "1001")
+	createA.Set("variable_cc_domain", "a.example.com")
+	mgr.HandleEvent(createA)
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
+		return ok && call.Snapshot().ActiveLegs == 1
+	})
+
+	bridge := bridgeEvent("leg-a", "call-bridge-meta", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_extension", "1001")
+	bridge.Set("variable_cc_domain", "a.example.com")
+	mgr.HandleEvent(bridge)
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
+		return ok && call.Snapshot().ActiveLegs == 2
+	})
+
+	call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
+	if !ok {
+		t.Fatal("call not found")
+	}
+	if leg := snapshotLeg(call.Snapshot(), "leg-b"); leg == nil {
+		t.Fatal("bridge leg not found")
+	} else if leg.Extension != "" {
+		t.Fatalf("bridge copied extension %q onto the other leg", leg.Extension)
+	}
+
+	answerB := eventOnNode("CHANNEL_ANSWER", "leg-b", "call-bridge-meta", "fs1")
+	answerB.Set("variable_cc_extension", "1002")
+	answerB.Set("variable_cc_domain", "b.example.com")
+	mgr.HandleEvent(answerB)
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
+		if !ok {
+			return false
+		}
+		leg := snapshotLeg(call.Snapshot(), "leg-b")
+		return leg != nil && leg.Extension == "1002" && leg.Domain == "b.example.com"
+	})
+
+	binding, ok := mgr.ExtensionBinding("b.example.com", "1002")
+	if !ok || binding.LegID != "leg-b" || binding.CallKey.ID != "call-bridge-meta" {
+		t.Fatalf("target extension binding = %+v, ok=%v", binding, ok)
+	}
+}
+
+func snapshotLeg(info CallInfo, id string) *LegInfo {
+	for i := range info.LegDetails {
+		if info.LegDetails[i].ID == id {
+			return &info.LegDetails[i]
+		}
+	}
+	return nil
+}
+
 func TestCallSendReturnsErrInboxFull(t *testing.T) {
 	c := &Call{
 		ctx:   context.Background(),

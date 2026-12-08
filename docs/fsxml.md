@@ -31,7 +31,10 @@
 
 注意：
 
-- domain 来自 `/fs/xml` 请求的 `domain` 参数，会写入 `cc_domain`；
+- dialplan binding 的 xml_curl 请求实测**没有** `domain` 表单字段；domain 依次取
+  `variable_cc_transfer_domain`、`variable_cc_domain`、`variable_domain_name`、
+  `variable_requested_domain_name`、`variable_sip_to_host`，再回退
+  `domain`/`key_value`/`default`，最终写入 `cc_domain`；
 - 不要写裸 `<action application="export" data="cc_call_id"/>`。实测
   FreeSWITCH 会把 `cc_call_id` 解释为导出变量并置为 `UNDEF`。
 - 需要把 Call ID 传给 B-leg 时，在 `originate` 中设置

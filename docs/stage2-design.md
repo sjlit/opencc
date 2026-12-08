@@ -69,13 +69,13 @@ domain 可以跨多个 FreeSWITCH 节点，但一个 Call 只属于一个节点�
 ```text
 set cc_call_uuid=${call_uuid}
 set cc_call_id=${call_uuid}
-set cc_domain=<请求 domain>
+set cc_domain=<业务 domain>
 set cc_primary=true
 set cc_role=caller
 set cc_flow_id=default
 set cc_flow_version=1
 export cc_call_uuid=${call_uuid}
-export cc_domain=<请求 domain>
+export cc_domain=<业务 domain>
 answer
 park
 ```
