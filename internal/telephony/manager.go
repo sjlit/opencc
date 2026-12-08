@@ -51,7 +51,7 @@ type Manager struct {
 	reconcileGrace     time.Duration
 	defaultDomain      string
 	sink               CallSink
-	eventSink          CallEventSink
+	eventSinks         []CallEventSink
 	forceHangup        func(CallInfo)
 	extensions         *ExtensionRegistry
 
@@ -90,7 +90,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		}
 	}
 	mgrCtx, cancel := context.WithCancel(ctx)
-	return &Manager{
+	m := &Manager{
 		ctx:                mgrCtx,
 		cancel:             cancel,
 		logger:             logger,
@@ -99,7 +99,6 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		reconcileGrace:     cfg.ReconcileGrace,
 		defaultDomain:      cfg.DefaultDomain,
 		sink:               cfg.Sink,
-		eventSink:          cfg.EventSink,
 		forceHangup:        cfg.ForceHangup,
 		extensions:         NewExtensionRegistry(),
 		calls:              make(map[CallKey]*Call),
@@ -107,6 +106,10 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		callLegs:           make(map[CallKey]map[LegKey]struct{}),
 		closedCalls:        make(map[CallKey]time.Time),
 	}
+	if cfg.EventSink != nil {
+		m.eventSinks = append(m.eventSinks, cfg.EventSink)
+	}
+	return m
 }
 
 // Run 消费 ESL 事件，直到 ctx 结束。
@@ -150,7 +153,6 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 	if event == nil {
 		return
 	}
-	sink := m.eventSinkRef()
 	if event.Name() == "BACKGROUND_JOB" {
 		m.logger.Debug("background job",
 			"node", event.Node,
@@ -228,21 +230,60 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		m.mutex.Unlock()
 	}
 	m.updateExtension(event, key)
-	if sink != nil {
-		sink.CallEvent(key, event)
-	}
+	m.notifyCallEvent(key, event)
 }
 
+// SetEventSink replaces all event sinks. It is kept for tests and simple
+// single-consumer setups; production wiring uses AddEventSink.
 func (m *Manager) SetEventSink(sink CallEventSink) {
 	m.mutex.Lock()
-	m.eventSink = sink
+	m.eventSinks = nil
+	if sink != nil {
+		m.eventSinks = append(m.eventSinks, sink)
+	}
 	m.mutex.Unlock()
 }
 
-func (m *Manager) eventSinkRef() CallEventSink {
+// AddEventSink appends a non-blocking event consumer. Sinks are invoked in
+// registration order after the Call actor and extension registry have seen the
+// event.
+func (m *Manager) AddEventSink(sink CallEventSink) {
+	if sink == nil {
+		return
+	}
+	m.mutex.Lock()
+	m.eventSinks = append(m.eventSinks, sink)
+	m.mutex.Unlock()
+}
+
+func (m *Manager) eventSinksRef() []CallEventSink {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-	return m.eventSink
+	return append([]CallEventSink(nil), m.eventSinks...)
+}
+
+func (m *Manager) notifyCallEvent(key CallKey, event *esl.Event) {
+	for _, sink := range m.eventSinksRef() {
+		m.invokeSink(sink, func() { sink.CallEvent(key, event) })
+	}
+}
+
+func (m *Manager) notifyCallClosed(key CallKey) {
+	for _, sink := range m.eventSinksRef() {
+		m.invokeSink(sink, func() { sink.CallClosed(key) })
+	}
+}
+
+func (m *Manager) invokeSink(sink CallEventSink, fn func()) {
+	defer func() {
+		if value := recover(); value != nil {
+			m.logger.Error("call event sink panic",
+				"panic", value,
+				"stack", string(debug.Stack()),
+			)
+		}
+	}()
+	fn()
 }
 
 // updateExtension keeps the extension -> call registry in sync with the event
@@ -417,9 +458,7 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 				continue
 			}
 			m.extensions.ReleaseLeg(LegKey{Node: node, ID: leg.ID})
-			if sink := m.eventSinkRef(); sink != nil {
-				sink.CallEvent(item.call.Key(), event)
-			}
+			m.notifyCallEvent(item.call.Key(), event)
 			m.logger.Info("reconcile: closing missing leg",
 				"call_id", item.call.ID(), "node", node, "leg", leg.ID)
 			sent = true
@@ -433,7 +472,6 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 
 func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	key := call.Key()
-	sink := m.eventSinkRef()
 	m.mutex.Lock()
 	if current := m.calls[key]; current == call {
 		delete(m.calls, key)
@@ -448,9 +486,7 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
 	m.extensions.ReleaseCall(key)
-	if sink != nil {
-		sink.CallClosed(key)
-	}
+	m.notifyCallClosed(key)
 	if m.forceHangup != nil {
 		m.forceHangup(info)
 	}

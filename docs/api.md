@@ -117,8 +117,7 @@ Content-Type: application/json
 
 {
   "target": "1002",
-  "target_domain": "ssa.dialme.cn",
-  "context": "default"
+  "target_domain": "ssa.dialme.cn"
 }
 ```
 
@@ -126,7 +125,27 @@ Content-Type: application/json
 目标分机与当前 Call 在同一台 FreeSWITCH 节点；如果目标 domain 不在当前
 节点，返回 `409 CROSS_NODE_TRANSFER_UNSUPPORTED`。
 
-转接操作的是分机的对端 leg（客户），不是坐席自己的 leg。
+默认 `mode=extension`：opencc 自己 originate 目标分机，目标应答后执行
+`uuid_bridge`，不依赖 `default` context 或外部 Lua/dialplan。目标 leg 会带上
+`cc_extension`、`cc_domain` 和当前 `cc_call_uuid`，因此分机 API 可以直接看到
+目标分机。
+
+- 分机有两方通话时：目标分机桥接到分机的对端 leg，桥接完成后释放分机自己的
+  leg（blind transfer 语义）；
+- 分机只有一条 leg 时：目标分机直接桥接到这条 leg；
+- 成功响应包含 `connect_id`，最终桥接结果由事件和 CDR 记录。
+
+如果确实要转给外部 dialplan/中继，显式传：
+
+```json
+{
+  "target": "some-destination",
+  "context": "default",
+  "mode": "dialplan"
+}
+```
+
+此时 opencc 使用 `uuid_transfer`，目标是否可达由外部 dialplan 负责。
 
 ### 保持 / 静音
 
@@ -163,6 +182,8 @@ POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
 - `409 CALL_NOT_ACTIVE`：分机通话没有可控制的 leg；
 - `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
 - `409 NODE_AMBIGUOUS`：domain 对应多个节点，需要指定节点；
+- `409 CONNECT_BUSY`：该 Call 已有进行中的 originate + bridge；
+- `503 CONNECT_UNAVAILABLE`：ConnectManager 未配置；
 - `503 ESL_UNAVAILABLE`：节点不可用；
 - `502 ESL_ERROR`：FreeSWITCH 命令执行失败。
 
@@ -295,13 +316,16 @@ Content-Type: application/json
 
 - `target` 必填，扩展号/目的地。
 - `target_domain` 可选；默认当前 Call 的 owner domain。
+- `mode` 可选：默认 `dialplan`；`extension` 时走 opencc originate + bridge，
+  `target` 必须是分机号。
 - 跨 domain 转接仅支持同一台 FreeSWITCH 节点；否则返回
   `409 CROSS_NODE_TRANSFER_UNSUPPORTED`。
-- 跨 domain 时 opencc 会在被转接 leg 上设置 `cc_transfer_domain`；目标
-  dialplan 应把它写入目标 leg 的 `cc_domain`（或直接保留该变量）。
-- `context` 可选；提供时使用 `XML` dialplan 和该 context。
+- `mode=dialplan` 时，跨 domain 会在被转接 leg 上设置 `cc_transfer_domain`；
+  目标 dialplan 应把它写入目标 leg 的 `cc_domain`（或直接保留该变量）。
+- `context` 可选；仅 `mode=dialplan` 时使用 `XML` dialplan 和该 context。
 - `leg` 可选：`a`（默认）、`b`、`both`。
-- 成功返回 `{"status":"transfer_requested","call_id":"...","node":"..."}`。
+- 成功返回 `{"status":"transfer_requested","call_id":"...","node":"..."}`；
+  `mode=extension` 的 `connect_id` 目前只写入日志。
 
 ### 保持 / 静音
 
@@ -325,6 +349,8 @@ POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unmute?node=fs1
 - `409 CALL_AMBIGUOUS`：多节点存在同名 Call，未指定 `node`；
 - `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
 - `409 NODE_AMBIGUOUS`：domain 对应多个节点，Originate 未指定 node；
+- `409 CONNECT_BUSY`：该 Call 已有进行中的 originate + bridge；
+- `503 CONNECT_UNAVAILABLE`：ConnectManager 未配置；
 - `503 ESL_UNAVAILABLE`：节点不可用；
 - `502 ESL_ERROR`：FreeSWITCH 命令执行失败。
 

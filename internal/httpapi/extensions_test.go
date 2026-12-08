@@ -122,14 +122,14 @@ func TestExtensionAPI(t *testing.T) {
 		t.Fatalf("actions = %v", svc.actions)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/transfer", strings.NewReader(`{"target":"2000","context":"default"}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/transfer", strings.NewReader(`{"target":"2000","context":"default","mode":"dialplan"}`))
 	req.Header.Set("X-API-Key", "secret")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("transfer status %d: %s", rec.Code, rec.Body.String())
 	}
-	if svc.transfer.Target != "2000" || svc.transfer.Context != "default" {
+	if svc.transfer.Target != "2000" || svc.transfer.Context != "default" || svc.transfer.Mode != "dialplan" {
 		t.Fatalf("unexpected transfer %+v", svc.transfer)
 	}
 }

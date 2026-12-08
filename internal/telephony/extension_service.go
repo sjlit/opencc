@@ -93,6 +93,18 @@ func (s *Service) TransferExtension(ctx context.Context, domain, extension strin
 	if contextName != "" && (len(contextName) > 64 || !contextPattern.MatchString(contextName)) {
 		return ExtensionResult{}, fmt.Errorf("%w: invalid transfer context", ErrInvalidArgument)
 	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	switch mode {
+	case "":
+		if extensionPattern.MatchString(target) {
+			mode = "extension"
+		} else {
+			mode = "dialplan"
+		}
+	case "extension", "dialplan":
+	default:
+		return ExtensionResult{}, fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
+	}
 
 	binding, info, node, err := s.resolveExtension(domain, extension)
 	if err != nil {
@@ -111,6 +123,61 @@ func (s *Service) TransferExtension(ctx context.Context, domain, extension strin
 	if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
 		return ExtensionResult{}, err
 	}
+
+	if mode == "extension" {
+		if s.connect == nil {
+			return ExtensionResult{}, ErrConnectUnavailable
+		}
+		if !extensionPattern.MatchString(target) {
+			return ExtensionResult{}, fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+		}
+		bindingLeg := legByID(info, binding.LegID)
+		peer := otherLeg(info, binding.LegID)
+		sourceLeg := ""
+		releaseLeg := ""
+		switch {
+		case bindingLeg != nil && bindingLeg.State != string(LegEnded) && peer != nil:
+			sourceLeg = peer.ID
+			releaseLeg = bindingLeg.ID
+		case bindingLeg != nil && bindingLeg.State != string(LegEnded):
+			sourceLeg = bindingLeg.ID
+		case peer != nil:
+			sourceLeg = peer.ID
+		default:
+			return ExtensionResult{}, ErrCallNotActive
+		}
+		callerID := strings.TrimSpace(info.Caller)
+		if !callerIDPattern.MatchString(callerID) {
+			callerID = ""
+		}
+		result, err := s.connect.Connect(ctx, ConnectRequest{
+			CallKey:         binding.CallKey,
+			SourceLeg:       sourceLeg,
+			ReleaseLeg:      releaseLeg,
+			TargetDomain:    targetDomain,
+			TargetExtension: target,
+			CallerID:        callerID,
+			Role:            "callee",
+		})
+		if err != nil {
+			return ExtensionResult{}, err
+		}
+		s.logger.Info("extension connect requested",
+			"extension", binding.Extension,
+			"domain", binding.Domain,
+			"call_id", binding.CallKey.ID,
+			"node", binding.CallKey.Node,
+			"source_leg", sourceLeg,
+			"release_leg", releaseLeg,
+			"target", target,
+			"target_domain", targetDomain,
+			"connect_id", result.ConnectID,
+		)
+		response := resultFromBinding(binding)
+		response.ConnectID = result.ConnectID
+		return response, nil
+	}
+
 	leg := otherLeg(info, binding.LegID)
 	if leg == nil {
 		leg = legByID(info, binding.LegID)

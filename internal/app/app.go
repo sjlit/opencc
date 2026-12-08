@@ -27,6 +27,7 @@ type App struct {
 	nodes      *esl.NodeManager
 	calls      *telephony.Manager
 	flow       *ivr.Manager
+	connect    *telephony.ConnectManager
 	cdrWriter  *cdr.Writer
 	flowWriter *cdr.FlowWriter
 	api        *httpapi.Server
@@ -120,8 +121,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ivr.WithFlowSink(flowWriter),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
 	)
+	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
 	calls.SetEventSink(flow)
-	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{Domains: domains})
+	calls.AddEventSink(connect)
+	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
+		Domains: domains,
+		Connect: connect,
+	})
 	api := httpapi.New(httpapi.Deps{
 		Config:     cfg,
 		Logger:     logger,
@@ -140,6 +146,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		nodes:      nodes,
 		calls:      calls,
 		flow:       flow,
+		connect:    connect,
 		cdrWriter:  cdrWriter,
 		flowWriter: flowWriter,
 		api:        api,
@@ -263,6 +270,9 @@ func (a *App) close() {
 	// stages relies on this order.
 	if a.flow != nil {
 		a.flow.Close()
+	}
+	if a.connect != nil {
+		a.connect.Close()
 	}
 	if a.nodes != nil {
 		a.nodes.Close()

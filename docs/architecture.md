@@ -182,7 +182,29 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   reservation 60 秒过期；
 - reservation 绑定了目标 node，CHANNEL_CREATE 出现在其他 node 时拒绝；
 - `transfer` 的 `target_domain` 默认当前 domain；目标 domain 不在当前 Call
-  的 node 上时返回 `CROSS_NODE_TRANSFER_UNSUPPORTED`。
+  的 node 上时返回 `CROSS_NODE_TRANSFER_UNSUPPORTED`；
+- 分机转接默认由 `ConnectManager` originate 目标分机并 `uuid_bridge`，不依赖
+  `default` context、`router.lua` 或其他外部 dialplan；显式 `mode=dialplan`
+  才走 `uuid_transfer`。
+
+## 分机 Connect
+
+`internal/telephony/connect.go` 负责 opencc 自己的 originate + bridge：
+
+```text
+分机转接 / ACD 分配
+  └─ ConnectManager
+       ├─ TryReserveExtension
+       ├─ originate user/<ext>@<domain> &park()
+       ├─ 等待目标 CHANNEL_ANSWER
+       ├─ uuid_bridge <source> <target>
+       ├─ CHANNEL_BRIDGE 确认
+       └─ 超时/挂断释放 reservation 并挂断目标 leg
+```
+
+目标 leg 注入 `cc_call_uuid`、`cc_call_id`、`cc_domain`、`cc_extension`、
+`cc_connect_id`。`ConnectManager` 和 `ivr.Manager` 都作为 `CallEventSink`
+挂在 `telephony.Manager` 上；事件按注册顺序分发，sink 内部必须非阻塞。
 
 ## CDR
 
@@ -235,9 +257,9 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 ```text
 Manager
   ├─ Call Actor       通话状态
-  └─ CallEventSink ──▶ ivr.Manager
-                         └─ FlowActor（每个 Call 一个）
-                              └─ ESL commands / events
+  └─ CallEventSink group
+       ├─ ivr.Manager ──▶ FlowActor（每个 Call 一个）
+       └─ ConnectManager（originate + bridge）
 ```
 
 - `CHANNEL_PARK` 且 `cc_flow_id` 非空时创建 FlowActor；

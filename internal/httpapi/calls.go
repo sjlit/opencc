@@ -25,6 +25,7 @@ type transferRequestBody struct {
 	Target       string `json:"target"`
 	TargetDomain string `json:"target_domain"`
 	Context      string `json:"context"`
+	Mode         string `json:"mode"`
 	Leg          string `json:"leg"`
 }
 
@@ -138,6 +139,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		Target:       req.Target,
 		TargetDomain: req.TargetDomain,
 		Context:      req.Context,
+		Mode:         req.Mode,
 		Leg:          req.Leg,
 	}); err != nil {
 		writeControlError(w, r, err)
@@ -208,6 +210,10 @@ func writeControlError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeAmbiguous):
 		writeError(w, http.StatusConflict, "NODE_AMBIGUOUS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConnectBusy):
+		writeError(w, http.StatusConflict, "CONNECT_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConnectUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "CONNECT_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrDomainNotConfigured):
 		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCrossNodeTransfer):

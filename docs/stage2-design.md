@@ -62,6 +62,10 @@ domain 可以跨多个 FreeSWITCH 节点，但一个 Call 只属于一个节点�
 `target_domain` 默认当前 domain；跨 domain 目标必须在同一节点，否则返回
 `CROSS_NODE_TRANSFER_UNSUPPORTED`。
 
+分机目标的转接默认走 `ConnectManager`：opencc 自己 originate 目标分机，
+目标应答后 `uuid_bridge`，不依赖 `default` context 或外部 Lua/dialplan。
+只有显式 `mode=dialplan` 才使用 `uuid_transfer`。
+
 ## `/fs/xml` 入口
 
 `/fs/xml` 只提供 `opencc` context 的 entry dialplan：
@@ -97,7 +101,8 @@ park
 - Flow 节点定义使用 JSON，存 MySQL `flows`，按 `flow_id + version` 加载并缓存；
 - 播放/DTMF 结果通过 ESL 事件回到 FlowActor，失败/超时要走 error/timeout 边；
 - 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `cdr_flows`；
-- `transfer` 节点结束 Flow 但不挂断通话，控制权交回 FreeSWITCH dialplan。
+- `transfer` 节点目前仍是 `uuid_transfer`，结束 Flow 但不挂断通话；接入
+  `ConnectManager` 的分机目标模式是后续工作。
 
 ## ACD
 

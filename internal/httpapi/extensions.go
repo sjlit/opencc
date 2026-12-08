@@ -15,6 +15,7 @@ type extensionActionResponse struct {
 	Domain    string `json:"domain,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Node      string `json:"node,omitempty"`
+	ConnectID string `json:"connect_id,omitempty"`
 }
 
 func (s *Server) handleExtension(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,7 @@ func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request)
 		Target:       req.Target,
 		TargetDomain: req.TargetDomain,
 		Context:      req.Context,
+		Mode:         req.Mode,
 	})
 	if err != nil {
 		writeExtensionError(w, r, err)
@@ -68,6 +70,7 @@ func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request)
 		Domain:    result.Domain,
 		CallID:    result.CallID,
 		Node:      result.Node,
+		ConnectID: result.ConnectID,
 	})
 }
 
@@ -130,6 +133,10 @@ func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeAmbiguous):
 		writeError(w, http.StatusConflict, "NODE_AMBIGUOUS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConnectBusy):
+		writeError(w, http.StatusConflict, "CONNECT_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConnectUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "CONNECT_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrDomainNotConfigured):
 		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCrossNodeTransfer):

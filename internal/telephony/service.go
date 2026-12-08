@@ -60,12 +60,14 @@ type ExtensionResult struct {
 	Domain    string `json:"domain,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Node      string `json:"node,omitempty"`
+	ConnectID string `json:"connect_id,omitempty"`
 }
 
 type TransferRequest struct {
 	Target       string
 	TargetDomain string
 	Context      string
+	Mode         string // extension (default) or dialplan
 	Leg          string // a, b or both
 }
 
@@ -97,6 +99,7 @@ type ExtensionService interface {
 
 type ServiceOptions struct {
 	Domains *DomainRouter
+	Connect *ConnectManager
 }
 
 type Service struct {
@@ -104,6 +107,7 @@ type Service struct {
 	nodes   *esl.NodeManager
 	logger  *slog.Logger
 	domains *DomainRouter
+	connect *ConnectManager
 }
 
 func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...ServiceOptions) *Service {
@@ -111,10 +115,14 @@ func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opt
 		logger = slog.Default()
 	}
 	domains := NewDomainRouter(DefaultDomain, nil, nil)
-	if len(opts) > 0 && opts[0].Domains != nil {
-		domains = opts[0].Domains
+	connect := (*ConnectManager)(nil)
+	if len(opts) > 0 {
+		if opts[0].Domains != nil {
+			domains = opts[0].Domains
+		}
+		connect = opts[0].Connect
 	}
-	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains}
+	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains, connect: connect}
 }
 
 func (s *Service) defaultDomain() string {
@@ -297,6 +305,14 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 	default:
 		return fmt.Errorf("%w: leg must be a, b or both", ErrInvalidArgument)
 	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	switch mode {
+	case "", "dialplan":
+		mode = "dialplan"
+	case "extension":
+	default:
+		return fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
+	}
 
 	info, node, err := s.callAndNode(key)
 	if err != nil {
@@ -319,6 +335,34 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 	if err != nil {
 		return err
 	}
+	if mode == "extension" {
+		if s.connect == nil {
+			return ErrConnectUnavailable
+		}
+		if !extensionPattern.MatchString(target) {
+			return fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+		}
+		callerID := strings.TrimSpace(info.Caller)
+		if !callerIDPattern.MatchString(callerID) {
+			callerID = ""
+		}
+		result, err := s.connect.Connect(ctx, ConnectRequest{
+			CallKey:         key,
+			SourceLeg:       leg.ID,
+			TargetDomain:    targetDomain,
+			TargetExtension: target,
+			CallerID:        callerID,
+			Role:            "callee",
+		})
+		if err != nil {
+			return err
+		}
+		s.logger.Info("transfer connect requested",
+			"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
+			"target_domain", targetDomain, "connect_id", result.ConnectID)
+		return nil
+	}
+
 	currentDomain := NormalizeDomain(leg.Domain)
 	if currentDomain == "" {
 		currentDomain = NormalizeDomain(info.Domain)

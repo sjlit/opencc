@@ -150,7 +150,7 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 	if _, err := svc.UnmuteExtension(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.TransferExtension(ctx, "example.com", "1001", TransferRequest{Target: "2000", Context: "default"}); err != nil {
+	if _, err := svc.TransferExtension(ctx, "example.com", "1001", TransferRequest{Target: "2000", Context: "default", Mode: "dialplan"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.HangupExtension(ctx, "example.com", "1001", "USER_BUSY"); err != nil {
