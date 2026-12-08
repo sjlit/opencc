@@ -116,12 +116,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Sink:               cdr.NewSink(cdrWriter),
 		ForceHangup:        forceHangup,
 	})
+	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithFlowSink(flowWriter),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
+		ivr.WithConnectService(connect),
 	)
-	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
 	calls.SetEventSink(flow)
 	calls.AddEventSink(connect)
 	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{

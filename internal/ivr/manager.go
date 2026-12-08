@@ -21,6 +21,10 @@ type FlowSink interface {
 	Enqueue(record cdr.FlowRecord)
 }
 
+type ConnectService interface {
+	Connect(ctx context.Context, req telephony.ConnectRequest) (telephony.ConnectResult, error)
+}
+
 type Option func(*Manager)
 
 func WithFlowProvider(provider FlowProvider) Option {
@@ -41,6 +45,12 @@ func WithDefaultDomain(domain string) Option {
 	}
 }
 
+func WithConnectService(connect ConnectService) Option {
+	return func(m *Manager) {
+		m.connect = connect
+	}
+}
+
 // Manager owns all per-call Flow Actors. It is wired into telephony.Manager as
 // a CallEventSink and starts a flow when a call with cc_flow_id parks.
 type Manager struct {
@@ -50,6 +60,7 @@ type Manager struct {
 	logger        *slog.Logger
 	provider      FlowProvider
 	flowSink      FlowSink
+	connect       ConnectService
 	defaultDomain string
 
 	mutex     sync.Mutex
@@ -166,7 +177,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		m.failStart(key, park.UniqueID(), "call closed while loading flow")
 		return
 	}
-	actor := newActor(m, key, domain, park.UniqueID(), node, flow, m.logger, m.flowSink)
+	actor := newActor(m, key, domain, park.UniqueID(), node, flow, m.logger, m.flowSink, m.connect)
 	m.mutex.Lock()
 	if m.closed {
 		m.mutex.Unlock()

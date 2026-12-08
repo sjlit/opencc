@@ -26,6 +26,8 @@ var (
 	ErrConnectUnavailable = errors.New("connect manager is not available")
 	ErrConnectBusy        = errors.New("connect already in progress")
 	ErrConnectTimeout     = errors.New("connect timeout")
+	ErrConnectFailed      = errors.New("connect failed")
+	ErrConnectCanceled    = errors.New("connect canceled")
 )
 
 // ConnectRequest asks opencc to originate a target extension and bridge it to
@@ -40,6 +42,9 @@ type ConnectRequest struct {
 	Timeout         time.Duration
 	Role            string
 	Vars            map[string]string
+	// OnComplete is called once when the connect succeeds or fails. It runs
+	// on a ConnectManager goroutine and must not block.
+	OnComplete func(ConnectResult, error)
 }
 
 type ConnectResult struct {
@@ -60,6 +65,7 @@ type pendingConnect struct {
 	bridgeSubmitted bool
 	bridged         bool
 	timer           *time.Timer
+	onComplete      func(ConnectResult, error)
 }
 
 // ConnectManager owns pending originate+bridge operations. It is a
@@ -169,6 +175,7 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		result:     result,
 		sourceLeg:  req.SourceLeg,
 		releaseLeg: strings.TrimSpace(req.ReleaseLeg),
+		onComplete: req.OnComplete,
 	}
 
 	m.mutex.Lock()
@@ -293,6 +300,7 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 			"connect_id", pending.result.ConnectID,
 			"extension", pending.result.Extension,
 		)
+		m.notify(pending, nil)
 		if releaseLeg != "" {
 			go m.hangupLeg(node, releaseLeg, "NORMAL_CLEARING")
 		}
@@ -397,12 +405,14 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 	m.mutex.Unlock()
 	if bridgeSubmitted {
 		// The bridge command was accepted but the confirmation event did not
-		// arrive. Do not tear down a possibly working call.
+		// arrive. Do not tear down a possibly working call; report a failure
+		// so a caller can inspect the Call state and decide.
 		m.logger.Warn("connect bridge confirmation missing",
 			"call_id", pending.result.CallID,
 			"connect_id", connectID,
 			"extension", pending.result.Extension,
 		)
+		m.notify(pending, ErrConnectTimeout)
 		return
 	}
 	m.cleanup(pending, "timeout")
@@ -436,6 +446,41 @@ func (m *ConnectManager) cleanup(pending *pendingConnect, reason string) {
 		"target_leg", pending.targetLeg,
 		"reason", reason,
 	)
+	m.notify(pending, fmt.Errorf("%w: %s", ErrConnectFailed, reason))
+}
+
+func (m *ConnectManager) notify(pending *pendingConnect, err error) {
+	if pending == nil || pending.onComplete == nil {
+		return
+	}
+	callback := pending.onComplete
+	result := pending.result
+	go callback(result, err)
+}
+
+// CancelCall cancels any pending connect for the call. It is used by queue
+// cancellation and caller hangup handling.
+func (m *ConnectManager) CancelCall(key CallKey) {
+	if m == nil {
+		return
+	}
+	m.mutex.Lock()
+	ids := make([]string, 0, len(m.byCall[key]))
+	for id := range m.byCall[key] {
+		ids = append(ids, id)
+	}
+	pending := make([]*pendingConnect, 0, len(ids))
+	for _, id := range ids {
+		if p := m.pending[id]; p != nil {
+			pending = append(pending, p)
+			m.removePendingLocked(p)
+		}
+	}
+	m.mutex.Unlock()
+	for _, p := range pending {
+		m.cancelTimer(p)
+		m.cleanup(p, "canceled")
+	}
 }
 
 func (m *ConnectManager) hangupLeg(nodeName, legID, cause string) {

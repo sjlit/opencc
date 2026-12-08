@@ -37,6 +37,7 @@ type Actor struct {
 	flow    *Flow
 	logger  *slog.Logger
 	sink    FlowSink
+	connect ConnectService
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -48,7 +49,7 @@ type Actor struct {
 	vars     map[string]string
 }
 
-func newActor(manager *Manager, key telephony.CallKey, domain, legID string, client *esl.Client, flow *Flow, logger *slog.Logger, sink FlowSink) *Actor {
+func newActor(manager *Manager, key telephony.CallKey, domain, legID string, client *esl.Client, flow *Flow, logger *slog.Logger, sink FlowSink, connect ConnectService) *Actor {
 	ctx, cancel := context.WithCancel(manager.ctx)
 	return &Actor{
 		manager: manager,
@@ -59,6 +60,7 @@ func newActor(manager *Manager, key telephony.CallKey, domain, legID string, cli
 		flow:    flow,
 		logger:  logger,
 		sink:    sink,
+		connect: connect,
 		ctx:     ctx,
 		cancel:  cancel,
 		inbox:   make(chan actorMessage, 128),
@@ -355,18 +357,53 @@ func (a *Actor) transfer(node *Node) (string, bool) {
 		a.logger.Warn("transfer node missing target", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
 	}
-	contextName := strings.TrimSpace(argString(node.Args, "context", "default"))
-	command := "uuid_transfer " + a.legID + " " + target
-	if contextName != "" {
-		command += " XML " + contextName
+	mode := strings.ToLower(strings.TrimSpace(argString(node.Args, "mode", "")))
+	if mode == "" {
+		if extensionTargetPattern.MatchString(target) {
+			mode = "extension"
+		} else {
+			mode = "dialplan"
+		}
 	}
-	if _, err := a.client.API(a.ctx, command); err != nil {
-		a.logger.Warn("transfer node failed", "call_id", a.key.ID, "node", node.ID, "target", target, "error", err)
+	switch mode {
+	case "extension":
+		if a.connect == nil {
+			a.logger.Warn("transfer node connect service unavailable", "call_id", a.key.ID, "node", node.ID)
+			return ResultError, false
+		}
+		targetDomain := strings.TrimSpace(argString(node.Args, "target_domain", a.domain))
+		result, err := a.connect.Connect(a.ctx, telephony.ConnectRequest{
+			CallKey:         a.key,
+			SourceLeg:       a.legID,
+			TargetDomain:    targetDomain,
+			TargetExtension: target,
+			Role:            "callee",
+		})
+		if err != nil {
+			a.logger.Warn("transfer connect failed", "call_id", a.key.ID, "node", node.ID,
+				"target", target, "target_domain", targetDomain, "error", err)
+			return ResultError, false
+		}
+		a.logger.Info("flow connect", "call_id", a.key.ID, "node", node.ID,
+			"target", target, "target_domain", targetDomain, "connect_id", result.ConnectID)
+		return ResultSuccess, true
+	case "dialplan":
+		contextName := strings.TrimSpace(argString(node.Args, "context", "default"))
+		command := "uuid_transfer " + a.legID + " " + target
+		if contextName != "" {
+			command += " XML " + contextName
+		}
+		if _, err := a.client.API(a.ctx, command); err != nil {
+			a.logger.Warn("transfer node failed", "call_id", a.key.ID, "node", node.ID, "target", target, "error", err)
+			return ResultError, false
+		}
+		a.logger.Info("flow transfer", "call_id", a.key.ID, "node", node.ID, "target", target, "context", contextName)
+		// The call continues in FreeSWITCH's dialplan; the flow must not hang up.
+		return ResultSuccess, true
+	default:
+		a.logger.Warn("transfer node invalid mode", "call_id", a.key.ID, "node", node.ID, "mode", mode)
 		return ResultError, false
 	}
-	a.logger.Info("flow transfer", "call_id", a.key.ID, "node", node.ID, "target", target, "context", contextName)
-	// The call continues in FreeSWITCH's dialplan; the flow must not hang up.
-	return ResultSuccess, true
 }
 
 func (a *Actor) setToken() (string, bool) {
@@ -387,7 +424,10 @@ func (a *Actor) hangup(cause string) {
 	}
 }
 
-var variablePattern = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+var (
+	variablePattern        = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+	extensionTargetPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
+)
 
 func (a *Actor) expand(value string) string {
 	return variablePattern.ReplaceAllStringFunc(value, func(raw string) string {

@@ -50,7 +50,7 @@ cc_flow_version=1
 | `condition` | `variable` + `equals` / `value` 判断 |
 | `assignment` | 设置流程变量 |
 | `sleep` | 暂停 |
-| `transfer` | `uuid_transfer` 到目标后结束 Flow，通话继续 |
+| `transfer` | 分机目标走 ConnectManager originate+bridge；`mode=dialplan` 走 `uuid_transfer` |
 | `hangup` | 挂断当前 leg 并结束 Flow |
 
 `transfer` 示例节点：
@@ -59,11 +59,25 @@ cc_flow_version=1
 {
   "id": "transfer_agent",
   "runable": "transfer",
-  "args": {"target": "1002", "context": "default"}
+  "args": {"target": "1002", "target_domain": "ssa.dialme.cn"}
 }
 ```
 
-`transfer` 不会在 Flow 结束时挂断通话，控制权交回 FreeSWITCH dialplan。
+目标看起来是分机号时默认走 `ConnectManager`：opencc originate 目标分机，
+应答后 `uuid_bridge` 到当前 Flow leg；Flow 立即结束，桥接在后台完成。
+
+需要转给外部 dialplan 时显式指定：
+
+```json
+{
+  "id": "transfer_external",
+  "runable": "transfer",
+  "args": {"target": "some-destination", "context": "default", "mode": "dialplan"}
+}
+```
+
+`mode=dialplan` 时使用 `uuid_transfer`，控制权交回 FreeSWITCH dialplan；Flow
+不会在结束时挂断通话。
 
 ## cdr_flows
 
