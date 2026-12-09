@@ -1,4 +1,4 @@
-package telephony
+package media
 
 import (
 	"context"
@@ -8,6 +8,14 @@ import (
 	"strings"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/telephony/types"
+)
+
+type CallKey = types.CallKey
+
+var (
+	ErrNodeUnavailable = types.ErrNodeUnavailable
+	ErrInvalidArgument = types.ErrInvalidArgument
 )
 
 var (

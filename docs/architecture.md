@@ -216,6 +216,21 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 `CallEventSink` 挂在 `telephony.Manager` 上；事件按注册顺序分发，sink 内部
 必须非阻塞。
 
+## telephony 包结构
+
+`internal/telephony` 仍是外部唯一依赖的 facade，根包通过 type/error/function
+别名保持现有调用方式。本轮先拆出四个无循环依赖的子包：
+
+- `internal/telephony/types`：`CallKey` / `CallInfo` / `LegInfo` / 状态、公共错误
+  和 SIP 校验规则；
+- `internal/telephony/domain`：`DomainRouter`、domain 归一化和事件 domain 解析；
+- `internal/telephony/registry`：`ExtensionRegistry` / `DeviceRegistry`、分机占用、
+  预留、坐席状态和 SIP 注册；
+- `internal/telephony/media`：队列 MOH/TTS 的 ESL 命令封装。
+
+Call actor/Manager、Service/ExtensionService/Connect、Monitor 仍在根包，后续可在
+测试依赖拆分完成后继续迁移；外部包不需要跟随子包调整 import。
+
 ## ACD
 
 设备运行时状态只有一个 owner：`telephony.DeviceRegistry`（由

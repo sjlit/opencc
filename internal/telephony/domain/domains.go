@@ -1,4 +1,4 @@
-package telephony
+package domain
 
 import (
 	"errors"

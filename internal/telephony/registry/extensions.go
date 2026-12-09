@@ -1,13 +1,30 @@
-package telephony
+package registry
 
 import (
 	"errors"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjlit/opencc/internal/telephony/domain"
+	"github.com/sjlit/opencc/internal/telephony/types"
 )
 
+var (
+	domainPattern    = types.DomainPattern
+	extensionPattern = types.ExtensionPattern
+)
+
+type (
+	CallKey = types.CallKey
+	LegKey  = types.LegKey
+)
+
+func normalizeDomain(raw string) string { return domain.NormalizeDomain(raw) }
+
 var ErrExtensionBusy = errors.New("extension is busy")
+
+var ErrInvalidArgument = types.ErrInvalidArgument
 
 type ExtensionState string
 
@@ -21,6 +38,10 @@ const (
 
 const extensionReservationTTL = 60 * time.Second
 
+// ExtensionReservationTTL is the maximum time a reservation may exist before
+// call control treats the extension as free.
+const ExtensionReservationTTL = extensionReservationTTL
+
 // ExtensionKey scopes an extension to a domain. The same extension number may
 // exist in different domains, including on the same FreeSWITCH node.
 type ExtensionKey struct {
@@ -30,7 +51,7 @@ type ExtensionKey struct {
 
 func NewExtensionKey(domain, extension string) ExtensionKey {
 	return ExtensionKey{
-		Domain:    NormalizeDomain(domain),
+		Domain:    normalizeDomain(domain),
 		Extension: strings.TrimSpace(extension),
 	}
 }
@@ -122,7 +143,7 @@ func NewExtensionRegistry() *ExtensionRegistry {
 // idempotent. A second active call for the same domain/extension is rejected.
 func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 	binding.Extension = strings.TrimSpace(binding.Extension)
-	binding.Domain = NormalizeDomain(binding.Domain)
+	binding.Domain = normalizeDomain(binding.Domain)
 	binding.LegID = strings.TrimSpace(binding.LegID)
 	if binding.Extension == "" || binding.Domain == "" || binding.LegID == "" || binding.CallKey.ID == "" {
 		return ErrInvalidArgument
@@ -337,7 +358,7 @@ func (r *ExtensionRegistry) Busy(domain, extension string) bool {
 // node is the intended FreeSWITCH node; a later CHANNEL_CREATE on another
 // node must not consume the reservation.
 func (r *ExtensionRegistry) TryReserve(domain, extension, callID, node string) error {
-	domain = NormalizeDomain(domain)
+	domain = normalizeDomain(domain)
 	extension = strings.TrimSpace(extension)
 	callID = strings.TrimSpace(callID)
 	node = strings.TrimSpace(node)

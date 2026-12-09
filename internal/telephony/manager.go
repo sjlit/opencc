@@ -27,11 +27,6 @@ const (
 // CallEventSink receives events after the Manager has routed them. The sink
 // must never block the event loop; Flow Manager implementations enqueue into
 // per-call mailboxes and fail the flow on overflow.
-type CallEventSink interface {
-	CallEvent(key CallKey, event *esl.Event)
-	CallClosed(key CallKey)
-}
-
 type ManagerOptions struct {
 	PrimaryHangupGrace time.Duration
 	MaxCallDuration    time.Duration

@@ -1,4 +1,4 @@
-package telephony
+package registry
 
 import (
 	"errors"
@@ -227,7 +227,7 @@ func (r *ExtensionRegistry) AgentInfo(domain, extension string) (AgentInfo, bool
 }
 
 func (r *ExtensionRegistry) Agents(domain string) []AgentInfo {
-	domain = NormalizeDomain(domain)
+	domain = normalizeDomain(domain)
 	now := time.Now()
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
@@ -470,7 +470,7 @@ func (r *ExtensionRegistry) agentInfoLocked(key ExtensionKey, now time.Time) Age
 }
 
 func agentKeyFor(domain, extension string) (ExtensionKey, error) {
-	domain = NormalizeDomain(domain)
+	domain = normalizeDomain(domain)
 	extension = strings.TrimSpace(extension)
 	if domain == "" || extension == "" || !extensionPattern.MatchString(extension) {
 		return ExtensionKey{}, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)

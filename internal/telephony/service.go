@@ -2,7 +2,6 @@ package telephony
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -13,28 +12,21 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/telephony/types"
 )
 
 var (
-	ErrInvalidArgument = errors.New("invalid argument")
-	ErrCallNotFound    = errors.New("call not found")
-	ErrCallNotActive   = errors.New("call has no active legs")
-	ErrNodeUnavailable = errors.New("esl node is not available")
-	ErrNoActiveCall    = errors.New("extension has no active call")
-)
-
-var (
-	endpointPattern    = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
-	targetPattern      = regexp.MustCompile(`^[A-Za-z0-9_+*#@.\-]+$`)
-	contextPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	legIDPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	varKeyPattern      = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-	callerIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_+.\-]+$`)
-	hangupCauseRegex   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	extensionPattern   = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
+	endpointPattern    = types.EndpointPattern
+	targetPattern      = types.TargetPattern
+	contextPattern     = types.ContextPattern
+	legIDPattern       = types.LegIDPattern
+	varKeyPattern      = types.VarKeyPattern
+	callerIDPattern    = types.CallerIDPattern
+	hangupCauseRegex   = types.HangupCausePattern
+	extensionPattern   = types.ExtensionPattern
 	rolePattern        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
-	domainPattern      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
-	userEndpointRegexp = regexp.MustCompile(`^user/([^@/]+)(?:@([^/]+))?$`)
+	domainPattern      = types.DomainPattern
+	userEndpointRegexp = regexp.MustCompile(`^user/([^/@]+)(?:@([^/]+))?$`)
 )
 
 type OriginateRequest struct {
