@@ -816,6 +816,192 @@ POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unmute?node=fs1
 
 控制接口只表示命令已提交；Call 的权威状态始终以 FreeSWITCH 后续事件为准。
 
+## 监听 / 耳语 / 强插
+
+监控会话由 opencc 发起：opencc 呼叫 supervisor（班长）分机，接听后执行
+FreeSWITCH `eavesdrop`，把班长接入一条已经 bridged 的通话。
+
+限制：
+
+- 目标通话必须已经 bridged；排队中、振铃中、已结束的通话不能监控；
+- supervisor 和目标必须在同一个 FreeSWITCH 节点；
+- 每通电话同时只允许 1 个监控会话；
+- 每个 supervisor 同时只允许 1 个监控会话；
+- 监控只处理音频，不包含录音、视频、转写；
+- 当前为全局 API Key，任何调用方都可以指定任意有效分机作为 supervisor；
+- 监控会产生一条 supervisor 的外呼 CDR，channel 上带 `cc_scene=monitor`，
+  但当前 CDR 查询未使用该变量；监控呼叫会以 supervisor 为 `device` 出现。
+
+### 创建
+
+```http
+POST /api/v1/domains/ssa.dialme.cn/monitors
+Content-Type: application/json
+```
+
+按坐席分机：
+
+```json
+{
+  "supervisor": "1001",
+  "target_extension": "15625229038",
+  "mode": "whisper",
+  "whisper_to": "target",
+  "dtmf_control": true,
+  "timeout": 30
+}
+```
+
+按 Call ID：
+
+```json
+{
+  "supervisor": "1001",
+  "target_call_id": "f00a3838-742e-4a5f-8001-21205268774c",
+  "node": "fs1",
+  "mode": "listen"
+}
+```
+
+字段：
+
+| 字段 | 说明 |
+|---|---|
+| `supervisor` | 必填，班长分机；必须在 `devices` 中存在且启用 |
+| `target_extension` | 被监听分机，和 `target_call_id` 二选一 |
+| `target_call_id` | 被监听 Call ID，和 `target_extension` 二选一 |
+| `node` | 仅 `target_call_id` 时可选；多节点同名时必填 |
+| `mode` | `listen` / `whisper` / `barge`，默认 `listen` |
+| `whisper_to` | `target` / `peer`，仅 `whisper` 有效，默认 `target` |
+| `dtmf_control` | 是否允许班长用 DTMF 切换模式，默认 `true` |
+| `timeout` | supervisor 振铃超时秒数，默认 30，范围 5～120 |
+
+`whisper_to`：
+
+- `target`：只让被监听 leg 听到班长（通常是坐席）；
+- `peer`：只让对端 leg 听到班长（通常是客户）。
+
+响应 `202`：
+
+```json
+{
+  "status": "monitor_requested",
+  "monitor": {
+    "id": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
+    "domain": "ssa.dialme.cn",
+    "node": "fs1",
+    "supervisor": "1001",
+    "supervisor_leg": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
+    "target_call_id": "7caaf25f-6737-4185-9965-6bfc71bdb620",
+    "target_extension": "15625229038",
+    "target_leg": "9abf2f8e-4d50-4e0a-abde-8e6c28e04ecc",
+    "mode": "whisper",
+    "whisper_to": "target",
+    "dtmf_control": true,
+    "state": "originating",
+    "job_id": "a2d9db38-dec5-4927-b918-4e99e656a298",
+    "requested_at": "2026-12-09T12:18:41+08:00"
+  }
+}
+```
+
+`originate` 是异步的；`state` 会从 `originating` 变为 `active`，也可能会变为
+`failed`（未接听、supervisor 不可达等）。`supervisor_leg` 在 FreeSWITCH 创建
+channel 后出现，正常情况下等于 `id`。
+
+### 查询
+
+```http
+GET /api/v1/domains/ssa.dialme.cn/monitors
+GET /api/v1/domains/ssa.dialme.cn/monitors?state=all
+GET /api/v1/domains/ssa.dialme.cn/monitors/{id}
+```
+
+- 默认只返回活跃会话；
+- `state=all` 额外返回最近 10 分钟内结束/失败的会话；
+- 结束后的 `ended_at`、`end_reason`、`error` 可用于排查。
+
+`state` 取值：
+
+```text
+starting | originating | active | ending | ended | failed
+```
+
+`end_reason` 常见值：
+
+```text
+normal | stopped | target_ended | target_unbridged | no_answer | busy | canceled | supervisor_ended | originate_failed
+```
+
+### 停止
+
+```http
+POST /api/v1/domains/ssa.dialme.cn/monitors/{id}/stop
+```
+
+返回：
+
+```json
+{"status":"monitor_stopped","monitor_id":"f81fd8e0-82c5-43f3-8c8f-7a14e519b596"}
+```
+
+停止只影响 supervisor leg，不会挂断被监听的通话。
+
+### 切换模式
+
+```http
+PUT /api/v1/domains/ssa.dialme.cn/monitors/{id}/mode
+Content-Type: application/json
+
+{
+  "mode": "barge"
+}
+```
+
+或：
+
+```json
+{
+  "mode": "whisper",
+  "whisper_to": "peer"
+}
+```
+
+成功后返回新的 `mode`、`whisper_to` 和完整 `monitor` 状态。
+
+模式切换通过向 supervisor leg 注入 DTMF 实现：
+
+| 模式 | DTMF |
+|---|---|
+| `listen` | `0` |
+| `whisper` + `peer` | `1` |
+| `whisper` + `target` | `2` |
+| `barge` | `3` |
+
+班长在话机上按 `0/1/2/3` 也可以切换；`*` 结束监听。监控期间 DTMF 会被
+`eavesdrop` 消费，不会传给通话双方。`dtmf_control=false` 时模式固定，切换接口
+返回 `409 MONITOR_DTMF_DISABLED`。
+
+### 错误码
+
+- `400 INVALID_ARGUMENT`：参数非法；
+- `400 DOMAIN_NOT_CONFIGURED`：domain 没有配置节点；
+- `404 MONITOR_NOT_FOUND`：监控会话不存在；
+- `404 SUPERVISOR_NOT_FOUND`：supervisor 分机不存在；
+- `404 TARGET_NOT_FOUND`：目标 Call 不存在；
+- `409 SUPERVISOR_BUSY`：supervisor 正在通话；
+- `409 SUPERVISOR_DISABLED`：supervisor 分机未启用；
+- `409 SUPERVISOR_IS_TARGET`：supervisor 就是被监听分机/leg；
+- `409 TARGET_NOT_ACTIVE`：目标分机没有活跃通话；
+- `409 TARGET_AMBIGUOUS`：多节点同名 Call，未指定 `node`；
+- `409 CALL_NOT_MONITORABLE`：目标未 bridged 或已 held；
+- `409 MONITOR_ALREADY_ACTIVE`：该通话已有监控；
+- `409 MONITOR_NOT_ACTIVE`：监控已结束或正在结束；
+- `409 MONITOR_DTMF_DISABLED`：DTMF 控制已关闭；
+- `409 CROSS_NODE_MONITOR_UNSUPPORTED`：supervisor 与目标不在同一节点；
+- `503 MONITOR_UNAVAILABLE`：监控服务或节点不可用；
+- `502 ESL_ERROR`：FreeSWITCH 命令失败。
+
 ## CDR 查询
 
 ```http

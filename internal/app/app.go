@@ -29,6 +29,7 @@ type App struct {
 	calls           *telephony.Manager
 	flow            *ivr.Manager
 	connect         *telephony.ConnectManager
+	monitors        *telephony.MonitorManager
 	acdMgr          acd.Manager
 	cdrWriter       *cdr.Writer
 	flowWriter      *cdr.FlowWriter
@@ -136,6 +137,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ForceHangup:        forceHangup,
 	})
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
+	monitors := telephony.NewMonitorManager(ctx, calls, nodes, domains, logger)
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueProvider(st.Queues()),
@@ -151,6 +153,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	calls.SetEventSink(flow)
 	calls.AddEventSink(connect)
 	calls.AddEventSink(acdMgr)
+	calls.AddEventSink(monitors)
 	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
 		Domains: domains,
 		Connect: connect,
@@ -162,6 +165,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Calls:           calls,
 		Service:         control,
 		Extensions:      control,
+		Monitors:        monitors,
 		Queues:          st.Queues(),
 		ACD:             acdMgr,
 		QueueStates:     acdMgr,
@@ -186,6 +190,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		calls:           calls,
 		flow:            flow,
 		connect:         connect,
+		monitors:        monitors,
 		acdMgr:          acdMgr,
 		cdrWriter:       cdrWriter,
 		flowWriter:      flowWriter,
@@ -218,6 +223,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.janitor != nil {
 		go a.janitor.Run(runCtx)
+	}
+	if a.monitors != nil {
+		go a.monitors.Run(runCtx)
 	}
 	if a.calls != nil && a.nodes != nil {
 		go a.syncRegistrations(runCtx)

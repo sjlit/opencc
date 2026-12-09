@@ -1,0 +1,302 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/telephony"
+)
+
+const (
+	defaultMonitorTimeout = 30
+	maxMonitorTimeout     = 120
+)
+
+type monitorCreateBody struct {
+	Supervisor      string `json:"supervisor"`
+	TargetCallID    string `json:"target_call_id"`
+	TargetExtension string `json:"target_extension"`
+	Node            string `json:"node"`
+	Mode            string `json:"mode"`
+	WhisperTo       string `json:"whisper_to"`
+	DTMFControl     *bool  `json:"dtmf_control"`
+	Timeout         int    `json:"timeout"`
+}
+
+type monitorModeBody struct {
+	Mode      string `json:"mode"`
+	WhisperTo string `json:"whisper_to"`
+}
+
+func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
+	if s.monitors == nil {
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := monitorDomain(w, r)
+	if !ok {
+		return
+	}
+	stateParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("state")))
+	all := false
+	switch stateParam {
+	case "", "active":
+	case "all":
+		all = true
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "state must be active or all", requestID(r.Context()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"monitors": s.monitors.List(r.Context(), domain, all)})
+}
+
+func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
+	if s.monitors == nil {
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := monitorDomain(w, r)
+	if !ok {
+		return
+	}
+	var body monitorCreateBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	req, err := monitorRequestFromBody(domain, body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	if s.devices == nil {
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "device store is not configured", requestID(r.Context()))
+		return
+	}
+	device, err := s.devices.GetDevice(r.Context(), domain, req.Supervisor)
+	if err != nil {
+		if errors.Is(err, store.ErrDeviceNotFound) {
+			writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor extension not found", requestID(r.Context()))
+			return
+		}
+		s.writeDeviceError(w, r, err)
+		return
+	}
+	if !device.Enabled {
+		writeError(w, http.StatusConflict, "SUPERVISOR_DISABLED", "supervisor extension is disabled", requestID(r.Context()))
+		return
+	}
+	state, err := s.monitors.Start(r.Context(), req)
+	if err != nil {
+		s.writeMonitorError(w, r, err)
+		return
+	}
+	s.logger.Info("monitor requested via api",
+		"request_id", requestID(r.Context()),
+		"monitor_id", state.ID,
+		"domain", state.Domain,
+		"node", state.Node,
+		"supervisor", state.Supervisor,
+		"target_call_id", state.TargetCallID,
+		"target_leg", state.TargetLeg,
+		"mode", state.Mode,
+		"remote_addr", r.RemoteAddr,
+	)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":  "monitor_requested",
+		"monitor": state,
+	})
+}
+
+func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request) {
+	if s.monitors == nil {
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := monitorDomain(w, r)
+	if !ok {
+		return
+	}
+	state, err := s.monitors.Get(r.Context(), domain, r.PathValue("id"))
+	if err != nil {
+		s.writeMonitorError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleMonitorStop(w http.ResponseWriter, r *http.Request) {
+	if s.monitors == nil {
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := monitorDomain(w, r)
+	if !ok {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.monitors.Stop(r.Context(), domain, id); err != nil {
+		s.writeMonitorError(w, r, err)
+		return
+	}
+	s.logger.Info("monitor stopped via api",
+		"request_id", requestID(r.Context()),
+		"monitor_id", id,
+		"domain", domain,
+		"remote_addr", r.RemoteAddr,
+	)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "monitor_stopped",
+		"monitor_id": id,
+	})
+}
+
+func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
+	if s.monitors == nil {
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := monitorDomain(w, r)
+	if !ok {
+		return
+	}
+	var body monitorModeBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperTo)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	state, err := s.monitors.SetMode(r.Context(), domain, strings.TrimSpace(r.PathValue("id")), mode, whisperTo)
+	if err != nil {
+		s.writeMonitorError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "mode_changed",
+		"monitor_id": state.ID,
+		"mode":       state.Mode,
+		"whisper_to": state.WhisperTo,
+		"monitor":    state,
+	})
+}
+
+func monitorDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
+	domain := telephony.NormalizeDomain(r.PathValue("domain"))
+	if domain == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
+		return "", false
+	}
+	return domain, true
+}
+
+func monitorRequestFromBody(domain string, body monitorCreateBody) (telephony.MonitorRequest, error) {
+	req := telephony.MonitorRequest{
+		Domain:          domain,
+		Supervisor:      strings.TrimSpace(body.Supervisor),
+		TargetCallID:    strings.TrimSpace(body.TargetCallID),
+		TargetExtension: strings.TrimSpace(body.TargetExtension),
+		Node:            strings.TrimSpace(body.Node),
+		DTMFControl:     true,
+	}
+	if req.Supervisor == "" {
+		return req, errors.New("supervisor is required")
+	}
+	if strings.ContainsAny(req.Supervisor, " \t\r\n") {
+		return req, errors.New("invalid supervisor")
+	}
+	if (req.TargetCallID == "") == (req.TargetExtension == "") {
+		return req, errors.New("exactly one of target_call_id or target_extension is required")
+	}
+	if req.Node != "" && req.TargetExtension != "" {
+		return req, errors.New("node is only valid with target_call_id")
+	}
+	if body.DTMFControl != nil {
+		req.DTMFControl = *body.DTMFControl
+	}
+	timeout := body.Timeout
+	if timeout == 0 {
+		timeout = defaultMonitorTimeout
+	}
+	if timeout < 5 || timeout > maxMonitorTimeout {
+		return req, errors.New("timeout must be between 5 and 120 seconds")
+	}
+	req.Timeout = time.Duration(timeout) * time.Second
+	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperTo)
+	if err != nil {
+		return req, err
+	}
+	req.Mode = mode
+	req.WhisperTo = whisperTo
+	return req, nil
+}
+
+func parseMonitorMode(rawMode, rawWhisper string) (telephony.MonitorMode, telephony.WhisperTarget, error) {
+	mode := telephony.MonitorMode(strings.ToLower(strings.TrimSpace(rawMode)))
+	switch mode {
+	case "":
+		mode = telephony.MonitorListen
+	case telephony.MonitorListen, telephony.MonitorWhisper, telephony.MonitorBarge:
+	default:
+		return "", "", errors.New("mode must be listen, whisper or barge")
+	}
+	whisperTo := telephony.WhisperTarget(strings.ToLower(strings.TrimSpace(rawWhisper)))
+	if mode == telephony.MonitorWhisper {
+		if whisperTo == "" {
+			whisperTo = telephony.WhisperTargetTarget
+		}
+		switch whisperTo {
+		case telephony.WhisperTargetTarget, telephony.WhisperTargetPeer:
+		default:
+			return "", "", errors.New("whisper_to must be target or peer")
+		}
+		return mode, whisperTo, nil
+	}
+	if whisperTo != "" && whisperTo != telephony.WhisperTargetTarget {
+		return "", "", errors.New("whisper_to requires whisper mode")
+	}
+	return mode, "", nil
+}
+
+func (s *Server) writeMonitorError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, telephony.ErrInvalidArgument):
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorNotFound):
+		writeError(w, http.StatusNotFound, "MONITOR_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorTargetNotFound):
+		writeError(w, http.StatusNotFound, "TARGET_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorTargetAmbiguous):
+		writeError(w, http.StatusConflict, "TARGET_AMBIGUOUS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorTargetNotActive):
+		writeError(w, http.StatusConflict, "TARGET_NOT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorTargetNotBridged):
+		writeError(w, http.StatusConflict, "CALL_NOT_MONITORABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorTargetHeld):
+		writeError(w, http.StatusConflict, "CALL_NOT_MONITORABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorSupervisorBusy):
+		writeError(w, http.StatusConflict, "SUPERVISOR_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorSupervisorTarget):
+		writeError(w, http.StatusConflict, "SUPERVISOR_IS_TARGET", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorCrossNode):
+		writeError(w, http.StatusConflict, "CROSS_NODE_MONITOR_UNSUPPORTED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorAlreadyActive):
+		writeError(w, http.StatusConflict, "MONITOR_ALREADY_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorNotActive):
+		writeError(w, http.StatusConflict, "MONITOR_NOT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrMonitorDTMFDisabled):
+		writeError(w, http.StatusConflict, "MONITOR_DTMF_DISABLED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDomainNotConfigured):
+		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrNodeUnavailable), errors.Is(err, telephony.ErrMonitorUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	default:
+		writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
+	}
+}

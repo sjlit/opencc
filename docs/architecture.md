@@ -251,6 +251,32 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 重启恢复坐席登录状态，应新增 session/audit 表，并以 registry 为实时权威，
 不能反过来让 DB 状态参与路由。
 
+## 监听 / 耳语 / 强插
+
+监控是“一次额外的 supervisor 呼叫 + FreeSWITCH eavesdrop 媒体 bug”，不是修改
+被监听 Call 的 bridge：
+
+- `telephony.MonitorManager` 是监控会话的唯一内存 owner；状态机为
+  `starting -> originating -> active -> ending -> ended/failed`；
+- supervisor 分机通过 `TryReserveExtension` 预留，避免和 ACD/外呼/其他监控并发；
+- 目标从 `target_call_id` 或 `target_extension` 解析，默认选择 bridged 的
+  agent leg（否则选非 primary leg）；
+- originate 使用 `origination_uuid = monitor_id`，并设置 `cc_role=supervisor`、
+  `cc_monitor_call/leg/mode`，因此监控呼叫在 `/calls` 和 ESL 中可识别；
+- FreeSWITCH `eavesdrop` 的模式由 channel variables 控制：
+  `eavesdrop_whisper_aleg/bleg`、`eavesdrop_bridge_aleg/bleg`、
+  `eavesdrop_enable_dtmf`；
+- 监听：bridge 两个方向，不注入 supervisor 音频；
+- 耳语 target：`whisper_bleg=true`，只有被监听 leg 听到班长；
+- 耳语 peer：`whisper_aleg=true`，只有对端听到班长；
+- 强插：两个 whisper 都打开，双方都听到班长；
+- DTMF `0/1/2/3/*` 由 FreeSWITCH 消费；`MonitorManager` 通过 `DTMF` ESL 事件
+  更新模式，API 切换模式则通过 `uuid_recv_dtmf` 注入；
+- 目标 leg 挂断/销毁/unbridge 时主动 `uuid_kill` supervisor；supervisor 挂断
+  只结束监控，不影响目标通话；
+- 监控会话不落独立表；结束后在内存保留 10 分钟供 API 查询，进程重启后状态丢失；
+- 只支持同一 FS 节点；跨节点需要媒体中继，暂不实现。
+
 ## CDR
 
 Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInfo`。`cdr.Writer`

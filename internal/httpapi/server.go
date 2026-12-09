@@ -96,6 +96,15 @@ type OutboundRouteStore interface {
 	DeleteOutboundRoute(ctx context.Context, domain, name string) error
 }
 
+// MonitorService is the supervisor eavesdrop control surface.
+type MonitorService interface {
+	Start(ctx context.Context, req telephony.MonitorRequest) (telephony.MonitorState, error)
+	Stop(ctx context.Context, domain, id string) error
+	SetMode(ctx context.Context, domain, id string, mode telephony.MonitorMode, whisperTo telephony.WhisperTarget) (telephony.MonitorState, error)
+	Get(ctx context.Context, domain, id string) (telephony.MonitorState, error)
+	List(ctx context.Context, domain string, all bool) []telephony.MonitorState
+}
+
 type Deps struct {
 	Config          *config.Config
 	Logger          *slog.Logger
@@ -113,6 +122,7 @@ type Deps struct {
 	InboundRoutes   InboundRouteStore
 	Trunks          TrunkStore
 	OutboundRoutes  OutboundRouteStore
+	Monitors        MonitorService
 	ConfigSnapshot  ConfigSnapshot
 	GatewayReloader GatewayReloader
 	FSXML           fsxml.Provider
@@ -136,6 +146,7 @@ type Server struct {
 	inboundRoutes   InboundRouteStore
 	trunks          TrunkStore
 	outboundRoutes  OutboundRouteStore
+	monitors        MonitorService
 	configSnapshot  ConfigSnapshot
 	gatewayReloader GatewayReloader
 	fsxml           fsxml.Provider
@@ -166,6 +177,7 @@ func New(deps Deps) *Server {
 		inboundRoutes:   deps.InboundRoutes,
 		trunks:          deps.Trunks,
 		outboundRoutes:  deps.OutboundRoutes,
+		monitors:        deps.Monitors,
 		configSnapshot:  deps.ConfigSnapshot,
 		gatewayReloader: deps.GatewayReloader,
 		fsxml:           deps.FSXML,
@@ -237,6 +249,11 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}", s.handleQueueUpdate)
 	api.HandleFunc("DELETE /api/v1/domains/{domain}/queues/{name}", s.handleQueueDelete)
 	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}/members", s.handleQueueMembers)
+	api.HandleFunc("GET /api/v1/domains/{domain}/monitors", s.handleMonitors)
+	api.HandleFunc("POST /api/v1/domains/{domain}/monitors", s.handleMonitorCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/monitors/{id}", s.handleMonitor)
+	api.HandleFunc("POST /api/v1/domains/{domain}/monitors/{id}/stop", s.handleMonitorStop)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/monitors/{id}/mode", s.handleMonitorMode)
 	api.HandleFunc("GET /api/v1/domains/{domain}/calls", s.handleCalls)
 	api.HandleFunc("GET /api/v1/domains/{domain}/calls/{id}", s.handleCall)
 	api.HandleFunc("POST /api/v1/domains/{domain}/calls", s.handleOriginate)

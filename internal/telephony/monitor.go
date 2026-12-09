@@ -1,0 +1,1014 @@
+package telephony
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjlit/opencc/internal/esl"
+)
+
+// MonitorMode is the initial media mode of an eavesdrop session.
+type MonitorMode string
+
+const (
+	MonitorListen  MonitorMode = "listen"
+	MonitorWhisper MonitorMode = "whisper"
+	MonitorBarge   MonitorMode = "barge"
+)
+
+// WhisperTarget selects which side of the monitored call hears the supervisor
+// in whisper mode. Target is the leg resolved by the monitor; peer is the other
+// side of the same bridge.
+type WhisperTarget string
+
+const (
+	WhisperTargetTarget WhisperTarget = "target"
+	WhisperTargetPeer   WhisperTarget = "peer"
+)
+
+const (
+	monitorStateStarting    = "starting"
+	monitorStateOriginating = "originating"
+	monitorStateActive      = "active"
+	monitorStateEnding      = "ending"
+	monitorStateEnded       = "ended"
+	monitorStateFailed      = "failed"
+
+	monitorRetention      = 10 * time.Minute
+	monitorOriginateGrace = 15 * time.Second
+	monitorEndingGrace    = 30 * time.Second
+	monitorDefaultTimeout = 30 * time.Second
+	monitorMaxTimeout     = 120 * time.Second
+)
+
+var (
+	ErrMonitorUnavailable      = errors.New("monitor manager is unavailable")
+	ErrMonitorNotFound         = errors.New("monitor not found")
+	ErrMonitorNotActive        = errors.New("monitor is not active")
+	ErrMonitorAlreadyActive    = errors.New("target call already has a monitor")
+	ErrMonitorTargetNotFound   = errors.New("monitor target not found")
+	ErrMonitorTargetAmbiguous  = errors.New("monitor target exists on multiple nodes; specify node")
+	ErrMonitorTargetNotActive  = errors.New("monitor target has no active call")
+	ErrMonitorTargetNotBridged = errors.New("monitor target call is not bridged")
+	ErrMonitorTargetHeld       = errors.New("monitor target call is held")
+	ErrMonitorSupervisorBusy   = errors.New("supervisor is busy")
+	ErrMonitorSupervisorTarget = errors.New("supervisor is the monitored target")
+	ErrMonitorCrossNode        = errors.New("supervisor and target must be on the same node")
+	ErrMonitorDTMFDisabled     = errors.New("dtmf monitor control is disabled")
+)
+
+// MonitorRequest asks opencc to originate a supervisor endpoint and attach it
+// to an existing bridged call with the FreeSWITCH eavesdrop application.
+// Exactly one of TargetCallID and TargetExtension must be set.
+type MonitorRequest struct {
+	Domain          string
+	Supervisor      string
+	TargetCallID    string
+	TargetExtension string
+	Node            string
+	Mode            MonitorMode
+	WhisperTo       WhisperTarget
+	DTMFControl     bool
+	Timeout         time.Duration
+}
+
+// MonitorState is the public state of one monitor session. ended/failed
+// sessions are retained briefly so an API caller can observe the final result.
+type MonitorState struct {
+	ID              string        `json:"id"`
+	Domain          string        `json:"domain"`
+	Node            string        `json:"node"`
+	Supervisor      string        `json:"supervisor"`
+	SupervisorLeg   string        `json:"supervisor_leg,omitempty"`
+	TargetCallID    string        `json:"target_call_id"`
+	TargetExtension string        `json:"target_extension,omitempty"`
+	TargetLeg       string        `json:"target_leg"`
+	Mode            MonitorMode   `json:"mode"`
+	WhisperTo       WhisperTarget `json:"whisper_to,omitempty"`
+	DTMFControl     bool          `json:"dtmf_control"`
+	State           string        `json:"state"`
+	JobID           string        `json:"job_id,omitempty"`
+	RequestedAt     time.Time     `json:"requested_at"`
+	AnsweredAt      *time.Time    `json:"answered_at,omitempty"`
+	EndedAt         *time.Time    `json:"ended_at,omitempty"`
+	EndReason       string        `json:"end_reason,omitempty"`
+	Error           string        `json:"error,omitempty"`
+}
+
+type monitorSession struct {
+	state      MonitorState
+	targetKey  CallKey
+	supervisor ExtensionKey
+	timeout    time.Duration
+	reserved   bool
+	endingAt   time.Time
+}
+
+// MonitorManager owns monitor session state and the eavesdrop originate
+// lifecycle. It is a CallEventSink and must be registered on the telephony
+// Manager after construction.
+type MonitorManager struct {
+	ctx     context.Context
+	calls   *Manager
+	nodes   *esl.NodeManager
+	domains *DomainRouter
+	logger  *slog.Logger
+
+	mutex        sync.Mutex
+	monitors     map[string]*monitorSession
+	byTarget     map[CallKey]string
+	bySupervisor map[ExtensionKey]string
+	closed       bool
+}
+
+func NewMonitorManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *MonitorManager {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &MonitorManager{
+		ctx:          ctx,
+		calls:        calls,
+		nodes:        nodes,
+		domains:      domains,
+		logger:       logger,
+		monitors:     make(map[string]*monitorSession),
+		byTarget:     make(map[CallKey]string),
+		bySupervisor: make(map[ExtensionKey]string),
+	}
+}
+
+// Run expires monitor sessions that never produced a usable supervisor call.
+func (m *MonitorManager) Run(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, target := range m.expire() {
+				m.hangupAsync(target.node, target.leg)
+			}
+		}
+	}
+}
+
+type monitorHangup struct {
+	node string
+	leg  string
+}
+
+func (m *MonitorManager) expire() []monitorHangup {
+	if m == nil {
+		return nil
+	}
+	now := time.Now()
+	var hangups []monitorHangup
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	for id, session := range m.monitors {
+		switch session.state.State {
+		case monitorStateStarting, monitorStateOriginating:
+			if now.Sub(session.state.RequestedAt) > session.timeout+monitorOriginateGrace {
+				m.finalizeLocked(session, monitorStateFailed, "no_answer", "supervisor did not answer")
+				if session.state.SupervisorLeg != "" {
+					hangups = append(hangups, monitorHangup{node: session.state.Node, leg: session.state.SupervisorLeg})
+				}
+			}
+		case monitorStateEnding:
+			if !session.endingAt.IsZero() && now.Sub(session.endingAt) > monitorEndingGrace {
+				m.finalizeLocked(session, monitorStateEnded, session.state.EndReason, "")
+			}
+		case monitorStateEnded, monitorStateFailed:
+			if session.state.EndedAt != nil && now.Sub(*session.state.EndedAt) > monitorRetention {
+				delete(m.monitors, id)
+			}
+		}
+	}
+	return hangups
+}
+
+// Start creates a monitor session and submits the supervisor originate. The
+// call is asynchronous; callers poll Get/List for the final state.
+func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (MonitorState, error) {
+	if m == nil || m.calls == nil || m.nodes == nil {
+		return MonitorState{}, ErrMonitorUnavailable
+	}
+	domain := NormalizeDomain(req.Domain)
+	if domain == "" {
+		return MonitorState{}, fmt.Errorf("%w: domain is required", ErrInvalidArgument)
+	}
+	supervisor := strings.TrimSpace(req.Supervisor)
+	if supervisor == "" || len(supervisor) > 64 || !extensionPattern.MatchString(supervisor) {
+		return MonitorState{}, fmt.Errorf("%w: invalid supervisor", ErrInvalidArgument)
+	}
+	target, info, err := m.resolveTarget(ctx, domain, req)
+	if err != nil {
+		return MonitorState{}, err
+	}
+	if supervisor == target.extension {
+		return MonitorState{}, ErrMonitorSupervisorTarget
+	}
+	for _, leg := range info.LegDetails {
+		if strings.TrimSpace(leg.Extension) == supervisor {
+			return MonitorState{}, ErrMonitorSupervisorTarget
+		}
+	}
+	if target.node != "" {
+		if err := m.checkNode(domain, target.node); err != nil {
+			return MonitorState{}, err
+		}
+	}
+
+	mode := req.Mode
+	switch mode {
+	case "":
+		mode = MonitorListen
+	case MonitorListen, MonitorWhisper, MonitorBarge:
+	default:
+		return MonitorState{}, fmt.Errorf("%w: invalid monitor mode", ErrInvalidArgument)
+	}
+	whisperTo := req.WhisperTo
+	if mode == MonitorWhisper {
+		if whisperTo == "" {
+			whisperTo = WhisperTargetTarget
+		}
+		switch whisperTo {
+		case WhisperTargetTarget, WhisperTargetPeer:
+		default:
+			return MonitorState{}, fmt.Errorf("%w: invalid whisper_to", ErrInvalidArgument)
+		}
+	} else {
+		if whisperTo != "" && whisperTo != WhisperTargetTarget {
+			return MonitorState{}, fmt.Errorf("%w: whisper_to requires whisper mode", ErrInvalidArgument)
+		}
+		whisperTo = ""
+	}
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = monitorDefaultTimeout
+	}
+	if timeout > monitorMaxTimeout {
+		timeout = monitorMaxTimeout
+	}
+	if timeout < 5*time.Second {
+		return MonitorState{}, fmt.Errorf("%w: timeout must be at least 5 seconds", ErrInvalidArgument)
+	}
+
+	monitorID := uuid.NewString()
+	now := time.Now()
+	session := &monitorSession{
+		state: MonitorState{
+			ID:              monitorID,
+			Domain:          domain,
+			Node:            target.node,
+			Supervisor:      supervisor,
+			TargetCallID:    target.key.ID,
+			TargetExtension: target.extension,
+			TargetLeg:       target.leg,
+			Mode:            mode,
+			WhisperTo:       whisperTo,
+			DTMFControl:     req.DTMFControl,
+			State:           monitorStateStarting,
+			RequestedAt:     now,
+		},
+		targetKey:  target.key,
+		supervisor: NewExtensionKey(domain, supervisor),
+		timeout:    timeout,
+	}
+
+	m.mutex.Lock()
+	if m.closed {
+		m.mutex.Unlock()
+		return MonitorState{}, ErrMonitorUnavailable
+	}
+	if id, ok := m.byTarget[target.key]; ok && m.monitors[id] != nil {
+		m.mutex.Unlock()
+		return MonitorState{}, ErrMonitorAlreadyActive
+	}
+	if m.bySupervisor[session.supervisor] != "" {
+		m.mutex.Unlock()
+		return MonitorState{}, ErrMonitorSupervisorBusy
+	}
+	m.monitors[monitorID] = session
+	m.byTarget[target.key] = monitorID
+	m.bySupervisor[session.supervisor] = monitorID
+	m.mutex.Unlock()
+
+	if err := m.calls.TryReserveExtension(domain, supervisor, monitorID, target.node); err != nil {
+		m.mutex.Lock()
+		m.removeMappingsLocked(session)
+		delete(m.monitors, monitorID)
+		m.mutex.Unlock()
+		if errors.Is(err, ErrExtensionBusy) {
+			return MonitorState{}, ErrMonitorSupervisorBusy
+		}
+		return MonitorState{}, err
+	}
+	m.mutex.Lock()
+	session.reserved = true
+	m.mutex.Unlock()
+
+	command := buildMonitorOriginate(session, target, mode, whisperTo, req.DTMFControl, timeout)
+	node, ok := m.nodes.Get(target.node)
+	if !ok || !node.Connected() {
+		m.failStart(session, ErrNodeUnavailable)
+		return MonitorState{}, ErrNodeUnavailable
+	}
+	jobID, err := node.BGAPI(ctx, command)
+	if err != nil {
+		m.failStart(session, err)
+		return MonitorState{}, fmt.Errorf("monitor originate: %w", err)
+	}
+
+	m.mutex.Lock()
+	if session.state.State == monitorStateStarting {
+		session.state.State = monitorStateOriginating
+		session.state.JobID = jobID
+	}
+	state := cloneMonitorState(session)
+	m.mutex.Unlock()
+	m.logger.Info("monitor requested",
+		"monitor_id", monitorID,
+		"domain", domain,
+		"node", target.node,
+		"supervisor", supervisor,
+		"target_call_id", target.key.ID,
+		"target_leg", target.leg,
+		"mode", mode,
+		"whisper_to", whisperTo,
+		"dtmf_control", req.DTMFControl,
+		"job_id", jobID,
+	)
+	return state, nil
+}
+
+func (m *MonitorManager) failStart(session *monitorSession, err error) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.finalizeLocked(session, monitorStateFailed, "originate_failed", err.Error())
+	m.logger.Warn("monitor originate failed",
+		"monitor_id", session.state.ID,
+		"domain", session.state.Domain,
+		"supervisor", session.state.Supervisor,
+		"error", err,
+	)
+}
+
+// Stop hangs up the supervisor leg. The monitor state is finalized by the
+// subsequent CHANNEL_HANGUP_COMPLETE event.
+func (m *MonitorManager) Stop(ctx context.Context, domain, id string) error {
+	session, node, err := m.activeSession(ctx, domain, id)
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	if session.state.State == monitorStateEnding || session.state.State == monitorStateEnded || session.state.State == monitorStateFailed {
+		m.mutex.Unlock()
+		return ErrMonitorNotActive
+	}
+	session.state.State = monitorStateEnding
+	session.state.EndReason = "stopped"
+	session.endingAt = time.Now()
+	leg := session.state.SupervisorLeg
+	m.mutex.Unlock()
+
+	m.logger.Info("monitor stop requested", "monitor_id", id, "node", session.state.Node, "supervisor_leg", leg)
+	if leg == "" {
+		// origination_uuid is the monitor ID, so we can kill the channel even
+		// before CHANNEL_CREATE arrives. If it is not created yet, the event
+		// sink will hang it up as soon as it appears.
+		leg = session.state.ID
+	}
+	if _, err := node.API(ctx, "uuid_kill "+leg+" NORMAL_CLEARING"); err != nil {
+		m.logger.Debug("monitor stop before answer", "monitor_id", id, "error", err)
+	}
+	return nil
+}
+
+// SetMode changes the media mode of an active session using eavesdrop's DTMF
+// control. The state is updated after the DTMF command is accepted.
+func (m *MonitorManager) SetMode(ctx context.Context, domain, id string, mode MonitorMode, whisperTo WhisperTarget) (MonitorState, error) {
+	session, node, err := m.activeSession(ctx, domain, id)
+	if err != nil {
+		return MonitorState{}, err
+	}
+	switch mode {
+	case MonitorListen, MonitorWhisper, MonitorBarge:
+	default:
+		return MonitorState{}, fmt.Errorf("%w: invalid monitor mode", ErrInvalidArgument)
+	}
+	if mode == MonitorWhisper {
+		if whisperTo == "" {
+			whisperTo = WhisperTargetTarget
+		}
+		switch whisperTo {
+		case WhisperTargetTarget, WhisperTargetPeer:
+		default:
+			return MonitorState{}, fmt.Errorf("%w: invalid whisper_to", ErrInvalidArgument)
+		}
+	} else {
+		if whisperTo != "" && whisperTo != WhisperTargetTarget {
+			return MonitorState{}, fmt.Errorf("%w: whisper_to requires whisper mode", ErrInvalidArgument)
+		}
+		whisperTo = ""
+	}
+
+	m.mutex.Lock()
+	if session.state.State != monitorStateActive {
+		m.mutex.Unlock()
+		return MonitorState{}, ErrMonitorNotActive
+	}
+	if !session.state.DTMFControl {
+		m.mutex.Unlock()
+		return MonitorState{}, ErrMonitorDTMFDisabled
+	}
+	leg := session.state.SupervisorLeg
+	m.mutex.Unlock()
+	if leg == "" {
+		return MonitorState{}, ErrMonitorNotActive
+	}
+	digit := monitorModeDigit(mode, whisperTo)
+	if _, err := node.API(ctx, "uuid_recv_dtmf "+leg+" "+digit); err != nil {
+		return MonitorState{}, fmt.Errorf("change monitor mode: %w", err)
+	}
+	m.mutex.Lock()
+	if session.state.State == monitorStateActive {
+		session.state.Mode = mode
+		session.state.WhisperTo = whisperTo
+	}
+	state := cloneMonitorState(session)
+	m.mutex.Unlock()
+	m.logger.Info("monitor mode changed",
+		"monitor_id", id, "mode", mode, "whisper_to", whisperTo, "dtmf_digit", digit)
+	return state, nil
+}
+
+func (m *MonitorManager) Get(ctx context.Context, domain, id string) (MonitorState, error) {
+	if m == nil {
+		return MonitorState{}, ErrMonitorUnavailable
+	}
+	domain = NormalizeDomain(domain)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	session, ok := m.monitors[strings.TrimSpace(id)]
+	if !ok || (domain != "" && session.state.Domain != domain) {
+		return MonitorState{}, ErrMonitorNotFound
+	}
+	return cloneMonitorState(session), nil
+}
+
+func (m *MonitorManager) List(ctx context.Context, domain string, all bool) []MonitorState {
+	if m == nil {
+		return []MonitorState{}
+	}
+	domain = NormalizeDomain(domain)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	result := make([]MonitorState, 0, len(m.monitors))
+	for _, session := range m.monitors {
+		if domain != "" && session.state.Domain != domain {
+			continue
+		}
+		if !all && (session.state.State == monitorStateEnded || session.state.State == monitorStateFailed) {
+			continue
+		}
+		result = append(result, cloneMonitorState(session))
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].RequestedAt.Equal(result[j].RequestedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].RequestedAt.After(result[j].RequestedAt)
+	})
+	return result
+}
+
+func (m *MonitorManager) activeSession(ctx context.Context, domain, id string) (*monitorSession, *esl.Client, error) {
+	if m == nil || m.nodes == nil {
+		return nil, nil, ErrMonitorUnavailable
+	}
+	domain = NormalizeDomain(domain)
+	id = strings.TrimSpace(id)
+	m.mutex.Lock()
+	session, ok := m.monitors[id]
+	if !ok || (domain != "" && session.state.Domain != domain) {
+		m.mutex.Unlock()
+		return nil, nil, ErrMonitorNotFound
+	}
+	state := session.state.State
+	nodeName := session.state.Node
+	m.mutex.Unlock()
+	if state == monitorStateEnded || state == monitorStateFailed || state == monitorStateEnding {
+		return nil, nil, ErrMonitorNotActive
+	}
+	node, ok := m.nodes.Get(nodeName)
+	if !ok || !node.Connected() {
+		return nil, nil, ErrNodeUnavailable
+	}
+	return session, node, nil
+}
+
+type monitorTarget struct {
+	key       CallKey
+	node      string
+	extension string
+	leg       string
+	domain    string
+}
+
+func (m *MonitorManager) resolveTarget(ctx context.Context, domain string, req MonitorRequest) (monitorTarget, CallInfo, error) {
+	callID := strings.TrimSpace(req.TargetCallID)
+	targetExtension := strings.TrimSpace(req.TargetExtension)
+	if (callID == "") == (targetExtension == "") {
+		return monitorTarget{}, CallInfo{}, fmt.Errorf("%w: exactly one of target_call_id or target_extension is required", ErrInvalidArgument)
+	}
+	if targetExtension != "" && !extensionPattern.MatchString(targetExtension) {
+		return monitorTarget{}, CallInfo{}, fmt.Errorf("%w: invalid target_extension", ErrInvalidArgument)
+	}
+
+	var key CallKey
+	if callID != "" {
+		node := strings.TrimSpace(req.Node)
+		if node != "" {
+			key = CallKey{Node: node, ID: callID}
+			if _, ok := m.calls.Get(key); !ok {
+				return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotFound
+			}
+		} else {
+			calls := m.calls.FindByID(domain, callID)
+			switch len(calls) {
+			case 0:
+				return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotFound
+			case 1:
+				key = calls[0].Key()
+			default:
+				return monitorTarget{}, CallInfo{}, ErrMonitorTargetAmbiguous
+			}
+		}
+		call, ok := m.calls.Get(key)
+		if !ok {
+			return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotFound
+		}
+		info := call.Snapshot()
+		if info.Domain != "" && NormalizeDomain(info.Domain) != domain {
+			return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotFound
+		}
+		leg, err := chooseMonitorLeg(info)
+		if err != nil {
+			return monitorTarget{}, CallInfo{}, err
+		}
+		return monitorTarget{
+			key:       key,
+			node:      key.Node,
+			extension: strings.TrimSpace(leg.Extension),
+			leg:       leg.ID,
+			domain:    domain,
+		}, info, nil
+	}
+
+	binding, ok := m.calls.ExtensionBinding(domain, targetExtension)
+	if !ok || binding.CallKey.ID == "" {
+		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotActive
+	}
+	call, ok := m.calls.Get(binding.CallKey)
+	if !ok {
+		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotActive
+	}
+	info := call.Snapshot()
+	if info.Domain != "" && NormalizeDomain(info.Domain) != domain {
+		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotActive
+	}
+	leg, err := chooseMonitorLeg(info)
+	if err != nil {
+		return monitorTarget{}, CallInfo{}, err
+	}
+	// Prefer the leg that actually belongs to the requested extension. The
+	// registry anchor is normally the agent leg, but a device can appear on
+	// more than one leg of the same call.
+	for _, item := range info.LegDetails {
+		if item.ID == binding.LegID && item.State == string(LegBridged) {
+			leg = item
+			break
+		}
+	}
+	if leg.ID == "" {
+		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotActive
+	}
+	return monitorTarget{
+		key:       binding.CallKey,
+		node:      binding.CallKey.Node,
+		extension: targetExtension,
+		leg:       leg.ID,
+		domain:    domain,
+	}, info, nil
+}
+
+func chooseMonitorLeg(info CallInfo) (LegInfo, error) {
+	if info.State != StateBridged.String() {
+		return LegInfo{}, ErrMonitorTargetNotBridged
+	}
+	var agent, alternate, primary *LegInfo
+	for i := range info.LegDetails {
+		item := &info.LegDetails[i]
+		if item.State != string(LegBridged) || !legIDPattern.MatchString(item.ID) {
+			continue
+		}
+		if item.Role == "agent" && agent == nil {
+			agent = item
+		}
+		if !item.Primary && alternate == nil {
+			alternate = item
+		}
+		if item.Primary && primary == nil {
+			primary = item
+		}
+	}
+	var chosen *LegInfo
+	switch {
+	case agent != nil:
+		chosen = agent
+	case alternate != nil:
+		chosen = alternate
+	case primary != nil:
+		chosen = primary
+	default:
+		return LegInfo{}, ErrMonitorTargetNotBridged
+	}
+	if chosen.Held {
+		return LegInfo{}, ErrMonitorTargetHeld
+	}
+	return *chosen, nil
+}
+
+func (m *MonitorManager) checkNode(domain, node string) error {
+	if node == "" {
+		return ErrMonitorTargetNotActive
+	}
+	if m.domains != nil {
+		if _, ok := m.domains.Nodes(domain); !ok {
+			return fmt.Errorf("%w: %s", ErrDomainNotConfigured, domain)
+		}
+		if !m.domains.Allowed(domain, node) {
+			return ErrMonitorCrossNode
+		}
+	}
+	if m.nodes == nil {
+		return ErrNodeUnavailable
+	}
+	client, ok := m.nodes.Get(node)
+	if !ok || !client.Connected() {
+		return ErrNodeUnavailable
+	}
+	return nil
+}
+
+func buildMonitorOriginate(session *monitorSession, target monitorTarget, mode MonitorMode, whisperTo WhisperTarget, dtmf bool, timeout time.Duration) string {
+	vars := map[string]string{
+		"origination_uuid":             session.state.ID,
+		"origination_caller_id_name":   "supervisor",
+		"origination_caller_id_number": session.state.Supervisor,
+		"originate_timeout":            strconv.Itoa(int(timeout / time.Second)),
+		"ignore_early_media":           "true",
+		"cc_call_uuid":                 session.state.ID,
+		"cc_domain":                    session.state.Domain,
+		"cc_extension":                 session.state.Supervisor,
+		"cc_role":                      "supervisor",
+		"cc_primary":                   "true",
+		"cc_scene":                     "monitor",
+		"cc_monitor_call":              target.key.ID,
+		"cc_monitor_leg":               target.leg,
+		"cc_monitor_mode":              string(mode),
+		"eavesdrop_enable_dtmf":        strconv.FormatBool(dtmf),
+		"eavesdrop_bridge_aleg":        "true",
+		"eavesdrop_bridge_bleg":        "true",
+	}
+	whisperAleg := false
+	whisperBleg := false
+	switch mode {
+	case MonitorWhisper:
+		if whisperTo == WhisperTargetPeer {
+			whisperAleg = true
+		} else {
+			whisperBleg = true
+		}
+	case MonitorBarge:
+		whisperAleg = true
+		whisperBleg = true
+	}
+	vars["eavesdrop_whisper_aleg"] = strconv.FormatBool(whisperAleg)
+	vars["eavesdrop_whisper_bleg"] = strconv.FormatBool(whisperBleg)
+
+	keys := make([]string, 0, len(vars))
+	for key := range vars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var command strings.Builder
+	command.WriteString("originate {")
+	for i, key := range keys {
+		if i > 0 {
+			command.WriteByte(',')
+		}
+		command.WriteString(key)
+		command.WriteByte('=')
+		command.WriteString(vars[key])
+	}
+	command.WriteString("}user/")
+	command.WriteString(session.state.Supervisor)
+	command.WriteByte('@')
+	command.WriteString(session.state.Domain)
+	command.WriteString(" &eavesdrop(")
+	command.WriteString(target.leg)
+	command.WriteByte(')')
+	return command.String()
+}
+
+func monitorModeDigit(mode MonitorMode, whisperTo WhisperTarget) string {
+	switch mode {
+	case MonitorListen:
+		return "0"
+	case MonitorBarge:
+		return "3"
+	case MonitorWhisper:
+		if whisperTo == WhisperTargetPeer {
+			return "1"
+		}
+		return "2"
+	default:
+		return "0"
+	}
+}
+
+// CallEvent implements telephony.CallEventSink.
+func (m *MonitorManager) CallEvent(key CallKey, event *esl.Event) {
+	if m == nil || event == nil {
+		return
+	}
+	m.mutex.Lock()
+	if session := m.monitors[key.ID]; session != nil {
+		m.handleSupervisorEventLocked(session, event)
+		hangupLeg := ""
+		if event.Name() == "CHANNEL_CREATE" && session.state.State == monitorStateEnding {
+			hangupLeg = session.state.SupervisorLeg
+		}
+		nodeName := session.state.Node
+		m.mutex.Unlock()
+		if hangupLeg != "" {
+			m.hangupAsync(nodeName, hangupLeg)
+		}
+		return
+	}
+	monitorID, ok := m.byTarget[key]
+	if !ok {
+		m.mutex.Unlock()
+		return
+	}
+	session := m.monitors[monitorID]
+	m.mutex.Unlock()
+	if session != nil {
+		m.handleTargetEvent(session, event)
+	}
+}
+
+func (m *MonitorManager) handleSupervisorEventLocked(session *monitorSession, event *esl.Event) {
+	switch event.Name() {
+	case "CHANNEL_CREATE":
+		if session.state.SupervisorLeg == "" {
+			session.state.SupervisorLeg = event.UniqueID()
+		}
+	case "CHANNEL_ANSWER":
+		if session.state.State == monitorStateOriginating || session.state.State == monitorStateStarting {
+			session.state.State = monitorStateActive
+			at := event.Timestamp()
+			session.state.AnsweredAt = &at
+		}
+	case "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
+		if session.state.State == monitorStateEnded || session.state.State == monitorStateFailed {
+			return
+		}
+		cause := strings.TrimSpace(event.Get("Hangup-Cause"))
+		state, reason := monitorHangupResult(cause)
+		if session.state.EndReason != "" {
+			reason = session.state.EndReason
+			if reason != "normal" && reason != "stopped" && reason != "target_ended" && reason != "target_unbridged" {
+				state = monitorStateFailed
+			}
+		}
+		m.finalizeLocked(session, state, reason, "")
+	case "DTMF":
+		if session.state.State != monitorStateActive || !session.state.DTMFControl {
+			return
+		}
+		digit := strings.TrimSpace(event.Getter("DTMF-Digit", "DTMF-Digits"))
+		if digit == "" {
+			return
+		}
+		m.applyDTMFDigitLocked(session, digit[0])
+	}
+}
+
+func (m *MonitorManager) applyDTMFDigitLocked(session *monitorSession, digit byte) {
+	switch digit {
+	case '0':
+		session.state.Mode = MonitorListen
+		session.state.WhisperTo = ""
+	case '1':
+		session.state.Mode = MonitorWhisper
+		session.state.WhisperTo = WhisperTargetPeer
+	case '2':
+		session.state.Mode = MonitorWhisper
+		session.state.WhisperTo = WhisperTargetTarget
+	case '3':
+		session.state.Mode = MonitorBarge
+		session.state.WhisperTo = ""
+	case '*':
+		session.state.State = monitorStateEnding
+		session.endingAt = time.Now()
+		session.state.EndReason = "supervisor_ended"
+	}
+}
+
+func (m *MonitorManager) handleTargetEvent(session *monitorSession, event *esl.Event) {
+	if event.Name() != "CHANNEL_HANGUP_COMPLETE" && event.Name() != "CHANNEL_DESTROY" && event.Name() != "CHANNEL_UNBRIDGE" {
+		return
+	}
+	if !monitorEventInvolvesLeg(event, session.state.TargetLeg) {
+		return
+	}
+	reason := "target_ended"
+	if event.Name() == "CHANNEL_UNBRIDGE" {
+		reason = "target_unbridged"
+	}
+	m.stopSupervisorAsync(session, reason)
+}
+
+func monitorEventInvolvesLeg(event *esl.Event, leg string) bool {
+	if leg == "" {
+		return false
+	}
+	for _, id := range []string{
+		event.UniqueID(),
+		event.Get("Bridge-A-Unique-ID"),
+		event.Get("Bridge-B-Unique-ID"),
+	} {
+		if id == leg {
+			return true
+		}
+	}
+	return false
+}
+
+func monitorHangupResult(cause string) (string, string) {
+	switch strings.ToUpper(strings.TrimSpace(cause)) {
+	case "", "NORMAL_CLEARING", "NORMAL_RELEASE", "NORMAL_UNSPECIFIED", "MANAGER_REQUEST":
+		return monitorStateEnded, "normal"
+	case "ORIGINATOR_CANCEL", "CALL_CANCELED":
+		return monitorStateEnded, "canceled"
+	case "NO_ANSWER", "NO_USER_RESPONSE":
+		return monitorStateFailed, "no_answer"
+	case "USER_BUSY", "CALL_REJECTED":
+		return monitorStateFailed, "busy"
+	default:
+		return monitorStateFailed, "failed"
+	}
+}
+
+func (m *MonitorManager) stopSupervisorAsync(session *monitorSession, reason string) {
+	m.mutex.Lock()
+	if session.state.State == monitorStateEnding || session.state.State == monitorStateEnded || session.state.State == monitorStateFailed {
+		m.mutex.Unlock()
+		return
+	}
+	session.state.State = monitorStateEnding
+	session.endingAt = time.Now()
+	if session.state.EndReason == "" {
+		session.state.EndReason = reason
+	}
+	leg := session.state.SupervisorLeg
+	nodeName := session.state.Node
+	m.mutex.Unlock()
+	if leg == "" {
+		leg = session.state.ID
+	}
+	m.hangupAsync(nodeName, leg)
+}
+
+func (m *MonitorManager) hangupAsync(nodeName, leg string) {
+	if m == nil || m.nodes == nil || leg == "" {
+		return
+	}
+	node, ok := m.nodes.Get(nodeName)
+	if !ok || !node.Connected() {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := node.API(ctx, "uuid_kill "+leg+" NORMAL_CLEARING"); err != nil {
+			m.logger.Warn("monitor supervisor hangup failed",
+				"monitor_id", leg, "node", nodeName, "error", err)
+		}
+	}()
+}
+
+// CallClosed implements telephony.CallEventSink.
+func (m *MonitorManager) CallClosed(key CallKey) {
+	if m == nil {
+		return
+	}
+	m.mutex.Lock()
+	if session := m.monitors[key.ID]; session != nil {
+		state := monitorStateEnded
+		reason := session.state.EndReason
+		if reason == "" {
+			reason = "normal"
+		}
+		if session.state.State == monitorStateFailed {
+			state = monitorStateFailed
+		}
+		m.finalizeLocked(session, state, reason, session.state.Error)
+	}
+	var sessions []*monitorSession
+	if monitorID, ok := m.byTarget[key]; ok {
+		if session := m.monitors[monitorID]; session != nil {
+			sessions = append(sessions, session)
+		}
+	}
+	m.mutex.Unlock()
+	for _, session := range sessions {
+		m.stopSupervisorAsync(session, "target_ended")
+	}
+}
+
+func (m *MonitorManager) finalizeLocked(session *monitorSession, state, reason, errMessage string) {
+	if session == nil {
+		return
+	}
+	if session.state.State == monitorStateEnded || session.state.State == monitorStateFailed {
+		return
+	}
+	now := time.Now()
+	session.state.State = state
+	if reason != "" {
+		session.state.EndReason = reason
+	}
+	session.state.Error = errMessage
+	session.state.EndedAt = &now
+	m.releaseReservationLocked(session)
+	m.removeMappingsLocked(session)
+	m.logger.Info("monitor ended",
+		"monitor_id", session.state.ID,
+		"domain", session.state.Domain,
+		"node", session.state.Node,
+		"supervisor", session.state.Supervisor,
+		"target_call_id", session.state.TargetCallID,
+		"state", state,
+		"reason", session.state.EndReason,
+	)
+}
+
+func (m *MonitorManager) releaseReservationLocked(session *monitorSession) {
+	if !session.reserved || m.calls == nil {
+		return
+	}
+	m.calls.ReleaseExtensionReservation(session.state.Domain, session.state.Supervisor, session.state.ID)
+	session.reserved = false
+}
+
+func (m *MonitorManager) removeMappingsLocked(session *monitorSession) {
+	if m.byTarget[session.targetKey] == session.state.ID {
+		delete(m.byTarget, session.targetKey)
+	}
+	if m.bySupervisor[session.supervisor] == session.state.ID {
+		delete(m.bySupervisor, session.supervisor)
+	}
+}
+
+func cloneMonitorState(session *monitorSession) MonitorState {
+	state := session.state
+	if session.state.AnsweredAt != nil {
+		at := *session.state.AnsweredAt
+		state.AnsweredAt = &at
+	}
+	if session.state.EndedAt != nil {
+		at := *session.state.EndedAt
+		state.EndedAt = &at
+	}
+	return state
+}
