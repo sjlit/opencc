@@ -390,6 +390,50 @@ func TestExtensionRegistryReconcileKeepsRegistrationRefreshedDuringQuery(t *test
 	}
 }
 
+func TestExtensionRegistrySyncDoesNotResurrectUnregistered(t *testing.T) {
+	reg := NewExtensionRegistry()
+	expires := time.Now().Add(time.Hour)
+	reg.SetRegistration(testDomain, "1001", Registration{
+		Node:      "fs1",
+		ExpiresAt: &expires,
+	})
+
+	queryStarted := time.Now()
+	reg.ClearRegistration(testDomain, "1001")
+	info := Registration{Node: "fs1", ExpiresAt: &expires}
+	if applied := reg.SetRegistrationFromSync(testDomain, "1001", info, queryStarted); applied {
+		t.Fatal("sync result must not resurrect an unregister that raced the query")
+	}
+	if _, ok := reg.Registration(testDomain, "1001"); ok {
+		t.Fatal("registration should remain cleared")
+	}
+}
+
+func TestExtensionRegistrySyncDoesNotOverwriteLiveRegistration(t *testing.T) {
+	reg := NewExtensionRegistry()
+	queryStarted := time.Now()
+	expires := time.Now().Add(time.Hour)
+	live := Registration{
+		Node:      "fs1",
+		Contact:   "sip:live@192.0.2.10:5060",
+		ExpiresAt: &expires,
+	}
+	reg.SetRegistration(testDomain, "1001", live)
+
+	stale := Registration{
+		Node:      "fs1",
+		Contact:   "sip:stale@192.0.2.11:5060",
+		ExpiresAt: &expires,
+	}
+	if applied := reg.SetRegistrationFromSync(testDomain, "1001", stale, queryStarted); applied {
+		t.Fatal("sync result must not overwrite a fresher live registration")
+	}
+	got, ok := reg.Registration(testDomain, "1001")
+	if !ok || got.Contact != live.Contact {
+		t.Fatalf("registration = %+v, want live contact", got)
+	}
+}
+
 func TestExtensionRegistryRegistration(t *testing.T) {
 	reg := NewExtensionRegistry()
 	registeredAt := time.Now()

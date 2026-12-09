@@ -128,14 +128,21 @@ type ExtensionRegistry struct {
 	byLeg         map[LegKey]ExtensionKey
 	agents        map[ExtensionKey]*agentRuntime
 	registrations map[ExtensionKey]Registration
+	// registrationCleared keeps short-lived tombstones so a reconnect
+	// reconciliation query that started before an unregister cannot resurrect
+	// the registration with stale query data.
+	registrationCleared map[ExtensionKey]time.Time
 }
+
+const registrationTombstoneTTL = 10 * time.Minute
 
 func NewExtensionRegistry() *ExtensionRegistry {
 	return &ExtensionRegistry{
-		byExtension:   make(map[ExtensionKey]ExtensionBinding),
-		byLeg:         make(map[LegKey]ExtensionKey),
-		agents:        make(map[ExtensionKey]*agentRuntime),
-		registrations: make(map[ExtensionKey]Registration),
+		byExtension:         make(map[ExtensionKey]ExtensionBinding),
+		byLeg:               make(map[LegKey]ExtensionKey),
+		agents:              make(map[ExtensionKey]*agentRuntime),
+		registrations:       make(map[ExtensionKey]Registration),
+		registrationCleared: make(map[ExtensionKey]time.Time),
 	}
 }
 
@@ -277,8 +284,39 @@ func (r *ExtensionRegistry) SetRegistration(domain, extension string, reg Regist
 	}
 	reg.lastSeen = now
 	r.mutex.Lock()
+	delete(r.registrationCleared, key)
 	r.registrations[key] = reg
 	r.mutex.Unlock()
+}
+
+// SetRegistrationFromSync applies one registration read from
+// `show registrations as json`. It refuses to overwrite state that changed
+// after the query started, so a concurrent unregister cannot be resurrected
+// and a concurrent live registration keeps its fresher contact data.
+func (r *ExtensionRegistry) SetRegistrationFromSync(domain, extension string, reg Registration, queryStarted time.Time) bool {
+	key := NewExtensionKey(domain, extension)
+	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+		return false
+	}
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if clearedAt, ok := r.registrationCleared[key]; ok {
+		if clearedAt.After(queryStarted) {
+			return false
+		}
+		delete(r.registrationCleared, key)
+	}
+	if existing, ok := r.registrations[key]; ok && existing.lastSeen.After(queryStarted) {
+		return false
+	}
+	reg.Registered = true
+	if reg.RegisteredAt == nil {
+		reg.RegisteredAt = &now
+	}
+	reg.lastSeen = now
+	r.registrations[key] = reg
+	return true
 }
 
 // ReconcileNodeRegistrations removes registrations for node that are absent
@@ -321,9 +359,23 @@ func (r *ExtensionRegistry) ClearRegistration(domain, extension string) {
 	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
 		return
 	}
+	now := time.Now()
 	r.mutex.Lock()
 	delete(r.registrations, key)
+	if r.registrationCleared == nil {
+		r.registrationCleared = make(map[ExtensionKey]time.Time)
+	}
+	r.registrationCleared[key] = now
+	r.pruneRegistrationClearedLocked(now)
 	r.mutex.Unlock()
+}
+
+func (r *ExtensionRegistry) pruneRegistrationClearedLocked(now time.Time) {
+	for key, clearedAt := range r.registrationCleared {
+		if now.Sub(clearedAt) > registrationTombstoneTTL {
+			delete(r.registrationCleared, key)
+		}
+	}
 }
 
 // Registration returns the current registration. Expired registrations are

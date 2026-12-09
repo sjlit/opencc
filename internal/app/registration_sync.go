@@ -57,7 +57,8 @@ func (a *App) syncRegistrations(ctx context.Context) {
 // syncNodeRegistrations reads the authoritative registration list from one
 // node. When prune is set, entries that were present before the query and are
 // no longer reported are removed, unless a live event refreshed them while the
-// query was in flight.
+// query was in flight. Upserts use SetRegistrationFromSync so a concurrent
+// unregister is not resurrected by stale query data.
 func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune bool) int {
 	client, ok := a.nodes.Get(nodeName)
 	if !ok || !client.Connected() {
@@ -93,7 +94,7 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 			expires := time.Unix(registration.Expires, 0)
 			info.ExpiresAt = &expires
 		}
-		a.calls.Devices().SetRegistration(domain, registration.User, info)
+		a.calls.Devices().SetRegistrationFromSync(domain, registration.User, info, startedAt)
 	}
 
 	if prune {
