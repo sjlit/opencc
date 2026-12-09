@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/acd"
 )
 
 func TestConfigSnapshotManager(t *testing.T) {
@@ -63,5 +66,47 @@ func TestConfigSnapshotManager(t *testing.T) {
 	status := manager.Status()
 	if status.Generation != 1 || status.Devices == 0 || status.Trunks == 0 || status.OutboundRoutes == 0 {
 		t.Fatalf("unexpected status: %+v", status)
+	}
+	if status.Stale || status.LastError != "" || status.LastAttemptAt.IsZero() {
+		t.Fatalf("unexpected reload status: %+v", status)
+	}
+	if profiles := snapshot.GatewayProfiles(); len(profiles) != 1 || profiles[0] != "default" {
+		t.Fatalf("gateway profiles = %v", profiles)
+	}
+}
+
+func TestSnapshotManagerTracksReloadFailures(t *testing.T) {
+	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
+	manager.recordFailure(errors.New("database is down"))
+	status := manager.Status()
+	if !status.Stale || status.ConsecutiveFailures != 1 || status.LastError != "database is down" {
+		t.Fatalf("unexpected failure status: %+v", status)
+	}
+	manager.recordSuccess()
+	status = manager.Status()
+	if status.Stale || status.ConsecutiveFailures != 0 || status.LastError != "" {
+		t.Fatalf("unexpected success status: %+v", status)
+	}
+}
+
+func TestConfigSnapshotDerivedLists(t *testing.T) {
+	snapshot := &ConfigSnapshot{
+		gateways: []Trunk{
+			{Name: "b", Profile: "edge"},
+			{Name: "a", Profile: "default"},
+			{Name: "c", Profile: "edge"},
+		},
+		queues: map[string]map[string]acd.QueueDefinition{
+			"b.example.com": {"support": {Domain: "b.example.com", Name: "support"}},
+			"a.example.com": {"sales": {Domain: "a.example.com", Name: "sales"}},
+		},
+	}
+	profiles := snapshot.GatewayProfiles()
+	if len(profiles) != 2 || profiles[0] != "default" || profiles[1] != "edge" {
+		t.Fatalf("profiles = %v", profiles)
+	}
+	queues := snapshot.QueueDefinitions()
+	if len(queues) != 2 || queues[0].Name != "sales" || queues[1].Name != "support" {
+		t.Fatalf("queues = %+v", queues)
 	}
 }

@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
@@ -38,6 +40,15 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
+		route := r.Pattern
+		if route == "" {
+			route = "unmatched"
+		}
+		metrics.Counter("http_requests_total", map[string]string{
+			"method": r.Method,
+			"route":  route,
+			"status": strconv.Itoa(status),
+		}).Add(1)
 		principal, _ := auth.PrincipalFromContext(r.Context())
 		s.logger.Info("http request",
 			"request_id", requestID(r.Context()),

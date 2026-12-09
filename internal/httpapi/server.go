@@ -13,7 +13,6 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/ivr"
-	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -190,6 +189,7 @@ type Server struct {
 	auditStop       chan struct{}
 	auditDone       chan struct{}
 	auditCloseOnce  sync.Once
+	loginLimiter    *rateLimiter
 	handler         http.Handler
 	startAt         time.Time
 }
@@ -224,6 +224,7 @@ func New(deps Deps) *Server {
 		authService:     deps.Auth,
 		users:           deps.Users,
 		audit:           deps.Audit,
+		loginLimiter:    newRateLimiter(),
 		startAt:         time.Now(),
 	}
 	s.handler = s.routes()
@@ -303,7 +304,7 @@ func (s *Server) routes() http.Handler {
 	public := http.NewServeMux()
 	public.HandleFunc("GET /healthz", s.handleHealth)
 	public.HandleFunc("GET /readyz", s.handleReady)
-	public.Handle("GET /metrics", metrics.Handler())
+	public.Handle("GET /metrics", s.metricsHandler())
 	public.Handle("/fs/xml", fsxml.New(s.logger, s.fsxml, fsxml.Options{
 		Enabled:      s.cfg.FSXML.Enabled,
 		AllowAll:     s.cfg.FSXML.AllowAll,

@@ -125,7 +125,9 @@ func (s *Server) handleTrunkCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	created, err := s.trunks.GetTrunk(r.Context(), trunk.Domain, trunk.Name)
 	if err != nil {
 		s.writeTrunkError(w, r, err)
@@ -178,7 +180,9 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	updated, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
 		s.writeTrunkError(w, r, err)
@@ -219,7 +223,9 @@ func (s *Server) handleTrunkDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	if existing.Mode == store.TrunkModePeer || existing.Mode == store.TrunkModeRegister {
 		s.requestKillGateway(existing.Profile, existing.GatewayName)
 	}

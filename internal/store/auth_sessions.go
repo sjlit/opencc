@@ -171,10 +171,17 @@ func (r *SessionRepository) RevokeUserSessions(ctx context.Context, userID uint6
 }
 
 func (r *SessionRepository) DeleteExpiredSessions(ctx context.Context, before time.Time) error {
+	// Split the OR into two indexed deletes: the old single statement could not
+	// use the expires_at index because revoked_at had no index at all.
 	if err := r.db.WithContext(ctx).
-		Where("expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)", before, before).
+		Where("expires_at < ?", before).
 		Delete(&model.AuthSession{}).Error; err != nil {
 		return fmt.Errorf("delete expired sessions: %w", err)
+	}
+	if err := r.db.WithContext(ctx).
+		Where("revoked_at IS NOT NULL AND revoked_at < ?", before).
+		Delete(&model.AuthSession{}).Error; err != nil {
+		return fmt.Errorf("delete revoked sessions: %w", err)
 	}
 	return nil
 }

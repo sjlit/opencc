@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -30,6 +31,9 @@ const (
 	maxRetryDelay      = 60 * time.Second
 	maxWrapUp          = 5 * time.Minute
 	dispatchInterval   = 500 * time.Millisecond
+
+	queueReloadRetryInterval = 5 * time.Second
+	queueReloadRetryMaxDelay = time.Minute
 )
 
 type queueKey struct {
@@ -110,6 +114,17 @@ type manager struct {
 	queues      map[queueKey]*queueState
 	dispatching map[queueKey]bool
 	dirty       map[queueKey]bool
+
+	reloadMutex sync.Mutex
+	dirtyQueues map[queueKey]queueReloadState
+}
+
+// queueReloadState tracks a failed ReloadQueue so the manager can retry it in
+// the background. A database write has already committed at this point, so
+// dropping the reload would leave the ACD on a stale definition.
+type queueReloadState struct {
+	next     time.Time
+	attempts int
 }
 
 type Option func(*manager)
@@ -183,6 +198,7 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 		queues:      make(map[queueKey]*queueState),
 		dispatching: make(map[queueKey]bool),
 		dirty:       make(map[queueKey]bool),
+		dirtyQueues: make(map[queueKey]queueReloadState),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -531,6 +547,8 @@ func estimateAnnounceDuration(text string) time.Duration {
 func (m *manager) run() {
 	ticker := time.NewTicker(dispatchInterval)
 	defer ticker.Stop()
+	reloadTicker := time.NewTicker(queueReloadRetryInterval)
+	defer reloadTicker.Stop()
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -539,11 +557,56 @@ func (m *manager) run() {
 			return
 		case <-ticker.C:
 			m.dispatchWaiting()
+		case <-reloadTicker.C:
+			m.retryDirtyQueues()
 		}
 	}
 }
 
+// retryDirtyQueues reloads queue definitions whose last ReloadQueue failed.
+// A committed queue write must eventually reach the ACD even if the first
+// reload hit a transient database error.
+func (m *manager) retryDirtyQueues() {
+	now := time.Now()
+	m.reloadMutex.Lock()
+	keys := make([]queueKey, 0, len(m.dirtyQueues))
+	for qk, state := range m.dirtyQueues {
+		if now.Before(state.next) {
+			continue
+		}
+		delete(m.dirtyQueues, qk)
+		keys = append(keys, qk)
+	}
+	m.reloadMutex.Unlock()
+	for _, qk := range keys {
+		if err := m.ReloadQueue(m.ctx, qk.Domain, qk.Name); err != nil {
+			m.logger.Warn("queue reload retry failed",
+				"domain", qk.Domain, "queue", qk.Name, "error", err)
+		}
+	}
+}
+
+func (m *manager) markQueueDirty(qk queueKey) {
+	m.reloadMutex.Lock()
+	state := m.dirtyQueues[qk]
+	state.attempts++
+	delay := queueReloadRetryInterval * time.Duration(1<<min(state.attempts-1, 4))
+	if delay > queueReloadRetryMaxDelay {
+		delay = queueReloadRetryMaxDelay
+	}
+	state.next = time.Now().Add(delay)
+	m.dirtyQueues[qk] = state
+	m.reloadMutex.Unlock()
+}
+
+func (m *manager) clearQueueDirty(qk queueKey) {
+	m.reloadMutex.Lock()
+	delete(m.dirtyQueues, qk)
+	m.reloadMutex.Unlock()
+}
+
 func (m *manager) dispatchWaiting() {
+	m.publishQueueMetrics()
 	m.mutex.Lock()
 	if m.closed {
 		m.mutex.Unlock()
@@ -558,6 +621,34 @@ func (m *manager) dispatchWaiting() {
 	m.mutex.Unlock()
 	for _, qk := range keys {
 		m.dispatch(qk)
+	}
+}
+
+// publishQueueMetrics refreshes the per-queue waiting gauge. It runs on the
+// dispatch tick so the gauge follows every enqueue/cancel/assign path without
+// adding a metrics update to each state transition.
+func (m *manager) publishQueueMetrics() {
+	type waitingSnapshot struct {
+		key     queueKey
+		waiting int
+	}
+	m.mutex.Lock()
+	snapshots := make([]waitingSnapshot, 0, len(m.queues))
+	for qk, qs := range m.queues {
+		if qs == nil {
+			continue
+		}
+		waiting := 0
+		for _, w := range qs.waiters {
+			if w != nil && !w.done && !w.canceled {
+				waiting++
+			}
+		}
+		snapshots = append(snapshots, waitingSnapshot{key: qk, waiting: waiting})
+	}
+	m.mutex.Unlock()
+	for _, snapshot := range snapshots {
+		metrics.Gauge("acd_waiting", map[string]string{"queue": snapshot.key.Name}).Store(int64(snapshot.waiting))
 	}
 }
 
@@ -639,6 +730,7 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	m.startMedia(w)
 	m.mutex.Unlock()
 	m.scheduleAnnounce(w)
+	metrics.Counter("acd_offered_total", map[string]string{"queue": queueName}).Add(1)
 	m.logger.Info("queue enqueued",
 		"call_id", req.CallKey.ID, "domain", domain, "queue", queueName,
 		"members", len(def.Members), "strategy", def.Strategy, "max_wait", maxWait)
@@ -665,6 +757,7 @@ func (m *manager) ReloadQueue(ctx context.Context, domain, name string) error {
 			m.removeQueue(qk)
 			return nil
 		}
+		m.markQueueDirty(qk)
 		return err
 	}
 	if err := NormalizeQueueDefinition(def); err != nil {
@@ -682,6 +775,7 @@ func (m *manager) ReloadQueue(ctx context.Context, domain, name string) error {
 		canceled = m.takeQueueWaitersLocked(qk)
 	}
 	m.mutex.Unlock()
+	m.clearQueueDirty(qk)
 	m.finishQueueWaiters(canceled, ErrQueueUnavailable)
 	if def.Enabled {
 		m.dispatch(qk)
@@ -767,6 +861,7 @@ func (m *manager) QueueState(ctx context.Context, domain, name string) (QueueSta
 }
 
 func (m *manager) removeQueue(qk queueKey) {
+	m.clearQueueDirty(qk)
 	m.mutex.Lock()
 	delete(m.queues, qk)
 	canceled := m.takeQueueWaitersLocked(qk)
@@ -828,16 +923,21 @@ func (m *manager) recordWaiterResult(w *waiter, err error) {
 	if w.stats == nil {
 		return
 	}
+	labels := map[string]string{"queue": w.req.Queue}
 	m.mutex.Lock()
 	switch {
 	case err == nil:
 		w.stats.Answered++
+		metrics.Counter("acd_answered_total", labels).Add(1)
 	case errors.Is(err, ErrQueueTimeout):
 		w.stats.Timeout++
+		metrics.Counter("acd_timeout_total", labels).Add(1)
 	case errors.Is(err, ErrQueueCanceled):
 		w.stats.Abandoned++
+		metrics.Counter("acd_abandoned_total", labels).Add(1)
 	case errors.Is(err, ErrQueueUnavailable):
 		w.stats.Overflow++
+		metrics.Counter("acd_overflow_total", labels).Add(1)
 	}
 	m.mutex.Unlock()
 }
@@ -1109,6 +1209,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			} else {
 				m.stopWaitingMedia(w, true)
 			}
+			metrics.Counter("acd_connect_failures_total", map[string]string{"queue": qk.Name}).Add(1)
 			m.logger.Warn("queue agent originate failed",
 				"call_id", w.req.CallKey.ID, "queue", qk.Name, "agent", agent.Extension, "error", err)
 			continue
@@ -1175,6 +1276,7 @@ func (m *manager) connectDone(w *waiter, agent agentKey, result telephony.Connec
 		m.stopWaitingMedia(w, false)
 		m.startMedia(w)
 		m.scheduleAnnounce(w)
+		metrics.Counter("acd_connect_failures_total", map[string]string{"queue": w.req.Queue}).Add(1)
 		m.logger.Warn("queue agent failed",
 			"call_id", w.req.CallKey.ID, "queue", w.req.Queue, "agent", agent.Extension, "error", err)
 		m.dispatch(qk)

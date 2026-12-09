@@ -117,6 +117,25 @@ func TestValidateRequiresEnabledNode(t *testing.T) {
 	}
 }
 
+func TestValidateMetricsRequiresCIDR(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.JWT.Secret = testJWTSecret
+	cfg.FreeSWITCH.AllowNoNodes = true
+	cfg.Metrics.Enabled = true
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected metrics.allowed_cidrs validation error")
+	}
+	cfg.Metrics.AllowedCIDRs = []string{"not-a-cidr"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid CIDR error")
+	}
+	cfg.Metrics.AllowedCIDRs = []string{"192.0.2.0/24"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid metrics config rejected: %v", err)
+	}
+}
+
 func TestValidateBootstrap(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"

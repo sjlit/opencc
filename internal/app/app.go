@@ -39,6 +39,7 @@ type App struct {
 	snapshots       *store.SnapshotManager
 	gatewayReloader *GatewayReloader
 	api             *httpapi.Server
+	auth            *auth.Service
 
 	loops   sync.WaitGroup
 	callsWG sync.WaitGroup
@@ -203,7 +204,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Audit:           st.AuditLogs(),
 	})
 
-	return &App{
+	app := &App{
 		cfg:             cfg,
 		logger:          logger,
 		store:           st,
@@ -219,7 +220,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		snapshots:       snapshots,
 		gatewayReloader: gatewayReloader,
 		api:             api,
-	}, nil
+		auth:            authService,
+	}
+	// A failed config snapshot reload may have missed derived state (gateway
+	// configuration and ACD queue definitions). Re-apply it once the snapshot
+	// retry loop succeeds.
+	snapshots.SetOnRecover(app.recoverConfig)
+	return app, nil
 }
 
 func (a *App) Run(ctx context.Context) error {
@@ -258,6 +265,12 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.gatewayReloader != nil {
 		a.runLoop(func() { a.gatewayReloader.Run(runCtx) })
+	}
+	if a.snapshots != nil {
+		a.runLoop(func() { a.snapshots.RetryLoop(runCtx) })
+	}
+	if a.auth != nil {
+		a.runLoop(func() { a.sessionJanitor(runCtx) })
 	}
 
 	srv := &http.Server{
@@ -333,6 +346,57 @@ func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
+	}
+}
+
+// sessionJanitor deletes expired and long-revoked auth sessions off the
+// credential path. Login and refresh no longer run table cleanup.
+func (a *App) sessionJanitor(ctx context.Context) {
+	const (
+		interval  = 10 * time.Minute
+		retention = 24 * time.Hour
+	)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			if err := a.auth.CleanupSessions(cleanupCtx, time.Now().Add(-retention)); err != nil {
+				a.logger.Warn("auth session cleanup failed", "error", err)
+			}
+			cancel()
+		}
+	}
+}
+
+// recoverConfig re-applies state derived from the configuration snapshot after
+// a failed reload eventually succeeds. The write already committed; without
+// this, FreeSWITCH gateways and ACD queues would keep the pre-failure state.
+func (a *App) recoverConfig() {
+	if a == nil || a.snapshots == nil {
+		return
+	}
+	snapshot := a.snapshots.Current()
+	if snapshot == nil {
+		return
+	}
+	if a.gatewayReloader != nil {
+		for _, profile := range snapshot.GatewayProfiles() {
+			a.gatewayReloader.RequestGateway(profile)
+		}
+	}
+	if a.acdMgr != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, queue := range snapshot.QueueDefinitions() {
+			if err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name); err != nil {
+				a.logger.Warn("queue reload after snapshot recovery failed",
+					"domain", queue.Domain, "queue", queue.Name, "error", err)
+			}
+		}
 	}
 }
 

@@ -59,6 +59,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "username and password are required", requestID(r.Context()))
 		return
 	}
+	if s.cfg != nil && s.loginLimiter != nil {
+		limit := s.cfg.Auth.LoginRateLimit
+		if ip := clientIP(r); ip != "" {
+			if ok, retry := s.loginLimiter.allow("login:ip:"+ip, limit.PerIPPerMinute, limit.Burst); !ok {
+				writeRateLimited(w, r, retry)
+				return
+			}
+		}
+		if ok, retry := s.loginLimiter.allow("login:user:"+strings.ToLower(username), limit.PerUsernamePerMinute, limit.Burst); !ok {
+			writeRateLimited(w, r, retry)
+			return
+		}
+	}
 	user, pair, err := s.authService.Login(r.Context(), username, body.Password, auth.SessionMeta{
 		UserAgent:  r.UserAgent(),
 		RemoteAddr: r.RemoteAddr,
@@ -71,6 +84,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("login failed", "error", err, "username", username, "request_id", requestID(r.Context()))
 		writeError(w, http.StatusInternalServerError, "AUTH_ERROR", "login failed", requestID(r.Context()))
 		return
+	}
+	if s.loginLimiter != nil {
+		s.loginLimiter.reset("login:user:" + strings.ToLower(username))
 	}
 	setAuditPrincipal(r, *user)
 	w.Header().Set("Cache-Control", "no-store")
@@ -88,6 +104,15 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	if s.authService == nil {
 		writeError(w, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "authentication is not configured", requestID(r.Context()))
 		return
+	}
+	if s.cfg != nil && s.loginLimiter != nil {
+		limit := s.cfg.Auth.LoginRateLimit
+		if ip := clientIP(r); ip != "" {
+			if ok, retry := s.loginLimiter.allow("refresh:ip:"+ip, limit.RefreshPerIPPerMinute, limit.Burst); !ok {
+				writeRateLimited(w, r, retry)
+				return
+			}
+		}
 	}
 	var body refreshBody
 	if err := decodeJSONBody(w, r, &body); err != nil {

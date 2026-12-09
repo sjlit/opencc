@@ -42,7 +42,10 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid profile", requestID(r.Context()))
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if err := s.reloadSnapshot(r.Context()); err != nil {
+		writeConfigReloadPending(w, r, err)
+		return
+	}
 	s.gatewayReloader.RequestGateway(profile)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":  "reload_requested",
@@ -58,26 +61,50 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	status := s.configSnapshot.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"generation":      status.Generation,
-		"loaded_at":       status.LoadedAt,
-		"devices":         status.Devices,
-		"inbound_routes":  status.InboundRoutes,
-		"trunks":          status.Trunks,
-		"outbound_routes": status.OutboundRoutes,
-		"queues":          status.Queues,
+		"generation":           status.Generation,
+		"loaded_at":            status.LoadedAt,
+		"devices":              status.Devices,
+		"inbound_routes":       status.InboundRoutes,
+		"trunks":               status.Trunks,
+		"outbound_routes":      status.OutboundRoutes,
+		"queues":               status.Queues,
+		"last_attempt_at":      status.LastAttemptAt,
+		"last_error":           status.LastError,
+		"consecutive_failures": status.ConsecutiveFailures,
+		"stale":                status.Stale,
 	})
 }
 
 // reloadSnapshot refreshes the in-memory config snapshot after a successful
-// write. The write already committed, so a reload failure is logged and the
-// old snapshot stays active until the next successful reload.
-func (s *Server) reloadSnapshot(ctx context.Context) {
+// write. The database write already committed, so callers must surface a
+// reload failure instead of reporting success: /fs/xml still serves the old
+// snapshot until RetryLoop succeeds.
+func (s *Server) reloadSnapshot(ctx context.Context) error {
 	if s.configSnapshot == nil {
-		return
+		return nil
 	}
-	if err := s.configSnapshot.Reload(ctx); err != nil {
-		s.logger.Error("config snapshot reload failed", "error", err)
+	return s.configSnapshot.Reload(ctx)
+}
+
+// reloadSnapshotOrPending reports a committed write whose snapshot reload is
+// still pending. Callers must return without writing a success response when
+// this returns false.
+func (s *Server) reloadSnapshotOrPending(w http.ResponseWriter, r *http.Request) bool {
+	if err := s.reloadSnapshot(r.Context()); err != nil {
+		writeConfigReloadPending(w, r, err)
+		return false
 	}
+	return true
+}
+
+func writeConfigReloadPending(w http.ResponseWriter, r *http.Request, err error) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"code":       "CONFIG_APPLIED_RELOAD_PENDING",
+		"message":    "configuration was saved but the in-memory snapshot reload failed; it will be retried automatically",
+		"applied":    true,
+		"error":      err.Error(),
+		"request_id": requestID(r.Context()),
+	})
 }
 
 func (s *Server) requestGatewayReload(profile string) {

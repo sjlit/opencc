@@ -32,10 +32,14 @@ domain 与 node 的关系：
   agent 只能操作自己绑定的分机；
 - 首次启动必须通过 `auth.bootstrap` 创建管理员；`users` 表非空后该配置被忽略，创建后可删除整个 bootstrap 段；
 - access token 默认 15 分钟，refresh token 默认 7 天并在服务端可撤销；
+- 登录/刷新默认限流（`auth.login_rate_limit`），超限返回 `429 RATE_LIMITED`；
+  过期 session 由后台 janitor 清理，不在登录路径执行全表删除；
 - `debug.enabled` 默认 false，调试 ESL API 不注册；
 - `fsxml.enabled` 默认 false，阶段 2 实现 provider 后再开启；启用时必须配置
   `fsxml.allowed_cidrs`，或显式设置 `fsxml.allow_all: true`（仅本地开发）；
 - `freeswitch.allow_no_nodes` 默认 false，避免无节点时服务仍然报告 ready；
+- `metrics.enabled` 默认 false；启用时必须配置 `metrics.allowed_cidrs`，或显式
+  `metrics.allow_all: true`（仅内网）；
 - 配置使用严格 YAML 解析，拼错的配置项会直接启动失败。
 
 ## 技术栈

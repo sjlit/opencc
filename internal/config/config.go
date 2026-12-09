@@ -104,8 +104,18 @@ type Domain struct {
 }
 
 type Auth struct {
-	JWT       JWT       `yaml:"jwt"`
-	Bootstrap Bootstrap `yaml:"bootstrap"`
+	JWT            JWT            `yaml:"jwt"`
+	Bootstrap      Bootstrap      `yaml:"bootstrap"`
+	LoginRateLimit LoginRateLimit `yaml:"login_rate_limit"`
+}
+
+// LoginRateLimit throttles credential endpoints. A zero per-minute value
+// disables that dimension; burst is the bucket size.
+type LoginRateLimit struct {
+	PerIPPerMinute        int `yaml:"per_ip_per_minute"`
+	PerUsernamePerMinute  int `yaml:"per_username_per_minute"`
+	RefreshPerIPPerMinute int `yaml:"refresh_per_ip_per_minute"`
+	Burst                 int `yaml:"burst"`
 }
 
 type JWT struct {
@@ -141,6 +151,12 @@ type CDR struct {
 	JanitorInterval Duration `yaml:"janitor_interval"`
 }
 
+type Metrics struct {
+	Enabled      bool     `yaml:"enabled"`
+	AllowAll     bool     `yaml:"allow_all"`
+	AllowedCIDRs []string `yaml:"allowed_cidrs"`
+}
+
 type Config struct {
 	HTTP       HTTP       `yaml:"http"`
 	Log        Log        `yaml:"log"`
@@ -150,6 +166,7 @@ type Config struct {
 	Auth       Auth       `yaml:"auth"`
 	Debug      Debug      `yaml:"debug"`
 	FSXML      FSXML      `yaml:"fsxml"`
+	Metrics    Metrics    `yaml:"metrics"`
 	CDR        CDR        `yaml:"cdr"`
 }
 
@@ -199,6 +216,12 @@ func Default() *Config {
 				Audience:   "opencc-api",
 				AccessTTL:  Duration{15 * time.Minute},
 				RefreshTTL: Duration{7 * 24 * time.Hour},
+			},
+			LoginRateLimit: LoginRateLimit{
+				PerIPPerMinute:        20,
+				PerUsernamePerMinute:  5,
+				RefreshPerIPPerMinute: 60,
+				Burst:                 5,
 			},
 		},
 		FSXML: FSXML{
@@ -304,6 +327,14 @@ func (c *Config) Validate() error {
 	}
 	if c.Auth.JWT.RefreshTTL.Duration <= c.Auth.JWT.AccessTTL.Duration {
 		return fmt.Errorf("auth.jwt.refresh_ttl must be greater than auth.jwt.access_ttl")
+	}
+	if c.Auth.LoginRateLimit.PerIPPerMinute < 0 ||
+		c.Auth.LoginRateLimit.PerUsernamePerMinute < 0 ||
+		c.Auth.LoginRateLimit.RefreshPerIPPerMinute < 0 {
+		return fmt.Errorf("auth.login_rate_limit values must not be negative")
+	}
+	if c.Auth.LoginRateLimit.Burst <= 0 {
+		c.Auth.LoginRateLimit.Burst = 5
 	}
 	if err := validateBootstrap(&c.Auth.Bootstrap); err != nil {
 		return err
@@ -414,6 +445,20 @@ func (c *Config) Validate() error {
 		}
 		if _, _, err := net.ParseCIDR(raw); err != nil {
 			return fmt.Errorf("invalid fsxml.allowed_cidrs entry %q: %w", raw, err)
+		}
+	}
+	if c.Metrics.Enabled {
+		if !c.Metrics.AllowAll && len(c.Metrics.AllowedCIDRs) == 0 {
+			return fmt.Errorf("metrics.allowed_cidrs is required when metrics.enabled=true (or set metrics.allow_all=true)")
+		}
+	}
+	for _, raw := range c.Metrics.AllowedCIDRs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(raw); err != nil {
+			return fmt.Errorf("invalid metrics.allowed_cidrs entry %q: %w", raw, err)
 		}
 	}
 	return nil

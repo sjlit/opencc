@@ -116,7 +116,9 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 		s.writeInboundRouteError(w, r, err)
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	created, err := s.inboundRoutes.GetInboundRoute(r.Context(), route.Domain, route.Destination)
 	if err != nil {
 		s.writeInboundRouteError(w, r, err)
@@ -170,7 +172,9 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 		s.writeInboundRouteError(w, r, err)
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	updated, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
 	if err != nil {
 		s.writeInboundRouteError(w, r, err)
@@ -196,7 +200,9 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 		s.writeInboundRouteError(w, r, err)
 		return
 	}
-	s.reloadSnapshot(r.Context())
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -55,6 +55,12 @@ auth:
     audience: "opencc-api"
     access_ttl: 15m
     refresh_ttl: 168h
+  # 登录/刷新限流；设为 0 关闭对应维度。burst 是令牌桶容量。
+  login_rate_limit:
+    per_ip_per_minute: 20
+    per_username_per_minute: 5
+    refresh_per_ip_per_minute: 60
+    burst: 5
   # 仅在 users 表为空时创建首个管理员；创建后请删除整个 bootstrap 配置段，或改用
   # OPENCC_BOOTSTRAP_PASSWORD。表非空时该配置会被忽略。
   bootstrap:
@@ -69,6 +75,12 @@ debug:
   enabled: false
 
 fsxml:
+  enabled: false
+  allow_all: false
+  allowed_cidrs: []
+
+metrics:
+  # 默认关闭；启用时必须配置 allowed_cidrs，或显式 allow_all（仅内网）。
   enabled: false
   allow_all: false
   allowed_cidrs: []

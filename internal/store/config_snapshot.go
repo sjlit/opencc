@@ -35,16 +35,119 @@ type SnapshotStatus struct {
 	Trunks         int
 	OutboundRoutes int
 	Queues         int
+
+	LastAttemptAt       time.Time
+	LastError           string
+	ConsecutiveFailures int
+	Stale               bool
 }
 
 type SnapshotManager struct {
 	store    *Store
 	current  atomic.Pointer[ConfigSnapshot]
 	reloadMu sync.Mutex
+
+	statusMu            sync.RWMutex
+	lastAttemptAt       time.Time
+	lastError           string
+	consecutiveFailures int
+	onRecover           func()
+
+	// dirty wakes RetryLoop after a failed Reload. It has capacity one so a
+	// burst of failed writes only schedules one retry pass.
+	dirty chan struct{}
 }
 
 func (s *Store) SnapshotManager() *SnapshotManager {
-	return &SnapshotManager{store: s}
+	return &SnapshotManager{store: s, dirty: make(chan struct{}, 1)}
+}
+
+// SetOnRecover installs a callback that runs after a Reload succeeds following
+// one or more failures. It is used to re-apply derived state (gateway reloads,
+// ACD queue definitions) that may have missed the failed write.
+func (m *SnapshotManager) SetOnRecover(fn func()) {
+	if m == nil {
+		return
+	}
+	m.statusMu.Lock()
+	m.onRecover = fn
+	m.statusMu.Unlock()
+}
+
+// RetryLoop reloads the snapshot with exponential backoff until it succeeds.
+// It only runs when a previous Reload failed, so a healthy process does not
+// poll the database.
+func (m *SnapshotManager) RetryLoop(ctx context.Context) {
+	if m == nil || m.dirty == nil {
+		return
+	}
+	const (
+		minDelay = time.Second
+		maxDelay = 30 * time.Second
+	)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.dirty:
+		}
+		delay := minDelay
+		for {
+			if err := m.Reload(ctx); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
+	}
+}
+
+func (m *SnapshotManager) notifyDirty() {
+	if m == nil || m.dirty == nil {
+		return
+	}
+	select {
+	case m.dirty <- struct{}{}:
+	default:
+	}
+}
+
+func (m *SnapshotManager) recordFailure(err error) {
+	if m == nil {
+		return
+	}
+	m.statusMu.Lock()
+	m.lastAttemptAt = time.Now()
+	m.consecutiveFailures++
+	m.lastError = err.Error()
+	m.statusMu.Unlock()
+	m.notifyDirty()
+}
+
+func (m *SnapshotManager) recordSuccess() (recovered bool) {
+	if m == nil {
+		return false
+	}
+	m.statusMu.Lock()
+	recovered = m.consecutiveFailures > 0
+	m.lastAttemptAt = time.Now()
+	m.consecutiveFailures = 0
+	m.lastError = ""
+	fn := m.onRecover
+	m.statusMu.Unlock()
+	if recovered && fn != nil {
+		// Re-applying gateways/queues can touch the database and FreeSWITCH.
+		// Never block the caller (often an HTTP handler) on recovery work.
+		go fn()
+	}
+	return recovered
 }
 
 func (m *SnapshotManager) Reload(ctx context.Context) error {
@@ -52,27 +155,38 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 		return errors.New("snapshot manager is not configured")
 	}
 	m.reloadMu.Lock()
-	defer m.reloadMu.Unlock()
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			m.reloadMu.Unlock()
+			unlocked = true
+		}
+	}
+	defer unlock()
+	fail := func(err error) error {
+		m.recordFailure(err)
+		return err
+	}
 
 	devices, err := m.store.Devices().ListAllDevices(ctx)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	trunks, err := m.store.Trunks().ListAllTrunks(ctx)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	inbound, err := m.store.InboundRoutes().ListAllInboundRoutes(ctx)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	outbound, err := m.store.OutboundRoutes().ListAllOutboundRoutes(ctx)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	queues, err := m.store.Queues().ListAllQueues(ctx)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 
 	snapshot := &ConfigSnapshot{
@@ -148,6 +262,8 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 	}
 	snapshot.LoadedAt = time.Now()
 	m.current.Store(snapshot)
+	unlock()
+	m.recordSuccess()
 	return nil
 }
 
@@ -159,28 +275,33 @@ func (m *SnapshotManager) Current() *ConfigSnapshot {
 }
 
 func (m *SnapshotManager) Status() SnapshotStatus {
-	snapshot := m.Current()
-	if snapshot == nil {
-		return SnapshotStatus{}
+	status := SnapshotStatus{}
+	if snapshot := m.Current(); snapshot != nil {
+		status.Generation = snapshot.Generation
+		status.LoadedAt = snapshot.LoadedAt
+		for _, items := range snapshot.devices {
+			status.Devices += len(items)
+		}
+		for _, items := range snapshot.inbound {
+			status.InboundRoutes += len(items)
+		}
+		for _, items := range snapshot.trunks {
+			status.Trunks += len(items)
+		}
+		for _, items := range snapshot.outbound {
+			status.OutboundRoutes += len(items)
+		}
+		for _, items := range snapshot.queues {
+			status.Queues += len(items)
+		}
 	}
-	status := SnapshotStatus{
-		Generation: snapshot.Generation,
-		LoadedAt:   snapshot.LoadedAt,
-	}
-	for _, items := range snapshot.devices {
-		status.Devices += len(items)
-	}
-	for _, items := range snapshot.inbound {
-		status.InboundRoutes += len(items)
-	}
-	for _, items := range snapshot.trunks {
-		status.Trunks += len(items)
-	}
-	for _, items := range snapshot.outbound {
-		status.OutboundRoutes += len(items)
-	}
-	for _, items := range snapshot.queues {
-		status.Queues += len(items)
+	if m != nil {
+		m.statusMu.RLock()
+		status.LastAttemptAt = m.lastAttemptAt
+		status.LastError = m.lastError
+		status.ConsecutiveFailures = m.consecutiveFailures
+		status.Stale = m.consecutiveFailures > 0
+		m.statusMu.RUnlock()
 	}
 	return status
 }
@@ -214,6 +335,49 @@ func (m *SnapshotManager) CountRemoteRegisters(_ context.Context, domain string)
 
 func (m *SnapshotManager) ListGateways(context.Context) ([]Trunk, error) {
 	return m.Current().ListGateways(), nil
+}
+
+// GatewayProfiles returns the distinct sofia profiles that currently have
+// generated gateways. It is used to re-apply gateway configuration after a
+// failed snapshot reload recovers.
+func (s *ConfigSnapshot) GatewayProfiles() []string {
+	if s == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(s.gateways))
+	for _, trunk := range s.gateways {
+		if trunk.Profile == "" {
+			continue
+		}
+		seen[trunk.Profile] = struct{}{}
+	}
+	profiles := make([]string, 0, len(seen))
+	for profile := range seen {
+		profiles = append(profiles, profile)
+	}
+	sort.Strings(profiles)
+	return profiles
+}
+
+// QueueDefinitions returns every configured queue. It is used to refresh ACD
+// state after a failed snapshot reload recovers.
+func (s *ConfigSnapshot) QueueDefinitions() []acd.QueueDefinition {
+	if s == nil {
+		return nil
+	}
+	result := make([]acd.QueueDefinition, 0)
+	for _, byName := range s.queues {
+		for _, queue := range byName {
+			result = append(result, queue)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Domain == result[j].Domain {
+			return result[i].Name < result[j].Name
+		}
+		return result[i].Domain < result[j].Domain
+	})
+	return result
 }
 
 func (m *SnapshotManager) LookupInbound(_ context.Context, domain, destination string) (string, int, bool, error) {

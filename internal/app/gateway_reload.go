@@ -25,6 +25,9 @@ type GatewayReloader struct {
 	mutex   sync.Mutex
 	pending map[string]map[string]struct{}
 	wake    chan struct{}
+
+	retryMutex sync.Mutex
+	retries    map[string]int
 }
 
 func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayReloader {
@@ -36,15 +39,30 @@ func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayRel
 		logger:  logger,
 		pending: make(map[string]map[string]struct{}),
 		wake:    make(chan struct{}, 1),
+		retries: make(map[string]int),
 	}
 }
 
 func (r *GatewayReloader) RequestGateway(profile string) {
+	r.resetRetries(profile)
 	r.enqueue(gatewayReloadRequest{profile: profile})
 }
 
 func (r *GatewayReloader) RequestKillGateway(profile, gateway string) {
+	r.resetRetries(profile)
 	r.enqueue(gatewayReloadRequest{profile: profile, gateway: gateway})
+}
+
+func (r *GatewayReloader) resetRetries(profile string) {
+	if r == nil {
+		return
+	}
+	if profile == "" {
+		profile = "default"
+	}
+	r.retryMutex.Lock()
+	delete(r.retries, profile)
+	r.retryMutex.Unlock()
 }
 
 func (r *GatewayReloader) enqueue(req gatewayReloadRequest) {
@@ -111,8 +129,14 @@ func (r *GatewayReloader) takePending() map[string]map[string]struct{} {
 	return pending
 }
 
+const (
+	gatewayReloadRetryDelay = 10 * time.Second
+	gatewayReloadMaxRetries = 5
+)
+
 func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[string]struct{}) {
 	for profile, gateways := range pending {
+		failed := false
 		for _, stats := range r.nodes.Stats() {
 			if !stats.Connected {
 				continue
@@ -124,20 +148,54 @@ func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[stri
 			commandCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			if _, err := client.APIWithTimeout(commandCtx, 45*time.Second, "reloadxml"); err != nil {
 				cancel()
+				failed = true
 				r.logger.Warn("gateway reloadxml failed", "node", stats.Name, "error", err)
 				continue
 			}
 			for gateway := range gateways {
 				if _, err := client.APIWithTimeout(commandCtx, 45*time.Second,
 					"sofia profile "+profile+" killgw "+gateway); err != nil {
+					failed = true
 					r.logger.Warn("gateway kill failed", "node", stats.Name, "gateway", gateway, "error", err)
 				}
 			}
 			if _, err := client.APIWithTimeout(commandCtx, 45*time.Second,
 				"sofia profile "+profile+" rescan"); err != nil {
+				failed = true
 				r.logger.Warn("gateway rescan failed", "node", stats.Name, "error", err)
 			}
 			cancel()
 		}
+		if failed {
+			r.scheduleRetry(profile, gateways)
+		}
 	}
+}
+
+// scheduleRetry re-enqueues a gateway reload after a transient FreeSWITCH
+// failure. takePending already cleared the request, so without this a failed
+// reloadxml/rescan would be lost until the next admin write.
+func (r *GatewayReloader) scheduleRetry(profile string, gateways map[string]struct{}) {
+	if profile == "" {
+		profile = "default"
+	}
+	r.retryMutex.Lock()
+	r.retries[profile]++
+	attempt := r.retries[profile]
+	r.retryMutex.Unlock()
+	if attempt > gatewayReloadMaxRetries {
+		r.logger.Warn("gateway reload retries exhausted",
+			"profile", profile, "attempts", attempt-1)
+		return
+	}
+	retryGateways := make(map[string]struct{}, len(gateways))
+	for gateway := range gateways {
+		retryGateways[gateway] = struct{}{}
+	}
+	time.AfterFunc(gatewayReloadRetryDelay, func() {
+		r.enqueue(gatewayReloadRequest{profile: profile})
+		for gateway := range retryGateways {
+			r.enqueue(gatewayReloadRequest{profile: profile, gateway: gateway})
+		}
+	})
 }

@@ -390,7 +390,15 @@ Manager
 - 启用 `configuration` binding 后 opencc 接管 `sofia.conf`；trunk 写成功后
   `reloadxml` + `sofia profile <profile> rescan`，删除时先 `killgw`；
 - 静态 `sip_profiles/gateways/*.xml` 不再生效，切换前必须把现有 gateway 导入
-  `trunks`。
+  `trunks`；
+- 配置写提交成功但快照 reload 失败时，API 返回
+  `503 CONFIG_APPLIED_RELOAD_PENDING`，不会把旧快照当成新配置报告成功；
+  `SnapshotManager.RetryLoop` 在后台按 1s→30s 退避重试，成功后通过
+  `OnRecover` 重新触发 gateway reload 和 ACD 队列 reload；
+- `/api/v1/system/config/status` 暴露 `stale`、`last_error`、
+  `consecutive_failures`、`last_attempt_at`；
+- ACD 队列 reload 失败会进入 `dirtyQueues`，后台每 5s 重试并指数退避；
+  gateway reload 失败会重新入队，避免一次 FreeSWITCH 抖动丢失 trunk 变更。
 
 ## 失败处理
 
@@ -408,7 +416,9 @@ Manager
 - 通话超过 `telephony.max_call_duration` 后强制关闭，end reason 为
   `max_duration`；
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
-  缓冲队列满时记录告警并丢弃新到达的快照；
+  `pending` 有上限并优先保留 final 快照，恢复后连续排空；
+- 配置快照 reload 失败：写操作已提交，API 返回 pending 错误，后台重试；
+  不再出现“接口成功但 `/fs/xml` 仍读旧配置”的静默状态；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；当前同时绑定
   dialplan、directory 和 configuration，directory 依赖数据库 `devices`，sofia.conf
   依赖 `trunks`；
@@ -416,7 +426,9 @@ Manager
 
 ## 可观测性
 
-`GET /metrics` 以 Prometheus 文本格式暴露进程内指标，不引入外部依赖：
+`GET /metrics` 以 Prometheus 文本格式暴露进程内指标，不引入外部依赖。
+默认关闭；`metrics.enabled=true` 时必须配置 `metrics.allowed_cidrs`（或显式
+`metrics.allow_all=true`，仅限内网），否则启动失败：
 
 - ESL：每节点事件队列深度、连接状态、writer 数量、重连次数；
 - Call：inbox 丢弃计数、强制关闭计数（按 reason）；

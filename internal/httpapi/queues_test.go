@@ -319,7 +319,8 @@ func TestQueueAPIErrors(t *testing.T) {
 	store.defs["example.com/reload"] = acd.QueueDefinition{Domain: "example.com", Name: "reload", Enabled: true}
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/queues/reload", ""))
-	if rec.Code != http.StatusInternalServerError {
+	if rec.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(rec.Body.String(), "CONFIG_APPLIED_RELOAD_PENDING") {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 }

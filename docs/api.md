@@ -54,7 +54,10 @@ Content-Type: application/json
 - refresh token 每次刷新都会轮换；重放上一代 refresh token 时，该用户全部 session 会被撤销；
 - 用户禁用、删除、logout 或管理员重置密码后，对应 access token 立即失效；
 - 自助改密只撤销其他 session，当前 session 保留；
-- 登录失败统一返回 `401 INVALID_CREDENTIALS`。
+- 登录失败统一返回 `401 INVALID_CREDENTIALS`；
+- 登录和刷新受 `auth.login_rate_limit` 限流；超过阈值返回
+  `429 RATE_LIMITED`，并带 `Retry-After` 头。限流按客户端 IP 和用户名分别
+  计数，进程内状态；`X-Forwarded-For` 默认不信任。
 
 ### 刷新
 
@@ -192,9 +195,19 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
   "inbound_routes": 1,
   "trunks": 3,
   "outbound_routes": 2,
-  "queues": 2
+  "queues": 2,
+  "last_attempt_at": "2026-12-09T10:01:00+08:00",
+  "last_error": "",
+  "consecutive_failures": 0,
+  "stale": false
 }
 ```
+
+配置写接口在数据库提交成功但快照 reload 失败时返回
+`503 CONFIG_APPLIED_RELOAD_PENDING`，响应体带 `"applied": true`。此时配置已经
+落库，客户端不要重复提交写操作；服务会在后台按退避重试快照 reload，成功后
+自动重新应用 gateway 和 ACD 队列定义。轮询 `system/config/status` 可观察
+`stale`、`last_error` 和 `consecutive_failures`。
 
 `POST /api/v1/system/config/reload`：
 

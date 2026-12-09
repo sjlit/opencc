@@ -105,7 +105,6 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Ses
 		return nil, TokenPair{}, err
 	}
 	_ = s.users.UpdateLastLogin(ctx, user.ID)
-	_ = s.sessions.DeleteExpiredSessions(ctx, time.Now().Add(-24*time.Hour))
 
 	return user, TokenPair{
 		AccessToken:      accessToken,
@@ -140,7 +139,6 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User
 		_ = s.sessions.RevokeSession(ctx, session.ID)
 		return nil, TokenPair{}, err
 	}
-	_ = s.sessions.DeleteExpiredSessions(ctx, time.Now().Add(-24*time.Hour))
 	return user, TokenPair{
 		AccessToken:      accessToken,
 		TokenType:        "Bearer",
@@ -148,6 +146,16 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User
 		RefreshToken:     newToken,
 		RefreshExpiresIn: int64(time.Until(session.ExpiresAt).Seconds()),
 	}, nil
+}
+
+// CleanupSessions deletes sessions expired or revoked before the given time.
+// It runs from a background janitor instead of the login path so credential
+// requests never trigger a table-wide cleanup.
+func (s *Service) CleanupSessions(ctx context.Context, before time.Time) error {
+	if s == nil || s.sessions == nil {
+		return nil
+	}
+	return s.sessions.DeleteExpiredSessions(ctx, before)
 }
 
 func (s *Service) Authenticate(ctx context.Context, rawToken string) (Principal, error) {
