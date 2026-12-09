@@ -230,6 +230,9 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	vars["cc_call_id"] = callID
 	vars["cc_domain"] = domain
 	vars["cc_primary"] = "true"
+	// Keep the FreeSWITCH channel UUID equal to the opencc call key so the CDR
+	// janitor can verify liveness with "show channels".
+	vars["origination_uuid"] = callID
 	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain")
 	if extension != "" {
 		vars["cc_extension"] = extension

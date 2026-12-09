@@ -730,8 +730,9 @@ GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}
 - `500 CDR_STORE_ERROR`：数据库或内部错误。
 
 `cdr.stale_after`（默认 `2h`）和 `cdr.janitor_interval`（默认 `5m`）控制
-超时 `in_progress` 清理：后台任务先用 ESL `show channels` 核对通话是否真实存在，
-确认不存在才标记为 `interrupted`，`hangup_cause=stale_cleanup`。任一项为 0 关闭。
+超时未结束记录（`initiated/ringing/answered/bridged/ending`）的清理：后台任务先用
+ESL `show channels` 核对通话是否真实存在，确认不存在才标记为 `interrupted`，
+`hangup_cause=stale_cleanup`。任一项为 0 关闭。
 
 ## FreeSWITCH XML
 

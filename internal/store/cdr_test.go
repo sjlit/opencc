@@ -234,7 +234,7 @@ func TestCDRStaleListAndMark(t *testing.T) {
 		Node:       node,
 		CallUUID:   "stale-1",
 		Domain:     domain,
-		Status:     "in_progress",
+		Status:     "answered",
 		StartEpoch: now - 7200,
 	}, []cdr.LegRecord{{
 		Node:       node,
@@ -247,6 +247,15 @@ func TestCDRStaleListAndMark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := repo.UpsertCall(ctx, cdr.CallRecord{
+		Node:       node,
+		CallUUID:   "stale-completed",
+		Domain:     domain,
+		Status:     "completed",
+		StartEpoch: now - 7200,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	stale, err := repo.ListStaleCalls(ctx, now-3600, 10)
 	if err != nil {
@@ -254,6 +263,9 @@ func TestCDRStaleListAndMark(t *testing.T) {
 	}
 	found := false
 	for _, call := range stale {
+		if call.CallUUID == "stale-completed" {
+			t.Fatalf("completed call must not be listed as stale: %+v", call)
+		}
 		if call.CallUUID == "stale-1" && call.Node == node {
 			found = true
 		}

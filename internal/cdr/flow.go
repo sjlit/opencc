@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	defaultFlowQueueSize = 4096
-	flowWriteTimeout     = 5 * time.Second
-	flowFlushInterval    = time.Second
+	defaultFlowQueueSize    = 4096
+	flowWriteTimeout        = 5 * time.Second
+	flowFlushInterval       = time.Second
+	shutdownFlowFlushWindow = 10 * time.Second
 )
 
 // FlowRecord is one node execution in the flow engine.
@@ -86,7 +87,7 @@ func (w *FlowWriter) run() {
 	pending := make([]FlowRecord, 0, 64)
 	ticker := time.NewTicker(flowFlushInterval)
 	defer ticker.Stop()
-	flush := func() {
+	flush := func() bool {
 		for len(pending) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), flowWriteTimeout)
 			err := w.repo.InsertFlow(ctx, pending[0])
@@ -97,10 +98,11 @@ func (w *FlowWriter) run() {
 					"node_id", pending[0].NodeID,
 					"error", err,
 				)
-				return
+				return false
 			}
 			pending = pending[1:]
 		}
+		return true
 	}
 	for {
 		select {
@@ -117,8 +119,18 @@ func (w *FlowWriter) run() {
 				case record := <-w.queue:
 					pending = append(pending, record)
 				default:
-					flush()
-					return
+					deadline := time.Now().Add(shutdownFlowFlushWindow)
+					for {
+						if flush() {
+							return
+						}
+						if time.Now().After(deadline) {
+							w.logger.Error("flow cdr flush on shutdown failed",
+								"records", len(pending))
+							return
+						}
+						time.Sleep(200 * time.Millisecond)
+					}
 				}
 			}
 		}

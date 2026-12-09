@@ -57,8 +57,8 @@ func TestJanitorIntegration(t *testing.T) {
 
 	now := time.Now()
 	for _, call := range []cdr.CallRecord{
-		{Node: node, CallUUID: "stale-call", Domain: domain, Status: "in_progress", StartEpoch: now.Add(-3 * time.Hour).Unix()},
-		{Node: node, CallUUID: "live-call", Domain: domain, Status: "in_progress", StartEpoch: now.Add(-3 * time.Hour).Unix()},
+		{Node: node, CallUUID: "stale-call", Domain: domain, Status: "answered", StartEpoch: now.Add(-3 * time.Hour).Unix()},
+		{Node: node, CallUUID: "live-call", Domain: domain, Status: "bridged", StartEpoch: now.Add(-3 * time.Hour).Unix()},
 	} {
 		if err := repo.UpsertCall(ctx, call, []cdr.LegRecord{{
 			Node:       node,
@@ -102,7 +102,7 @@ func TestJanitorIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if live.Call.Status != "in_progress" {
+	if live.Call.Status != "bridged" {
 		t.Fatalf("live call was modified: %+v", live.Call)
 	}
 }

@@ -252,7 +252,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 	if !strings.HasPrefix(command, "originate ") {
 		t.Fatalf("originate command %q must start with 'originate '", command)
 	}
-	for _, fragment := range []string{"cc_call_id=", "cc_primary=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1"} {
+	for _, fragment := range []string{"cc_call_id=", "cc_primary=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1", "origination_uuid=" + result.CallID} {
 		if !strings.Contains(command, fragment) {
 			t.Fatalf("originate command %q missing %q", command, fragment)
 		}

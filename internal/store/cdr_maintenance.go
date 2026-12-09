@@ -8,7 +8,11 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 )
 
-// ListStaleCalls returns in-progress calls started before the given epoch.
+// activeCDRStatuses are the call lifecycle states written by cdr.Sink for a
+// call that has not finished. "in_progress" is kept for legacy/manual rows.
+const activeCDRStatuses = `'initiated','ringing','answered','bridged','ending','in_progress'`
+
+// ListStaleCalls returns unfinished calls started before the given epoch.
 func (r *CDRRepository) ListStaleCalls(ctx context.Context, before int64, limit int) ([]cdr.StaleCall, error) {
 	if limit <= 0 {
 		limit = 500
@@ -16,7 +20,7 @@ func (r *CDRRepository) ListStaleCalls(ctx context.Context, before int64, limit 
 	rows, err := r.db.QueryContext(ctx, `
 SELECT node, call_uuid, start_epoch
 FROM cdr_calls
-WHERE status = 'in_progress' AND start_epoch > 0 AND start_epoch < ?
+WHERE status IN (`+activeCDRStatuses+`) AND start_epoch > 0 AND start_epoch < ?
 ORDER BY start_epoch
 LIMIT ?`, before, limit)
 	if err != nil {
@@ -50,7 +54,7 @@ func (r *CDRRepository) MarkCallInterrupted(ctx context.Context, node, callUUID 
 	result, err := tx.ExecContext(ctx, `
 UPDATE cdr_calls
 SET status = 'interrupted', hangup_epoch = ?, hangup_cause = ?, interrupted = 1
-WHERE node = ? AND call_uuid = ? AND status = 'in_progress'`,
+WHERE node = ? AND call_uuid = ? AND status IN (`+activeCDRStatuses+`)`,
 		at, cause, node, callUUID)
 	if err != nil {
 		return false, fmt.Errorf("mark stale cdr call %s: %w", callUUID, err)

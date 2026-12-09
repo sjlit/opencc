@@ -559,14 +559,14 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	var completed, inProgress int
+	var completed, active int
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		query := `SELECT
 			COALESCE(SUM(status = 'completed'), 0),
-			COALESCE(SUM(status = 'in_progress'), 0)
+			COALESCE(SUM(status IN ('initiated','ringing','answered','bridged','ending','in_progress')), 0)
 			FROM cdr_calls WHERE node = ? AND caller = ? AND start_epoch >= ?`
-		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &inProgress); err != nil {
+		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &active); err != nil {
 			t.Fatalf("query CDR: %v", err)
 		}
 		if completed >= expected {
@@ -577,8 +577,8 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 	if completed < expected {
 		t.Fatalf("completed CDR = %d, want at least %d", completed, expected)
 	}
-	if inProgress != 0 {
-		t.Fatalf("in_progress CDR = %d, want 0", inProgress)
+	if active != 0 {
+		t.Fatalf("active CDR = %d, want 0", active)
 	}
 }
 
@@ -599,17 +599,17 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	deadline := time.Now().Add(15 * time.Second)
-	var completed, inProgress, withDevice int
+	var completed, active, withDevice int
 	for time.Now().Before(deadline) {
 		query := `SELECT
 			COALESCE(SUM(status = 'completed'), 0),
-			COALESCE(SUM(status = 'in_progress'), 0),
+			COALESCE(SUM(status IN ('initiated','ringing','answered','bridged','ending','in_progress')), 0),
 			COALESCE(SUM(CASE WHEN device <> '' THEN 1 ELSE 0 END), 0)
 			FROM cdr_calls WHERE node = ? AND caller = ? AND start_epoch >= ?`
-		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &inProgress, &withDevice); err != nil {
+		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &active, &withDevice); err != nil {
 			t.Fatalf("query queue CDR: %v", err)
 		}
-		if completed >= expected && inProgress == 0 {
+		if completed >= expected && active == 0 {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -617,8 +617,8 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 	if completed < expected {
 		t.Fatalf("completed queue CDR = %d, want at least %d", completed, expected)
 	}
-	if inProgress != 0 {
-		t.Fatalf("in_progress queue CDR = %d, want 0", inProgress)
+	if active != 0 {
+		t.Fatalf("active queue CDR = %d, want 0", active)
 	}
 	if withDevice == 0 {
 		t.Fatal("queue CDR has no agent device")

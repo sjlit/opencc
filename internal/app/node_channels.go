@@ -38,9 +38,14 @@ func (n nodeChannels) Channels(ctx context.Context, node string) ([]string, bool
 		}
 		return nil, false
 	}
-	uuids := make([]string, 0, len(channels))
+	uuids := make([]string, 0, len(channels)*2)
 	for _, channel := range channels {
-		uuids = append(uuids, channel.UUID)
+		if channel.UUID != "" {
+			uuids = append(uuids, channel.UUID)
+		}
+		if channel.CallUUID != "" && channel.CallUUID != channel.UUID {
+			uuids = append(uuids, channel.CallUUID)
+		}
 	}
 	return uuids, true
 }

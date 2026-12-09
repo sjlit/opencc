@@ -273,7 +273,8 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 查询通过 `GET /domains/{domain}/cdr/calls` 和 `/cdr/calls/{call_uuid}` 提供，
 支持时间、号码、设备、状态过滤和分页；`device` 优先取坐席 leg 的分机。
 
-`cdr.Janitor` 定期扫描超过 `cdr.stale_after` 的 `in_progress` 记录。标记前
+`cdr.Janitor` 定期扫描超过 `cdr.stale_after` 的未结束记录（`initiated`、`ringing`、
+`answered`、`bridged`、`ending`）。标记前
 先用 ESL `show channels` 核对 `call_uuid` 是否仍真实存在；节点不可用或查询
 失败时整轮跳过，不把失败的查询当成空通道列表。确认不存在后才标记
 `interrupted` / `stale_cleanup`，不删除记录。

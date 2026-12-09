@@ -36,7 +36,7 @@ type JanitorOptions struct {
 	Now        func() time.Time
 }
 
-// Janitor marks CDR rows that stayed in_progress past the threshold as
+// Janitor marks CDR rows that stayed unfinished past the threshold as
 // interrupted, but only after checking FreeSWITCH for the channel. It never
 // deletes rows and skips nodes whose channel list is unavailable.
 type Janitor struct {
