@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,6 +255,69 @@ func TestServiceCallControlCommands(t *testing.T) {
 		if !strings.Contains(command, fragment) {
 			t.Fatalf("originate command %q missing %q", command, fragment)
 		}
+	}
+}
+
+func TestServiceCommandsAreSerializedPerCall(t *testing.T) {
+	server, err := fake.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	server.APIHandler = func(command string) (string, error) {
+		current := inFlight.Add(1)
+		for {
+			previous := maxInFlight.Load()
+			if current <= previous || maxInFlight.CompareAndSwap(previous, current) {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+		inFlight.Add(-1)
+		return "+OK", nil
+	}
+
+	ctx := t.Context()
+	client := esl.NewClient(esl.Options{
+		Name: "fs1", Addr: server.Addr(), Password: "test",
+		EventBuffer: 16, WriterPool: 1, CommandTimeout: time.Second, Logger: testLogger(),
+	})
+	nodes := esl.NewNodeManager(16, client)
+	if err := nodes.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer nodes.Close()
+
+	mgr := NewManager(ctx, testLogger())
+	defer mgr.Close()
+	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-a", "call-serialized", "fs1"))
+	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-b", "call-serialized", "fs1"))
+	bridge := bridgeEvent("leg-a", "call-serialized", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	mgr.HandleEvent(bridge)
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-serialized"})
+		return ok && call.Snapshot().ActiveLegs == 2
+	})
+
+	svc := NewService(mgr, nodes, testLogger())
+	key := CallKey{Node: "fs1", ID: "call-serialized"}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := svc.Hold(ctx, key); err != nil {
+				t.Errorf("hold: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := maxInFlight.Load(); got > 1 {
+		t.Fatalf("commands overlapped: max in flight = %d", got)
 	}
 }
 

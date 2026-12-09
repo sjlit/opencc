@@ -112,9 +112,15 @@ func (s *Service) normalizeAgent(domain, extension string) (string, string, erro
 }
 
 func (s *Service) AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(domain, extension)
+	binding, info, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ExtensionResult{}, ErrNoActiveCall
 	}
 	leg := legByID(info, binding.LegID)
 	if leg == nil || leg.State == string(LegEnded) {
@@ -131,9 +137,15 @@ func (s *Service) AnswerExtension(ctx context.Context, domain, extension string)
 }
 
 func (s *Service) HangupExtension(ctx context.Context, domain, extension, cause string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(domain, extension)
+	binding, info, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ExtensionResult{}, ErrNoActiveCall
 	}
 	cause = strings.TrimSpace(cause)
 	if cause == "" {
@@ -177,9 +189,15 @@ func (s *Service) TransferExtension(ctx context.Context, domain, extension strin
 		return ExtensionResult{}, fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
 	}
 
-	binding, info, node, err := s.resolveExtension(domain, extension)
+	binding, info, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ExtensionResult{}, ErrNoActiveCall
 	}
 	targetDomain := NormalizeDomain(req.TargetDomain)
 	if targetDomain == "" {
@@ -286,9 +304,15 @@ func (s *Service) TransferExtension(ctx context.Context, domain, extension strin
 }
 
 func (s *Service) HoldExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(domain, extension)
+	binding, info, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ExtensionResult{}, ErrNoActiveCall
 	}
 	leg := otherLeg(info, binding.LegID)
 	if leg == nil {
@@ -306,9 +330,15 @@ func (s *Service) HoldExtension(ctx context.Context, domain, extension string) (
 }
 
 func (s *Service) UnholdExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(domain, extension)
+	binding, info, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ExtensionResult{}, ErrNoActiveCall
 	}
 	leg := otherLeg(info, binding.LegID)
 	if leg == nil {
@@ -338,9 +368,15 @@ func (s *Service) UnmuteExtension(ctx context.Context, domain, extension string)
 }
 
 func (s *Service) extensionSimpleControl(ctx context.Context, domain, extension, action string, command func(*LegInfo) string) (ExtensionResult, error) {
-	binding, info, node, err := s.resolveExtension(domain, extension)
+	binding, info, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ExtensionResult{}, ErrNoActiveCall
 	}
 	leg := legByID(info, binding.LegID)
 	if leg == nil || leg.State == string(LegEnded) {
@@ -370,43 +406,43 @@ func (s *Service) setHeld(key CallKey, legID string, held bool) {
 	}
 }
 
-func (s *Service) resolveExtension(domain, extension string) (ExtensionBinding, CallInfo, *esl.Client, error) {
+func (s *Service) resolveExtension(domain, extension string) (ExtensionBinding, CallInfo, *esl.Client, *Call, error) {
 	domain, err := s.normalizeDomain(domain)
 	if err != nil {
-		return ExtensionBinding{}, CallInfo{}, nil, err
+		return ExtensionBinding{}, CallInfo{}, nil, nil, err
 	}
 	extension = strings.TrimSpace(extension)
 	if !extensionPattern.MatchString(extension) {
-		return ExtensionBinding{}, CallInfo{}, nil, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
+		return ExtensionBinding{}, CallInfo{}, nil, nil, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
 	}
 	if s.calls == nil || s.nodes == nil {
-		return ExtensionBinding{}, CallInfo{}, nil, ErrNodeUnavailable
+		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNodeUnavailable
 	}
 	binding, ok := s.calls.ExtensionBinding(domain, extension)
 	if !ok {
-		return ExtensionBinding{}, CallInfo{}, nil, ErrNoActiveCall
+		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNoActiveCall
 	}
 	if binding.Reserved {
 		// A reservation belongs to an originate that has not created a call
 		// yet. Do not release it from a control request; that would allow a
 		// second allocation for the same extension.
-		return ExtensionBinding{}, CallInfo{}, nil, ErrExtensionBusy
+		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrExtensionBusy
 	}
 	call, ok := s.calls.Get(binding.CallKey)
 	if !ok {
 		s.calls.ReleaseExtensionCall(binding.CallKey)
-		return ExtensionBinding{}, CallInfo{}, nil, ErrNoActiveCall
+		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNoActiveCall
 	}
 	info := call.Snapshot()
 	if info.State == StateEnded.String() {
 		s.calls.ReleaseExtensionCall(binding.CallKey)
-		return ExtensionBinding{}, CallInfo{}, nil, ErrNoActiveCall
+		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNoActiveCall
 	}
 	node, err := s.node(binding.Domain, binding.CallKey.Node)
 	if err != nil {
-		return ExtensionBinding{}, CallInfo{}, nil, err
+		return ExtensionBinding{}, CallInfo{}, nil, nil, err
 	}
-	return binding, info, node, nil
+	return binding, info, node, call, nil
 }
 
 func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) ExtensionInfo {

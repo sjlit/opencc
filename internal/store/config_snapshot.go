@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 // ConfigSnapshot is an immutable view of all configuration read by /fs/xml.
@@ -45,6 +46,11 @@ type SnapshotStatus struct {
 	LastError           string
 	ConsecutiveFailures int
 	Stale               bool
+
+	RecoveryPending        bool
+	RecoveryBaseGeneration uint64
+	LastRecoveryAt         time.Time
+	LastRecoveryError      string
 }
 
 type SnapshotManager struct {
@@ -65,6 +71,9 @@ type SnapshotManager struct {
 	recoveryBase  *ConfigSnapshot
 	recovering    bool
 	recoveryAgain bool
+
+	lastRecoveryAt    time.Time
+	lastRecoveryError string
 
 	// dirty wakes RetryLoop after a failed Reload. It has capacity one so a
 	// burst of failed writes only schedules one retry pass.
@@ -173,6 +182,7 @@ func (m *SnapshotManager) recordFailure(err error) {
 	m.consecutiveFailures++
 	m.lastError = err.Error()
 	m.statusMu.Unlock()
+	metrics.Counter("config_reload_failures_total", nil).Add(1)
 	m.notifyDirty()
 }
 
@@ -223,6 +233,7 @@ func (m *SnapshotManager) runRecovery() {
 			if base != nil {
 				m.recoveryBase = base
 			}
+			m.lastRecoveryError = "recovery callback panicked"
 			m.recovering = false
 			m.recoveryAgain = false
 			m.statusMu.Unlock()
@@ -230,14 +241,18 @@ func (m *SnapshotManager) runRecovery() {
 		}
 
 		m.statusMu.Lock()
+		m.lastRecoveryAt = time.Now()
+		m.lastRecoveryError = ""
 		again := m.recoveryAgain || m.recoveryBase != nil
 		m.recoveryAgain = false
 		if !again {
 			m.recovering = false
 			m.statusMu.Unlock()
+			metrics.Counter("config_recovery_total", map[string]string{"result": "success"}).Add(1)
 			return
 		}
 		m.statusMu.Unlock()
+		metrics.Counter("config_recovery_total", map[string]string{"result": "success"}).Add(1)
 	}
 }
 
@@ -251,6 +266,7 @@ func (m *SnapshotManager) finishRecovery() {
 func (m *SnapshotManager) callRecovery(fn func(base, current *ConfigSnapshot), base, current *ConfigSnapshot) (ok bool) {
 	defer func() {
 		if value := recover(); value != nil {
+			metrics.Counter("config_recovery_total", map[string]string{"result": "panic"}).Add(1)
 			m.log().Error("config recovery panic",
 				"panic", value,
 				"stack", string(debug.Stack()),
@@ -440,6 +456,12 @@ func (m *SnapshotManager) Status() SnapshotStatus {
 		status.LastError = m.lastError
 		status.ConsecutiveFailures = m.consecutiveFailures
 		status.Stale = m.consecutiveFailures > 0
+		status.RecoveryPending = m.recovering || m.recoveryBase != nil
+		if m.recoveryBase != nil {
+			status.RecoveryBaseGeneration = m.recoveryBase.Generation
+		}
+		status.LastRecoveryAt = m.lastRecoveryAt
+		status.LastRecoveryError = m.lastRecoveryError
 		m.statusMu.RUnlock()
 	}
 	return status

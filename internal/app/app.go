@@ -271,7 +271,7 @@ func (a *App) Run(ctx context.Context) error {
 		a.runLoop(func() { a.monitors.Run(runCtx) })
 	}
 	if a.calls != nil && a.nodes != nil {
-		a.runLoop(func() { a.syncRegistrations(runCtx) })
+		a.runLoop(func() { a.registrationSyncLoop(runCtx) })
 	}
 	if a.gatewayReloader != nil {
 		a.runLoop(func() { a.gatewayReloader.Run(runCtx) })

@@ -314,6 +314,82 @@ func TestExtensionRegistrySweepExpiredReservations(t *testing.T) {
 	}
 }
 
+func TestExtensionRegistryReconcileNodeRegistrations(t *testing.T) {
+	reg := NewExtensionRegistry()
+	now := time.Now()
+	expires := now.Add(time.Hour)
+	for _, item := range []struct {
+		extension string
+		node      string
+	}{
+		{extension: "1001", node: "fs1"},
+		{extension: "1002", node: "fs1"},
+		{extension: "1003", node: "fs2"},
+	} {
+		reg.SetRegistration(testDomain, item.extension, Registration{
+			Node:      item.node,
+			ExpiresAt: &expires,
+		})
+	}
+
+	// Make 1001 and 1003 look like they predate the reconciliation query.
+	reg.mutex.Lock()
+	for _, item := range []struct {
+		extension string
+		node      string
+	}{
+		{extension: "1001", node: "fs1"},
+		{extension: "1003", node: "fs2"},
+	} {
+		key := NewExtensionKey(testDomain, item.extension)
+		value := reg.registrations[key]
+		value.lastSeen = now.Add(-time.Minute)
+		reg.registrations[key] = value
+	}
+	reg.mutex.Unlock()
+
+	seen := map[ExtensionKey]struct{}{
+		NewExtensionKey(testDomain, "1002"): {},
+	}
+	startedAt := time.Now()
+	if removed := reg.ReconcileNodeRegistrations("fs1", seen, startedAt); removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if _, ok := reg.Registration(testDomain, "1001"); ok {
+		t.Fatal("stale registration 1001 should be removed")
+	}
+	if _, ok := reg.Registration(testDomain, "1002"); !ok {
+		t.Fatal("registration 1002 should be kept")
+	}
+	if _, ok := reg.Registration(testDomain, "1003"); !ok {
+		t.Fatal("registration on another node should be kept")
+	}
+}
+
+func TestExtensionRegistryReconcileKeepsRegistrationRefreshedDuringQuery(t *testing.T) {
+	reg := NewExtensionRegistry()
+	expires := time.Now().Add(time.Hour)
+	reg.SetRegistration(testDomain, "1001", Registration{
+		Node:      "fs1",
+		ExpiresAt: &expires,
+	})
+
+	startedAt := time.Now()
+	// Simulate a live sofia::register arriving after the reconciliation query
+	// started but before its result is applied.
+	reg.SetRegistration(testDomain, "1001", Registration{
+		Node:      "fs1",
+		ExpiresAt: &expires,
+	})
+
+	if removed := reg.ReconcileNodeRegistrations("fs1", nil, startedAt); removed != 0 {
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+	if _, ok := reg.Registration(testDomain, "1001"); !ok {
+		t.Fatal("fresh registration should not be removed")
+	}
+}
+
 func TestExtensionRegistryRegistration(t *testing.T) {
 	reg := NewExtensionRegistry()
 	registeredAt := time.Now()

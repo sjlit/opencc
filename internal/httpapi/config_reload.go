@@ -61,17 +61,21 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	status := s.configSnapshot.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"generation":           status.Generation,
-		"loaded_at":            status.LoadedAt,
-		"devices":              status.Devices,
-		"inbound_routes":       status.InboundRoutes,
-		"trunks":               status.Trunks,
-		"outbound_routes":      status.OutboundRoutes,
-		"queues":               status.Queues,
-		"last_attempt_at":      status.LastAttemptAt,
-		"last_error":           status.LastError,
-		"consecutive_failures": status.ConsecutiveFailures,
-		"stale":                status.Stale,
+		"generation":               status.Generation,
+		"loaded_at":                status.LoadedAt,
+		"devices":                  status.Devices,
+		"inbound_routes":           status.InboundRoutes,
+		"trunks":                   status.Trunks,
+		"outbound_routes":          status.OutboundRoutes,
+		"queues":                   status.Queues,
+		"last_attempt_at":          status.LastAttemptAt,
+		"last_error":               status.LastError,
+		"consecutive_failures":     status.ConsecutiveFailures,
+		"stale":                    status.Stale,
+		"recovery_pending":         status.RecoveryPending,
+		"recovery_base_generation": status.RecoveryBaseGeneration,
+		"last_recovery_at":         status.LastRecoveryAt,
+		"last_recovery_error":      status.LastRecoveryError,
 	})
 }
 

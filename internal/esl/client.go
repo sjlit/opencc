@@ -65,10 +65,13 @@ type Client struct {
 
 	reconnectMutex sync.Mutex
 	reconnecting   bool
-	writerMutex    sync.Mutex
-	goroutineMutex sync.Mutex
-	wg             sync.WaitGroup
-	commandWG      sync.WaitGroup
+
+	reconnectHandlerMutex sync.RWMutex
+	reconnectHandler      func()
+	writerMutex           sync.Mutex
+	goroutineMutex        sync.Mutex
+	wg                    sync.WaitGroup
+	commandWG             sync.WaitGroup
 
 	closeOnce sync.Once
 	closed    atomic.Bool
@@ -166,6 +169,28 @@ func (c *Client) Stats() Stats {
 		WriterCount:    int(c.writerCount.Load()),
 		LastEventAt:    lastAt,
 		ReconnectCount: c.reconnectCount.Load(),
+	}
+}
+
+// SetReconnectHandler installs a callback invoked after the reader
+// reconnects. It is not called for the initial connection. NodeManager uses
+// this to notify the application so runtime registration state can be
+// reconciled with FreeSWITCH.
+func (c *Client) SetReconnectHandler(fn func()) {
+	if c == nil {
+		return
+	}
+	c.reconnectHandlerMutex.Lock()
+	c.reconnectHandler = fn
+	c.reconnectHandlerMutex.Unlock()
+}
+
+func (c *Client) notifyReconnect() {
+	c.reconnectHandlerMutex.RLock()
+	fn := c.reconnectHandler
+	c.reconnectHandlerMutex.RUnlock()
+	if fn != nil {
+		fn()
 	}
 }
 
@@ -309,6 +334,7 @@ func (c *Client) scheduleReconnect() {
 			if err := c.connectReader(); err == nil {
 				c.reconnectCount.Add(1)
 				c.opts.Logger.Info("esl reader reconnected", "node", c.opts.Name)
+				c.notifyReconnect()
 				return
 			} else {
 				c.opts.Logger.Warn("esl reconnect failed", "node", c.opts.Name, "delay", delay, "error", err)

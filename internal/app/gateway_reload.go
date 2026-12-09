@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 type gatewayReloadRequest struct {
@@ -184,6 +185,14 @@ func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[stri
 			// later unrelated transient error still gets retries.
 			r.resetRetries(profile)
 		}
+		result := "success"
+		if failed {
+			result = "failure"
+		}
+		metrics.Counter("gateway_reload_total", map[string]string{
+			"profile": profile,
+			"result":  result,
+		}).Add(1)
 	}
 }
 
@@ -206,6 +215,7 @@ func (r *GatewayReloader) scheduleRetry(profile string, gateways map[string]stru
 			"profile", profile, "attempts", attempt-1)
 		return
 	}
+	metrics.Counter("gateway_reload_retries_total", map[string]string{"profile": profile}).Add(1)
 	retryGateways := make(map[string]struct{}, len(gateways))
 	for gateway := range gateways {
 		retryGateways[gateway] = struct{}{}

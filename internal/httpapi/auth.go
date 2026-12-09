@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -63,11 +64,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		limit := s.cfg.Auth.LoginRateLimit
 		if ip := s.clientIP(r); ip != "" {
 			if ok, retry := s.loginLimiter.allow("login:ip:"+ip, limit.PerIPPerMinute, limit.Burst); !ok {
+				metrics.Counter("auth_rate_limited_total", map[string]string{"dimension": "ip"}).Add(1)
 				writeRateLimited(w, r, retry)
 				return
 			}
 		}
 		if ok, retry := s.loginLimiter.allow("login:user:"+strings.ToLower(username), limit.PerUsernamePerMinute, limit.Burst); !ok {
+			metrics.Counter("auth_rate_limited_total", map[string]string{"dimension": "username"}).Add(1)
 			writeRateLimited(w, r, retry)
 			return
 		}
@@ -109,6 +112,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		limit := s.cfg.Auth.LoginRateLimit
 		if ip := s.clientIP(r); ip != "" {
 			if ok, retry := s.loginLimiter.allow("refresh:ip:"+ip, limit.RefreshPerIPPerMinute, limit.Burst); !ok {
+				metrics.Counter("auth_rate_limited_total", map[string]string{"dimension": "refresh_ip"}).Add(1)
 				writeRateLimited(w, r, retry)
 				return
 			}

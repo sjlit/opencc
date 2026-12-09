@@ -61,6 +61,11 @@ type Registration struct {
 	NetworkPort  int        `json:"network_port,omitempty"`
 	RegisteredAt *time.Time `json:"registered_at,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+
+	// lastSeen is updated on every event or reconciliation upsert. It is used
+	// to avoid deleting a registration that a live event refreshed while a
+	// reconnect reconciliation query was in flight.
+	lastSeen time.Time
 }
 
 // ExtensionInfo is the public extension state. An extension can have at most
@@ -244,14 +249,49 @@ func (r *ExtensionRegistry) SetRegistration(domain, extension string, reg Regist
 	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
 		return
 	}
+	now := time.Now()
 	reg.Registered = true
 	if reg.RegisteredAt == nil {
-		now := time.Now()
 		reg.RegisteredAt = &now
 	}
+	reg.lastSeen = now
 	r.mutex.Lock()
 	r.registrations[key] = reg
 	r.mutex.Unlock()
+}
+
+// ReconcileNodeRegistrations removes registrations for node that are absent
+// from seen. Entries refreshed after startedAt are left alone so a live
+// registration event that races with the reconciliation query is not lost.
+// It returns the number of removed entries.
+func (r *ExtensionRegistry) ReconcileNodeRegistrations(node string, seen map[ExtensionKey]struct{}, startedAt time.Time) int {
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return 0
+	}
+	now := time.Now()
+	removed := 0
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	for key, reg := range r.registrations {
+		if reg.Node != node {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		if !reg.lastSeen.IsZero() && reg.lastSeen.After(startedAt) {
+			continue
+		}
+		if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
+			delete(r.registrations, key)
+			removed++
+			continue
+		}
+		delete(r.registrations, key)
+		removed++
+	}
+	return removed
 }
 
 // ClearRegistration removes the SIP registration state for an extension.

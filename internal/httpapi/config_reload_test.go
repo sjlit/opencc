@@ -60,11 +60,14 @@ func TestConfigStatusExposesReloadFailure(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	attempt := time.Unix(1_700_000_000, 0)
 	snapshot := &fakeConfigSnapshot{status: store.SnapshotStatus{
-		Generation:          3,
-		LastAttemptAt:       attempt,
-		LastError:           "database is down",
-		ConsecutiveFailures: 2,
-		Stale:               true,
+		Generation:             3,
+		LastAttemptAt:          attempt,
+		LastError:              "database is down",
+		ConsecutiveFailures:    2,
+		Stale:                  true,
+		RecoveryPending:        true,
+		RecoveryBaseGeneration: 2,
+		LastRecoveryError:      "recovery callback panicked",
 	}}
 	s := New(Deps{Config: cfg, Logger: logger, ConfigSnapshot: snapshot})
 
@@ -80,6 +83,9 @@ func TestConfigStatusExposesReloadFailure(t *testing.T) {
 		`"last_error":"database is down"`,
 		`"consecutive_failures":2`,
 		`"stale":true`,
+		`"recovery_pending":true`,
+		`"recovery_base_generation":2`,
+		`"last_recovery_error":"recovery callback panicked"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body missing %s: %s", want, body)

@@ -189,6 +189,10 @@ type Call struct {
 	onClose   func(*Call, CallInfo)
 	sink      CallSink
 	timer     *time.Timer
+
+	// commandMu serializes external control commands (hangup/transfer/hold)
+	// for this call. Call actor events are not blocked by it.
+	commandMu sync.Mutex
 }
 
 func newCall(ctx context.Context, key CallKey, domain string, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), sink CallSink, closeGrace, maxDuration time.Duration) *Call {
@@ -252,6 +256,14 @@ func (c *Call) ForceClose(reason string) {
 func (c *Call) Key() CallKey { return c.key }
 func (c *Call) ID() string   { return c.key.ID }
 func (c *Call) Node() string { return c.key.Node }
+
+// LockCommands serializes control commands for this call and returns the
+// unlock function. Callers must re-read Snapshot after acquiring the lock and
+// must not call LockCommands recursively.
+func (c *Call) LockCommands() func() {
+	c.commandMu.Lock()
+	return c.commandMu.Unlock
+}
 
 // SetHeld applies a hold state change through the actor mailbox. It uses a
 // private event name so it cannot be confused with FreeSWITCH CHANNEL_HOLD

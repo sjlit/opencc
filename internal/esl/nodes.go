@@ -7,8 +7,9 @@ import (
 
 // NodeManager 管理多个 FreeSWITCH 节点，并把事件合并成一个流。
 type NodeManager struct {
-	nodes  []*Client
-	events chan *Event
+	nodes     []*Client
+	events    chan *Event
+	reconnect chan string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -20,10 +21,21 @@ func NewNodeManager(buffer int, nodes ...*Client) *NodeManager {
 	if buffer <= 0 {
 		buffer = 4096
 	}
-	return &NodeManager{
-		nodes:  nodes,
-		events: make(chan *Event, buffer),
+	m := &NodeManager{
+		nodes:     nodes,
+		events:    make(chan *Event, buffer),
+		reconnect: make(chan string, max(1, len(nodes))),
 	}
+	for _, node := range nodes {
+		n := node
+		n.SetReconnectHandler(func() {
+			select {
+			case m.reconnect <- n.Name():
+			default:
+			}
+		})
+	}
+	return m
 }
 
 func (m *NodeManager) Start(ctx context.Context) error {
@@ -58,6 +70,13 @@ func (m *NodeManager) Start(ctx context.Context) error {
 
 func (m *NodeManager) Events() <-chan *Event {
 	return m.events
+}
+
+// ReconnectEvents reports the name of a node after its ESL reader reconnects.
+// The channel is buffered and drops duplicate notifications if the consumer is
+// busy; reconciliation is idempotent.
+func (m *NodeManager) ReconnectEvents() <-chan string {
+	return m.reconnect
 }
 
 func (m *NodeManager) Stats() []Stats {

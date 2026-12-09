@@ -200,7 +200,11 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
   "last_attempt_at": "2026-12-09T10:01:00+08:00",
   "last_error": "",
   "consecutive_failures": 0,
-  "stale": false
+  "stale": false,
+  "recovery_pending": false,
+  "recovery_base_generation": 0,
+  "last_recovery_at": "2026-12-09T10:02:00+08:00",
+  "last_recovery_error": ""
 }
 ```
 
@@ -208,7 +212,8 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 `503 CONFIG_APPLIED_RELOAD_PENDING`，响应体带 `"applied": true`。此时配置已经
 落库，客户端不要重复提交写操作；服务会在后台按退避重试快照 reload，成功后
 自动重新应用 gateway 和 ACD 队列定义。轮询 `system/config/status` 可观察
-`stale`、`last_error` 和 `consecutive_failures`。
+`stale`、`last_error`、`consecutive_failures`，以及派生状态恢复进度
+`recovery_pending` / `recovery_base_generation` / `last_recovery_error`。
 
 `POST /api/v1/system/config/reload`：
 

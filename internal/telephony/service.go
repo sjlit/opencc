@@ -280,9 +280,15 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 }
 
 func (s *Service) Hangup(ctx context.Context, key CallKey, cause string) error {
-	info, node, err := s.callAndNode(key)
+	info, node, call, err := s.callAndNode(key)
 	if err != nil {
 		return err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ErrCallNotFound
 	}
 	cause = strings.TrimSpace(cause)
 	if cause == "" {
@@ -322,9 +328,15 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 		return fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
 	}
 
-	info, node, err := s.callAndNode(key)
+	info, node, call, err := s.callAndNode(key)
 	if err != nil {
 		return err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ErrCallNotFound
 	}
 	targetDomain := NormalizeDomain(req.TargetDomain)
 	if targetDomain == "" {
@@ -425,9 +437,15 @@ func (s *Service) Unmute(ctx context.Context, key CallKey) error {
 }
 
 func (s *Service) simpleControl(ctx context.Context, key CallKey, action string, command func(*LegInfo) string) error {
-	info, node, err := s.callAndNode(key)
+	info, node, call, err := s.callAndNode(key)
 	if err != nil {
 		return err
+	}
+	unlock := call.LockCommands()
+	defer unlock()
+	info = call.Snapshot()
+	if info.State == StateEnded.String() {
+		return ErrCallNotFound
 	}
 	leg, err := activeLeg(info, "")
 	if err != nil {
@@ -446,23 +464,23 @@ func (s *Service) simpleControl(ctx context.Context, key CallKey, action string,
 	return nil
 }
 
-func (s *Service) callAndNode(key CallKey) (CallInfo, *esl.Client, error) {
+func (s *Service) callAndNode(key CallKey) (CallInfo, *esl.Client, *Call, error) {
 	if s.calls == nil || s.nodes == nil {
-		return CallInfo{}, nil, ErrNodeUnavailable
+		return CallInfo{}, nil, nil, ErrNodeUnavailable
 	}
 	call, ok := s.calls.Get(key)
 	if !ok {
-		return CallInfo{}, nil, ErrCallNotFound
+		return CallInfo{}, nil, nil, ErrCallNotFound
 	}
 	info := call.Snapshot()
 	if info.State == StateEnded.String() {
-		return CallInfo{}, nil, ErrCallNotFound
+		return CallInfo{}, nil, nil, ErrCallNotFound
 	}
 	node, err := s.node(info.Domain, key.Node)
 	if err != nil {
-		return CallInfo{}, nil, err
+		return CallInfo{}, nil, nil, err
 	}
-	return info, node, nil
+	return info, node, call, nil
 }
 
 // checkTransferDomain rejects a transfer whose target domain is not served by

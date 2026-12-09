@@ -172,6 +172,9 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - `sofia::register` / `sofia::unregister` / `sofia::expire` 在 `Manager` 里先于
   call-id 路由处理，写入 `DeviceRegistry`；分机查询接口返回 `registration`
   快照，过期注册在读取时惰性清理；
+- ESL 重连后 `App` 会重新执行一次该节点的 `show registrations as json`，补齐
+  丢失的注册并按查询结果清理陈旧条目；查询失败时不做任何清理，查询期间新到
+  的注册事件也不会被误删；
 - `LegInfo.Extension` / `LegInfo.Role` / `LegInfo.Domain` 来自
   `variable_cc_extension` / `variable_cc_role` / `variable_cc_domain`；
 - `ExtensionRegistry` 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
@@ -179,6 +182,9 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   映射使用 `{node, leg_uuid}`，避免不同节点的同名 UUID 冲突；
 - `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
 - 控制命令先按 `{domain, extension}` 解析到 `{call_key, leg_id}`，再复用底层 ESL 命令；
+- 同一个 Call 的控制命令通过 `Call.LockCommands` 串行化；命令持有锁后重新读取
+  snapshot 再选 leg，避免并发 transfer/hangup 交错；事件驱动的 bridge 不阻塞
+  Call actor；
 - `hangup` 默认挂断整个 Call；`hold` 操作对端 leg，`mute` 操作分机自己的 leg；
 - 新呼叫/ACD 分配前用 `TryReserve(domain, extension, callID, node)` 原子占用分机，
   `CHANNEL_CREATE` 后由 `Bind` 替换 reservation；命令失败时释放，未建立呼叫的
@@ -398,7 +404,9 @@ Manager
   `SnapshotManager.RetryLoop` 在后台按 1s→30s 退避重试，成功后通过
   `OnRecover` 重新触发 gateway reload 和 ACD 队列 reload；
 - `/api/v1/system/config/status` 暴露 `stale`、`last_error`、
-  `consecutive_failures`、`last_attempt_at`；
+  `consecutive_failures`、`last_attempt_at`，以及恢复状态
+  `recovery_pending`、`recovery_base_generation`、`last_recovery_at`、
+  `last_recovery_error`；
 - ACD 队列 reload 失败会进入 `dirtyQueues`，后台每 5s 重试并指数退避；
   gateway reload 失败会重新入队，避免一次 FreeSWITCH 抖动丢失 trunk 变更。
 
@@ -440,7 +448,10 @@ Manager
 
 - ESL：每节点事件队列深度、连接状态、writer 数量、重连次数；
 - Call：inbox 丢弃计数、强制关闭计数（按 reason）；
-- CDR：pending 条数、入队/写入/丢弃/失败计数。
+- CDR：pending 条数、入队/写入/丢弃/失败计数；
+- Auth：`auth_rate_limited_total{dimension}`；
+- 配置：`config_reload_failures_total`、`config_recovery_total{result}`；
+- Gateway：`gateway_reload_total{profile,result}`、`gateway_reload_retries_total{profile}`。
 
 指标是进程内累计值，重启后归零；需要持久化报表时再落库。
 
