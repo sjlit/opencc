@@ -180,7 +180,6 @@ func (s *Server) handle(c *client) {
 				command := strings.TrimSpace(strings.TrimPrefix(cmd, "bgapi "))
 				jobID, err = s.BGAPIHandler(command)
 				if err != nil {
-					jobID = "fake-job-uuid"
 					if writeErr := c.writeResponse(esl.ContentTypeCommandReply, nil, map[string]string{
 						"Reply-Text": "-ERR " + err.Error(),
 					}); writeErr != nil {

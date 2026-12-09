@@ -70,19 +70,13 @@ func (c *connection) auth(ctx context.Context, password string) error {
 			return err
 		}
 		if !reply.isOK() {
-			if e := reply.replyError(); e != nil {
-				return fmt.Errorf("%w: %v", ErrAuthFailed, e)
-			}
-			return ErrAuthFailed
+			return fmt.Errorf("%w: %v", ErrAuthFailed, reply.replyError())
 		}
 		return nil
 	case ContentTypeCommandReply:
 		// 某些网关/代理会先返回 command/reply，只要不是 -ERR 就认为已认证。
 		if !msg.isOK() {
-			if e := msg.replyError(); e != nil {
-				return fmt.Errorf("%w: %v", ErrAuthFailed, e)
-			}
-			return ErrAuthFailed
+			return fmt.Errorf("%w: %v", ErrAuthFailed, msg.replyError())
 		}
 		return nil
 	default:

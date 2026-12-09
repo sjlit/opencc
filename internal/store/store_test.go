@@ -192,7 +192,7 @@ func TestSessionTimeZoneMatchesLocal(t *testing.T) {
 	if err := st.DB().QueryRowContext(ctx, "SELECT NOW()").Scan(&now); err != nil {
 		t.Fatal(err)
 	}
-	if delta := now.Sub(time.Now()); delta > 5*time.Second || delta < -5*time.Second {
+	if delta := time.Until(now); delta > 5*time.Second || delta < -5*time.Second {
 		t.Fatalf("database NOW() differs from local time by %s", delta)
 	}
 }

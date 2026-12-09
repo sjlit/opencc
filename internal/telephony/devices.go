@@ -263,7 +263,7 @@ func (r *ExtensionRegistry) AgentAvailable(domain, extension string) bool {
 		return false
 	}
 	if binding, ok := r.byExtension[key]; ok {
-		if !(binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL) {
+		if !binding.Reserved || now.Sub(binding.StartedAt) < extensionReservationTTL {
 			return false
 		}
 	}

@@ -228,7 +228,6 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 		if flowID == "default" {
 			m.logger.Warn("load default flow failed, using built-in fallback", "domain", domain, "flow_id", flowID, "version", version, "error", err)
 			flow = DefaultFlow()
-			err = nil
 		} else {
 			return nil, err
 		}

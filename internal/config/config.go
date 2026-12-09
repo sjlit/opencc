@@ -117,11 +117,6 @@ type FSXML struct {
 	AllowedCIDRs []string `yaml:"allowed_cidrs"`
 }
 
-type Media struct {
-	RecordingDir string `yaml:"recording_dir"`
-	SoundDir     string `yaml:"sound_dir"`
-}
-
 type CDR struct {
 	StaleAfter      Duration `yaml:"stale_after"`
 	JanitorInterval Duration `yaml:"janitor_interval"`
@@ -136,7 +131,6 @@ type Config struct {
 	Auth       Auth       `yaml:"auth"`
 	Debug      Debug      `yaml:"debug"`
 	FSXML      FSXML      `yaml:"fsxml"`
-	Media      Media      `yaml:"media"`
 	CDR        CDR        `yaml:"cdr"`
 }
 

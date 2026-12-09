@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -318,9 +317,6 @@ func scanCDRCall(row cdrCallScanner) (*CDRCall, error) {
 		&call.AnswerEpoch, &call.HangupEpoch, &call.BillSeconds,
 		&call.HangupCause, &interrupted, &call.CreatedAt, &call.UpdatedAt,
 	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrCDRNotFound
-		}
 		return nil, err
 	}
 	call.Interrupted = interrupted != 0
