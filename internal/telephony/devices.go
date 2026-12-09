@@ -290,7 +290,9 @@ func (r *ExtensionRegistry) TryAcquireForACD(domain, extension string, req Acqui
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	r.pruneReservationsLocked()
+	if binding, ok := r.byExtension[key]; ok && binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
+		r.dropExpiredReservationLocked(key, binding, now)
+	}
 	agent := r.agents[key]
 	switch {
 	case agent == nil:

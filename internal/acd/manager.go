@@ -19,6 +19,8 @@ import (
 
 var agentPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
 
+var errMediaStopped = errors.New("queue media stopped")
+
 const (
 	defaultMaxWait     = 120 * time.Second
 	defaultRingTimeout = 30 * time.Second
@@ -86,20 +88,24 @@ type expiredWaiter struct {
 }
 
 type manager struct {
-	ctx     context.Context
-	calls   *telephony.Manager
-	devices *telephony.DeviceRegistry
-	connect *telephony.ConnectManager
-	logger  *slog.Logger
-	stop    chan struct{}
+	ctx       context.Context
+	cancelRun context.CancelFunc
+	calls     *telephony.Manager
+	devices   *telephony.DeviceRegistry
+	connect   *telephony.ConnectManager
+	logger    *slog.Logger
+	stop      chan struct{}
 
 	mutex       sync.Mutex
 	closed      bool
 	stopOnce    sync.Once
+	wg          sync.WaitGroup
 	nextID      uint64
 	provider    QueueProvider
 	media       QueueMedia
 	mediaCmds   chan mediaCommand
+	mediaMutex  sync.Mutex
+	mediaClosed bool
 	waiters     map[uint64]*waiter
 	queues      map[queueKey]*queueState
 	dispatching map[queueKey]bool
@@ -160,12 +166,14 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	mgrCtx, cancel := context.WithCancel(ctx)
 	var devices *telephony.DeviceRegistry
 	if calls != nil {
 		devices = calls.Devices()
 	}
 	m := &manager{
-		ctx:         ctx,
+		ctx:         mgrCtx,
+		cancelRun:   cancel,
 		calls:       calls,
 		devices:     devices,
 		connect:     connect,
@@ -181,13 +189,31 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 	}
 	if m.media != nil {
 		m.mediaCmds = make(chan mediaCommand, 128)
-		go m.runMedia()
+		m.runAsync(m.runMedia)
 	}
-	go m.run()
+	m.runAsync(m.run)
 	return m
 }
 
+// runAsync starts a manager goroutine and tracks it for Close. It refuses new
+// work once the manager is closed.
+func (m *manager) runAsync(fn func()) bool {
+	m.mutex.Lock()
+	if m.closed {
+		m.mutex.Unlock()
+		return false
+	}
+	m.wg.Add(1)
+	m.mutex.Unlock()
+	go func() {
+		defer m.wg.Done()
+		fn()
+	}()
+	return true
+}
+
 func (m *manager) runMedia() {
+	defer m.drainMedia()
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -206,14 +232,35 @@ func (m *manager) runMedia() {
 				err = m.media.Announce(ctx, cmd.key, cmd.leg, cmd.engine, cmd.voice, cmd.text)
 			}
 			cancel()
-			if cmd.done != nil {
-				cmd.done <- err
-			}
+			signalMediaDone(cmd, err)
 			if err != nil {
 				m.logger.Warn("queue media command failed",
 					"call_id", cmd.key.ID, "leg", cmd.leg, "kind", cmd.kind, "error", err)
 			}
 		}
+	}
+}
+
+// drainMedia releases commands left in the queue after the worker stops so
+// their result waiters do not leak.
+func (m *manager) drainMedia() {
+	for {
+		select {
+		case cmd := <-m.mediaCmds:
+			signalMediaDone(cmd, errMediaStopped)
+		default:
+			return
+		}
+	}
+}
+
+func signalMediaDone(cmd mediaCommand, err error) {
+	if cmd.done == nil {
+		return
+	}
+	select {
+	case cmd.done <- err:
+	default:
 	}
 }
 
@@ -306,20 +353,21 @@ func (m *manager) stopWaitingMedia(w *waiter, final bool) {
 
 func (m *manager) enqueueMedia(cmd mediaCommand) {
 	if m.mediaCmds == nil {
-		if cmd.done != nil {
-			cmd.done <- fmt.Errorf("queue media is not configured")
-		}
+		signalMediaDone(cmd, errMediaStopped)
+		return
+	}
+	m.mediaMutex.Lock()
+	if m.mediaClosed {
+		m.mediaMutex.Unlock()
+		signalMediaDone(cmd, errMediaStopped)
 		return
 	}
 	select {
 	case m.mediaCmds <- cmd:
+		m.mediaMutex.Unlock()
 	default:
-		if cmd.done != nil {
-			select {
-			case cmd.done <- fmt.Errorf("queue media queue is full"):
-			default:
-			}
-		}
+		m.mediaMutex.Unlock()
+		signalMediaDone(cmd, fmt.Errorf("queue media queue is full"))
 		m.logger.Warn("queue media queue full", "call_id", cmd.key.ID, "leg", cmd.leg, "kind", cmd.kind)
 	}
 }
@@ -890,9 +938,14 @@ func (m *manager) Close() {
 	m.stopOnce.Do(func() {
 		close(m.stop)
 	})
+	m.mediaMutex.Lock()
+	m.mediaClosed = true
+	m.mediaMutex.Unlock()
+	m.cancelRun()
 	m.mutex.Lock()
 	if m.closed {
 		m.mutex.Unlock()
+		m.waitWorkers()
 		return
 	}
 	m.closed = true
@@ -919,6 +972,20 @@ func (m *manager) Close() {
 		}
 		m.finishWaiter(item.w, ErrQueueCanceled)
 	}
+	m.waitWorkers()
+}
+
+func (m *manager) waitWorkers() {
+	done := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		m.logger.Warn("acd workers did not stop in time")
+	}
 }
 
 func (m *manager) dispatch(qk queueKey) {
@@ -934,7 +1001,11 @@ func (m *manager) dispatch(qk queueKey) {
 	}
 	m.dispatching[qk] = true
 	m.mutex.Unlock()
-	go m.dispatchLoop(qk)
+	if !m.runAsync(func() { m.dispatchLoop(qk) }) {
+		m.mutex.Lock()
+		m.dispatching[qk] = false
+		m.mutex.Unlock()
+	}
 }
 
 func (m *manager) dispatchLoop(qk queueKey) {

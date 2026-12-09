@@ -27,7 +27,9 @@ func (s *Sink) CallClosed(info telephony.CallInfo) {
 	if s == nil || s.writer == nil {
 		return
 	}
-	s.writer.Enqueue(FromCallInfo(info))
+	record := FromCallInfo(info)
+	record.Final = true
+	s.writer.Enqueue(record)
 }
 
 func FromCallInfo(info telephony.CallInfo) Record {

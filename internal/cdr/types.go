@@ -35,6 +35,9 @@ type LegRecord struct {
 type Record struct {
 	Call CallRecord
 	Legs []LegRecord
+	// Final marks the last snapshot of a call. Final records are never
+	// evicted when the in-memory retry buffer is full.
+	Final bool
 }
 
 // Repository persists one call and its current legs. Implementations must be

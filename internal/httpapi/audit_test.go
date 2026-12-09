@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/store"
@@ -57,7 +58,7 @@ func TestAuditMiddlewareRecordsMutation(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("logout status = %d", rec.Code)
 	}
-	s.Close()
+	s.Close(context.Background())
 	if len(audit.entries) != 1 {
 		t.Fatalf("audit entries = %d", len(audit.entries))
 	}
@@ -75,7 +76,7 @@ func TestAuditLogQueryRequiresAdmin(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := New(Deps{Config: cfg, Logger: logger, Audit: audit, Auth: &fakeAuthService{}})
-	t.Cleanup(s.Close)
+	t.Cleanup(func() { s.Close(context.Background()) })
 
 	req := authorizeTestRequest(httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs", nil), testDomain)
 	rec := httptest.NewRecorder()
@@ -89,5 +90,40 @@ func TestAuditLogQueryRequiresAdmin(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("agent audit list status = %d", rec.Code)
+	}
+}
+
+type slowAuditStore struct {
+	delay time.Duration
+}
+
+func (s slowAuditStore) Write(context.Context, store.AuditLog) error {
+	time.Sleep(s.delay)
+	return nil
+}
+
+func (s slowAuditStore) List(context.Context, store.AuditLogFilter) ([]store.AuditLog, int64, error) {
+	return nil, 0, nil
+}
+
+func TestAuditCloseHonorsContextDeadline(t *testing.T) {
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(Deps{
+		Config: cfg,
+		Logger: logger,
+		Audit:  slowAuditStore{delay: 500 * time.Millisecond},
+		Auth:   &fakeAuthService{},
+	})
+
+	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil), testDomain)
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	s.Close(ctx)
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("Close took %s, want it to honor the context deadline", elapsed)
 	}
 }

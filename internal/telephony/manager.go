@@ -9,9 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 const (
@@ -63,8 +65,11 @@ type Manager struct {
 	closedCalls map[CallKey]time.Time
 	closed      bool
 
+	inboxDropped *atomic.Uint64
+
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+	forceWG   sync.WaitGroup
 }
 
 func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions) *Manager {
@@ -106,6 +111,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		legToCall:          make(map[LegKey]CallKey),
 		callLegs:           make(map[CallKey]map[LegKey]struct{}),
 		closedCalls:        make(map[CallKey]time.Time),
+		inboxDropped:       metrics.Counter("call_inbox_dropped_total", nil),
 	}
 	if cfg.EventSink != nil {
 		m.eventSinks = append(m.eventSinks, cfg.EventSink)
@@ -116,6 +122,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 // Run 消费 ESL 事件，直到 ctx 结束。
 func (m *Manager) Run(ctx context.Context, events <-chan *esl.Event) {
 	defer m.Close()
+	go m.sweepReservations(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -125,6 +132,28 @@ func (m *Manager) Run(ctx context.Context, events <-chan *esl.Event) {
 				return
 			}
 			m.handleEventSafely(event)
+		}
+	}
+}
+
+// sweepReservations removes expired extension reservations outside the event
+// path. Bind/Get/TryReserve only inspect the key they touch, so the event loop
+// never iterates the whole registry.
+func (m *Manager) sweepReservations(ctx context.Context) {
+	interval := extensionReservationTTL / 4
+	if interval <= 0 {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if removed := m.extensions.SweepExpiredReservations(); removed > 0 {
+				m.logger.Debug("expired extension reservations removed", "count", removed)
+			}
 		}
 	}
 }
@@ -212,8 +241,14 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 
 	if err := call.Send(event); err != nil {
 		if errors.Is(err, ErrInboxFull) {
+			m.inboxDropped.Add(1)
 			m.logger.Warn("call inbox full, event dropped",
 				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg", event.UniqueID())
+			if event.Name() == "CHANNEL_HANGUP_COMPLETE" || event.Name() == "CHANNEL_DESTROY" {
+				// Losing a terminal event leaves the call in a live state until
+				// reconciliation. Close it immediately instead.
+				call.ForceClose("inbox_full")
+			}
 		} else {
 			m.logger.Debug("send event to call failed",
 				"call_id", key.ID, "node", key.Node, "event", event.Name(), "error", err)
@@ -675,7 +710,11 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.extensions.ReleaseCall(key)
 	m.notifyCallClosed(key)
 	if m.forceHangup != nil {
-		m.forceHangup(info)
+		m.forceWG.Add(1)
+		go func() {
+			defer m.forceWG.Done()
+			m.forceHangup(info)
+		}()
 	}
 	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.LegDetails))
 	m.wg.Done()
@@ -771,5 +810,8 @@ func (m *Manager) Close() {
 		m.mutex.Unlock()
 		m.cancel()
 		m.wg.Wait()
+		// forceHangup runs after a call actor exits; wait for those ESL
+		// commands before the caller closes the node clients.
+		m.forceWG.Wait()
 	})
 }

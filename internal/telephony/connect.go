@@ -387,10 +387,16 @@ func (m *ConnectManager) Close() {
 	m.byLeg = make(map[LegKey]string)
 	m.byCall = make(map[CallKey]map[string]struct{})
 	m.mutex.Unlock()
+	var wait sync.WaitGroup
 	for _, p := range pending {
 		m.cancelTimer(p)
-		m.cleanup(p, "shutdown")
+		wait.Add(1)
+		go func(p *pendingConnect) {
+			defer wait.Done()
+			m.cleanupSync(p, "shutdown")
+		}(p)
 	}
+	wait.Wait()
 }
 
 func (m *ConnectManager) bridge(connectID, sourceLeg, targetLeg string) {
@@ -469,12 +475,26 @@ func (m *ConnectManager) fail(connectID, reason string) {
 }
 
 func (m *ConnectManager) cleanup(pending *pendingConnect, reason string) {
+	m.cleanupWith(pending, reason, false)
+}
+
+// cleanupSync is the shutdown variant: it hangs up the target leg before
+// returning so the node clients can be closed safely afterwards.
+func (m *ConnectManager) cleanupSync(pending *pendingConnect, reason string) {
+	m.cleanupWith(pending, reason, true)
+}
+
+func (m *ConnectManager) cleanupWith(pending *pendingConnect, reason string, syncHangup bool) {
 	if pending == nil {
 		return
 	}
 	m.calls.ReleaseExtensionReservation(pending.result.Domain, pending.result.Extension, pending.result.CallID)
 	if pending.targetLeg != "" {
-		go m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
+		if syncHangup {
+			m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
+		} else {
+			go m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
+		}
 	}
 	m.logger.Warn("connect failed",
 		"call_id", pending.result.CallID,

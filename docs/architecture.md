@@ -286,8 +286,17 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
 关闭顺序固定为：
 
 ```text
-停止事件接入 → 关闭所有 Call Actor → 刷新 CDR → 关闭数据库
+停止事件接入
+  → 关闭 Monitor / Flow / ACD / Connect
+  → 关闭所有 Call Actor（此时 ESL 节点仍然连接，forceHangup 才能生效）
+  → 关闭 ESL 节点
+  → 刷新 CDR
+  → 排空审计队列（带超时）
+  → 关闭数据库
 ```
+
+关闭过程中的等待都有上限：后台循环 5s、Call Actor 与 forceHangup 10s、
+审计排空 5s。超时只记录告警，不阻塞进程退出。
 
 `cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
 leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在一起。
@@ -405,8 +414,18 @@ Manager
   依赖 `trunks`；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。
 
+## 可观测性
+
+`GET /metrics` 以 Prometheus 文本格式暴露进程内指标，不引入外部依赖：
+
+- ESL：每节点事件队列深度、连接状态、writer 数量、重连次数；
+- Call：inbox 丢弃计数、强制关闭计数（按 reason）；
+- CDR：pending 条数、入队/写入/丢弃/失败计数。
+
+指标是进程内累计值，重启后归零；需要持久化报表时再落库。
+
 ## 后续阶段
 
-- 阶段 2：补 metrics 并完成验收；
+- 阶段 2：metrics 已接入（`/metrics`），继续补验收；
 - 阶段 3：CDR 查询、录音/清理、场景测试与对账；
 - 阶段 4：outbound route/trunk、配置版本/审计、reloadxml 策略。

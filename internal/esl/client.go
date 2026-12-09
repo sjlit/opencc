@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 // defaultSubscriptions must keep HEARTBEAT before CUSTOM: FreeSWITCH treats
@@ -57,6 +59,7 @@ type Client struct {
 	connected atomic.Bool
 
 	lastEvent      atomic.Int64
+	lastHeartbeat  atomic.Int64
 	reconnectCount atomic.Int64
 	writerCount    atomic.Int32
 
@@ -73,11 +76,28 @@ type Client struct {
 
 func NewClient(opts Options) *Client {
 	opts = opts.withDefaults()
-	return &Client{
+	client := &Client{
 		opts:   opts,
 		events: make(chan *Event, opts.EventBuffer),
 		writer: make(chan *connection, opts.WriterPool),
 	}
+	labels := map[string]string{"node": opts.Name}
+	metrics.GaugeFunc("esl_event_queue_depth", labels, func() int64 {
+		return int64(len(client.events))
+	})
+	metrics.GaugeFunc("esl_writer_count", labels, func() int64 {
+		return int64(client.writerCount.Load())
+	})
+	metrics.GaugeFunc("esl_connected", labels, func() int64 {
+		if client.Connected() {
+			return 1
+		}
+		return 0
+	})
+	metrics.GaugeFunc("esl_reconnect_count", labels, func() int64 {
+		return client.reconnectCount.Load()
+	})
+	return client
 }
 
 func (c *Client) Name() string { return c.opts.Name }
@@ -185,6 +205,10 @@ func (c *Client) connectReader() error {
 	c.reader = conn
 	c.connected.Store(true)
 	c.lastEvent.Store(time.Now().UnixNano())
+	// A new reader must not inherit the previous connection's heartbeat
+	// timestamp, or the watchdog would reconnect immediately until the first
+	// HEARTBEAT arrives.
+	c.lastHeartbeat.Store(0)
 	c.mutex.Unlock()
 	if old != nil {
 		_ = old.close()
@@ -217,7 +241,11 @@ func (c *Client) readLoop(conn *connection) {
 		case ContentTypeEventPlain:
 			event := parsePlainEvent(msg.body)
 			event.Node = c.opts.Name
-			c.lastEvent.Store(time.Now().UnixNano())
+			now := time.Now().UnixNano()
+			c.lastEvent.Store(now)
+			if event.Name() == "HEARTBEAT" {
+				c.lastHeartbeat.Store(now)
+			}
 			select {
 			case c.events <- event:
 			case <-c.ctx.Done():
@@ -370,8 +398,9 @@ func (c *Client) writerMaintainLoop() {
 }
 
 // heartbeatLoop detects a half-open reader connection. A dead TCP peer may
-// never produce a read error, so rely on FreeSWITCH HEARTBEAT events (or any
-// other event) as a liveness signal.
+// never produce a read error, so rely on FreeSWITCH HEARTBEAT events as the
+// liveness signal. Using HEARTBEAT (rather than any event) keeps a busy event
+// pipeline from being mistaken for a dead node.
 func (c *Client) heartbeatLoop() {
 	interval := c.opts.HeartbeatTimeout / 3
 	if interval <= 0 {
@@ -387,7 +416,12 @@ func (c *Client) heartbeatLoop() {
 			if !c.Connected() {
 				continue
 			}
-			last := c.lastEvent.Load()
+			last := c.lastHeartbeat.Load()
+			if last <= 0 {
+				// Some proxies suppress HEARTBEAT; fall back to any event until
+				// the first heartbeat arrives.
+				last = c.lastEvent.Load()
+			}
 			if last <= 0 {
 				continue
 			}

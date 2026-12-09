@@ -46,6 +46,12 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 		}
 		select {
 		case s.auditCh <- entry:
+		case <-s.auditStop:
+			s.logger.Warn("audit writer stopped; dropping entry",
+				"request_id", entry.RequestID,
+				"method", entry.Method,
+				"path", entry.Path,
+			)
 		default:
 			s.logger.Error("audit queue full; dropping entry",
 				"request_id", entry.RequestID,

@@ -235,6 +235,52 @@ func TestExtensionRegistrySameBindingIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestExtensionRegistryGetExpiresReservation(t *testing.T) {
+	reg := NewExtensionRegistry()
+	if err := reg.TryReserve(testDomain, "1000", "old-call", "fs1"); err != nil {
+		t.Fatal(err)
+	}
+	key := NewExtensionKey(testDomain, "1000")
+	reg.mutex.Lock()
+	binding := reg.byExtension[key]
+	binding.StartedAt = time.Now().Add(-2 * extensionReservationTTL)
+	reg.byExtension[key] = binding
+	reg.mutex.Unlock()
+
+	if _, ok := reg.Get(testDomain, "1000"); ok {
+		t.Fatal("expired reservation must be treated as free")
+	}
+	if reg.Busy(testDomain, "1000") {
+		t.Fatal("expired reservation must not keep extension busy")
+	}
+	if err := reg.TryReserve(testDomain, "1000", "new-call", "fs1"); err != nil {
+		t.Fatalf("reserve after expiry: %v", err)
+	}
+}
+
+func TestExtensionRegistrySweepExpiredReservations(t *testing.T) {
+	reg := NewExtensionRegistry()
+	if err := reg.TryReserve(testDomain, "1001", "old-call", "fs1"); err != nil {
+		t.Fatal(err)
+	}
+	key := NewExtensionKey(testDomain, "1001")
+	reg.mutex.Lock()
+	binding := reg.byExtension[key]
+	binding.StartedAt = time.Now().Add(-2 * extensionReservationTTL)
+	reg.byExtension[key] = binding
+	reg.mutex.Unlock()
+
+	if removed := reg.SweepExpiredReservations(); removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	reg.mutex.RLock()
+	_, exists := reg.byExtension[key]
+	reg.mutex.RUnlock()
+	if exists {
+		t.Fatal("expired reservation still present after sweep")
+	}
+}
+
 func TestExtensionRegistryRegistration(t *testing.T) {
 	reg := NewExtensionRegistry()
 	registeredAt := time.Now()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 // ErrInboxFull is returned when a Call cannot keep up with its event stream.
@@ -180,6 +181,8 @@ type Call struct {
 	maxDuration time.Duration
 	maxTimer    *time.Timer
 	forcedClose atomic.Bool
+	forceReason atomic.Value
+	forceOnce   sync.Once
 	endReason   string
 
 	closeOnce sync.Once
@@ -231,6 +234,19 @@ func (c *Call) signalClose() {
 	case c.closeSignal <- struct{}{}:
 	default:
 	}
+}
+
+// ForceClose asks the actor to close immediately and records a stable reason.
+// It is used when a lifecycle event could not be enqueued (for example, an
+// overflowing inbox) so the call does not linger until reconciliation.
+func (c *Call) ForceClose(reason string) {
+	if reason != "" {
+		c.forceReason.Store(reason)
+	}
+	c.forceOnce.Do(func() {
+		metrics.Counter("call_force_closed_total", map[string]string{"reason": reason}).Add(1)
+	})
+	c.signalClose()
 }
 
 func (c *Call) Key() CallKey { return c.key }
@@ -665,6 +681,12 @@ func (c *Call) close() {
 			// and max-duration keep their explicit reasons.
 			if !forced && c.endReason != "shutdown" {
 				c.endReason = "timeout"
+			}
+		}
+		if reason, ok := c.forceReason.Load().(string); ok && reason != "" {
+			c.endReason = reason
+			if c.hangupCause == "" {
+				c.hangupCause = "FORCED_CLOSE"
 			}
 		}
 		if c.hangupCause == "" {

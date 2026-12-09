@@ -129,11 +129,16 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 	binding.LegIDs[legKey] = struct{}{}
 	key := NewExtensionKey(binding.Domain, binding.Extension)
 
+	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	r.pruneReservationsLocked()
 
-	if existing, ok := r.byExtension[key]; ok {
+	existing, ok := r.byExtension[key]
+	if ok && existing.Reserved && now.Sub(existing.StartedAt) >= extensionReservationTTL {
+		r.dropExpiredReservationLocked(key, existing, now)
+		ok = false
+	}
+	if ok {
 		if existing.Reserved {
 			if existing.CallKey.ID != binding.CallKey.ID {
 				return ErrExtensionBusy
@@ -190,9 +195,8 @@ func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, boo
 	if key.Extension == "" || key.Domain == "" {
 		return ExtensionBinding{}, false
 	}
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	r.pruneReservationsLocked()
+	now := time.Now()
+	r.mutex.RLock()
 	binding, ok := r.byExtension[key]
 	if ok && binding.LegIDs != nil {
 		legs := make(map[LegKey]struct{}, len(binding.LegIDs))
@@ -201,7 +205,22 @@ func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, boo
 		}
 		binding.LegIDs = legs
 	}
-	return binding, ok
+	r.mutex.RUnlock()
+	if !ok {
+		return ExtensionBinding{}, false
+	}
+	if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
+		// Expired reservations are treated as free. Take the write lock only
+		// for the rare cleanup path.
+		r.mutex.Lock()
+		current, found := r.byExtension[key]
+		if found && current.Reserved && now.Sub(current.StartedAt) >= extensionReservationTTL {
+			r.dropExpiredReservationLocked(key, current, now)
+		}
+		r.mutex.Unlock()
+		return ExtensionBinding{}, false
+	}
+	return binding, true
 }
 
 // SetRegistration records the latest SIP registration for an extension. The
@@ -272,17 +291,21 @@ func (r *ExtensionRegistry) TryReserve(domain, extension, callID, node string) e
 		return ErrInvalidArgument
 	}
 	key := NewExtensionKey(domain, extension)
+	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	r.pruneReservationsLocked()
-	if _, ok := r.byExtension[key]; ok {
-		return ErrExtensionBusy
+	if binding, ok := r.byExtension[key]; ok {
+		if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
+			r.dropExpiredReservationLocked(key, binding, now)
+		} else {
+			return ErrExtensionBusy
+		}
 	}
 	r.byExtension[key] = ExtensionBinding{
 		Extension: extension,
 		Domain:    domain,
 		CallKey:   CallKey{Node: node, ID: callID},
-		StartedAt: time.Now(),
+		StartedAt: now,
 		Reserved:  true,
 	}
 	return nil
@@ -299,23 +322,48 @@ func (r *ExtensionRegistry) ReleaseReservation(domain, extension, callID string)
 	}
 }
 
-func (r *ExtensionRegistry) pruneReservationsLocked() {
-	now := time.Now()
+func (r *ExtensionRegistry) pruneReservationsLockedAt(now time.Time) {
 	for key, binding := range r.byExtension {
 		if !binding.Reserved || now.Sub(binding.StartedAt) < extensionReservationTTL {
 			continue
 		}
-		delete(r.byExtension, key)
-		agent := r.agents[key]
-		if agent == nil || agent.assignment == nil || agent.assignment.CallKey.ID != binding.CallKey.ID {
-			continue
-		}
-		if agent.assignment.ConnectedAt.IsZero() {
-			agent.assignment = nil
-			agent.stats.Missed++
-			agent.nextEligibleAt = now.Add(defaultAgentRetryDelay)
+		r.dropExpiredReservationLocked(key, binding, now)
+	}
+}
+
+// dropExpiredReservationLocked removes one expired reservation and finishes a
+// matching ACD assignment. Callers must hold the write lock.
+func (r *ExtensionRegistry) dropExpiredReservationLocked(key ExtensionKey, binding ExtensionBinding, now time.Time) {
+	current, ok := r.byExtension[key]
+	if !ok || !current.Reserved || current.CallKey != binding.CallKey {
+		return
+	}
+	delete(r.byExtension, key)
+	for leg := range binding.LegIDs {
+		if r.byLeg[leg] == key {
+			delete(r.byLeg, leg)
 		}
 	}
+	agent := r.agents[key]
+	if agent == nil || agent.assignment == nil || agent.assignment.CallKey.ID != binding.CallKey.ID {
+		return
+	}
+	if agent.assignment.ConnectedAt.IsZero() {
+		agent.assignment = nil
+		agent.stats.Missed++
+		agent.nextEligibleAt = now.Add(defaultAgentRetryDelay)
+	}
+}
+
+// SweepExpiredReservations removes every expired reservation. It runs from a
+// background loop so the event path never has to scan the whole registry.
+func (r *ExtensionRegistry) SweepExpiredReservations() int {
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	before := len(r.byExtension)
+	r.pruneReservationsLockedAt(now)
+	return before - len(r.byExtension)
 }
 
 // ReleaseLeg removes the binding for a leg. It is safe to call for legs that

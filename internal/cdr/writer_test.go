@@ -306,3 +306,34 @@ func TestWriterRunLoopKeepsRecordsBeyondFlushCap(t *testing.T) {
 		t.Fatalf("batch calls = %d, want at least 2", repo.batchCount())
 	}
 }
+
+func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
+	w := NewWriter(newFakeRepository(), testLogger())
+	w.maxPending = 2
+	pending := make(map[string]Record)
+
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "a"}})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "b"}})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "c"}})
+	if len(pending) != 2 {
+		t.Fatalf("pending = %d, want 2", len(pending))
+	}
+	if got := w.dropped.Load(); got != 1 {
+		t.Fatalf("dropped = %d, want 1", got)
+	}
+
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "c"}, Final: true})
+	if len(pending) != 2 {
+		t.Fatalf("pending = %d after final insert, want 2", len(pending))
+	}
+	final, ok := pending["fs1\x00c"]
+	if !ok || !final.Final {
+		t.Fatalf("final record missing: %+v", final)
+	}
+
+	// A late non-final snapshot must not overwrite the final one.
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "c"}})
+	if !pending["fs1\x00c"].Final {
+		t.Fatal("final record was downgraded")
+	}
+}

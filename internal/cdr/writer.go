@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 const (
@@ -16,6 +18,11 @@ const (
 	maxCDRBackoff           = 30 * time.Second
 	shutdownFlushTimeout    = 10 * time.Second
 	maxFlushRecords         = 500
+	// maxPendingRecords bounds the retry buffer. During a database outage the
+	// writer keeps accepting snapshots; without a cap memory would grow with
+	// every distinct call.
+	maxPendingRecords   = 50000
+	recoveryFlushBudget = 2 * time.Second
 )
 
 // Writer batches call snapshots by call and retries failed writes. Enqueue is
@@ -36,10 +43,17 @@ type Writer struct {
 	written  atomic.Uint64
 	dropped  atomic.Uint64
 	failed   atomic.Uint64
+	pending  atomic.Int64
+
+	enqueuedMetric *atomic.Uint64
+	writtenMetric  *atomic.Uint64
+	droppedMetric  *atomic.Uint64
+	failedMetric   *atomic.Uint64
 
 	batchSize     int
 	flushInterval time.Duration
 	writeTimeout  time.Duration
+	maxPending    int
 }
 
 // WriterStats is a monotonically increasing snapshot used by metrics and load
@@ -49,6 +63,7 @@ type WriterStats struct {
 	Written  uint64
 	Dropped  uint64
 	Failed   uint64
+	Pending  int64
 }
 
 func (w *Writer) Stats() WriterStats {
@@ -60,6 +75,7 @@ func (w *Writer) Stats() WriterStats {
 		Written:  w.written.Load(),
 		Dropped:  w.dropped.Load(),
 		Failed:   w.failed.Load(),
+		Pending:  w.pending.Load(),
 	}
 }
 
@@ -67,7 +83,7 @@ func NewWriter(repo Repository, logger *slog.Logger) *Writer {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Writer{
+	w := &Writer{
 		repo:          repo,
 		logger:        logger,
 		queue:         make(chan Record, defaultCDRQueueSize),
@@ -76,7 +92,16 @@ func NewWriter(repo Repository, logger *slog.Logger) *Writer {
 		batchSize:     defaultCDRBatchSize,
 		flushInterval: defaultCDRFlushInterval,
 		writeTimeout:  defaultCDRWriteTimeout,
+		maxPending:    maxPendingRecords,
 	}
+	w.enqueuedMetric = metrics.Counter("cdr_enqueued_total", nil)
+	w.writtenMetric = metrics.Counter("cdr_written_total", nil)
+	w.droppedMetric = metrics.Counter("cdr_dropped_total", nil)
+	w.failedMetric = metrics.Counter("cdr_failed_total", nil)
+	metrics.GaugeFunc("cdr_pending", nil, func() int64 {
+		return w.pending.Load()
+	})
+	return w
 }
 
 func (w *Writer) Enqueue(record Record) {
@@ -90,8 +115,10 @@ func (w *Writer) Enqueue(record Record) {
 	select {
 	case w.queue <- record:
 		w.enqueued.Add(1)
+		w.enqueuedMetric.Add(1)
 	default:
 		w.dropped.Add(1)
+		w.droppedMetric.Add(1)
 		w.logger.Warn("cdr queue full, record dropped",
 			"node", record.Call.Node, "call_id", record.Call.CallUUID)
 	}
@@ -117,9 +144,12 @@ func (w *Writer) run() {
 
 	backoff := w.flushInterval
 	var lastAttempt time.Time
-	flush := func() {
-		if len(pending) == 0 || time.Since(lastAttempt) < backoff {
-			return
+	flush := func(force bool) bool {
+		if len(pending) == 0 {
+			return true
+		}
+		if !force && time.Since(lastAttempt) < backoff {
+			return false
 		}
 		lastAttempt = time.Now()
 		if err := w.flush(pending); err != nil {
@@ -129,22 +159,32 @@ func (w *Writer) run() {
 			if backoff > maxCDRBackoff {
 				backoff = maxCDRBackoff
 			}
-			return
+			return false
 		}
 		// flush deletes only the records it wrote. A capped flush may leave
-		// more than maxFlushRecords pending; the next tick continues with them.
+		// more than maxFlushRecords pending; continue below.
 		backoff = w.flushInterval
+		return true
 	}
 
 	for {
 		select {
 		case record := <-w.queue:
-			pending[recordKey(record)] = record
+			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
-				flush()
+				flush(false)
 			}
 		case <-ticker.C:
-			flush()
+			if flush(false) {
+				// After a database outage, drain the backlog continuously
+				// instead of writing one capped batch per tick.
+				deadline := time.Now().Add(recoveryFlushBudget)
+				for len(pending) >= w.batchSize && time.Now().Before(deadline) {
+					if !flush(true) {
+						break
+					}
+				}
+			}
 		case <-w.stop:
 			w.drain(pending)
 			w.flushOnStop(pending)
@@ -153,11 +193,55 @@ func (w *Writer) run() {
 	}
 }
 
+// storePending merges a snapshot into the retry buffer. Final records are
+// preserved when the buffer is full; older non-final snapshots are evicted
+// first because the final snapshot supersedes them.
+func (w *Writer) storePending(pending map[string]Record, record Record) {
+	key := recordKey(record)
+	existing, exists := pending[key]
+	if exists && existing.Final && !record.Final {
+		return
+	}
+	maxPending := w.maxPending
+	if maxPending <= 0 {
+		maxPending = maxPendingRecords
+	}
+	if !exists && len(pending) >= maxPending {
+		if !record.Final {
+			w.dropped.Add(1)
+			w.droppedMetric.Add(1)
+			w.logger.Warn("cdr pending buffer full, record dropped",
+				"node", record.Call.Node, "call_id", record.Call.CallUUID, "pending", len(pending))
+			return
+		}
+		evicted := false
+		for evictKey, evict := range pending {
+			if evict.Final {
+				continue
+			}
+			delete(pending, evictKey)
+			evicted = true
+			break
+		}
+		if !evicted {
+			w.dropped.Add(1)
+			w.droppedMetric.Add(1)
+			w.logger.Warn("cdr pending buffer full of final records, record dropped",
+				"node", record.Call.Node, "call_id", record.Call.CallUUID, "pending", len(pending))
+			return
+		}
+		w.dropped.Add(1)
+		w.droppedMetric.Add(1)
+	}
+	pending[key] = record
+	w.pending.Store(int64(len(pending)))
+}
+
 func (w *Writer) drain(pending map[string]Record) {
 	for {
 		select {
 		case record := <-w.queue:
-			pending[recordKey(record)] = record
+			w.storePending(pending, record)
 		default:
 			return
 		}
@@ -168,6 +252,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 	if len(pending) == 0 {
 		return nil
 	}
+	defer w.pending.Store(int64(len(pending)))
 	ctx, cancel := context.WithTimeout(context.Background(), w.writeTimeout)
 	defer cancel()
 
@@ -185,6 +270,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 	if batch, ok := w.repo.(BatchRepository); ok {
 		if err := batch.UpsertCalls(ctx, records); err == nil {
 			w.written.Add(uint64(len(records)))
+			w.writtenMetric.Add(uint64(len(records)))
 			for _, key := range keys {
 				delete(pending, key)
 			}
@@ -197,6 +283,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 		record := pending[key]
 		if err := w.repo.UpsertCall(ctx, record.Call, record.Legs); err != nil {
 			w.failed.Add(1)
+			w.failedMetric.Add(1)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -205,6 +292,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 		// Keep only failed records for the next attempt. One bad row must not
 		// block every other call's CDR.
 		w.written.Add(1)
+		w.writtenMetric.Add(1)
 		delete(pending, key)
 	}
 	return firstErr

@@ -339,4 +339,19 @@ func (m *Manager) Close() {
 	for _, actor := range actors {
 		actor.Stop()
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for _, actor := range actors {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			m.logger.Warn("flow actors did not stop in time",
+				"call_id", actor.key.ID, "node", actor.key.Node)
+			break
+		}
+		select {
+		case <-actor.done:
+		case <-time.After(remaining):
+			m.logger.Warn("flow actor did not stop in time",
+				"call_id", actor.key.ID, "node", actor.key.Node)
+		}
+	}
 }

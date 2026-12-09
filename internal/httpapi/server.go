@@ -13,6 +13,7 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -186,7 +187,8 @@ type Server struct {
 	users           UserStore
 	audit           AuditStore
 	auditCh         chan store.AuditLog
-	auditWG         sync.WaitGroup
+	auditStop       chan struct{}
+	auditDone       chan struct{}
 	auditCloseOnce  sync.Once
 	handler         http.Handler
 	startAt         time.Time
@@ -227,37 +229,69 @@ func New(deps Deps) *Server {
 	s.handler = s.routes()
 	if s.audit != nil {
 		s.auditCh = make(chan store.AuditLog, 1024)
-		s.auditWG.Add(1)
+		s.auditStop = make(chan struct{})
+		s.auditDone = make(chan struct{})
 		go s.runAuditWriter()
 	}
 	return s
 }
 
 // Close drains the asynchronous audit queue. It must be called after the HTTP
-// server stops accepting requests.
-func (s *Server) Close() {
+// server stops accepting requests and before the database is closed.
+func (s *Server) Close(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.auditCloseOnce.Do(func() {
-		if s.auditCh == nil {
+		if s.auditStop == nil {
 			return
 		}
-		close(s.auditCh)
-		s.auditWG.Wait()
+		close(s.auditStop)
 	})
+	if s.auditDone == nil {
+		return
+	}
+	select {
+	case <-s.auditDone:
+	case <-ctx.Done():
+		s.logger.Warn("audit writer drain timed out")
+	}
 }
 
 func (s *Server) runAuditWriter() {
-	defer s.auditWG.Done()
-	for entry := range s.auditCh {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := s.audit.Write(ctx, entry); err != nil {
-			s.logger.Error("audit log write failed",
-				"request_id", entry.RequestID,
-				"method", entry.Method,
-				"path", entry.Path,
-				"error", err,
-			)
+	defer close(s.auditDone)
+	for {
+		select {
+		case entry := <-s.auditCh:
+			s.writeAudit(entry)
+		case <-s.auditStop:
+			// Drain what is already queued, but never let shutdown hang on a
+			// database outage.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				select {
+				case entry := <-s.auditCh:
+					s.writeAudit(entry)
+				default:
+					return
+				}
+			}
+			s.logger.Warn("audit writer drain budget exhausted")
+			return
 		}
-		cancel()
+	}
+}
+
+func (s *Server) writeAudit(entry store.AuditLog) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := s.audit.Write(ctx, entry); err != nil {
+		s.logger.Error("audit log write failed",
+			"request_id", entry.RequestID,
+			"method", entry.Method,
+			"path", entry.Path,
+			"error", err,
+		)
 	}
 }
 
@@ -269,6 +303,7 @@ func (s *Server) routes() http.Handler {
 	public := http.NewServeMux()
 	public.HandleFunc("GET /healthz", s.handleHealth)
 	public.HandleFunc("GET /readyz", s.handleReady)
+	public.Handle("GET /metrics", metrics.Handler())
 	public.Handle("/fs/xml", fsxml.New(s.logger, s.fsxml, fsxml.Options{
 		Enabled:      s.cfg.FSXML.Enabled,
 		AllowAll:     s.cfg.FSXML.AllowAll,

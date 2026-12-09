@@ -544,3 +544,40 @@ func TestManagerDoesNotCreateCallWithoutID(t *testing.T) {
 		t.Fatalf("unexpected call count %d", mgr.Count())
 	}
 }
+
+func TestManagerCloseWaitsForForceHangup(t *testing.T) {
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	mgr := NewManager(t.Context(), testLogger(), ManagerOptions{
+		ForceHangup: func(info CallInfo) {
+			close(started)
+			time.Sleep(50 * time.Millisecond)
+			close(finished)
+		},
+	})
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-close"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+
+	mgr.Close()
+	select {
+	case <-started:
+	default:
+		t.Fatal("force hangup was not called")
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("Close returned before force hangup finished")
+	}
+}
+
+func TestCallForceCloseReason(t *testing.T) {
+	call := newCall(t.Context(), CallKey{Node: "fs1", ID: "call-force"}, "example.com",
+		time.Now(), testLogger(), nil, nil, time.Second, 0)
+	call.start()
+	call.ForceClose("inbox_full")
+	waitFor(t, time.Second, func() bool { return call.Snapshot().State == StateEnded.String() })
+	if reason := call.Snapshot().EndReason; reason != "inbox_full" {
+		t.Fatalf("end reason = %q", reason)
+	}
+}

@@ -75,6 +75,7 @@ telephony:
 ```bash
 curl http://127.0.0.1:32180/healthz
 curl http://127.0.0.1:32180/readyz
+curl http://127.0.0.1:32180/metrics
 ```
 
 系统状态：

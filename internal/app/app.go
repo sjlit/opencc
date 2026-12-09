@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
@@ -38,6 +39,9 @@ type App struct {
 	snapshots       *store.SnapshotManager
 	gatewayReloader *GatewayReloader
 	api             *httpapi.Server
+
+	loops   sync.WaitGroup
+	callsWG sync.WaitGroup
 }
 
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
@@ -126,23 +130,21 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		if !ok || !node.Connected() {
 			return
 		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			for _, leg := range info.LegDetails {
-				if !leg.ForceClose {
-					continue
-				}
-				if err := node.Hangup(ctx, leg.ID, "RECOVERY_ON_TIMER_EXPIRE"); err != nil {
-					logger.Warn("force hangup failed",
-						"node", info.Node,
-						"call_id", info.ID,
-						"leg", leg.ID,
-						"error", err,
-					)
-				}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, leg := range info.LegDetails {
+			if !leg.ForceClose {
+				continue
 			}
-		}()
+			if err := node.Hangup(ctx, leg.ID, "RECOVERY_ON_TIMER_EXPIRE"); err != nil {
+				logger.Warn("force hangup failed",
+					"node", info.Node,
+					"call_id", info.ID,
+					"leg", leg.ID,
+					"error", err,
+				)
+			}
+		}
 	}
 	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
 		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
@@ -232,25 +234,30 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.nodes != nil {
 		if err := a.nodes.Start(runCtx); err != nil {
+			cancel()
 			a.close()
 			return fmt.Errorf("start esl nodes: %w", err)
 		}
 	}
 	if a.calls != nil && a.nodes != nil {
-		go a.calls.Run(runCtx, a.nodes.Events())
-		go a.reconcileLoop(runCtx)
+		a.callsWG.Add(1)
+		go func() {
+			defer a.callsWG.Done()
+			a.calls.Run(runCtx, a.nodes.Events())
+		}()
+		a.runLoop(func() { a.reconcileLoop(runCtx) })
 	}
 	if a.janitor != nil {
-		go a.janitor.Run(runCtx)
+		a.runLoop(func() { a.janitor.Run(runCtx) })
 	}
 	if a.monitors != nil {
-		go a.monitors.Run(runCtx)
+		a.runLoop(func() { a.monitors.Run(runCtx) })
 	}
 	if a.calls != nil && a.nodes != nil {
-		go a.syncRegistrations(runCtx)
+		a.runLoop(func() { a.syncRegistrations(runCtx) })
 	}
 	if a.gatewayReloader != nil {
-		go a.gatewayReloader.Run(runCtx)
+		a.runLoop(func() { a.gatewayReloader.Run(runCtx) })
 	}
 
 	srv := &http.Server{
@@ -265,6 +272,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	ln, err := net.Listen("tcp", a.cfg.HTTP.Addr)
 	if err != nil {
+		cancel()
 		a.close()
 		return fmt.Errorf("listen %s: %w", a.cfg.HTTP.Addr, err)
 	}
@@ -283,7 +291,9 @@ func (a *App) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		a.logger.Info("opencc shutting down")
+		cancel()
 	case serveErr := <-errCh:
+		cancel()
 		if serveErr != nil {
 			a.close()
 			return serveErr
@@ -294,9 +304,36 @@ func (a *App) Run(ctx context.Context) error {
 	defer shutdownCancel()
 	if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
 		a.logger.Warn("http shutdown failed", "error", shutdownErr)
+		// Force-close remaining connections so no handler can still enqueue
+		// audit entries while the server shuts down.
+		if closeErr := srv.Close(); closeErr != nil {
+			a.logger.Warn("http force close failed", "error", closeErr)
+		}
 	}
 	a.close()
 	return nil
+}
+
+// runLoop starts a periodic background loop tracked for shutdown.
+func (a *App) runLoop(fn func()) {
+	a.loops.Add(1)
+	go func() {
+		defer a.loops.Done()
+		fn()
+	}()
+}
+
+// waitTimeout waits for a WaitGroup but never blocks shutdown forever.
+func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 func (a *App) reconcileLoop(ctx context.Context) {
@@ -344,12 +381,13 @@ func (a *App) reconcileOnce(ctx context.Context) {
 }
 
 func (a *App) close() {
-	if a.api != nil {
-		a.api.Close()
+	// Periodic loops observe runCtx cancellation; wait briefly so they do not
+	// touch dependencies that are about to close.
+	waitTimeout(&a.loops, 5*time.Second)
+
+	if a.monitors != nil {
+		a.monitors.Close()
 	}
-	// Stop flow actors before event ingestion and call actors, then drain
-	// call actors, and finally close the database. CDR flushing in later
-	// stages relies on this order.
 	if a.flow != nil {
 		a.flow.Close()
 	}
@@ -359,11 +397,23 @@ func (a *App) close() {
 	if a.connect != nil {
 		a.connect.Close()
 	}
+
+	// Calls must close while the ESL nodes are still connected so
+	// forceHangup can actually kill the FreeSWITCH channels. Manager.Close
+	// waits for its call actors and force-hangup goroutines.
+	waitTimeout(&a.callsWG, 10*time.Second)
+	if a.calls != nil {
+		a.calls.Close()
+	}
 	if a.nodes != nil {
 		a.nodes.Close()
 	}
-	if a.calls != nil {
-		a.calls.Close()
+
+	// Stop audit writes before the database is closed.
+	if a.api != nil {
+		auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		a.api.Close(auditCtx)
+		cancel()
 	}
 	if a.flowWriter != nil {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

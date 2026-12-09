@@ -169,6 +169,43 @@ type monitorHangup struct {
 	leg  string
 }
 
+// Close finalizes every live monitor session and hangs up supervisor legs. It
+// must run before the ESL node clients are closed.
+func (m *MonitorManager) Close() {
+	if m == nil {
+		return
+	}
+	m.mutex.Lock()
+	if m.closed {
+		m.mutex.Unlock()
+		return
+	}
+	m.closed = true
+	hangups := make([]monitorHangup, 0, len(m.monitors))
+	for _, session := range m.monitors {
+		switch session.state.State {
+		case monitorStateEnded, monitorStateFailed:
+			continue
+		}
+		leg := session.state.SupervisorLeg
+		if leg == "" {
+			leg = session.state.ID
+		}
+		hangups = append(hangups, monitorHangup{node: session.state.Node, leg: leg})
+		m.finalizeLocked(session, monitorStateEnded, "shutdown", "")
+	}
+	m.mutex.Unlock()
+	var wait sync.WaitGroup
+	for _, hangup := range hangups {
+		wait.Add(1)
+		go func(hangup monitorHangup) {
+			defer wait.Done()
+			m.hangupSync(hangup.node, hangup.leg)
+		}(hangup)
+	}
+	wait.Wait()
+}
+
 func (m *MonitorManager) expire() []monitorHangup {
 	if m == nil {
 		return nil
@@ -937,6 +974,24 @@ func (m *MonitorManager) hangupAsync(nodeName, leg string) {
 				"monitor_id", leg, "node", nodeName, "error", err)
 		}
 	}()
+}
+
+// hangupSync is used during shutdown so Close does not return before the
+// supervisor channel is actually hung up.
+func (m *MonitorManager) hangupSync(nodeName, leg string) {
+	if m == nil || m.nodes == nil || leg == "" {
+		return
+	}
+	node, ok := m.nodes.Get(nodeName)
+	if !ok || !node.Connected() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := node.API(ctx, "uuid_kill "+leg+" NORMAL_CLEARING"); err != nil {
+		m.logger.Warn("monitor supervisor hangup failed",
+			"monitor_id", leg, "node", nodeName, "error", err)
+	}
 }
 
 // CallClosed implements telephony.CallEventSink.

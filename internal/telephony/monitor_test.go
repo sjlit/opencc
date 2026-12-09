@@ -474,3 +474,35 @@ func TestMonitorPeerUnbridgeStopsSupervisor(t *testing.T) {
 		return err == nil && current.State == monitorStateEnding && current.EndReason == "target_unbridged"
 	})
 }
+
+func TestMonitorCloseFinalizesAndHangsUp(t *testing.T) {
+	h := newMonitorHarness(t)
+	h.createBridgedCall(t, "close-call", "1002")
+	state, err := h.monitors.Start(h.ctx, testMonitorRequest("1002"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.monitors.Close()
+
+	got, err := h.monitors.Get(context.Background(), "ssa.dialme.cn", state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != monitorStateEnded || got.EndReason != "shutdown" {
+		t.Fatalf("unexpected monitor state: %+v", got)
+	}
+	found := false
+	for _, command := range h.apiCommands() {
+		if strings.Contains(command, "uuid_kill "+state.ID) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("supervisor was not hung up: %v", h.apiCommands())
+	}
+	if h.calls.IsExtensionBusy("ssa.dialme.cn", "1001") {
+		t.Fatal("supervisor reservation was not released")
+	}
+}
