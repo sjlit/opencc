@@ -57,7 +57,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	devices, err := s.devices.ListDevices(r.Context(), domain)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	result := make([]deviceResponse, 0, len(devices))
@@ -82,7 +82,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	device, err := s.devices.GetDevice(r.Context(), domain, extension)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, deviceResponseFrom(*device))
@@ -104,17 +104,17 @@ func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	device, err := deviceFromBody(domain, body, nil)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	if err := s.devices.CreateDevice(r.Context(), device); err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	created, err := s.devices.GetDevice(r.Context(), device.Domain, device.Extension)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, deviceResponseFrom(*created))
@@ -135,7 +135,7 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.devices.GetDevice(r.Context(), domain, extension)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	var body deviceBody
@@ -153,18 +153,18 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	device, err := deviceFromBody(domain, body, existing)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	device.Extension = extension
 	if err := s.devices.UpdateDevice(r.Context(), device); err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	updated, err := s.devices.GetDevice(r.Context(), domain, extension)
 	if err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, deviceResponseFrom(*updated))
@@ -184,7 +184,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.devices.DeleteDevice(r.Context(), domain, extension); err != nil {
-		writeDeviceError(w, r, err)
+		s.writeDeviceError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
@@ -317,7 +317,7 @@ func writeDeviceUnavailable(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "DEVICE_STORE_UNAVAILABLE", "device store is not configured", requestID(r.Context()))
 }
 
-func writeDeviceError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeDeviceError(w http.ResponseWriter, r *http.Request, err error) {
 	var invalid *deviceError
 	switch {
 	case errors.As(err, &invalid):
@@ -331,8 +331,10 @@ func writeDeviceError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrDirectoryUserExists):
 		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "DEVICE_STORE_TIMEOUT", err.Error(), requestID(r.Context()))
+		s.logger.Error("device store timeout", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusGatewayTimeout, "DEVICE_STORE_TIMEOUT", "device store timed out", requestID(r.Context()))
 	default:
-		writeError(w, http.StatusInternalServerError, "DEVICE_STORE_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("device store error", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "DEVICE_STORE_ERROR", "device store error", requestID(r.Context()))
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjlit/opencc/internal/acd"
 )
 
 // ConfigSnapshot is an immutable view of all configuration read by /fs/xml.
@@ -22,6 +24,7 @@ type ConfigSnapshot struct {
 	remote     map[string]map[string]Trunk
 	gateways   []Trunk
 	outbound   map[string][]OutboundRoute
+	queues     map[string]map[string]acd.QueueDefinition
 }
 
 type SnapshotStatus struct {
@@ -31,6 +34,7 @@ type SnapshotStatus struct {
 	InboundRoutes  int
 	Trunks         int
 	OutboundRoutes int
+	Queues         int
 }
 
 type SnapshotManager struct {
@@ -66,6 +70,10 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	queues, err := m.store.Queues().ListAllQueues(ctx)
+	if err != nil {
+		return err
+	}
 
 	snapshot := &ConfigSnapshot{
 		devices:  make(map[string]map[string]Device),
@@ -73,6 +81,7 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 		trunks:   make(map[string]map[string]Trunk),
 		remote:   make(map[string]map[string]Trunk),
 		outbound: make(map[string][]OutboundRoute),
+		queues:   make(map[string]map[string]acd.QueueDefinition),
 	}
 	for _, device := range devices {
 		domain := normalizeFlowDomain(device.Domain)
@@ -107,6 +116,13 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 	for _, route := range outbound {
 		domain := normalizeFlowDomain(route.Domain)
 		snapshot.outbound[domain] = append(snapshot.outbound[domain], route)
+	}
+	for _, queue := range queues {
+		domain := normalizeFlowDomain(queue.Domain)
+		if snapshot.queues[domain] == nil {
+			snapshot.queues[domain] = make(map[string]acd.QueueDefinition)
+		}
+		snapshot.queues[domain][queue.Name] = queue
 	}
 	for domain := range snapshot.outbound {
 		routes := snapshot.outbound[domain]
@@ -162,6 +178,9 @@ func (m *SnapshotManager) Status() SnapshotStatus {
 	}
 	for _, items := range snapshot.outbound {
 		status.OutboundRoutes += len(items)
+	}
+	for _, items := range snapshot.queues {
+		status.Queues += len(items)
 	}
 	return status
 }

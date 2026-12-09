@@ -45,7 +45,8 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
   "devices": 2,
   "inbound_routes": 1,
   "trunks": 3,
-  "outbound_routes": 2
+  "outbound_routes": 2,
+  "queues": 2
 }
 ```
 
@@ -53,7 +54,6 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 ```json
 {
-  "nodes": ["fs1"],
   "scope": "all",
   "profile": "default"
 }
@@ -214,6 +214,7 @@ remote-register 示例：
 
 说明：
 
+- 当前只支持 `profile=default`；多 profile 后续扩展；
 - `peer`/`register` 用于生成 `sofia.conf` 中的 gateway；
 - `gateway_name` 省略时按 domain+name 自动生成；
 - `peer` 不保存用户名密码，按 IP 白名单；
@@ -683,10 +684,13 @@ initiated → ringing → answered → bridged → ending → ended
 `ended` 时的 `end_reason`：
 
 ```text
-normal | busy | no_answer | canceled | failed | timeout | abandoned | shutdown | max_duration
+normal | busy | no_answer | canceled | failed | timeout | shutdown | max_duration
 ```
 
 原始 FreeSWITCH 原因仍在 `hangup_cause`。
+
+排队中的 caller 挂断时，CDR `end_reason` 为 `canceled`；队列实时统计里的
+`abandoned` 是独立计数器，不等同于 CDR 状态。
 
 ### Leg 状态
 
@@ -837,8 +841,8 @@ GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}
       "callee": "9999",
       "device": "15625229038",
       "status": "completed",
-      "start_at": "2026-12-08T21:50:50+08:00",
-      "answer_at": "2026-12-08T21:50:50+08:00",
+      "started_at": "2026-12-08T21:50:50+08:00",
+      "answered_at": "2026-12-08T21:50:50+08:00",
       "hangup_at": "2026-12-08T21:50:58+08:00",
       "bill_seconds": 8,
       "hangup_cause": "NORMAL_CLEARING",

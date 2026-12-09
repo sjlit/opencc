@@ -8,14 +8,17 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type fakeFlowRepo struct {
-	mutex      sync.Mutex
-	records    []FlowRecord
-	failures   int
-	attempts   int
-	failNodeID string
+	mutex           sync.Mutex
+	records         []FlowRecord
+	failures        int
+	attempts        int
+	failNodeID      string
+	permanentNodeID string
 }
 
 func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
@@ -25,6 +28,9 @@ func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
 	if r.failures > 0 {
 		r.failures--
 		return errors.New("write failed")
+	}
+	if record.NodeID == r.permanentNodeID {
+		return &mysql.MySQLError{Number: 1406, Message: "Data too long"}
 	}
 	if record.NodeID == r.failNodeID {
 		return errors.New("poison record")
@@ -101,5 +107,23 @@ func TestFlowWriterPoisonRecordDoesNotBlockOthers(t *testing.T) {
 	defer repo.mutex.Unlock()
 	if len(repo.records) != 2 || repo.records[0].NodeID != "good-1" || repo.records[1].NodeID != "good-2" {
 		t.Fatalf("good records were blocked: %+v", repo.records)
+	}
+}
+
+func TestFlowWriterDropsPermanentDataError(t *testing.T) {
+	repo := &fakeFlowRepo{permanentNodeID: "too-long"}
+	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	pending := []FlowRecord{
+		{CallUUID: "call-1", NodeID: "too-long"},
+		{CallUUID: "call-1", NodeID: "good"},
+	}
+	pending, ok := writer.flush(pending)
+	if !ok || len(pending) != 0 {
+		t.Fatalf("permanent error should be dropped: pending=%+v ok=%v", pending, ok)
+	}
+	repo.mutex.Lock()
+	defer repo.mutex.Unlock()
+	if len(repo.records) != 1 || repo.records[0].NodeID != "good" {
+		t.Fatalf("records = %+v", repo.records)
 	}
 }

@@ -31,8 +31,8 @@ type cdrCallResponse struct {
 	Callee      string    `json:"callee,omitempty"`
 	Device      string    `json:"device,omitempty"`
 	Status      string    `json:"status"`
-	StartAt     string    `json:"start_at,omitempty"`
-	AnswerAt    string    `json:"answer_at,omitempty"`
+	StartAt     string    `json:"started_at,omitempty"`
+	AnswerAt    string    `json:"answered_at,omitempty"`
 	HangupAt    string    `json:"hangup_at,omitempty"`
 	BillSeconds int64     `json:"bill_seconds"`
 	HangupCause string    `json:"hangup_cause,omitempty"`
@@ -48,8 +48,8 @@ type cdrLegResponse struct {
 	Device      string    `json:"device,omitempty"`
 	Direction   string    `json:"direction,omitempty"`
 	Status      string    `json:"status"`
-	StartAt     string    `json:"start_at,omitempty"`
-	AnswerAt    string    `json:"answer_at,omitempty"`
+	StartAt     string    `json:"started_at,omitempty"`
+	AnswerAt    string    `json:"answered_at,omitempty"`
 	HangupAt    string    `json:"hangup_at,omitempty"`
 	HangupCause string    `json:"hangup_cause,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -64,8 +64,8 @@ type cdrFlowResponse struct {
 	Arguments any    `json:"arguments,omitempty"`
 	Result    string `json:"result,omitempty"`
 	Error     string `json:"error,omitempty"`
-	StartAt   string `json:"start_at,omitempty"`
-	EndAt     string `json:"end_at,omitempty"`
+	StartAt   string `json:"started_at,omitempty"`
+	EndAt     string `json:"ended_at,omitempty"`
 }
 
 func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +141,10 @@ func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
 	detail, err := s.cdr.GetCall(r.Context(), domain, strings.TrimSpace(r.URL.Query().Get("node")), callUUID)
 	if err != nil {
 		s.writeCDRError(w, r, err)
+		return
+	}
+	if detail == nil {
+		s.writeCDRError(w, r, store.ErrCDRNotFound)
 		return
 	}
 	legs := make([]cdrLegResponse, 0, len(detail.Legs))

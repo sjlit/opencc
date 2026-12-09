@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
@@ -15,11 +16,15 @@ type gatewayReloadRequest struct {
 
 // GatewayReloader coalesces trunk changes and applies them to FreeSWITCH in the
 // background. reloadxml + sofia rescan can take longer than an HTTP write
-// timeout, so callers only enqueue work.
+// timeout, so callers only enqueue work. Pending requests are stored in a map
+// (not a bounded channel) so the last change can never be dropped.
 type GatewayReloader struct {
 	nodes  *esl.NodeManager
 	logger *slog.Logger
-	queue  chan gatewayReloadRequest
+
+	mutex   sync.Mutex
+	pending map[string]map[string]struct{}
+	wake    chan struct{}
 }
 
 func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayReloader {
@@ -27,9 +32,10 @@ func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayRel
 		logger = slog.Default()
 	}
 	return &GatewayReloader{
-		nodes:  nodes,
-		logger: logger,
-		queue:  make(chan gatewayReloadRequest, 64),
+		nodes:   nodes,
+		logger:  logger,
+		pending: make(map[string]map[string]struct{}),
+		wake:    make(chan struct{}, 1),
 	}
 }
 
@@ -45,10 +51,21 @@ func (r *GatewayReloader) enqueue(req gatewayReloadRequest) {
 	if r == nil {
 		return
 	}
+	profile := req.profile
+	if profile == "" {
+		profile = "default"
+	}
+	r.mutex.Lock()
+	if r.pending[profile] == nil {
+		r.pending[profile] = make(map[string]struct{})
+	}
+	if req.gateway != "" {
+		r.pending[profile][req.gateway] = struct{}{}
+	}
+	r.mutex.Unlock()
 	select {
-	case r.queue <- req:
+	case r.wake <- struct{}{}:
 	default:
-		r.logger.Warn("gateway reload queue full, request dropped", "profile", req.profile, "gateway", req.gateway)
 	}
 }
 
@@ -56,46 +73,42 @@ func (r *GatewayReloader) Run(ctx context.Context) {
 	if r == nil || r.nodes == nil {
 		return
 	}
-	var timer *time.Timer
-	var timerC <-chan time.Time
-	pending := make(map[string]map[string]struct{})
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
 			return
-		case req := <-r.queue:
-			profile := req.profile
-			if profile == "" {
-				profile = "default"
-			}
-			if pending[profile] == nil {
-				pending[profile] = make(map[string]struct{})
-			}
-			if req.gateway != "" {
-				pending[profile][req.gateway] = struct{}{}
-			}
-			if timer == nil {
-				timer = time.NewTimer(2 * time.Second)
-				timerC = timer.C
-			} else {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
+		case <-r.wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
 				}
-				timer.Reset(2 * time.Second)
 			}
-		case <-timerC:
+			timer.Reset(2 * time.Second)
+		case <-timer.C:
+			pending := r.takePending()
+			if len(pending) == 0 {
+				continue
+			}
 			r.apply(ctx, pending)
-			pending = make(map[string]map[string]struct{})
-			timer = nil
-			timerC = nil
 		}
 	}
+}
+
+func (r *GatewayReloader) takePending() map[string]map[string]struct{} {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if len(r.pending) == 0 {
+		return nil
+	}
+	pending := r.pending
+	r.pending = make(map[string]map[string]struct{})
+	return pending
 }
 
 func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[string]struct{}) {

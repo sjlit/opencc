@@ -10,9 +10,8 @@ import (
 var profilePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 type configReloadBody struct {
-	Nodes   []string `json:"nodes"`
-	Scope   string   `json:"scope"`
-	Profile string   `json:"profile"`
+	Scope   string `json:"scope"`
+	Profile string `json:"profile"`
 }
 
 func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +47,6 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":  "reload_requested",
 		"profile": profile,
-		"nodes":   body.Nodes,
 	})
 }
 
@@ -66,6 +64,7 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 		"inbound_routes":  status.InboundRoutes,
 		"trunks":          status.Trunks,
 		"outbound_routes": status.OutboundRoutes,
+		"queues":          status.Queues,
 	})
 }
 

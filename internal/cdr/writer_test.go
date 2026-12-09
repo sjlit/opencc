@@ -3,6 +3,7 @@ package cdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -234,5 +235,25 @@ func TestWriterFallsBackWhenBatchFails(t *testing.T) {
 	}
 	if stats := w.Stats(); stats.Written != 1 {
 		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}
+
+func TestWriterCapsFlushBatch(t *testing.T) {
+	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
+	w := NewWriter(repo, testLogger())
+	pending := make(map[string]Record, 600)
+	for i := 0; i < 600; i++ {
+		record := testRecord("completed")
+		record.Call.CallUUID = fmt.Sprintf("call-%d", i)
+		pending[recordKey(record)] = record
+	}
+	if err := w.flush(pending); err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 100 {
+		t.Fatalf("pending = %d, want 100 after capped flush", len(pending))
+	}
+	if repo.batchCount() != 1 {
+		t.Fatalf("batch calls = %d, want 1", repo.batchCount())
 	}
 }

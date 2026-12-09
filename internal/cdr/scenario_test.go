@@ -131,16 +131,16 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "caller abandons while waiting",
 			info: telephony.CallInfo{
-				ID: "call-abandoned", Node: "fs1", Domain: "ssa.dialme.cn",
+				ID: "call-canceled", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
-				EndReason: "abandoned", HangupCause: "ORIGINATOR_CANCEL",
+				EndReason: "canceled", HangupCause: "ORIGINATOR_CANCEL",
 				LegDetails: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "ORIGINATOR_CANCEL"),
 				},
 			},
-			wantStatus: "abandoned",
+			wantStatus: "canceled",
 			wantDevice: "",
 			wantLegs:   1,
 			wantBill:   57,

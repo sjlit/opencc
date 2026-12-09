@@ -219,6 +219,9 @@ func (a *App) Run(ctx context.Context) error {
 	if a.janitor != nil {
 		go a.janitor.Run(runCtx)
 	}
+	if a.calls != nil && a.nodes != nil {
+		go a.syncRegistrations(runCtx)
+	}
 	if a.gatewayReloader != nil {
 		go a.gatewayReloader.Run(runCtx)
 	}

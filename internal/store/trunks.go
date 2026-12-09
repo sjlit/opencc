@@ -100,6 +100,9 @@ func NormalizeTrunk(trunk *Trunk) error {
 	if !trunkProfilePattern.MatchString(trunk.Profile) {
 		return fmt.Errorf("%w: invalid profile", ErrTrunkInvalid)
 	}
+	if trunk.Profile != "default" {
+		return fmt.Errorf("%w: only the default sofia profile is supported", ErrTrunkInvalid)
+	}
 	if !trunkTransport.MatchString(trunk.Transport) {
 		return fmt.Errorf("%w: transport must be udp/tcp/tls", ErrTrunkInvalid)
 	}

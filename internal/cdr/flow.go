@@ -2,10 +2,14 @@ package cdr
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 const (
@@ -39,9 +43,10 @@ type FlowWriter struct {
 	repo   FlowRepository
 	logger *slog.Logger
 
-	queue chan FlowRecord
-	stop  chan struct{}
-	done  chan struct{}
+	queue    chan FlowRecord
+	stop     chan struct{}
+	done     chan struct{}
+	attempts map[string]int
 
 	stopOnce sync.Once
 	started  atomic.Bool
@@ -53,11 +58,12 @@ func NewFlowWriter(repo FlowRepository, logger *slog.Logger) *FlowWriter {
 		logger = slog.Default()
 	}
 	return &FlowWriter{
-		repo:   repo,
-		logger: logger,
-		queue:  make(chan FlowRecord, defaultFlowQueueSize),
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
+		repo:     repo,
+		logger:   logger,
+		queue:    make(chan FlowRecord, defaultFlowQueueSize),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+		attempts: make(map[string]int),
 	}
 }
 
@@ -133,19 +139,60 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 		err := w.repo.InsertFlow(ctx, record)
 		cancel()
 		if err != nil {
+			if isPermanentFlowError(err) {
+				w.logger.Error("flow cdr record dropped",
+					"call_id", record.CallUUID,
+					"node_id", record.NodeID,
+					"error", err,
+				)
+				pending = pending[1:]
+				continue
+			}
 			if len(pending) > 1 {
 				pending = append(pending[1:], record)
 			}
-			w.logger.Warn("flow cdr write failed",
-				"call_id", record.CallUUID,
-				"node_id", record.NodeID,
-				"error", err,
-			)
+			key := flowRecordKey(record)
+			w.attempts[key]++
+			if w.attempts[key] == 1 {
+				w.logger.Warn("flow cdr write failed",
+					"call_id", record.CallUUID,
+					"node_id", record.NodeID,
+					"error", err,
+				)
+			} else {
+				w.logger.Debug("flow cdr write still failing",
+					"call_id", record.CallUUID,
+					"node_id", record.NodeID,
+					"attempts", w.attempts[key],
+					"error", err,
+				)
+			}
 			return pending, false
 		}
+		delete(w.attempts, flowRecordKey(record))
 		pending = pending[1:]
 	}
 	return pending, true
+}
+
+func isPermanentFlowError(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		return false
+	}
+	switch mysqlErr.Number {
+	case 1048, 1264, 1292, 1366, 1406:
+		return true
+	default:
+		return false
+	}
+}
+
+func flowRecordKey(record FlowRecord) string {
+	if record.ExecID != "" {
+		return record.ExecID
+	}
+	return record.FSNode + "\x00" + record.CallUUID + "\x00" + record.NodeID + "\x00" + strconv.FormatInt(record.StartEpoch, 10)
 }
 
 func (w *FlowWriter) Close(ctx context.Context) error {

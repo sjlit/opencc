@@ -15,6 +15,7 @@ const (
 	defaultCDRWriteTimeout  = 5 * time.Second
 	maxCDRBackoff           = 30 * time.Second
 	shutdownFlushTimeout    = 10 * time.Second
+	maxFlushRecords         = 500
 )
 
 // Writer batches call snapshots by call and retries failed writes. Enqueue is
@@ -171,13 +172,16 @@ func (w *Writer) flush(pending map[string]Record) error {
 
 	// Prefer one transaction for the whole batch. If it fails, fall back to
 	// per-call writes so one bad row cannot block every other call's CDR.
-	if batch, ok := w.repo.(BatchRepository); ok {
-		keys := make([]string, 0, len(pending))
-		records := make([]Record, 0, len(pending))
-		for key, record := range pending {
-			keys = append(keys, key)
-			records = append(records, record)
+	keys := make([]string, 0, len(pending))
+	records := make([]Record, 0, len(pending))
+	for key, record := range pending {
+		if len(records) >= maxFlushRecords {
+			break
 		}
+		keys = append(keys, key)
+		records = append(records, record)
+	}
+	if batch, ok := w.repo.(BatchRepository); ok {
 		if err := batch.UpsertCalls(ctx, records); err == nil {
 			w.written.Add(uint64(len(records)))
 			for _, key := range keys {
@@ -188,7 +192,8 @@ func (w *Writer) flush(pending map[string]Record) error {
 	}
 
 	var firstErr error
-	for key, record := range pending {
+	for _, key := range keys {
+		record := pending[key]
 		if err := w.repo.UpsertCall(ctx, record.Call, record.Legs); err != nil {
 			w.failed.Add(1)
 			if firstErr == nil {

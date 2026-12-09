@@ -108,7 +108,6 @@ func TestFromCallInfoEndReasons(t *testing.T) {
 		"canceled":     "canceled",
 		"failed":       "failed",
 		"timeout":      "timeout",
-		"abandoned":    "abandoned",
 		"shutdown":     "interrupted",
 		"max_duration": "interrupted",
 	}

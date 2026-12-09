@@ -326,3 +326,41 @@ func isDuplicateKey(err error) bool {
 	var mysqlErr *mysql.MySQLError
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
 }
+
+func (r *QueueRepository) ListAllQueues(ctx context.Context) ([]acd.QueueDefinition, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT id, domain, name, strategy, max_wait, ring_timeout, retry_delay, wrap_up,
+       max_waiting, service_level, moh, tts_engine, tts_voice, announce_interval,
+       announce_template, enabled, version
+FROM queues
+ORDER BY domain, name`)
+	if err != nil {
+		return nil, fmt.Errorf("list all queues: %w", err)
+	}
+	defer rows.Close()
+	result := make([]acd.QueueDefinition, 0)
+	ids := make([]int64, 0)
+	for rows.Next() {
+		def, id, err := scanQueueRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan all queues: %w", err)
+		}
+		result = append(result, *def)
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range result {
+		members, err := r.loadMembers(ctx, ids[i])
+		if err != nil {
+			return nil, err
+		}
+		result[i].Members = members
+		if err := acd.NormalizeQueueDefinition(&result[i]); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
