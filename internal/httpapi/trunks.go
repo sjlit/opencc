@@ -191,7 +191,7 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 		if existing.Profile != updated.Profile {
 			s.requestGatewayReload(existing.Profile)
 		}
-		if existing.GatewayName != "" && existing.GatewayName != updated.GatewayName {
+		if existing.GatewayName != "" {
 			s.requestKillGateway(existing.Profile, existing.GatewayName)
 		}
 	}
