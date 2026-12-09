@@ -43,7 +43,7 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.reloadSnapshot(r.Context()); err != nil {
-		writeConfigReloadPending(w, r, err)
+		s.writeConfigReloadPending(w, r, err)
 		return
 	}
 	s.gatewayReloader.RequestGateway(profile)
@@ -91,18 +91,24 @@ func (s *Server) reloadSnapshot(ctx context.Context) error {
 // this returns false.
 func (s *Server) reloadSnapshotOrPending(w http.ResponseWriter, r *http.Request) bool {
 	if err := s.reloadSnapshot(r.Context()); err != nil {
-		writeConfigReloadPending(w, r, err)
+		s.writeConfigReloadPending(w, r, err)
 		return false
 	}
 	return true
 }
 
-func writeConfigReloadPending(w http.ResponseWriter, r *http.Request, err error) {
+// writeConfigReloadPending reports a committed write whose derived reload is
+// still pending. The raw error is logged but not returned to the client to
+// avoid leaking database details.
+func (s *Server) writeConfigReloadPending(w http.ResponseWriter, r *http.Request, err error) {
+	s.logger.Error("config write applied but reload failed",
+		"error", err,
+		"request_id", requestID(r.Context()),
+	)
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 		"code":       "CONFIG_APPLIED_RELOAD_PENDING",
-		"message":    "configuration was saved but the in-memory snapshot reload failed; it will be retried automatically",
+		"message":    "configuration was saved but the in-memory reload failed; it will be retried automatically",
 		"applied":    true,
-		"error":      err.Error(),
 		"request_id": requestID(r.Context()),
 	})
 }

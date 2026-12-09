@@ -168,7 +168,7 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeConfigReloadPending(w, r, err)
+		s.writeConfigReloadPending(w, r, err)
 		return
 	}
 	created, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
@@ -221,7 +221,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeConfigReloadPending(w, r, err)
+		s.writeConfigReloadPending(w, r, err)
 		return
 	}
 	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
@@ -254,7 +254,7 @@ func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeConfigReloadPending(w, r, err)
+		s.writeConfigReloadPending(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "queue_deleted", "domain": def.Domain, "name": def.Name})
@@ -300,7 +300,7 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeConfigReloadPending(w, r, err)
+		s.writeConfigReloadPending(w, r, err)
 		return
 	}
 	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)

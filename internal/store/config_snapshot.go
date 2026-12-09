@@ -45,6 +45,7 @@ type SnapshotStatus struct {
 type SnapshotManager struct {
 	store    *Store
 	current  atomic.Pointer[ConfigSnapshot]
+	previous atomic.Pointer[ConfigSnapshot]
 	reloadMu sync.Mutex
 
 	statusMu            sync.RWMutex
@@ -262,6 +263,7 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 	}
 	snapshot.LoadedAt = time.Now()
 	m.current.Store(snapshot)
+	m.previous.Store(previous)
 	unlock()
 	m.recordSuccess()
 	return nil
@@ -272,6 +274,16 @@ func (m *SnapshotManager) Current() *ConfigSnapshot {
 		return nil
 	}
 	return m.current.Load()
+}
+
+// Previous returns the snapshot that was active before the latest successful
+// reload. Recovery uses it to find gateways and queues removed by a write whose
+// first reload failed.
+func (m *SnapshotManager) Previous() *ConfigSnapshot {
+	if m == nil {
+		return nil
+	}
+	return m.previous.Load()
 }
 
 func (m *SnapshotManager) Status() SnapshotStatus {

@@ -73,6 +73,15 @@ func TestConfigSnapshotManager(t *testing.T) {
 	if profiles := snapshot.GatewayProfiles(); len(profiles) != 1 || profiles[0] != "default" {
 		t.Fatalf("gateway profiles = %v", profiles)
 	}
+	if manager.Previous() != nil {
+		t.Fatal("first reload should not have a previous snapshot")
+	}
+	if err := manager.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if previous := manager.Previous(); previous == nil || previous.Generation != 1 {
+		t.Fatalf("previous snapshot = %+v", previous)
+	}
 }
 
 func TestSnapshotManagerTracksReloadFailures(t *testing.T) {

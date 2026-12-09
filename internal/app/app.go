@@ -379,19 +379,50 @@ func (a *App) recoverConfig() {
 	if a == nil || a.snapshots == nil {
 		return
 	}
-	snapshot := a.snapshots.Current()
-	if snapshot == nil {
+	current := a.snapshots.Current()
+	if current == nil {
 		return
 	}
+	previous := a.snapshots.Previous()
+
 	if a.gatewayReloader != nil {
-		for _, profile := range snapshot.GatewayProfiles() {
+		if previous != nil {
+			currentGateways := make(map[string]struct{})
+			for _, trunk := range current.ListGateways() {
+				currentGateways[trunk.Profile+"\x00"+trunk.GatewayName] = struct{}{}
+			}
+			for _, trunk := range previous.ListGateways() {
+				if _, ok := currentGateways[trunk.Profile+"\x00"+trunk.GatewayName]; !ok {
+					a.gatewayReloader.RequestKillGateway(trunk.Profile, trunk.GatewayName)
+				}
+			}
+		}
+		for _, profile := range current.GatewayProfiles() {
 			a.gatewayReloader.RequestGateway(profile)
 		}
 	}
+
 	if a.acdMgr != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, queue := range snapshot.QueueDefinitions() {
+		currentQueues := make(map[string]struct{})
+		for _, queue := range current.QueueDefinitions() {
+			currentQueues[queue.Domain+"\x00"+queue.Name] = struct{}{}
+		}
+		if previous != nil {
+			for _, queue := range previous.QueueDefinitions() {
+				if _, ok := currentQueues[queue.Domain+"\x00"+queue.Name]; ok {
+					continue
+				}
+				// The queue was deleted by the write whose reload failed.
+				// ReloadQueue observes ErrQueueNotFound and removes it.
+				if err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name); err != nil {
+					a.logger.Warn("queue removal after snapshot recovery failed",
+						"domain", queue.Domain, "queue", queue.Name, "error", err)
+				}
+			}
+		}
+		for _, queue := range current.QueueDefinitions() {
 			if err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name); err != nil {
 				a.logger.Warn("queue reload after snapshot recovery failed",
 					"domain", queue.Domain, "queue", queue.Name, "error", err)

@@ -117,48 +117,48 @@ func (r *Registry) Handler() http.Handler {
 
 // WritePrometheus renders all metrics sorted by key so scrapes are stable.
 func (r *Registry) WritePrometheus(w io.Writer) error {
+	type sample struct {
+		key   string
+		kind  string
+		value int64
+	}
+	type gaugeFunc struct {
+		key string
+		fn  func() int64
+	}
+
 	r.mutex.RLock()
-	keys := make([]string, 0, len(r.counters)+len(r.gauges)+len(r.funcs))
-	for key := range r.counters {
-		keys = append(keys, key)
+	samples := make([]sample, 0, len(r.counters)+len(r.gauges)+len(r.funcs))
+	funcs := make([]gaugeFunc, 0, len(r.funcs))
+	for key, counter := range r.counters {
+		samples = append(samples, sample{key: key, kind: "counter", value: int64(counter.Load())})
 	}
-	for key := range r.gauges {
-		keys = append(keys, key)
+	for key, gauge := range r.gauges {
+		samples = append(samples, sample{key: key, kind: "gauge", value: gauge.Load()})
 	}
-	for key := range r.funcs {
-		keys = append(keys, key)
+	for key, fn := range r.funcs {
+		funcs = append(funcs, gaugeFunc{key: key, fn: fn})
 	}
-	sort.Strings(keys)
-	counters := r.counters
-	gauges := r.gauges
-	funcs := r.funcs
 	r.mutex.RUnlock()
 
-	seen := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		base := baseName(key)
-		kind := ""
-		value := int64(0)
-		switch {
-		case counters[key] != nil:
-			kind = "counter"
-			value = int64(counters[key].Load())
-		case gauges[key] != nil:
-			kind = "gauge"
-			value = gauges[key].Load()
-		case funcs[key] != nil:
-			kind = "gauge"
-			value = funcs[key]()
-		default:
-			continue
-		}
+	// Evaluate callbacks after releasing the registry lock: a callback may be
+	// slow or may touch the registry itself. The function values are immutable
+	// once registered, so retaining them outside the lock is safe.
+	for _, f := range funcs {
+		samples = append(samples, sample{key: f.key, kind: "gauge", value: f.fn()})
+	}
+	sort.Slice(samples, func(i, j int) bool { return samples[i].key < samples[j].key })
+
+	seen := make(map[string]struct{}, len(samples))
+	for _, sample := range samples {
+		base := baseName(sample.key)
 		if _, ok := seen[base]; !ok {
-			if _, err := fmt.Fprintf(w, "# TYPE %s %s\n", base, kind); err != nil {
+			if _, err := fmt.Fprintf(w, "# TYPE %s %s\n", base, sample.kind); err != nil {
 				return err
 			}
 			seen[base] = struct{}{}
 		}
-		if _, err := fmt.Fprintf(w, "%s %d\n", key, value); err != nil {
+		if _, err := fmt.Fprintf(w, "%s %d\n", sample.key, sample.value); err != nil {
 			return err
 		}
 	}

@@ -34,6 +34,7 @@ const (
 
 	queueReloadRetryInterval = 5 * time.Second
 	queueReloadRetryMaxDelay = time.Minute
+	queueReloadTimeout       = 5 * time.Second
 )
 
 type queueKey struct {
@@ -117,6 +118,7 @@ type manager struct {
 
 	reloadMutex sync.Mutex
 	dirtyQueues map[queueKey]queueReloadState
+	retrying    bool
 }
 
 // queueReloadState tracks a failed ReloadQueue so the manager can retry it in
@@ -558,7 +560,9 @@ func (m *manager) run() {
 		case <-ticker.C:
 			m.dispatchWaiting()
 		case <-reloadTicker.C:
-			m.retryDirtyQueues()
+			// Never let a slow database block the dispatch tick. A guard in
+			// retryDirtyQueues keeps at most one retry pass in flight.
+			go m.retryDirtyQueues()
 		}
 	}
 }
@@ -569,6 +573,11 @@ func (m *manager) run() {
 func (m *manager) retryDirtyQueues() {
 	now := time.Now()
 	m.reloadMutex.Lock()
+	if m.retrying {
+		m.reloadMutex.Unlock()
+		return
+	}
+	m.retrying = true
 	keys := make([]queueKey, 0, len(m.dirtyQueues))
 	for qk, state := range m.dirtyQueues {
 		if now.Before(state.next) {
@@ -578,8 +587,16 @@ func (m *manager) retryDirtyQueues() {
 		keys = append(keys, qk)
 	}
 	m.reloadMutex.Unlock()
+	defer func() {
+		m.reloadMutex.Lock()
+		m.retrying = false
+		m.reloadMutex.Unlock()
+	}()
 	for _, qk := range keys {
-		if err := m.ReloadQueue(m.ctx, qk.Domain, qk.Name); err != nil {
+		ctx, cancel := context.WithTimeout(m.ctx, queueReloadTimeout)
+		err := m.ReloadQueue(ctx, qk.Domain, qk.Name)
+		cancel()
+		if err != nil {
 			m.logger.Warn("queue reload retry failed",
 				"domain", qk.Domain, "queue", qk.Name, "error", err)
 		}
@@ -588,6 +605,9 @@ func (m *manager) retryDirtyQueues() {
 
 func (m *manager) markQueueDirty(qk queueKey) {
 	m.reloadMutex.Lock()
+	if m.dirtyQueues == nil {
+		m.dirtyQueues = make(map[queueKey]queueReloadState)
+	}
 	state := m.dirtyQueues[qk]
 	state.attempts++
 	delay := queueReloadRetryInterval * time.Duration(1<<min(state.attempts-1, 4))
@@ -648,7 +668,10 @@ func (m *manager) publishQueueMetrics() {
 	}
 	m.mutex.Unlock()
 	for _, snapshot := range snapshots {
-		metrics.Gauge("acd_waiting", map[string]string{"queue": snapshot.key.Name}).Store(int64(snapshot.waiting))
+		metrics.Gauge("acd_waiting", map[string]string{
+			"domain": snapshot.key.Domain,
+			"queue":  snapshot.key.Name,
+		}).Store(int64(snapshot.waiting))
 	}
 }
 
@@ -730,7 +753,7 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	m.startMedia(w)
 	m.mutex.Unlock()
 	m.scheduleAnnounce(w)
-	metrics.Counter("acd_offered_total", map[string]string{"queue": queueName}).Add(1)
+	metrics.Counter("acd_offered_total", map[string]string{"domain": domain, "queue": queueName}).Add(1)
 	m.logger.Info("queue enqueued",
 		"call_id", req.CallKey.ID, "domain", domain, "queue", queueName,
 		"members", len(def.Members), "strategy", def.Strategy, "max_wait", maxWait)
@@ -923,7 +946,7 @@ func (m *manager) recordWaiterResult(w *waiter, err error) {
 	if w.stats == nil {
 		return
 	}
-	labels := map[string]string{"queue": w.req.Queue}
+	labels := map[string]string{"domain": w.req.Domain, "queue": w.req.Queue}
 	m.mutex.Lock()
 	switch {
 	case err == nil:
@@ -1209,7 +1232,10 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			} else {
 				m.stopWaitingMedia(w, true)
 			}
-			metrics.Counter("acd_connect_failures_total", map[string]string{"queue": qk.Name}).Add(1)
+			metrics.Counter("acd_connect_failures_total", map[string]string{
+				"domain": qk.Domain,
+				"queue":  qk.Name,
+			}).Add(1)
 			m.logger.Warn("queue agent originate failed",
 				"call_id", w.req.CallKey.ID, "queue", qk.Name, "agent", agent.Extension, "error", err)
 			continue
@@ -1276,7 +1302,10 @@ func (m *manager) connectDone(w *waiter, agent agentKey, result telephony.Connec
 		m.stopWaitingMedia(w, false)
 		m.startMedia(w)
 		m.scheduleAnnounce(w)
-		metrics.Counter("acd_connect_failures_total", map[string]string{"queue": w.req.Queue}).Add(1)
+		metrics.Counter("acd_connect_failures_total", map[string]string{
+			"domain": w.req.Domain,
+			"queue":  w.req.Queue,
+		}).Add(1)
 		m.logger.Warn("queue agent failed",
 			"call_id", w.req.CallKey.ID, "queue", w.req.Queue, "agent", agent.Extension, "error", err)
 		m.dispatch(qk)

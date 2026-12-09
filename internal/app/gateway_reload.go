@@ -168,6 +168,10 @@ func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[stri
 		}
 		if failed {
 			r.scheduleRetry(profile, gateways)
+		} else {
+			// A successful pass resets the consecutive-failure budget so a
+			// later unrelated transient error still gets retries.
+			r.resetRetries(profile)
 		}
 	}
 }
