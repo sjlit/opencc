@@ -23,7 +23,11 @@ func (s *Server) handleExtension(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
 		return
 	}
-	info, err := s.extensions.Extension(r.Context(), r.PathValue("domain"), r.PathValue("ext"))
+	domain, extension, ok := s.extensionTarget(w, r)
+	if !ok {
+		return
+	}
+	info, err := s.extensions.Extension(r.Context(), domain, extension)
 	if err != nil {
 		writeExtensionError(w, r, err)
 		return
@@ -36,7 +40,11 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
 		return
 	}
-	agents, err := s.extensions.Agents(r.Context(), r.PathValue("domain"))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	agents, err := s.extensions.Agents(r.Context(), domain)
 	if err != nil {
 		writeExtensionError(w, r, err)
 		return
@@ -74,7 +82,11 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, statu
 		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
 		return
 	}
-	info, err := action(r.Context(), r.PathValue("domain"), r.PathValue("ext"))
+	domain, extension, ok := s.extensionTarget(w, r)
+	if !ok {
+		return
+	}
+	info, err := action(r.Context(), domain, extension)
 	if err != nil {
 		writeExtensionError(w, r, err)
 		return
@@ -108,9 +120,17 @@ func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	result, err := s.extensions.TransferExtension(r.Context(), r.PathValue("domain"), r.PathValue("ext"), telephony.TransferRequest{
+	domain, extension, ok := s.extensionTarget(w, r)
+	if !ok {
+		return
+	}
+	targetDomain, ok := s.targetDomain(w, r, req.TargetDomain)
+	if !ok {
+		return
+	}
+	result, err := s.extensions.TransferExtension(r.Context(), domain, extension, telephony.TransferRequest{
 		Target:       req.Target,
-		TargetDomain: req.TargetDomain,
+		TargetDomain: targetDomain,
 		Context:      req.Context,
 		Mode:         req.Mode,
 	})
@@ -157,7 +177,11 @@ func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request, s
 		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
 		return
 	}
-	result, err := action(r.Context(), r.PathValue("domain"), r.PathValue("ext"))
+	domain, extension, ok := s.extensionTarget(w, r)
+	if !ok {
+		return
+	}
+	result, err := action(r.Context(), domain, extension)
 	if err != nil {
 		writeExtensionError(w, r, err)
 		return
@@ -169,6 +193,69 @@ func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request, s
 		CallID:    result.CallID,
 		Node:      result.Node,
 	})
+}
+
+func (s *Server) extensionTarget(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return "", "", false
+	}
+	extension := strings.TrimSpace(r.PathValue("ext"))
+	if extension == "" {
+		extension, ok = s.requestExtension(w, r)
+		if !ok {
+			return "", "", false
+		}
+	}
+	return domain, extension, true
+}
+
+func (s *Server) handleOwnExtension(w http.ResponseWriter, r *http.Request) {
+	s.handleExtension(w, r)
+}
+
+func (s *Server) handleOwnExtensionAnswer(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionAnswer(w, r)
+}
+
+func (s *Server) handleOwnExtensionHangup(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionHangup(w, r)
+}
+
+func (s *Server) handleOwnExtensionTransfer(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionTransfer(w, r)
+}
+
+func (s *Server) handleOwnExtensionHold(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionHold(w, r)
+}
+
+func (s *Server) handleOwnExtensionUnhold(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionUnhold(w, r)
+}
+
+func (s *Server) handleOwnExtensionMute(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionMute(w, r)
+}
+
+func (s *Server) handleOwnExtensionUnmute(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionUnmute(w, r)
+}
+
+func (s *Server) handleOwnAgentLogin(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionAgentLogin(w, r)
+}
+
+func (s *Server) handleOwnAgentLogout(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionAgentLogout(w, r)
+}
+
+func (s *Server) handleOwnAgentPause(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionAgentPause(w, r)
+}
+
+func (s *Server) handleOwnAgentResume(w http.ResponseWriter, r *http.Request) {
+	s.handleExtensionAgentResume(w, r)
 }
 
 func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {

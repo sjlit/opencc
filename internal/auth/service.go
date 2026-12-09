@@ -1,0 +1,237 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/sjlit/opencc/internal/store"
+)
+
+var (
+	ErrInvalidCredentials  = errors.New("invalid username or password")
+	ErrInvalidRefreshToken = errors.New("invalid refresh token")
+)
+
+type UserRepository interface {
+	GetUserByID(ctx context.Context, id uint64) (*store.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*store.User, error)
+	CreateUser(ctx context.Context, user store.User) error
+	UpdateUser(ctx context.Context, user store.User) error
+	CountUsers(ctx context.Context) (int64, error)
+	UpdateLastLogin(ctx context.Context, id uint64) error
+}
+
+type SessionRepository interface {
+	CreateSession(ctx context.Context, session store.AuthSession) error
+	ValidateSession(ctx context.Context, id string) (*store.AuthSession, *store.User, error)
+	ConsumeRefreshToken(ctx context.Context, tokenHash, newTokenHash string) (*store.AuthSession, *store.User, error)
+	RevokeSession(ctx context.Context, id string) error
+	RevokeUserSessions(ctx context.Context, userID uint64, exceptID string) error
+	DeleteExpiredSessions(ctx context.Context, before time.Time) error
+}
+
+type TokenPair struct {
+	AccessToken      string `json:"access_token"`
+	TokenType        string `json:"token_type"`
+	ExpiresIn        int64  `json:"expires_in"`
+	RefreshToken     string `json:"refresh_token"`
+	RefreshExpiresIn int64  `json:"refresh_expires_in"`
+}
+
+type SessionMeta struct {
+	UserAgent  string
+	RemoteAddr string
+}
+
+type Service struct {
+	tokens     *Tokens
+	users      UserRepository
+	sessions   SessionRepository
+	refreshTTL time.Duration
+}
+
+func NewService(tokens *Tokens, users UserRepository, sessions SessionRepository, refreshTTL time.Duration) *Service {
+	return &Service{
+		tokens:     tokens,
+		users:      users,
+		sessions:   sessions,
+		refreshTTL: refreshTTL,
+	}
+}
+
+func (s *Service) Login(ctx context.Context, username, password string, meta SessionMeta) (*store.User, TokenPair, error) {
+	user, err := s.users.GetUserByUsername(ctx, username)
+	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			CompareDummyPassword(password)
+			return nil, TokenPair{}, ErrInvalidCredentials
+		}
+		return nil, TokenPair{}, err
+	}
+	if !VerifyPassword(user.PasswordHash, password) || !user.Enabled {
+		return nil, TokenPair{}, ErrInvalidCredentials
+	}
+
+	refreshToken, refreshHash, err := newRefreshToken()
+	if err != nil {
+		return nil, TokenPair{}, err
+	}
+	sessionID := uuid.NewString()
+	expiresAt := time.Now().Add(s.refreshTTL)
+	if err := s.sessions.CreateSession(ctx, store.AuthSession{
+		ID:         sessionID,
+		UserID:     user.ID,
+		TokenHash:  refreshHash,
+		UserAgent:  truncate(meta.UserAgent, 255),
+		RemoteAddr: truncate(meta.RemoteAddr, 64),
+		ExpiresAt:  expiresAt,
+	}); err != nil {
+		return nil, TokenPair{}, err
+	}
+
+	accessToken, _, err := s.tokens.Issue(*user, sessionID)
+	if err != nil {
+		_ = s.sessions.RevokeSession(ctx, sessionID)
+		return nil, TokenPair{}, err
+	}
+	_ = s.users.UpdateLastLogin(ctx, user.ID)
+	_ = s.sessions.DeleteExpiredSessions(ctx, time.Now().Add(-24*time.Hour))
+
+	return user, TokenPair{
+		AccessToken:      accessToken,
+		TokenType:        "Bearer",
+		ExpiresIn:        int64(s.tokens.accessTTL / time.Second),
+		RefreshToken:     refreshToken,
+		RefreshExpiresIn: int64(s.refreshTTL / time.Second),
+	}, nil
+}
+
+func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User, TokenPair, error) {
+	if refreshToken == "" {
+		return nil, TokenPair{}, ErrInvalidRefreshToken
+	}
+	newToken, newHash, err := newRefreshToken()
+	if err != nil {
+		return nil, TokenPair{}, err
+	}
+	session, user, err := s.sessions.ConsumeRefreshToken(ctx, hashToken(refreshToken), newHash)
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) ||
+			errors.Is(err, store.ErrSessionExpired) ||
+			errors.Is(err, store.ErrSessionRevoked) ||
+			errors.Is(err, store.ErrSessionReuse) ||
+			errors.Is(err, store.ErrUserNotFound) {
+			return nil, TokenPair{}, ErrInvalidRefreshToken
+		}
+		return nil, TokenPair{}, err
+	}
+	accessToken, _, err := s.tokens.Issue(*user, session.ID)
+	if err != nil {
+		_ = s.sessions.RevokeSession(ctx, session.ID)
+		return nil, TokenPair{}, err
+	}
+	_ = s.sessions.DeleteExpiredSessions(ctx, time.Now().Add(-24*time.Hour))
+	return user, TokenPair{
+		AccessToken:      accessToken,
+		TokenType:        "Bearer",
+		ExpiresIn:        int64(s.tokens.accessTTL / time.Second),
+		RefreshToken:     newToken,
+		RefreshExpiresIn: int64(time.Until(session.ExpiresAt).Seconds()),
+	}, nil
+}
+
+func (s *Service) Authenticate(ctx context.Context, rawToken string) (Principal, error) {
+	claims, err := s.tokens.Parse(rawToken)
+	if err != nil {
+		return Principal{}, err
+	}
+	session, user, err := s.sessions.ValidateSession(ctx, claims.SessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return Principal{}, ErrTokenInvalid
+		}
+		return Principal{}, err
+	}
+	if strconv.FormatUint(user.ID, 10) != claims.Subject {
+		return Principal{}, ErrTokenInvalid
+	}
+	return Principal{
+		UserID:      user.ID,
+		Username:    user.Username,
+		DisplayName: user.DisplayName,
+		Domain:      user.Domain,
+		Role:        user.Role,
+		Extension:   user.Extension,
+		Enabled:     user.Enabled,
+		SessionID:   session.ID,
+	}, nil
+}
+
+func (s *Service) Logout(ctx context.Context, sessionID string) error {
+	if sessionID == "" {
+		return nil
+	}
+	return s.sessions.RevokeSession(ctx, sessionID)
+}
+
+// RevokeUserSessions invalidates all sessions for a user, optionally keeping
+// one session id (for example the current admin session).
+func (s *Service) RevokeUserSessions(ctx context.Context, userID uint64, exceptSessionID string) error {
+	return s.sessions.RevokeUserSessions(ctx, userID, exceptSessionID)
+}
+
+func (s *Service) ChangePassword(ctx context.Context, userID uint64, currentSessionID, oldPassword, newPassword string) error {
+	user, err := s.users.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !VerifyPassword(user.PasswordHash, oldPassword) {
+		return ErrInvalidCredentials
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	// Revoke other sessions first. If this fails we abort before changing the
+	// password, so a stale session can never survive a password change.
+	if err := s.sessions.RevokeUserSessions(ctx, user.ID, currentSessionID); err != nil {
+		return err
+	}
+	user.PasswordHash = hash
+	return s.users.UpdateUser(ctx, *user)
+}
+
+func newRefreshToken() (string, string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", fmt.Errorf("generate refresh token: %w", err)
+	}
+	raw := "oc_" + base64.RawURLEncoding.EncodeToString(buf)
+	return raw, hashToken(raw), nil
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func truncate(value string, max int) string {
+	if len(value) <= max {
+		return value
+	}
+	value = value[:max]
+	for len(value) > 0 && !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
+}

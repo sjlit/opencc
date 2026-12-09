@@ -13,7 +13,6 @@ import (
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 var flowIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -66,7 +65,7 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -94,7 +93,7 @@ func (s *Server) handleFlow(w http.ResponseWriter, r *http.Request) {
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -139,7 +138,7 @@ func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -176,7 +175,7 @@ func (s *Server) handleFlowVersions(w http.ResponseWriter, r *http.Request) {
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -210,7 +209,7 @@ func (s *Server) handleFlowVersion(w http.ResponseWriter, r *http.Request) {
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -236,7 +235,7 @@ func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request)
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -277,7 +276,7 @@ func (s *Server) handleFlowVersionEnabled(w http.ResponseWriter, r *http.Request
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -317,7 +316,7 @@ func (s *Server) handleFlowVersionDelete(w http.ResponseWriter, r *http.Request)
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -343,7 +342,7 @@ func (s *Server) handleFlowReload(w http.ResponseWriter, r *http.Request) {
 		writeFlowUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -358,15 +357,6 @@ func (s *Server) handleFlowReload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "reloaded", "flow_id": flowID})
-}
-
-func flowDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
-		return "", false
-	}
-	return domain, true
 }
 
 func flowVersionQuery(w http.ResponseWriter, r *http.Request) (int, bool) {

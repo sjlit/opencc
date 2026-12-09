@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 
 type config struct {
 	baseURL     string
-	apiKey      string
+	username    string
+	password    string
 	domain      string
 	node        string
 	dsn         string
@@ -36,7 +38,8 @@ func loadConfig(t *testing.T) config {
 	t.Helper()
 	cfg := config{
 		baseURL:     strings.TrimRight(envOr("OPENCC_LOADTEST_URL", "http://127.0.0.1:32180"), "/"),
-		apiKey:      os.Getenv("OPENCC_LOADTEST_API_KEY"),
+		username:    strings.TrimSpace(os.Getenv("OPENCC_LOADTEST_USERNAME")),
+		password:    os.Getenv("OPENCC_LOADTEST_PASSWORD"),
 		domain:      envOr("OPENCC_LOADTEST_DOMAIN", "ssa.dialme.cn"),
 		node:        envOr("OPENCC_LOADTEST_NODE", "fs1"),
 		dsn:         os.Getenv("OPENCC_LOADTEST_DSN"),
@@ -45,8 +48,8 @@ func loadConfig(t *testing.T) config {
 		rate:        envInt("OPENCC_LOADTEST_RATE", 10),
 		timeout:     10 * time.Second,
 	}
-	if cfg.apiKey == "" {
-		t.Skip("OPENCC_LOADTEST_API_KEY is not set")
+	if cfg.username == "" || cfg.password == "" {
+		t.Skip("OPENCC_LOADTEST_USERNAME and OPENCC_LOADTEST_PASSWORD are not set")
 	}
 	if cfg.count <= 0 {
 		cfg.count = 50
@@ -77,20 +80,117 @@ func envInt(key string, fallback int) int {
 }
 
 type apiClient struct {
-	baseURL string
-	apiKey  string
-	client  *http.Client
+	baseURL  string
+	username string
+	password string
+	client   *http.Client
+
+	mu           sync.Mutex
+	accessToken  string
+	refreshToken string
 }
 
 func newAPIClient(cfg config) *apiClient {
 	return &apiClient{
-		baseURL: cfg.baseURL,
-		apiKey:  cfg.apiKey,
-		client:  &http.Client{Timeout: cfg.timeout},
+		baseURL:  cfg.baseURL,
+		username: cfg.username,
+		password: cfg.password,
+		client:   &http.Client{Timeout: cfg.timeout},
 	}
 }
 
+type loginResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+func (c *apiClient) login(ctx context.Context) error {
+	status, data, err := c.rawDo(ctx, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": c.username,
+		"password": c.password,
+	}, "")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("login: HTTP %d %s", status, truncate(data))
+	}
+	var response loginResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return fmt.Errorf("decode login: %w", err)
+	}
+	if response.AccessToken == "" {
+		return fmt.Errorf("login response has no access token")
+	}
+	c.accessToken = response.AccessToken
+	c.refreshToken = response.RefreshToken
+	return nil
+}
+
+func (c *apiClient) ensureToken(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accessToken == "" {
+		if err := c.login(ctx); err != nil {
+			return "", err
+		}
+	}
+	return c.accessToken, nil
+}
+
+func (c *apiClient) refreshTokenValue(ctx context.Context, used string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accessToken != "" && c.accessToken != used {
+		return nil
+	}
+	if c.refreshToken == "" {
+		return c.login(ctx)
+	}
+	status, data, err := c.rawDo(ctx, http.MethodPost, "/api/v1/auth/refresh", map[string]string{
+		"refresh_token": c.refreshToken,
+	}, "")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		// Refresh token may have been revoked; fall back to a clean login.
+		c.accessToken = ""
+		c.refreshToken = ""
+		return c.login(ctx)
+	}
+	var response loginResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return fmt.Errorf("decode refresh: %w", err)
+	}
+	c.accessToken = response.AccessToken
+	c.refreshToken = response.RefreshToken
+	return nil
+}
+
 func (c *apiClient) do(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	token, err := c.ensureToken(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	status, data, err := c.rawDo(ctx, method, path, body, token)
+	if err != nil {
+		return status, data, err
+	}
+	if status != http.StatusUnauthorized {
+		return status, data, nil
+	}
+	if err := c.refreshTokenValue(ctx, token); err != nil {
+		return status, data, err
+	}
+	token, err = c.ensureToken(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	return c.rawDo(ctx, method, path, body, token)
+}
+
+func (c *apiClient) rawDo(ctx context.Context, method, path string, body any, token string) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -103,7 +203,9 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) (int,
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("X-API-Key", c.apiKey)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -269,7 +371,7 @@ type flowDefinition struct {
 
 func (c *apiClient) ensureFlow(ctx context.Context, domain, flowID, name string, nodes []flowNode) error {
 	// Reuse the existing test flow so repeated runs do not accumulate versions.
-	status, data, err := c.do(ctx, http.MethodGet, "/api/v1/domains/"+domain+"/flows/"+flowID, nil)
+	status, data, err := c.do(ctx, http.MethodGet, "/api/v1/flows/"+flowID, nil)
 	if err != nil {
 		return err
 	}
@@ -281,7 +383,7 @@ func (c *apiClient) ensureFlow(ctx context.Context, domain, flowID, name string,
 	}
 
 	body := flowDefinition{FlowID: flowID, Name: name, Start: "start", Nodes: nodes}
-	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/flows", body)
+	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/flows", body)
 	if err != nil {
 		return err
 	}
@@ -291,7 +393,7 @@ func (c *apiClient) ensureFlow(ctx context.Context, domain, flowID, name string,
 	if status != http.StatusConflict {
 		return fmt.Errorf("create flow %s: HTTP %d %s", flowID, status, truncate(data))
 	}
-	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/flows/"+flowID+"/versions", body)
+	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/flows/"+flowID+"/versions", body)
 	if err != nil {
 		return err
 	}
@@ -311,7 +413,7 @@ type inboundRoute struct {
 
 func (c *apiClient) getRoute(ctx context.Context, domain, destination string) (*inboundRoute, error) {
 	var route inboundRoute
-	status, err := c.getJSON(ctx, "/api/v1/domains/"+domain+"/inbound-routes/"+destination, &route)
+	status, err := c.getJSON(ctx, "/api/v1/inbound-routes/"+destination, &route)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +445,7 @@ func (c *apiClient) setRouteVersion(ctx context.Context, domain string, route in
 			route.Version = existing.Version
 		}
 	}
-	status, data, err := c.do(ctx, http.MethodPut, "/api/v1/domains/"+domain+"/inbound-routes/"+route.Destination, route)
+	status, data, err := c.do(ctx, http.MethodPut, "/api/v1/inbound-routes/"+route.Destination, route)
 	if err != nil {
 		return err
 	}
@@ -353,7 +455,7 @@ func (c *apiClient) setRouteVersion(ctx context.Context, domain string, route in
 	if status != http.StatusNotFound {
 		return fmt.Errorf("update route %s: HTTP %d %s", route.Destination, status, truncate(data))
 	}
-	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/inbound-routes", route)
+	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/inbound-routes", route)
 	if err != nil {
 		return err
 	}
@@ -364,7 +466,7 @@ func (c *apiClient) setRouteVersion(ctx context.Context, domain string, route in
 }
 
 func (c *apiClient) deleteRoute(ctx context.Context, domain, destination string) error {
-	status, data, err := c.do(ctx, http.MethodDelete, "/api/v1/domains/"+domain+"/inbound-routes/"+destination, nil)
+	status, data, err := c.do(ctx, http.MethodDelete, "/api/v1/inbound-routes/"+destination, nil)
 	if err != nil {
 		return err
 	}
@@ -412,7 +514,7 @@ func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, member
 	for _, extension := range members {
 		body.Members = append(body.Members, queueMemberBody{Extension: extension, Penalty: 0, Enabled: true})
 	}
-	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/queues", body)
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/queues", body)
 	if err != nil {
 		return err
 	}
@@ -423,13 +525,13 @@ func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, member
 		return fmt.Errorf("create queue %s: HTTP %d %s", name, status, truncate(data))
 	}
 	var existing queueBody
-	if status, err = c.getJSON(ctx, "/api/v1/domains/"+domain+"/queues/"+name, &existing); err != nil {
+	if status, err = c.getJSON(ctx, "/api/v1/queues/"+name, &existing); err != nil {
 		return err
 	} else if status != http.StatusOK {
 		return fmt.Errorf("get queue %s: HTTP %d", name, status)
 	}
 	body.Version = existing.Version
-	status, data, err = c.do(ctx, http.MethodPut, "/api/v1/domains/"+domain+"/queues/"+name, body)
+	status, data, err = c.do(ctx, http.MethodPut, "/api/v1/queues/"+name, body)
 	if err != nil {
 		return err
 	}
@@ -440,7 +542,7 @@ func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, member
 }
 
 func (c *apiClient) deleteQueue(ctx context.Context, domain, name string) error {
-	status, data, err := c.do(ctx, http.MethodDelete, "/api/v1/domains/"+domain+"/queues/"+name, nil)
+	status, data, err := c.do(ctx, http.MethodDelete, "/api/v1/queues/"+name, nil)
 	if err != nil {
 		return err
 	}
@@ -451,7 +553,7 @@ func (c *apiClient) deleteQueue(ctx context.Context, domain, name string) error 
 }
 
 func (c *apiClient) agentLogin(ctx context.Context, domain, extension string) error {
-	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/extensions/"+extension+"/agent/login", nil)
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/extensions/"+extension+"/agent/login", nil)
 	if err != nil {
 		return err
 	}
@@ -462,7 +564,7 @@ func (c *apiClient) agentLogin(ctx context.Context, domain, extension string) er
 }
 
 func (c *apiClient) agentLogout(ctx context.Context, domain, extension string) error {
-	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/extensions/"+extension+"/agent/logout", nil)
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/extensions/"+extension+"/agent/logout", nil)
 	if err != nil {
 		return err
 	}
@@ -493,7 +595,7 @@ type originateBody struct {
 
 func (c *apiClient) originate(ctx context.Context, domain, node, caller string) (int, time.Duration, error) {
 	start := time.Now()
-	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/domains/"+domain+"/calls", originateBody{
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/calls", originateBody{
 		Node:     node,
 		Endpoint: "loopback/9999",
 		CallerID: caller,
@@ -531,7 +633,7 @@ type queueState struct {
 
 func (c *apiClient) queueState(ctx context.Context, domain, name string) (queueState, error) {
 	var state queueState
-	status, err := c.getJSON(ctx, "/api/v1/domains/"+domain+"/queues/"+name+"/state", &state)
+	status, err := c.getJSON(ctx, "/api/v1/queues/"+name+"/state", &state)
 	if err != nil {
 		return state, err
 	}
@@ -550,7 +652,7 @@ type extensionInfo struct {
 
 func (c *apiClient) extension(ctx context.Context, domain, extension string) (extensionInfo, error) {
 	var info extensionInfo
-	status, err := c.getJSON(ctx, "/api/v1/domains/"+domain+"/extensions/"+extension, &info)
+	status, err := c.getJSON(ctx, "/api/v1/extensions/"+extension, &info)
 	if err != nil {
 		return info, err
 	}
@@ -579,8 +681,8 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 		query := `SELECT
 			COALESCE(SUM(status = 'completed'), 0),
 			COALESCE(SUM(status IN ('initiated','ringing','answered','bridged','ending','in_progress')), 0)
-			FROM cdr_calls WHERE node = ? AND caller = ? AND start_epoch >= ?`
-		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &active); err != nil {
+			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND start_epoch >= ?`
+		if err := db.QueryRowContext(ctx, query, cfg.node, cfg.domain, caller, since.Unix()).Scan(&completed, &active); err != nil {
 			t.Fatalf("query CDR: %v", err)
 		}
 		if completed >= expected {
@@ -619,8 +721,8 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 			COALESCE(SUM(status = 'completed'), 0),
 			COALESCE(SUM(status IN ('initiated','ringing','answered','bridged','ending','in_progress')), 0),
 			COALESCE(SUM(CASE WHEN device <> '' THEN 1 ELSE 0 END), 0)
-			FROM cdr_calls WHERE node = ? AND caller = ? AND start_epoch >= ?`
-		if err := db.QueryRowContext(ctx, query, cfg.node, caller, since.Unix()).Scan(&completed, &active, &withDevice); err != nil {
+			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND start_epoch >= ?`
+		if err := db.QueryRowContext(ctx, query, cfg.node, cfg.domain, caller, since.Unix()).Scan(&completed, &active, &withDevice); err != nil {
 			t.Fatalf("query queue CDR: %v", err)
 		}
 		if completed >= expected && active == 0 {

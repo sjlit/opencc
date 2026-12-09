@@ -45,8 +45,22 @@ telephony:
   reconcile_grace: 30s
 
 auth:
-  api_key: "change-me"
-  allow_empty: false
+  jwt:
+    # 必填，至少 32 字节；生产环境用 OPENCC_JWT_SECRET 覆盖，不要提交到仓库。
+    secret: "change-me-at-least-32-bytes-long-secret"
+    issuer: "opencc"
+    audience: "opencc-api"
+    access_ttl: 15m
+    refresh_ttl: 168h
+  # 仅在 users 表为空时创建首个管理员；创建后请删除整个 bootstrap 配置段，或改用
+  # OPENCC_BOOTSTRAP_PASSWORD。表非空时该配置会被忽略。
+  bootstrap:
+    domain: "default"
+    username: "admin"
+    # 可用 OPENCC_BOOTSTRAP_PASSWORD 覆盖
+    password: "change-me-now"
+    display_name: "Administrator"
+    extension: ""
 
 debug:
   enabled: false

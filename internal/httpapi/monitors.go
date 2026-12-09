@@ -36,7 +36,7 @@ func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, ok := monitorDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -58,7 +58,7 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, ok := monitorDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -67,7 +67,8 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	req, err := monitorRequestFromBody(domain, body)
+	principal, _ := s.requestPrincipal(w, r)
+	req, err := monitorRequestFromBody(domain, principal.Extension, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
@@ -116,7 +117,7 @@ func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, ok := monitorDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -133,7 +134,7 @@ func (s *Server) handleMonitorStop(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, ok := monitorDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -159,7 +160,7 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, ok := monitorDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -191,19 +192,14 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func monitorDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
-		return "", false
+func monitorRequestFromBody(domain, defaultSupervisor string, body monitorCreateBody) (telephony.MonitorRequest, error) {
+	supervisor := strings.TrimSpace(body.Supervisor)
+	if supervisor == "" {
+		supervisor = strings.TrimSpace(defaultSupervisor)
 	}
-	return domain, true
-}
-
-func monitorRequestFromBody(domain string, body monitorCreateBody) (telephony.MonitorRequest, error) {
 	req := telephony.MonitorRequest{
 		Domain:          domain,
-		Supervisor:      strings.TrimSpace(body.Supervisor),
+		Supervisor:      supervisor,
 		TargetCallID:    strings.TrimSpace(body.TargetCallID),
 		TargetExtension: strings.TrimSpace(body.TargetExtension),
 		Node:            strings.TrimSpace(body.Node),

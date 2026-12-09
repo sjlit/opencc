@@ -68,9 +68,8 @@ func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue store is not configured", requestID(r.Context()))
 		return
 	}
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
 		return
 	}
 	queues, err := s.queues.ListQueues(r.Context(), domain)
@@ -90,7 +89,11 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue store is not configured", requestID(r.Context()))
 		return
 	}
-	def, err := s.loadQueue(r)
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	def, err := s.loadQueue(r, domain)
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -103,12 +106,11 @@ func (s *Server) handleQueueState(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", "queue state is not configured", requestID(r.Context()))
 		return
 	}
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	name := strings.TrimSpace(r.PathValue("name"))
-	if domain == "" || name == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain and queue name are required", requestID(r.Context()))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
 		return
 	}
+	name := strings.TrimSpace(r.PathValue("name"))
 	state, err := s.queueStates.QueueState(r.Context(), domain, name)
 	if err != nil {
 		s.writeQueueError(w, r, err)
@@ -140,9 +142,8 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
 		return
 	}
 	var body queueBody
@@ -180,7 +181,11 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
-	existing, err := s.loadQueue(r)
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	existing, err := s.loadQueue(r, domain)
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -226,7 +231,11 @@ func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
-	def, err := s.loadQueue(r)
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	def, err := s.loadQueue(r, domain)
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -247,7 +256,11 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
-	def, err := s.loadQueue(r)
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	def, err := s.loadQueue(r, domain)
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -286,11 +299,10 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, queueResponseFrom(*updated))
 }
 
-func (s *Server) loadQueue(r *http.Request) (*acd.QueueDefinition, error) {
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
+func (s *Server) loadQueue(r *http.Request, domain string) (*acd.QueueDefinition, error) {
 	name := strings.TrimSpace(r.PathValue("name"))
-	if domain == "" || name == "" {
-		return nil, errors.New("domain and queue name are required")
+	if name == "" {
+		return nil, errors.New("queue name is required")
 	}
 	return s.queues.LoadQueue(r.Context(), domain, name)
 }

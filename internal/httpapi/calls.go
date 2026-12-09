@@ -44,7 +44,10 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	calls := s.calls.Snapshots(domain, node)
 	if offset >= len(calls) {
@@ -81,11 +84,20 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	principal, _ := s.requestPrincipal(w, r)
+	extension := strings.TrimSpace(req.Extension)
+	if extension == "" {
+		extension = strings.TrimSpace(principal.Extension)
+	}
 	result, err := s.service.Originate(r.Context(), telephony.OriginateRequest{
-		Domain:    r.PathValue("domain"),
+		Domain:    domain,
 		Node:      req.Node,
 		Endpoint:  req.Endpoint,
-		Extension: req.Extension,
+		Extension: extension,
 		Role:      req.Role,
 		CallerID:  req.CallerID,
 		Timeout:   req.Timeout,
@@ -135,9 +147,13 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
+	targetDomain, ok := s.targetDomain(w, r, req.TargetDomain)
+	if !ok {
+		return
+	}
 	if err := s.service.Transfer(r.Context(), key, telephony.TransferRequest{
 		Target:       req.Target,
-		TargetDomain: req.TargetDomain,
+		TargetDomain: targetDomain,
 		Context:      req.Context,
 		Mode:         req.Mode,
 		Leg:          req.Leg,
@@ -229,7 +245,10 @@ func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephon
 		return telephony.CallKey{}, false
 	}
 	id := r.PathValue("id")
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return telephony.CallKey{}, false
+	}
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	if node != "" {
 		key := telephony.CallKey{Node: node, ID: id}

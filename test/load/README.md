@@ -7,7 +7,8 @@
 
 ```text
 OPENCC_LOADTEST_URL=http://127.0.0.1:32180
-OPENCC_LOADTEST_API_KEY=dev-api-key
+OPENCC_LOADTEST_USERNAME=admin
+OPENCC_LOADTEST_PASSWORD=admin12345
 OPENCC_LOADTEST_DOMAIN=ssa.dialme.cn
 OPENCC_LOADTEST_NODE=fs1
 
@@ -28,28 +29,28 @@ OPENCC_LOADTEST_CDR_RATE=1000
 
 ```bash
 # smoke
-OPENCC_LOADTEST_API_KEY=dev-api-key \
+OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 \
 OPENCC_LOADTEST_COUNT=10 \
 OPENCC_LOADTEST_RATE=5 \
 OPENCC_LOADTEST_CONCURRENCY=5 \
 go test -tags load -count=1 -run TestP217SimpleCalls -v ./test/load
 
 # 50 路
-OPENCC_LOADTEST_API_KEY=dev-api-key \
+OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 \
 OPENCC_LOADTEST_COUNT=50 \
 OPENCC_LOADTEST_RATE=10 \
 OPENCC_LOADTEST_CONCURRENCY=20 \
 go test -tags load -count=1 -run TestP217SimpleCalls -v ./test/load
 
 # 100 路
-OPENCC_LOADTEST_API_KEY=dev-api-key \
+OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 \
 OPENCC_LOADTEST_COUNT=100 \
 OPENCC_LOADTEST_RATE=20 \
 OPENCC_LOADTEST_CONCURRENCY=30 \
 go test -tags load -count=1 -run TestP217SimpleCalls -v ./test/load
 
 # 队列/坐席忙（需要两个 pjsua 分机已注册）
-OPENCC_LOADTEST_API_KEY=dev-api-key \
+OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 \
 go test -tags load -count=1 -run TestP217QueueAgentBusy -v ./test/load
 
 # CDR 写入压测（不需要呼叫）
@@ -62,7 +63,7 @@ go test -tags load -count=1 -run TestP316CDRWrite -v ./test/load
 或：
 
 ```bash
-OPENCC_LOADTEST_API_KEY=dev-api-key make loadtest
+OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 make loadtest
 OPENCC_LOADTEST_DSN='...' make cdr-loadtest
 ```
 
@@ -71,7 +72,7 @@ OPENCC_LOADTEST_DSN='...' make cdr-loadtest
 - `TestP217SimpleCalls`
   - 创建/复用 `p217-simple` flow：`start -> sleep 5s -> hangup`
   - 临时覆盖 inbound route `9999`，结束后恢复原路由
-  - 通过 `POST /domains/{domain}/calls` 发起 `loopback/9999` 呼叫
+  - 通过 `POST /api/v1/calls` 发起 `loopback/9999` 呼叫
   - 检查 HTTP 接受率、最大活跃呼叫、主动等待 active calls/channels 归零
   - 配置 `OPENCC_LOADTEST_DSN` 时检查 `cdr_calls` 已完成且无 `in_progress`
 

@@ -7,11 +7,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-)
 
-func (s *Server) middleware(next http.Handler) http.Handler {
-	return s.recoverMiddleware(s.requestIDMiddleware(s.loggingMiddleware(next)))
-}
+	"github.com/sjlit/opencc/internal/auth"
+)
 
 func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -21,7 +19,13 @@ func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Request-ID", id)
 		r.Header.Set("X-Request-ID", id)
-		next.ServeHTTP(w, r.WithContext(withRequestID(r.Context(), id)))
+		ctx := withRequestID(r.Context(), id)
+		// Attach a mutable principal holder so outer logging/audit middleware
+		// can see the identity filled in by auth or the login handler.
+		if _, ok := auth.PrincipalFromContext(ctx); !ok {
+			ctx = auth.WithPrincipal(ctx, auth.Principal{})
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -34,8 +38,12 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
+		principal, _ := auth.PrincipalFromContext(r.Context())
 		s.logger.Info("http request",
 			"request_id", requestID(r.Context()),
+			"user_id", principal.UserID,
+			"username", principal.Username,
+			"domain", principal.Domain,
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", status,

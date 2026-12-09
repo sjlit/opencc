@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 const (
@@ -73,9 +72,8 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		writeCDRUnavailable(w, r)
 		return
 	}
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
 		return
 	}
 	limit, offset, err := parseCDRPagination(r)
@@ -132,10 +130,13 @@ func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
 		writeCDRUnavailable(w, r)
 		return
 	}
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
 	callUUID := strings.TrimSpace(r.PathValue("call_uuid"))
-	if domain == "" || !cdrCallUUIDPattern.MatchString(callUUID) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid domain or call_uuid", requestID(r.Context()))
+	if !cdrCallUUIDPattern.MatchString(callUUID) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid call_uuid", requestID(r.Context()))
 		return
 	}
 	detail, err := s.cdr.GetCall(r.Context(), domain, strings.TrimSpace(r.URL.Query().Get("node")), callUUID)

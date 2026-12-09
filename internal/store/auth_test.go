@@ -1,0 +1,261 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestUserRepositoryCRUD(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.Users()
+
+	username := fmt.Sprintf("user-%d", time.Now().UnixNano())
+	domain := fmt.Sprintf("auth-test-%d.example.com", time.Now().UnixNano())
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_, _ = st.DB().ExecContext(cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+	})
+
+	user := User{
+		Domain:       domain,
+		Username:     username,
+		DisplayName:  "Auth Test",
+		PasswordHash: "hash",
+		Role:         UserRoleAgent,
+		Extension:    "1001",
+		Enabled:      true,
+	}
+	if err := repo.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateUser(ctx, user); !errors.Is(err, ErrUserExists) {
+		t.Fatalf("duplicate error = %v", err)
+	}
+	stored, err := repo.GetUserByUsername(ctx, username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Role != UserRoleAgent || !stored.Enabled || stored.Extension != "1001" {
+		t.Fatalf("unexpected user: %+v", stored)
+	}
+	if _, err := repo.GetUserByID(ctx, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	list, err := repo.ListUsers(ctx, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("list = %d", len(list))
+	}
+	admins, err := repo.CountEnabledAdmins(ctx, domain, stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admins != 0 {
+		t.Fatalf("admins excluding self = %d", admins)
+	}
+
+	stored.DisplayName = "Updated"
+	stored.Version = 1
+	if err := repo.UpdateUser(ctx, *stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Version = 1
+	if err := repo.UpdateUser(ctx, *stored); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("version conflict error = %v", err)
+	}
+
+	if err := repo.UpdateLastLogin(ctx, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteUser(ctx, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetUserByID(ctx, stored.ID); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("deleted user error = %v", err)
+	}
+}
+
+func TestUserRepositoryLastAdminGuard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.Users()
+	domain := fmt.Sprintf("admin-guard-%d.example.com", time.Now().UnixNano())
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_, _ = st.DB().ExecContext(cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+	})
+
+	adminA := User{Domain: domain, Username: "admin-a", PasswordHash: "hash", Role: UserRoleAdmin, Enabled: true}
+	adminB := User{Domain: domain, Username: "admin-b", PasswordHash: "hash", Role: UserRoleAdmin, Enabled: true}
+	if err := repo.CreateUser(ctx, adminA); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateUser(ctx, adminB); err != nil {
+		t.Fatal(err)
+	}
+	storedA, err := repo.GetUserByUsername(ctx, "admin-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedB, err := repo.GetUserByUsername(ctx, "admin-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	storedA.Role = UserRoleAgent
+	if err := repo.UpdateUser(ctx, *storedA); err != nil {
+		t.Fatalf("demote first admin: %v", err)
+	}
+	storedB, err = repo.GetUserByUsername(ctx, "admin-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedB.Role = UserRoleAgent
+	if err := repo.UpdateUser(ctx, *storedB); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("demote last admin error = %v", err)
+	}
+	if err := repo.DeleteUser(ctx, storedB.ID); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("delete last admin error = %v", err)
+	}
+	if err := repo.DeleteUser(ctx, storedA.ID); err != nil {
+		t.Fatalf("delete non-admin: %v", err)
+	}
+}
+
+func TestUserRepositoryExtensionUnique(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.Users()
+	domain := fmt.Sprintf("ext-unique-%d.example.com", time.Now().UnixNano())
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_, _ = st.DB().ExecContext(cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+	})
+
+	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", Role: UserRoleAgent, Extension: "1001", Enabled: true}
+	second := User{Domain: domain, Username: "ext-b", PasswordHash: "hash", Role: UserRoleAgent, Extension: "1001", Enabled: true}
+	if err := repo.CreateUser(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateUser(ctx, second); !errors.Is(err, ErrUserExtensionTaken) {
+		t.Fatalf("duplicate extension error = %v", err)
+	}
+	// Empty extensions are allowed for multiple accounts.
+	third := User{Domain: domain, Username: "ext-c", PasswordHash: "hash", Role: UserRoleAgent, Enabled: true}
+	fourth := User{Domain: domain, Username: "ext-d", PasswordHash: "hash", Role: UserRoleAgent, Enabled: true}
+	if err := repo.CreateUser(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateUser(ctx, fourth); err != nil {
+		t.Fatalf("multiple empty extensions rejected: %v", err)
+	}
+}
+
+func TestSessionRepositoryLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	users := st.Users()
+	sessions := st.Sessions()
+	domain := "auth-session-test.example.com"
+	username := fmt.Sprintf("session-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		if user, err := users.GetUserByUsername(cleanupCtx, username); err == nil {
+			_ = users.DeleteUser(cleanupCtx, user.ID)
+		}
+	})
+
+	if err := users.CreateUser(ctx, User{
+		Domain: domain, Username: username, PasswordHash: "hash",
+		Role: UserRoleAgent, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	user, err := users.GetUserByUsername(ctx, username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := AuthSession{
+		ID:        fmt.Sprintf("sess-%d", time.Now().UnixNano()),
+		UserID:    user.ID,
+		TokenHash: "hash-1-" + username,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := sessions.CreateSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	validated, validatedUser, err := sessions.ValidateSession(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validated.ID != session.ID || validatedUser.ID != user.ID {
+		t.Fatalf("unexpected validation: %+v %+v", validated, validatedUser)
+	}
+
+	rotated, _, err := sessions.ConsumeRefreshToken(ctx, session.TokenHash, "hash-2-"+username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.ID != session.ID {
+		t.Fatalf("session id changed on rotation: %s", rotated.ID)
+	}
+	// The access token's session id remains valid after refresh rotation.
+	if _, _, err := sessions.ValidateSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Replaying the previous refresh token is detected as reuse.
+	if _, _, err := sessions.ConsumeRefreshToken(ctx, session.TokenHash, "hash-3-"+username); !errors.Is(err, ErrSessionReuse) {
+		t.Fatalf("reuse error = %v", err)
+	}
+	if _, _, err := sessions.ValidateSession(ctx, session.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("session after reuse = %v", err)
+	}
+
+	if err := sessions.RevokeSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sessions.ValidateSession(ctx, session.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("revoked session = %v", err)
+	}
+}
+
+func TestAuditRepositoryWriteList(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.AuditLogs()
+	domain := fmt.Sprintf("audit-%d.example.com", time.Now().UnixNano())
+
+	entry := AuditLog{
+		RequestID: "request-1", UserID: 1, Username: "tester", Domain: domain,
+		Method: "POST", Path: "/api/v1/devices", Status: 201, RemoteAddr: "127.0.0.1:1234",
+		UserAgent: "test", DurationMS: 5,
+	}
+	if err := repo.Write(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	logs, total, err := repo.List(ctx, AuditLogFilter{Domain: domain, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(logs) != 1 {
+		t.Fatalf("audit list total=%d len=%d", total, len(logs))
+	}
+	if logs[0].Username != "tester" || logs[0].Path != entry.Path {
+		t.Fatalf("unexpected audit log: %+v", logs[0])
+	}
+}

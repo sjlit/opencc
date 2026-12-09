@@ -44,7 +44,7 @@ func (s *Server) handleOutboundRoutes(w http.ResponseWriter, r *http.Request) {
 		writeOutboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -65,7 +65,7 @@ func (s *Server) handleOutboundRoute(w http.ResponseWriter, r *http.Request) {
 		writeOutboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -86,7 +86,7 @@ func (s *Server) handleOutboundRouteCreate(w http.ResponseWriter, r *http.Reques
 		writeOutboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -118,7 +118,7 @@ func (s *Server) handleOutboundRouteUpdate(w http.ResponseWriter, r *http.Reques
 		writeOutboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -168,7 +168,7 @@ func (s *Server) handleOutboundRouteDelete(w http.ResponseWriter, r *http.Reques
 		writeOutboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}

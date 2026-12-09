@@ -94,7 +94,6 @@ func (f *fakeInboundRouteStore) DeleteInboundRoute(_ context.Context, domain, de
 
 func newInboundRouteTestServer(routes InboundRouteStore) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, InboundRoutes: routes})
 }
@@ -102,7 +101,7 @@ func newInboundRouteTestServer(routes InboundRouteStore) *Server {
 func inboundRouteRequest(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomain)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -113,7 +112,7 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 	routes := newFakeInboundRouteStore()
 	s := newInboundRouteTestServer(routes)
 
-	rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/inbound-routes",
+	rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/inbound-routes",
 		`{"destination":"9999","flow_id":"default","flow_version":0}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
@@ -122,17 +121,17 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 		t.Fatalf("unexpected create body %s", rec.Body.String())
 	}
 
-	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes", "")
+	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/inbound-routes", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"routes"`) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes/9999", "")
+	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/inbound-routes/9999", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"flow_id":"default"`) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = inboundRouteRequest(t, s, http.MethodPut, "/api/v1/domains/example.com/inbound-routes/9999",
+	rec = inboundRouteRequest(t, s, http.MethodPut, "/api/v1/inbound-routes/9999",
 		`{"flow_id":"support","flow_version":2,"enabled":false,"version":1}`)
 	if rec.Code != http.StatusOK ||
 		!strings.Contains(rec.Body.String(), `"flow_id":"support"`) ||
@@ -140,11 +139,11 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = inboundRouteRequest(t, s, http.MethodDelete, "/api/v1/domains/example.com/inbound-routes/9999", "")
+	rec = inboundRouteRequest(t, s, http.MethodDelete, "/api/v1/inbound-routes/9999", "")
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
 	}
-	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes/9999", "")
+	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/inbound-routes/9999", "")
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "INBOUND_ROUTE_NOT_FOUND") {
 		t.Fatalf("deleted get status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -158,7 +157,7 @@ func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
 		`{"destination":"9999","flow_id":"default","flow_version":-1}`,
 	}
 	for _, body := range cases {
-		rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/inbound-routes", body)
+		rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/inbound-routes", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body %s -> status %d: %s", body, rec.Code, rec.Body.String())
 		}
@@ -167,7 +166,7 @@ func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
 
 func TestInboundRouteAPIUnavailable(t *testing.T) {
 	s := newInboundRouteTestServer(nil)
-	rec := inboundRouteRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/inbound-routes", "")
+	rec := inboundRouteRequest(t, s, http.MethodGet, "/api/v1/inbound-routes", "")
 	if rec.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(rec.Body.String(), "INBOUND_ROUTE_STORE_UNAVAILABLE") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())

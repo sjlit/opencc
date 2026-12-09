@@ -39,7 +39,7 @@ func (s *Server) handleInboundRoutes(w http.ResponseWriter, r *http.Request) {
 		writeInboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -60,7 +60,7 @@ func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
 		writeInboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -94,7 +94,7 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 		writeInboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -130,7 +130,7 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 		writeInboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -184,7 +184,7 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 		writeInboundRouteUnavailable(w, r)
 		return
 	}
-	domain, ok := flowDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}

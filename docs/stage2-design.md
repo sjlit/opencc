@@ -43,14 +43,14 @@ per-call 命令 goroutine。如果出现必须与事件严格排序的复合操�
 业务调用方优先使用分机接口：
 
 ```text
-GET  /api/v1/domains/{domain}/extensions/{ext}
-POST /api/v1/domains/{domain}/extensions/{ext}/answer
-POST /api/v1/domains/{domain}/extensions/{ext}/hangup
-POST /api/v1/domains/{domain}/extensions/{ext}/transfer
-POST /api/v1/domains/{domain}/extensions/{ext}/hold
-POST /api/v1/domains/{domain}/extensions/{ext}/unhold
-POST /api/v1/domains/{domain}/extensions/{ext}/mute
-POST /api/v1/domains/{domain}/extensions/{ext}/unmute
+GET  /api/v1/extensions/{ext}
+POST /api/v1/extensions/{ext}/answer
+POST /api/v1/extensions/{ext}/hangup
+POST /api/v1/extensions/{ext}/transfer
+POST /api/v1/extensions/{ext}/hold
+POST /api/v1/extensions/{ext}/unhold
+POST /api/v1/extensions/{ext}/mute
+POST /api/v1/extensions/{ext}/unmute
 ```
 
 分机同一时间只允许一个活跃 Call（按 domain 隔离）。`ExtensionRegistry` 保存

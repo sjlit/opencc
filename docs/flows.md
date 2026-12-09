@@ -37,13 +37,13 @@ cc_flow_version=<route flow_version，fallback 0>
 流程通过 API 管理，版本不可变：
 
 ```http
-GET    /api/v1/domains/{domain}/flows
-POST   /api/v1/domains/{domain}/flows
-GET    /api/v1/domains/{domain}/flows/{flow_id}
-POST   /api/v1/domains/{domain}/flows/{flow_id}/versions
-PUT    /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}/enabled
-DELETE /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}
-POST   /api/v1/domains/{domain}/flows/{flow_id}/reload
+GET    /api/v1/flows
+POST   /api/v1/flows
+GET    /api/v1/flows/{flow_id}
+POST   /api/v1/flows/{flow_id}/versions
+PUT    /api/v1/flows/{flow_id}/versions/{version}/enabled
+DELETE /api/v1/flows/{flow_id}/versions/{version}
+POST   /api/v1/flows/{flow_id}/reload
 ```
 
 - 新版本默认 `enabled=1`；

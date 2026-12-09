@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
@@ -96,6 +97,22 @@ type OutboundRouteStore interface {
 	DeleteOutboundRoute(ctx context.Context, domain, name string) error
 }
 
+// UserStore is the persistence surface used by the user management API.
+type UserStore interface {
+	GetUserByID(ctx context.Context, id uint64) (*store.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*store.User, error)
+	ListUsers(ctx context.Context, domain string) ([]store.User, error)
+	CreateUser(ctx context.Context, user store.User) error
+	UpdateUser(ctx context.Context, user store.User) error
+	DeleteUser(ctx context.Context, id uint64) error
+}
+
+// AuditStore persists and queries API audit records.
+type AuditStore interface {
+	Write(ctx context.Context, entry store.AuditLog) error
+	List(ctx context.Context, filter store.AuditLogFilter) ([]store.AuditLog, int64, error)
+}
+
 // MonitorService is the supervisor eavesdrop control surface.
 type MonitorService interface {
 	Start(ctx context.Context, req telephony.MonitorRequest) (telephony.MonitorState, error)
@@ -103,6 +120,17 @@ type MonitorService interface {
 	SetMode(ctx context.Context, domain, id string, mode telephony.MonitorMode, whisperTo telephony.WhisperTarget) (telephony.MonitorState, error)
 	Get(ctx context.Context, domain, id string) (telephony.MonitorState, error)
 	List(ctx context.Context, domain string, all bool) []telephony.MonitorState
+}
+
+// AuthService is the authentication surface used by HTTP handlers.
+type AuthService interface {
+	Middleware(http.Handler) http.Handler
+	Login(ctx context.Context, username, password string, meta auth.SessionMeta) (*store.User, auth.TokenPair, error)
+	Refresh(ctx context.Context, refreshToken string) (*store.User, auth.TokenPair, error)
+	Authenticate(ctx context.Context, rawToken string) (auth.Principal, error)
+	Logout(ctx context.Context, sessionID string) error
+	ChangePassword(ctx context.Context, userID uint64, currentSessionID, oldPassword, newPassword string) error
+	RevokeUserSessions(ctx context.Context, userID uint64, exceptSessionID string) error
 }
 
 type Deps struct {
@@ -127,6 +155,9 @@ type Deps struct {
 	GatewayReloader GatewayReloader
 	FSXML           fsxml.Provider
 	Store           *store.Store
+	Auth            AuthService
+	Users           UserStore
+	Audit           AuditStore
 }
 
 type Server struct {
@@ -151,6 +182,12 @@ type Server struct {
 	gatewayReloader GatewayReloader
 	fsxml           fsxml.Provider
 	store           *store.Store
+	authService     AuthService
+	users           UserStore
+	audit           AuditStore
+	auditCh         chan store.AuditLog
+	auditWG         sync.WaitGroup
+	auditCloseOnce  sync.Once
 	handler         http.Handler
 	startAt         time.Time
 }
@@ -182,10 +219,46 @@ func New(deps Deps) *Server {
 		gatewayReloader: deps.GatewayReloader,
 		fsxml:           deps.FSXML,
 		store:           deps.Store,
+		authService:     deps.Auth,
+		users:           deps.Users,
+		audit:           deps.Audit,
 		startAt:         time.Now(),
 	}
 	s.handler = s.routes()
+	if s.audit != nil {
+		s.auditCh = make(chan store.AuditLog, 1024)
+		s.auditWG.Add(1)
+		go s.runAuditWriter()
+	}
 	return s
+}
+
+// Close drains the asynchronous audit queue. It must be called after the HTTP
+// server stops accepting requests.
+func (s *Server) Close() {
+	s.auditCloseOnce.Do(func() {
+		if s.auditCh == nil {
+			return
+		}
+		close(s.auditCh)
+		s.auditWG.Wait()
+	})
+}
+
+func (s *Server) runAuditWriter() {
+	defer s.auditWG.Done()
+	for entry := range s.auditCh {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := s.audit.Write(ctx, entry); err != nil {
+			s.logger.Error("audit log write failed",
+				"request_id", entry.RequestID,
+				"method", entry.Method,
+				"path", entry.Path,
+				"error", err,
+			)
+		}
+		cancel()
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -193,90 +266,134 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) routes() http.Handler {
-	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", s.handleHealth)
-	root.HandleFunc("GET /readyz", s.handleReady)
-	root.Handle("/fs/xml", fsxml.New(s.logger, s.fsxml, fsxml.Options{
+	public := http.NewServeMux()
+	public.HandleFunc("GET /healthz", s.handleHealth)
+	public.HandleFunc("GET /readyz", s.handleReady)
+	public.Handle("/fs/xml", fsxml.New(s.logger, s.fsxml, fsxml.Options{
 		Enabled:      s.cfg.FSXML.Enabled,
 		AllowAll:     s.cfg.FSXML.AllowAll,
 		AllowedCIDRs: s.cfg.FSXML.AllowedCIDRs,
 	}))
 
 	api := http.NewServeMux()
-	api.HandleFunc("GET /api/v1/version", s.handleVersion)
-	api.HandleFunc("GET /api/v1/system/status", s.handleSystemStatus)
-	api.HandleFunc("GET /api/v1/system/config/status", s.handleConfigStatus)
-	api.HandleFunc("POST /api/v1/system/config/reload", s.handleConfigReload)
-	if s.cfg.Debug.Enabled {
-		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
-	}
-	api.HandleFunc("GET /api/v1/domains/{domain}/devices", s.handleDevices)
-	api.HandleFunc("POST /api/v1/domains/{domain}/devices", s.handleDeviceCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/devices/{extension}", s.handleDevice)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceUpdate)
-	api.HandleFunc("DELETE /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceDelete)
-	api.HandleFunc("GET /api/v1/domains/{domain}/cdr/calls", s.handleCDRCalls)
-	api.HandleFunc("GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}", s.handleCDRCall)
-	api.HandleFunc("GET /api/v1/domains/{domain}/trunks", s.handleTrunks)
-	api.HandleFunc("POST /api/v1/domains/{domain}/trunks", s.handleTrunkCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/trunks/{name}", s.handleTrunk)
-	api.HandleFunc("GET /api/v1/domains/{domain}/trunks/{name}/state", s.handleTrunkState)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/trunks/{name}", s.handleTrunkUpdate)
-	api.HandleFunc("DELETE /api/v1/domains/{domain}/trunks/{name}", s.handleTrunkDelete)
-	api.HandleFunc("GET /api/v1/domains/{domain}/outbound-routes", s.handleOutboundRoutes)
-	api.HandleFunc("POST /api/v1/domains/{domain}/outbound-routes", s.handleOutboundRouteCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/outbound-routes/{name}", s.handleOutboundRoute)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/outbound-routes/{name}", s.handleOutboundRouteUpdate)
-	api.HandleFunc("DELETE /api/v1/domains/{domain}/outbound-routes/{name}", s.handleOutboundRouteDelete)
-	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes", s.handleInboundRoutes)
-	api.HandleFunc("POST /api/v1/domains/{domain}/inbound-routes", s.handleInboundRouteCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRoute)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRouteUpdate)
-	api.HandleFunc("DELETE /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRouteDelete)
-	api.HandleFunc("GET /api/v1/domains/{domain}/flows", s.handleFlows)
-	api.HandleFunc("POST /api/v1/domains/{domain}/flows", s.handleFlowCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}", s.handleFlow)
-	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}/versions", s.handleFlowVersions)
-	api.HandleFunc("GET /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}", s.handleFlowVersion)
-	api.HandleFunc("POST /api/v1/domains/{domain}/flows/{flow_id}/versions", s.handleFlowVersionCreate)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}/enabled", s.handleFlowVersionEnabled)
-	api.HandleFunc("DELETE /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}", s.handleFlowVersionDelete)
-	api.HandleFunc("POST /api/v1/domains/{domain}/flows/{flow_id}/reload", s.handleFlowReload)
-	api.HandleFunc("GET /api/v1/domains/{domain}/queues", s.handleQueues)
-	api.HandleFunc("POST /api/v1/domains/{domain}/queues", s.handleQueueCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/queues/{name}", s.handleQueue)
-	api.HandleFunc("GET /api/v1/domains/{domain}/queues/{name}/state", s.handleQueueState)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}", s.handleQueueUpdate)
-	api.HandleFunc("DELETE /api/v1/domains/{domain}/queues/{name}", s.handleQueueDelete)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/queues/{name}/members", s.handleQueueMembers)
-	api.HandleFunc("GET /api/v1/domains/{domain}/monitors", s.handleMonitors)
-	api.HandleFunc("POST /api/v1/domains/{domain}/monitors", s.handleMonitorCreate)
-	api.HandleFunc("GET /api/v1/domains/{domain}/monitors/{id}", s.handleMonitor)
-	api.HandleFunc("POST /api/v1/domains/{domain}/monitors/{id}/stop", s.handleMonitorStop)
-	api.HandleFunc("PUT /api/v1/domains/{domain}/monitors/{id}/mode", s.handleMonitorMode)
-	api.HandleFunc("GET /api/v1/domains/{domain}/calls", s.handleCalls)
-	api.HandleFunc("GET /api/v1/domains/{domain}/calls/{id}", s.handleCall)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls", s.handleOriginate)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/hangup", s.handleHangup)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/transfer", s.handleTransfer)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/hold", s.handleHold)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/unhold", s.handleUnhold)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/mute", s.handleMute)
-	api.HandleFunc("POST /api/v1/domains/{domain}/calls/{id}/unmute", s.handleUnmute)
-	api.HandleFunc("GET /api/v1/domains/{domain}/extensions/{ext}", s.handleExtension)
-	api.HandleFunc("GET /api/v1/domains/{domain}/agents", s.handleAgents)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/agent/login", s.handleExtensionAgentLogin)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/agent/logout", s.handleExtensionAgentLogout)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/agent/pause", s.handleExtensionAgentPause)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/agent/resume", s.handleExtensionAgentResume)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/answer", s.handleExtensionAnswer)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/hangup", s.handleExtensionHangup)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/transfer", s.handleExtensionTransfer)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/hold", s.handleExtensionHold)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/unhold", s.handleExtensionUnhold)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/mute", s.handleExtensionMute)
-	api.HandleFunc("POST /api/v1/domains/{domain}/extensions/{ext}/unmute", s.handleExtensionUnmute)
-	root.Handle("/api/v1/", auth.APIKey(s.cfg.Auth.APIKey, api))
+	admin := s.requireRoles(store.UserRoleAdmin)
+	supervisor := s.requireRoles(store.UserRoleAdmin, store.UserRoleSupervisor)
 
-	return s.middleware(root)
+	api.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	api.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
+	api.HandleFunc("GET /api/v1/auth/me", s.handleMe)
+	api.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	api.HandleFunc("POST /api/v1/auth/password", s.handlePasswordChange)
+	api.HandleFunc("GET /api/v1/version", s.handleVersion)
+
+	api.HandleFunc("GET /api/v1/system/status", admin(s.handleSystemStatus))
+	api.HandleFunc("GET /api/v1/system/config/status", admin(s.handleConfigStatus))
+	api.HandleFunc("POST /api/v1/system/config/reload", admin(s.handleConfigReload))
+	if s.cfg.Debug.Enabled {
+		api.HandleFunc("POST /api/v1/system/esl/api", admin(s.handleESLAPI))
+	}
+
+	// User management and audit queries perform their own admin check.
+	api.HandleFunc("GET /api/v1/users", s.handleUsers)
+	api.HandleFunc("POST /api/v1/users", s.handleUserCreate)
+	api.HandleFunc("GET /api/v1/users/{id}", s.handleUser)
+	api.HandleFunc("PUT /api/v1/users/{id}", s.handleUserUpdate)
+	api.HandleFunc("DELETE /api/v1/users/{id}", s.handleUserDelete)
+	api.HandleFunc("GET /api/v1/audit-logs", s.handleAuditLogs)
+
+	// Configuration is administrator-only.
+	api.HandleFunc("GET /api/v1/devices", admin(s.handleDevices))
+	api.HandleFunc("POST /api/v1/devices", admin(s.handleDeviceCreate))
+	api.HandleFunc("GET /api/v1/devices/{extension}", admin(s.handleDevice))
+	api.HandleFunc("PUT /api/v1/devices/{extension}", admin(s.handleDeviceUpdate))
+	api.HandleFunc("DELETE /api/v1/devices/{extension}", admin(s.handleDeviceDelete))
+	api.HandleFunc("GET /api/v1/trunks", admin(s.handleTrunks))
+	api.HandleFunc("POST /api/v1/trunks", admin(s.handleTrunkCreate))
+	api.HandleFunc("GET /api/v1/trunks/{name}", admin(s.handleTrunk))
+	api.HandleFunc("GET /api/v1/trunks/{name}/state", admin(s.handleTrunkState))
+	api.HandleFunc("PUT /api/v1/trunks/{name}", admin(s.handleTrunkUpdate))
+	api.HandleFunc("DELETE /api/v1/trunks/{name}", admin(s.handleTrunkDelete))
+	api.HandleFunc("GET /api/v1/outbound-routes", admin(s.handleOutboundRoutes))
+	api.HandleFunc("POST /api/v1/outbound-routes", admin(s.handleOutboundRouteCreate))
+	api.HandleFunc("GET /api/v1/outbound-routes/{name}", admin(s.handleOutboundRoute))
+	api.HandleFunc("PUT /api/v1/outbound-routes/{name}", admin(s.handleOutboundRouteUpdate))
+	api.HandleFunc("DELETE /api/v1/outbound-routes/{name}", admin(s.handleOutboundRouteDelete))
+	api.HandleFunc("GET /api/v1/inbound-routes", admin(s.handleInboundRoutes))
+	api.HandleFunc("POST /api/v1/inbound-routes", admin(s.handleInboundRouteCreate))
+	api.HandleFunc("GET /api/v1/inbound-routes/{destination}", admin(s.handleInboundRoute))
+	api.HandleFunc("PUT /api/v1/inbound-routes/{destination}", admin(s.handleInboundRouteUpdate))
+	api.HandleFunc("DELETE /api/v1/inbound-routes/{destination}", admin(s.handleInboundRouteDelete))
+	api.HandleFunc("GET /api/v1/flows", admin(s.handleFlows))
+	api.HandleFunc("POST /api/v1/flows", admin(s.handleFlowCreate))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}", admin(s.handleFlow))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions", admin(s.handleFlowVersions))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/{version}", admin(s.handleFlowVersion))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/versions", admin(s.handleFlowVersionCreate))
+	api.HandleFunc("PUT /api/v1/flows/{flow_id}/versions/{version}/enabled", admin(s.handleFlowVersionEnabled))
+	api.HandleFunc("DELETE /api/v1/flows/{flow_id}/versions/{version}", admin(s.handleFlowVersionDelete))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/reload", admin(s.handleFlowReload))
+	api.HandleFunc("POST /api/v1/queues", admin(s.handleQueueCreate))
+	api.HandleFunc("PUT /api/v1/queues/{name}", admin(s.handleQueueUpdate))
+	api.HandleFunc("DELETE /api/v1/queues/{name}", admin(s.handleQueueDelete))
+	api.HandleFunc("PUT /api/v1/queues/{name}/members", admin(s.handleQueueMembers))
+
+	// Operational reads and call/monitor control are available to supervisors.
+	api.HandleFunc("GET /api/v1/cdr/calls", supervisor(s.handleCDRCalls))
+	api.HandleFunc("GET /api/v1/cdr/calls/{call_uuid}", supervisor(s.handleCDRCall))
+	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
+	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
+	api.HandleFunc("GET /api/v1/queues/{name}/state", supervisor(s.handleQueueState))
+	api.HandleFunc("GET /api/v1/monitors", supervisor(s.handleMonitors))
+	api.HandleFunc("POST /api/v1/monitors", supervisor(s.handleMonitorCreate))
+	api.HandleFunc("GET /api/v1/monitors/{id}", supervisor(s.handleMonitor))
+	api.HandleFunc("POST /api/v1/monitors/{id}/stop", supervisor(s.handleMonitorStop))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode", supervisor(s.handleMonitorMode))
+	api.HandleFunc("GET /api/v1/calls", supervisor(s.handleCalls))
+	api.HandleFunc("GET /api/v1/calls/{id}", supervisor(s.handleCall))
+	api.HandleFunc("POST /api/v1/calls", supervisor(s.handleOriginate))
+	api.HandleFunc("POST /api/v1/calls/{id}/hangup", supervisor(s.handleHangup))
+	api.HandleFunc("POST /api/v1/calls/{id}/transfer", supervisor(s.handleTransfer))
+	api.HandleFunc("POST /api/v1/calls/{id}/hold", supervisor(s.handleHold))
+	api.HandleFunc("POST /api/v1/calls/{id}/unhold", supervisor(s.handleUnhold))
+	api.HandleFunc("POST /api/v1/calls/{id}/mute", supervisor(s.handleMute))
+	api.HandleFunc("POST /api/v1/calls/{id}/unmute", supervisor(s.handleUnmute))
+	api.HandleFunc("GET /api/v1/agents", supervisor(s.handleAgents))
+	api.HandleFunc("GET /api/v1/extensions/{ext}", supervisor(s.handleExtension))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/login", supervisor(s.handleExtensionAgentLogin))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/logout", supervisor(s.handleExtensionAgentLogout))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/pause", supervisor(s.handleExtensionAgentPause))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/resume", supervisor(s.handleExtensionAgentResume))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/answer", supervisor(s.handleExtensionAnswer))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/hangup", supervisor(s.handleExtensionHangup))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/transfer", supervisor(s.handleExtensionTransfer))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/hold", supervisor(s.handleExtensionHold))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/unhold", supervisor(s.handleExtensionUnhold))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/mute", supervisor(s.handleExtensionMute))
+	api.HandleFunc("POST /api/v1/extensions/{ext}/unmute", supervisor(s.handleExtensionUnmute))
+
+	// Self-service routes only operate on the extension bound to the token.
+	api.HandleFunc("GET /api/v1/extension", s.handleOwnExtension)
+	api.HandleFunc("POST /api/v1/extension/answer", s.handleOwnExtensionAnswer)
+	api.HandleFunc("POST /api/v1/extension/hangup", s.handleOwnExtensionHangup)
+	api.HandleFunc("POST /api/v1/extension/transfer", s.handleOwnExtensionTransfer)
+	api.HandleFunc("POST /api/v1/extension/hold", s.handleOwnExtensionHold)
+	api.HandleFunc("POST /api/v1/extension/unhold", s.handleOwnExtensionUnhold)
+	api.HandleFunc("POST /api/v1/extension/mute", s.handleOwnExtensionMute)
+	api.HandleFunc("POST /api/v1/extension/unmute", s.handleOwnExtensionUnmute)
+	api.HandleFunc("POST /api/v1/agent/login", s.handleOwnAgentLogin)
+	api.HandleFunc("POST /api/v1/agent/logout", s.handleOwnAgentLogout)
+	api.HandleFunc("POST /api/v1/agent/pause", s.handleOwnAgentPause)
+	api.HandleFunc("POST /api/v1/agent/resume", s.handleOwnAgentResume)
+
+	var apiHandler http.Handler
+	if s.authService != nil {
+		apiHandler = s.loggingMiddleware(s.auditMiddleware(s.authService.Middleware(api)))
+	} else {
+		apiHandler = s.loggingMiddleware(s.auditMiddleware(auth.RequirePrincipal(api)))
+	}
+
+	root := http.NewServeMux()
+	root.Handle("/api/v1/", apiHandler)
+	root.Handle("/", s.loggingMiddleware(public))
+	return s.recoverMiddleware(s.requestIDMiddleware(root))
 }

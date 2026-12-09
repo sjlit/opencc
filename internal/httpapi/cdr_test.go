@@ -47,14 +47,13 @@ func (f *fakeCDRStore) GetCall(_ context.Context, domain, node, callUUID string)
 
 func newCDRTestServer(cdr CDRStore) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, CDR: cdr})
 }
 
 func cdrRequest(method, path string) *http.Request {
 	req := httptest.NewRequest(method, path, nil)
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomainAlt)
 	return req
 }
 
@@ -83,7 +82,7 @@ func TestCDRListAPI(t *testing.T) {
 	s := newCDRTestServer(storeFake)
 
 	req := cdrRequest(http.MethodGet,
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls?caller=15626585645&node=fs1&status=completed&limit=10&offset=5&from=2026-12-01T00:00:00Z")
+		"/api/v1/cdr/calls?caller=15626585645&node=fs1&status=completed&limit=10&offset=5&from=2026-12-01T00:00:00Z")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -121,10 +120,10 @@ func TestCDRListAPI(t *testing.T) {
 func TestCDRListAPIRejectsInvalidInput(t *testing.T) {
 	s := newCDRTestServer(&fakeCDRStore{})
 	cases := []string{
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls?limit=0",
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls?offset=-1",
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls?from=not-a-time",
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z",
+		"/api/v1/cdr/calls?limit=0",
+		"/api/v1/cdr/calls?offset=-1",
+		"/api/v1/cdr/calls?from=not-a-time",
+		"/api/v1/cdr/calls?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z",
 	}
 	for _, path := range cases {
 		rec := httptest.NewRecorder()
@@ -169,7 +168,7 @@ func TestCDRDetailAPI(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls/call-1?node=fs1"))
+		"/api/v1/cdr/calls/call-1?node=fs1"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 	}
@@ -211,7 +210,7 @@ func TestCDRDetailAPIErrors(t *testing.T) {
 		s := newCDRTestServer(&fakeCDRStore{getErr: tc.err})
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
-			"/api/v1/domains/ssa.dialme.cn/cdr/calls/call-1"))
+			"/api/v1/cdr/calls/call-1"))
 		if rec.Code != tc.status {
 			t.Errorf("%s: status = %d body = %s", tc.name, rec.Code, rec.Body.String())
 		}
@@ -230,7 +229,7 @@ func TestCDRAPIUnavailableAndInvalidUUID(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls"))
+		"/api/v1/cdr/calls"))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -238,7 +237,7 @@ func TestCDRAPIUnavailableAndInvalidUUID(t *testing.T) {
 	s = newCDRTestServer(&fakeCDRStore{})
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
-		"/api/v1/domains/ssa.dialme.cn/cdr/calls/not%20a%20uuid"))
+		"/api/v1/cdr/calls/not%20a%20uuid"))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 	}

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 var (
@@ -51,7 +50,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		writeDeviceUnavailable(w, r)
 		return
 	}
-	domain, ok := deviceDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -72,7 +71,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		writeDeviceUnavailable(w, r)
 		return
 	}
-	domain, ok := deviceDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -93,7 +92,7 @@ func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
 		writeDeviceUnavailable(w, r)
 		return
 	}
-	domain, ok := deviceDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -125,7 +124,7 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 		writeDeviceUnavailable(w, r)
 		return
 	}
-	domain, ok := deviceDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -175,7 +174,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
 		writeDeviceUnavailable(w, r)
 		return
 	}
-	domain, ok := deviceDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -193,15 +192,6 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
 		"domain":    domain,
 		"extension": extension,
 	})
-}
-
-func deviceDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
-		return "", false
-	}
-	return domain, true
 }
 
 func deviceExtension(w http.ResponseWriter, r *http.Request) (string, bool) {

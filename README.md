@@ -6,8 +6,10 @@
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
 、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
 基础节点、Go 托管的分机 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
-状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务控制优先使用
-`/api/v1/domains/{domain}/extensions/{ext}/...`。ACD 坐席通过
+状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务接口不再在路径中携带
+domain，统一使用 JWT 登录账号绑定的 domain。业务控制优先使用
+`/api/v1/extensions/{ext}/...`，坐席账号绑定分机后可使用 `/api/v1/agent/*`
+和 `/api/v1/extension/*` 自服务接口。ACD 坐席通过
 `/agent/login`、`/agent/pause` 等接口管理，设备运行时状态统一由
 `telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列定义和成员
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
@@ -20,12 +22,16 @@ domain 与 node 的关系：
 
 - 一个 domain 可以跨多个 FreeSWITCH 节点；
 - 一个 Call 只在一台 FreeSWITCH 上；
-- 跨 domain 转接只支持同节点，跨节点转接暂不支持；
+- 当前禁止跨 domain 转接；
 - 未配置 `telephony.domains` 时为单 domain 模式，所有节点通用。
 
 安全默认值：
 
-- `auth.api_key` 必填；本地如确实不需要鉴权，显式设置 `auth.allow_empty: true`；
+- `/api/v1/*` 只接受 Bearer JWT；`auth.jwt.secret` 必填且至少 32 字节；
+- 业务权限按角色限制：admin 管配置/用户/审计，supervisor 管监控和呼叫控制，
+  agent 只能操作自己绑定的分机；
+- 首次启动必须通过 `auth.bootstrap` 创建管理员；`users` 表非空后该配置被忽略，创建后可删除整个 bootstrap 段；
+- access token 默认 15 分钟，refresh token 默认 7 天并在服务端可撤销；
 - `debug.enabled` 默认 false，调试 ESL API 不注册；
 - `fsxml.enabled` 默认 false，阶段 2 实现 provider 后再开启；启用时必须配置
   `fsxml.allowed_cidrs`，或显式设置 `fsxml.allow_all: true`（仅本地开发）；
@@ -43,7 +49,7 @@ domain 与 node 的关系：
 
 ```bash
 cp configs/config.example.yaml configs/config.local.yaml
-# 修改 DSN、FreeSWITCH 节点和 API Key
+# 修改 DSN、FreeSWITCH 节点、JWT secret 和 bootstrap 管理员
 OPENCC_CONFIG=configs/config.local.yaml go run ./cmd/cc
 ```
 
@@ -74,13 +80,18 @@ curl http://127.0.0.1:32180/readyz
 系统状态：
 
 ```bash
-curl -H 'X-API-Key: dev-api-key' http://127.0.0.1:32180/api/v1/system/status
+TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:32180/api/v1/system/status
 ```
 
 并发压测需要真实 FreeSWITCH 和已注册的 pjsua 分机，默认不进入 CI：
 
 ```bash
-OPENCC_LOADTEST_API_KEY=dev-api-key make loadtest
+OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 \
+OPENCC_LOADTEST_DOMAIN=ssa.dialme.cn make loadtest
 ```
 
 参数、场景和清理说明见 `test/load/README.md`。
@@ -92,7 +103,7 @@ cmd/cc                 启动入口
 internal/app           应用装配
 internal/config        配置加载
 internal/httpapi       HTTP 路由与中间件
-internal/auth          API Key 鉴权
+internal/auth          JWT 认证、密码、用户会话
 internal/esl           FreeSWITCH ESL 客户端
 internal/telephony     Call Actor 与事件路由
 internal/ivr           IVR（阶段 2）

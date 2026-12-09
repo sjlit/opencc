@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+const testJWTSecret = "test-secret-at-least-32-bytes-long!!"
+
 func TestLoadDefaultsAndEnv(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -13,7 +15,8 @@ func TestLoadDefaultsAndEnv(t *testing.T) {
 database:
   dsn: "user:pass@tcp(127.0.0.1:3306)/test"
 auth:
-  api_key: "test-key"
+  jwt:
+    secret: "test-secret-at-least-32-bytes-long!!"
 freeswitch:
   nodes:
     - name: fs1
@@ -56,7 +59,8 @@ func TestLoadRejectsUnknownFields(t *testing.T) {
 database:
   dsn: "dsn"
 auth:
-  api_key: "test-key"
+  jwt:
+    secret: "test-secret-at-least-32-bytes-long!!"
 unknown_section:
   foo: bar
 `), 0o600); err != nil {
@@ -67,23 +71,23 @@ unknown_section:
 	}
 }
 
-func TestValidateRequiresAPIKey(t *testing.T) {
+func TestValidateRequiresJWTSecret(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"
 	cfg.FreeSWITCH.AllowNoNodes = true
 	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected api key validation error")
+		t.Fatal("expected jwt secret validation error")
 	}
-	cfg.Auth.AllowEmpty = true
+	cfg.Auth.JWT.Secret = testJWTSecret
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("allow_empty should permit an empty key: %v", err)
+		t.Fatalf("valid jwt secret rejected: %v", err)
 	}
 }
 
 func TestValidateRequiresEnabledNode(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"
-	cfg.Auth.APIKey = "test-key"
+	cfg.Auth.JWT.Secret = testJWTSecret
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected missing node validation error")
 	}
@@ -93,10 +97,39 @@ func TestValidateRequiresEnabledNode(t *testing.T) {
 	}
 }
 
+func TestValidateBootstrap(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.JWT.Secret = testJWTSecret
+	cfg.FreeSWITCH.AllowNoNodes = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("empty bootstrap rejected: %v", err)
+	}
+	cfg.Auth.Bootstrap = Bootstrap{DisplayName: "only-a-name"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("bootstrap without credentials accepted")
+	}
+	cfg.Auth.Bootstrap = Bootstrap{Domain: "example.com", Username: "admin"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("partial bootstrap accepted")
+	}
+	cfg.Auth.Bootstrap.Password = "short"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("short bootstrap password accepted")
+	}
+	cfg.Auth.Bootstrap.Password = "admin12345"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid bootstrap rejected: %v", err)
+	}
+	if cfg.Auth.Bootstrap.Domain != "example.com" {
+		t.Fatalf("bootstrap domain not normalized: %q", cfg.Auth.Bootstrap.Domain)
+	}
+}
+
 func TestValidateFSXMLAllowList(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"
-	cfg.Auth.APIKey = "test-key"
+	cfg.Auth.JWT.Secret = testJWTSecret
 	cfg.FreeSWITCH.AllowNoNodes = true
 	cfg.FSXML.Enabled = true
 
@@ -121,7 +154,7 @@ func TestValidateFSXMLAllowList(t *testing.T) {
 func TestValidateDuplicateNode(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"
-	cfg.Auth.APIKey = "test-key"
+	cfg.Auth.JWT.Secret = testJWTSecret
 	cfg.FreeSWITCH.Nodes = []Node{
 		{Name: "fs1", Addr: "127.0.0.1:8021"},
 		{Name: "fs1", Addr: "127.0.0.1:8022"},
@@ -134,7 +167,7 @@ func TestValidateDuplicateNode(t *testing.T) {
 func TestValidateDomains(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"
-	cfg.Auth.APIKey = "test-key"
+	cfg.Auth.JWT.Secret = testJWTSecret
 	cfg.FreeSWITCH.Nodes = []Node{
 		{Name: "fs1", Addr: "127.0.0.1:8021"},
 		{Name: "fs2", Addr: "127.0.0.1:8022"},

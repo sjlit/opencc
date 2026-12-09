@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 var trunkResourceNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -66,7 +65,7 @@ func (s *Server) handleTrunks(w http.ResponseWriter, r *http.Request) {
 		writeTrunkUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -87,7 +86,7 @@ func (s *Server) handleTrunk(w http.ResponseWriter, r *http.Request) {
 		writeTrunkUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -108,7 +107,7 @@ func (s *Server) handleTrunkCreate(w http.ResponseWriter, r *http.Request) {
 		writeTrunkUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -143,7 +142,7 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 		writeTrunkUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -203,7 +202,7 @@ func (s *Server) handleTrunkDelete(w http.ResponseWriter, r *http.Request) {
 		writeTrunkUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
@@ -229,15 +228,6 @@ func (s *Server) handleTrunkDelete(w http.ResponseWriter, r *http.Request) {
 		"domain": domain,
 		"name":   name,
 	})
-}
-
-func trunkDomain(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := telephony.NormalizeDomain(r.PathValue("domain"))
-	if domain == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "domain is required", requestID(r.Context()))
-		return "", false
-	}
-	return domain, true
 }
 
 func trunkName(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -326,7 +316,7 @@ func (s *Server) handleTrunkState(w http.ResponseWriter, r *http.Request) {
 		writeTrunkUnavailable(w, r)
 		return
 	}
-	domain, ok := trunkDomain(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}

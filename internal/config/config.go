@@ -103,8 +103,26 @@ type Domain struct {
 }
 
 type Auth struct {
-	APIKey     string `yaml:"api_key"`
-	AllowEmpty bool   `yaml:"allow_empty"`
+	JWT       JWT       `yaml:"jwt"`
+	Bootstrap Bootstrap `yaml:"bootstrap"`
+}
+
+type JWT struct {
+	Secret     string   `yaml:"secret"`
+	Issuer     string   `yaml:"issuer"`
+	Audience   string   `yaml:"audience"`
+	AccessTTL  Duration `yaml:"access_ttl"`
+	RefreshTTL Duration `yaml:"refresh_ttl"`
+}
+
+// Bootstrap creates the first administrator when the users table is empty.
+// It is intentionally ignored once any user exists.
+type Bootstrap struct {
+	Domain      string `yaml:"domain"`
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
+	DisplayName string `yaml:"display_name"`
+	Extension   string `yaml:"extension"`
 }
 
 type Debug struct {
@@ -173,6 +191,14 @@ func Default() *Config {
 			StaleAfter:      Duration{2 * time.Hour},
 			JanitorInterval: Duration{5 * time.Minute},
 		},
+		Auth: Auth{
+			JWT: JWT{
+				Issuer:     "opencc",
+				Audience:   "opencc-api",
+				AccessTTL:  Duration{15 * time.Minute},
+				RefreshTTL: Duration{7 * 24 * time.Hour},
+			},
+		},
 		FSXML: FSXML{
 			Enabled: false,
 		},
@@ -211,8 +237,11 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("OPENCC_DB_DSN"); v != "" {
 		cfg.Database.DSN = v
 	}
-	if v := os.Getenv("OPENCC_API_KEY"); v != "" {
-		cfg.Auth.APIKey = v
+	if v := os.Getenv("OPENCC_JWT_SECRET"); v != "" {
+		cfg.Auth.JWT.Secret = v
+	}
+	if v := os.Getenv("OPENCC_BOOTSTRAP_PASSWORD"); v != "" {
+		cfg.Auth.Bootstrap.Password = v
 	}
 	if v := os.Getenv("OPENCC_LOG_LEVEL"); v != "" {
 		cfg.Log.Level = v
@@ -247,8 +276,29 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Database.DSN) == "" {
 		return fmt.Errorf("database.dsn is required")
 	}
-	if strings.TrimSpace(c.Auth.APIKey) == "" && !c.Auth.AllowEmpty {
-		return fmt.Errorf("auth.api_key is required (set auth.allow_empty=true only for local development)")
+	c.Auth.JWT.Secret = strings.TrimSpace(c.Auth.JWT.Secret)
+	if len(c.Auth.JWT.Secret) < 32 {
+		return fmt.Errorf("auth.jwt.secret must be at least 32 bytes")
+	}
+	c.Auth.JWT.Issuer = strings.TrimSpace(c.Auth.JWT.Issuer)
+	if c.Auth.JWT.Issuer == "" {
+		c.Auth.JWT.Issuer = "opencc"
+	}
+	c.Auth.JWT.Audience = strings.TrimSpace(c.Auth.JWT.Audience)
+	if c.Auth.JWT.Audience == "" {
+		c.Auth.JWT.Audience = "opencc-api"
+	}
+	if c.Auth.JWT.AccessTTL.Duration <= 0 {
+		c.Auth.JWT.AccessTTL = Duration{15 * time.Minute}
+	}
+	if c.Auth.JWT.RefreshTTL.Duration <= 0 {
+		c.Auth.JWT.RefreshTTL = Duration{7 * 24 * time.Hour}
+	}
+	if c.Auth.JWT.RefreshTTL.Duration <= c.Auth.JWT.AccessTTL.Duration {
+		return fmt.Errorf("auth.jwt.refresh_ttl must be greater than auth.jwt.access_ttl")
+	}
+	if err := validateBootstrap(&c.Auth.Bootstrap); err != nil {
+		return err
 	}
 	if c.Database.MaxOpenConns <= 0 {
 		c.Database.MaxOpenConns = 20
@@ -357,6 +407,38 @@ func (c *Config) Validate() error {
 		if _, _, err := net.ParseCIDR(raw); err != nil {
 			return fmt.Errorf("invalid fsxml.allowed_cidrs entry %q: %w", raw, err)
 		}
+	}
+	return nil
+}
+
+func validateBootstrap(b *Bootstrap) error {
+	b.Domain = normalizeDomain(b.Domain)
+	b.Username = strings.TrimSpace(b.Username)
+	b.Password = strings.TrimSpace(b.Password)
+	b.DisplayName = strings.TrimSpace(b.DisplayName)
+	b.Extension = strings.TrimSpace(b.Extension)
+
+	empty := b.Domain == "" && b.Username == "" && b.Password == "" && b.DisplayName == "" && b.Extension == ""
+	if empty {
+		return nil
+	}
+	if b.Domain == "" || b.Username == "" || b.Password == "" {
+		return fmt.Errorf("auth.bootstrap.domain, username and password must be configured together")
+	}
+	if !domainPattern.MatchString(b.Domain) {
+		return fmt.Errorf("auth.bootstrap.domain is invalid")
+	}
+	if len(b.Username) > 64 {
+		return fmt.Errorf("auth.bootstrap.username must be at most 64 bytes")
+	}
+	if len(b.Password) < 8 || len(b.Password) > 72 {
+		return fmt.Errorf("auth.bootstrap.password must be between 8 and 72 bytes")
+	}
+	if len(b.DisplayName) > 128 {
+		return fmt.Errorf("auth.bootstrap.display_name must be at most 128 bytes")
+	}
+	if len(b.Extension) > 64 {
+		return fmt.Errorf("auth.bootstrap.extension must be at most 64 bytes")
 	}
 	return nil
 }

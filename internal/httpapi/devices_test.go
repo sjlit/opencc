@@ -110,14 +110,13 @@ func (f *fakeDeviceStore) DeleteDevice(_ context.Context, domain, extension stri
 
 func newDeviceTestServer(devices DeviceStore) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, Devices: devices})
 }
 
 func deviceRequest(method, path, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomainAlt)
 	req.Header.Set("Content-Type", "application/json")
 	return req
 }
@@ -135,7 +134,7 @@ func TestDeviceCRUD(t *testing.T) {
 		"enabled":true
 	}`
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/devices", body))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", body))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -144,20 +143,20 @@ func TestDeviceCRUD(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/domains/ssa.dialme.cn/devices", ""))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/devices", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"extension":"15626585645"`) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/domains/ssa.dialme.cn/devices/15626585645", ""))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/devices/15626585645", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"call_timeout":45`) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
 	update := `{"display_name":"pjsua A2","call_timeout":60,"enabled":true,"version":1}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/devices/15626585645", update))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPut, "/api/v1/devices/15626585645", update))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -167,13 +166,13 @@ func TestDeviceCRUD(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/devices", body))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", body))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "DEVICE_EXISTS") {
 		t.Fatalf("duplicate status %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodDelete, "/api/v1/domains/ssa.dialme.cn/devices/15626585645", ""))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodDelete, "/api/v1/devices/15626585645", ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -187,19 +186,19 @@ func TestDeviceAPIErrors(t *testing.T) {
 	s := newDeviceTestServer(devices)
 
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/domains/ssa.dialme.cn/devices/missing", ""))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/devices/missing", ""))
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "DEVICE_NOT_FOUND") {
 		t.Fatalf("unexpected missing device response %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/devices", `{"extension":"bad name","password":"x"}`))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", `{"extension":"bad name","password":"x"}`))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_ARGUMENT") {
 		t.Fatalf("unexpected invalid device response %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/devices", `{"extension":"1001"}`))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", `{"extension":"1001"}`))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing password status %d: %s", rec.Code, rec.Body.String())
 	}

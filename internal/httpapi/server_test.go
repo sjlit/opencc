@@ -17,7 +17,6 @@ import (
 
 func TestHealthAndAuth(t *testing.T) {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	s := New(Deps{Config: cfg})
 
 	rec := httptest.NewRecorder()
@@ -36,7 +35,7 @@ func TestHealthAndAuth(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -46,7 +45,6 @@ func TestHealthAndAuth(t *testing.T) {
 
 func TestCallNodeFiltering(t *testing.T) {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr := telephony.NewManager(context.Background(), logger)
 	defer mgr.Close()
@@ -64,13 +62,13 @@ func TestCallNodeFiltering(t *testing.T) {
 
 	get := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("X-API-Key", "secret")
+		req = authorizeTestRequest(req, testDomain)
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
 
-	rec := get("/api/v1/domains/example.com/calls?node=fs1")
+	rec := get("/api/v1/calls?node=fs1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -82,7 +80,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("unexpected fs1 calls: %+v", calls)
 	}
 
-	rec = get("/api/v1/domains/example.com/calls?node=fs2")
+	rec = get("/api/v1/calls?node=fs2")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -94,14 +92,14 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("unexpected fs2 calls: %+v", calls)
 	}
 
-	if rec = get("/api/v1/domains/example.com/calls/shared?node=fs1"); rec.Code != http.StatusOK {
+	if rec = get("/api/v1/calls/shared?node=fs1"); rec.Code != http.StatusOK {
 		t.Fatalf("detail status %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec = get("/api/v1/domains/example.com/calls/shared"); rec.Code != http.StatusConflict {
+	if rec = get("/api/v1/calls/shared"); rec.Code != http.StatusConflict {
 		t.Fatalf("ambiguous detail status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = get("/api/v1/domains/example.com/calls?limit=1")
+	rec = get("/api/v1/calls?limit=1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("paginated list status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -112,7 +110,7 @@ func TestCallNodeFiltering(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("paginated calls = %d, want 1", len(calls))
 	}
-	if rec = get("/api/v1/domains/example.com/calls?limit=0"); rec.Code != http.StatusBadRequest {
+	if rec = get("/api/v1/calls?limit=0"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid pagination status %d", rec.Code)
 	}
 }
@@ -173,7 +171,6 @@ func (f *fakeCallService) Unmute(_ context.Context, key telephony.CallKey) error
 
 func TestHangupAPI(t *testing.T) {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr := telephony.NewManager(context.Background(), logger)
 	defer mgr.Close()
@@ -189,8 +186,8 @@ func TestHangupAPI(t *testing.T) {
 	svc := &fakeCallService{}
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr, Service: svc})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls/call-hangup/hangup?node=fs1&cause=USER_BUSY", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/calls/call-hangup/hangup?node=fs1&cause=USER_BUSY", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -204,8 +201,8 @@ func TestHangupAPI(t *testing.T) {
 	}
 
 	svc.err = telephony.ErrCallNotFound
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls/call-hangup/hangup?node=fs1", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/calls/call-hangup/hangup?node=fs1", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -215,14 +212,13 @@ func TestHangupAPI(t *testing.T) {
 
 func TestOriginateAPI(t *testing.T) {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := &fakeCallService{}
 	s := New(Deps{Config: cfg, Logger: logger, Service: svc})
 
 	body := `{"node":"fs1","endpoint":"user/1000@example.com","caller_id":"2000","timeout":30,"vars":{"x":"y"}}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls", strings.NewReader(body))
-	req.Header.Set("X-API-Key", "secret")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(body))
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
@@ -231,12 +227,15 @@ func TestOriginateAPI(t *testing.T) {
 	if svc.originateReq.Node != "fs1" || svc.originateReq.Endpoint != "user/1000@example.com" {
 		t.Fatalf("unexpected originate request: %+v", svc.originateReq)
 	}
+	if svc.originateReq.Domain != testDomain || svc.originateReq.Extension != "1001" {
+		t.Fatalf("domain/extension defaults not applied: %+v", svc.originateReq)
+	}
 	if !strings.Contains(rec.Body.String(), `"call_id":"generated-call-id"`) {
 		t.Fatalf("unexpected originate body %s", rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/calls", strings.NewReader(`{"endpoint":`))
-	req.Header.Set("X-API-Key", "secret")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(`{"endpoint":`))
+	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -246,7 +245,6 @@ func TestOriginateAPI(t *testing.T) {
 
 func TestTransferAndSimpleControls(t *testing.T) {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mgr := telephony.NewManager(context.Background(), logger)
 	defer mgr.Close()
@@ -263,13 +261,13 @@ func TestTransferAndSimpleControls(t *testing.T) {
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr, Service: svc})
 	post := func(path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-		req.Header.Set("X-API-Key", "secret")
+		req = authorizeTestRequest(req, testDomain)
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
 
-	rec := post("/api/v1/domains/example.com/calls/call-control/transfer", `{"target":"2000","context":"default","leg":"both"}`)
+	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","leg":"both"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("transfer status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -278,7 +276,7 @@ func TestTransferAndSimpleControls(t *testing.T) {
 	}
 
 	for _, action := range []string{"hold", "unhold", "mute", "unmute"} {
-		rec = post("/api/v1/domains/example.com/calls/call-control/"+action, "")
+		rec = post("/api/v1/calls/call-control/"+action, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s status %d: %s", action, rec.Code, rec.Body.String())
 		}
@@ -296,11 +294,10 @@ func TestTransferAndSimpleControls(t *testing.T) {
 
 func TestDebugAndFSXMLAreGated(t *testing.T) {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	s := New(Deps{Config: cfg})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/esl/api", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {

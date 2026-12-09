@@ -230,7 +230,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   flow 节点只引用队列名，修改成员不需要改 flow；
 - 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
   deadline；队列删除/禁用会释放等待者并走 `@overflow`；
-- `GET /domains/{domain}/queues/{name}/state` 返回实时快照：waiting、最长
+- `GET /api/v1/queues/{name}/state` 返回实时快照：waiting、最长
   等待、assigned、坐席状态计数和 offered/answered/abandoned/timeout/overflow
   计数；计数是进程内累计，重启后归零；
 - 等待音乐已接入：默认 `local_stream://default`，每队列可配 `moh`，`none` 关闭；
@@ -296,7 +296,7 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，进程重启后至少
 保留已写入的部分。
 
-查询通过 `GET /domains/{domain}/cdr/calls` 和 `/cdr/calls/{call_uuid}` 提供，
+查询通过 `GET /api/v1/cdr/calls` 和 `/cdr/calls/{call_uuid}` 提供，
 支持时间、号码、设备、状态过滤和分页；`device` 优先取坐席 leg 的分机。
 
 `cdr.Janitor` 定期扫描超过 `cdr.stale_after` 的未结束记录（`initiated`、`ringing`、
@@ -331,7 +331,7 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
        park
 ```
 
-- directory 从 MySQL `devices` 生成 XML；`/api/v1/domains/{domain}/devices` 管理
+- directory 从 MySQL `devices` 生成 XML；`/api/v1/devices` 管理
   配置，设备不存在/禁用返回 `user not found`；
 - 其他 dialplan context 返回空文档，由 FreeSWITCH 回退到本地静态 dialplan；
 - `cc_call_uuid` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸

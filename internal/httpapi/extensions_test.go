@@ -14,14 +14,16 @@ import (
 )
 
 type fakeExtensionService struct {
-	info     telephony.ExtensionInfo
-	result   telephony.ExtensionResult
-	err      error
-	actions  []string
-	transfer telephony.TransferRequest
+	lastExtension string
+	info          telephony.ExtensionInfo
+	result        telephony.ExtensionResult
+	err           error
+	actions       []string
+	transfer      telephony.TransferRequest
 }
 
 func (f *fakeExtensionService) Extension(_ context.Context, domain, extension string) (telephony.ExtensionInfo, error) {
+	f.lastExtension = extension
 	if f.err != nil {
 		return telephony.ExtensionInfo{}, f.err
 	}
@@ -61,7 +63,8 @@ func (f *fakeExtensionService) Agents(context.Context, string) ([]telephony.Agen
 	}}, nil
 }
 
-func (f *fakeExtensionService) AgentLogin(context.Context, string, string) (telephony.AgentInfo, error) {
+func (f *fakeExtensionService) AgentLogin(_ context.Context, _ string, extension string) (telephony.AgentInfo, error) {
+	f.lastExtension = extension
 	if f.err != nil {
 		return telephony.AgentInfo{}, f.err
 	}
@@ -124,9 +127,53 @@ func (f *fakeExtensionService) UnmuteExtension(context.Context, string, string) 
 
 func newExtensionTestServer(svc telephony.ExtensionService) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, Extensions: svc})
+}
+
+func TestOwnExtensionRoutesUseTokenExtension(t *testing.T) {
+	svc := &fakeExtensionService{}
+	s := newExtensionTestServer(svc)
+
+	req := authorizeTestRequestWith(httptest.NewRequest(http.MethodGet, "/api/v1/extension", nil), testDomain, "agent", "2002")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"extension":"2002"`) {
+		t.Fatalf("own extension status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.lastExtension != "2002" {
+		t.Fatalf("extension = %q", svc.lastExtension)
+	}
+
+	req = authorizeTestRequestWith(httptest.NewRequest(http.MethodPost, "/api/v1/agent/login", nil), testDomain, "agent", "2002")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("own agent login status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.lastExtension != "2002" {
+		t.Fatalf("agent login extension = %q", svc.lastExtension)
+	}
+
+	req = authorizeTestRequestWith(httptest.NewRequest(http.MethodGet, "/api/v1/extension", nil), testDomain, "admin", "")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "USER_EXTENSION_REQUIRED") {
+		t.Fatalf("missing extension status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExtensionTransferRejectsCrossDomain(t *testing.T) {
+	svc := &fakeExtensionService{}
+	s := newExtensionTestServer(svc)
+
+	req := authorizeTestRequestWith(httptest.NewRequest(http.MethodPost, "/api/v1/extension/transfer",
+		strings.NewReader(`{"target":"2000","target_domain":"other.example.com"}`)), testDomain, "agent", "2002")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-domain transfer status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestExtensionAPI(t *testing.T) {
@@ -141,8 +188,8 @@ func TestExtensionAPI(t *testing.T) {
 	}
 	s := newExtensionTestServer(svc)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/domains/example.com/extensions/1001", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/1001", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -153,8 +200,8 @@ func TestExtensionAPI(t *testing.T) {
 	}
 
 	for _, action := range []string{"answer", "hangup", "hold", "unhold", "mute", "unmute"} {
-		req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/"+action, nil)
-		req.Header.Set("X-API-Key", "secret")
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/"+action, nil)
+		req = authorizeTestRequest(req, testDomain)
 		rec = httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -165,8 +212,8 @@ func TestExtensionAPI(t *testing.T) {
 		t.Fatalf("actions = %v", svc.actions)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/transfer", strings.NewReader(`{"target":"2000","context":"default","mode":"dialplan"}`))
-	req.Header.Set("X-API-Key", "secret")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/transfer", strings.NewReader(`{"target":"2000","context":"default","mode":"dialplan"}`))
+	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -181,8 +228,8 @@ func TestAgentAPI(t *testing.T) {
 	svc := &fakeExtensionService{}
 	s := newExtensionTestServer(svc)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/domains/example.com/agents", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"extension":"1001"`) {
@@ -200,8 +247,8 @@ func TestAgentAPI(t *testing.T) {
 		{"/agent/logout", "agent_logged_out", "logout"},
 	}
 	for _, tc := range cases {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001"+tc.path, nil)
-		req.Header.Set("X-API-Key", "secret")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001"+tc.path, nil)
+		req = authorizeTestRequest(req, testDomain)
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -221,8 +268,8 @@ func TestAgentAPI(t *testing.T) {
 	}
 
 	svc.err = telephony.ErrAgentBusy
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/agent/logout", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/agent/logout", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "AGENT_BUSY") {
@@ -234,8 +281,8 @@ func TestExtensionAPIErrors(t *testing.T) {
 	svc := &fakeExtensionService{err: telephony.ErrNoActiveCall}
 	s := newExtensionTestServer(svc)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/hangup", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/hangup", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "EXTENSION_IDLE") {
@@ -243,8 +290,8 @@ func TestExtensionAPIErrors(t *testing.T) {
 	}
 
 	svc.err = telephony.ErrExtensionBusy
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/extensions/1001/answer", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/extensions/1001/answer", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "EXTENSION_BUSY") {
@@ -254,8 +301,8 @@ func TestExtensionAPIErrors(t *testing.T) {
 
 func TestExtensionAPIWithoutControl(t *testing.T) {
 	s := newExtensionTestServer(nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/domains/example.com/extensions/1001", nil)
-	req.Header.Set("X-API-Key", "secret")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/1001", nil)
+	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {

@@ -147,7 +147,6 @@ func (f *fakeQueueStateProvider) QueueState(_ context.Context, domain, name stri
 
 func newQueueTestServer(store QueueStore, reloader QueueReloader, states ...QueueStateProvider) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	deps := Deps{Config: cfg, Logger: logger, Queues: store, ACD: reloader}
 	if len(states) > 0 {
@@ -158,7 +157,7 @@ func newQueueTestServer(store QueueStore, reloader QueueReloader, states ...Queu
 
 func queueRequest(method, path, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomain)
 	req.Header.Set("Content-Type", "application/json")
 	return req
 }
@@ -189,7 +188,7 @@ func TestQueueCRUD(t *testing.T) {
 		]
 	}`
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/domains/example.com/queues", body))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/queues", body))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -207,20 +206,20 @@ func TestQueueCRUD(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"support"`) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/support", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/support", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"strategy":"round-robin"`) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
 	update := `{"strategy":"longest-idle-agent","max_wait":90,"ring_timeout":25,"enabled":true,"version":1}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/domains/example.com/queues/support", update))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support", update))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -236,7 +235,7 @@ func TestQueueCRUD(t *testing.T) {
 
 	members := `{"members":[{"extension":"1002","penalty":0,"enabled":true}],"version":2}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/domains/example.com/queues/support/members", members))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support/members", members))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("members status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -245,7 +244,7 @@ func TestQueueCRUD(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/domains/example.com/queues/support", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/queues/support", ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -271,7 +270,7 @@ func TestQueueStateAPI(t *testing.T) {
 	s := newQueueTestServer(store, reloader, states)
 
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/support/state", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/support/state", ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("state status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -284,7 +283,7 @@ func TestQueueStateAPI(t *testing.T) {
 
 	states.err = acd.ErrQueueNotFound
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/missing/state", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/missing/state", ""))
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "QUEUE_NOT_FOUND") {
 		t.Fatalf("unexpected missing state response %d: %s", rec.Code, rec.Body.String())
 	}
@@ -296,7 +295,7 @@ func TestQueueAPIErrors(t *testing.T) {
 	s := newQueueTestServer(store, reloader)
 
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/domains/example.com/queues/missing", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/missing", ""))
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "QUEUE_NOT_FOUND") {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
@@ -304,14 +303,14 @@ func TestQueueAPIErrors(t *testing.T) {
 	store.defs["example.com/support"] = acd.QueueDefinition{Domain: "example.com", Name: "support", Enabled: true}
 	body := `{"name":"support","strategy":"longest-idle-agent","enabled":true}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/domains/example.com/queues", body))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/queues", body))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "QUEUE_EXISTS") {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 
 	body = `{"name":"bad name","strategy":"unknown"}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/domains/example.com/queues", body))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/queues", body))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_ARGUMENT") {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
@@ -319,7 +318,7 @@ func TestQueueAPIErrors(t *testing.T) {
 	reloader.err = errors.New("reload failed")
 	store.defs["example.com/reload"] = acd.QueueDefinition{Domain: "example.com", Name: "reload", Enabled: true}
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/domains/example.com/queues/reload", ""))
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/queues/reload", ""))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
@@ -332,7 +331,7 @@ func TestQueueStoreErrorRedacted(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, queueRequest(http.MethodGet,
-		"/api/v1/domains/ssa.dialme.cn/queues", ""))
+		"/api/v1/queues", ""))
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}

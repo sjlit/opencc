@@ -175,7 +175,6 @@ func maxVersion(versions map[int]store.FlowVersion) int {
 
 func newFlowTestServer(flowStore FlowStore, cache FlowCache) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, Flows: flowStore, FlowCache: cache})
 }
@@ -183,7 +182,7 @@ func newFlowTestServer(flowStore FlowStore, cache FlowCache) *Server {
 func flowRequest(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomain)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -205,7 +204,7 @@ func TestFlowCRUDAPI(t *testing.T) {
 	cache := &fakeFlowCache{}
 	s := newFlowTestServer(flowStore, cache)
 
-	rec := flowRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/flows", testFlowBody)
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -214,12 +213,12 @@ func TestFlowCRUDAPI(t *testing.T) {
 		t.Fatalf("unexpected create body %s", rec.Body.String())
 	}
 
-	rec = flowRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/flows", "")
+	rec = flowRequest(t, s, http.MethodGet, "/api/v1/flows", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"latest_version":1`) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = flowRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/flows/support", "")
+	rec = flowRequest(t, s, http.MethodGet, "/api/v1/flows/support", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -232,23 +231,23 @@ func TestFlowCRUDAPI(t *testing.T) {
 	    {"id":"hangup","runable":"hangup"}
 	  ]
 	}`
-	rec = flowRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/flows/support/versions", versionBody)
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/versions", versionBody)
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"version":2`) {
 		t.Fatalf("version status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = flowRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/flows/support/versions", "")
+	rec = flowRequest(t, s, http.MethodGet, "/api/v1/flows/support/versions", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"versions"`) {
 		t.Fatalf("versions status %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = flowRequest(t, s, http.MethodPut,
-		"/api/v1/domains/example.com/flows/support/versions/2/enabled", `{"enabled":false}`)
+		"/api/v1/flows/support/versions/2/enabled", `{"enabled":false}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
 		t.Fatalf("disable status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = flowRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/flows/support/reload", "")
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/reload", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reloaded"`) {
 		t.Fatalf("reload status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -268,7 +267,7 @@ func TestFlowCRUDAPI(t *testing.T) {
 func TestFlowAPIRejectsInvalidFlow(t *testing.T) {
 	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
 	body := `{"flow_id":"bad","name":"bad","nodes":[{"id":"start","runable":"not-a-node"}]}`
-	rec := flowRequest(t, s, http.MethodPost, "/api/v1/domains/example.com/flows", body)
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FLOW_INVALID") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -276,7 +275,7 @@ func TestFlowAPIRejectsInvalidFlow(t *testing.T) {
 
 func TestFlowAPINotFound(t *testing.T) {
 	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
-	rec := flowRequest(t, s, http.MethodGet, "/api/v1/domains/example.com/flows/missing", "")
+	rec := flowRequest(t, s, http.MethodGet, "/api/v1/flows/missing", "")
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "FLOW_NOT_FOUND") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}

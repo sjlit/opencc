@@ -2,20 +2,166 @@
 
 基础地址：`http://127.0.0.1:32180`
 
-除 `/healthz`、`/readyz`、`/fs/xml` 外，`/api/v1/*` 需要：
+除 `/healthz`、`/readyz`、`/fs/xml` 外，`/api/v1/*` 需要 Bearer JWT：
 
-```text
-X-API-Key: <auth.api_key>
+```http
+Authorization: Bearer <access_token>
 ```
 
-除系统和版本接口外，业务接口都带 domain：
+登录和刷新接口是公开的：
 
-```text
-/api/v1/domains/{domain}/...
+```http
+POST /api/v1/auth/login
+POST /api/v1/auth/refresh
 ```
 
-domain 是业务隔离边界，分机号在 domain 内唯一。现在还没有按 API Key
-限制 domain 的访问范围；接入多租户业务前需要增加 domain scope。
+业务接口不再在路径中携带 domain。登录账号绑定 domain（以及可选的分机），
+所有数据访问都自动限制在该 domain 内；跨 domain 资源一律返回 404/403。
+
+## 认证
+
+### 登录
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{"username":"admin","password":"..."}
+```
+
+响应：
+
+```json
+{
+  "access_token": "eyJ...",
+  "token_type": "Bearer",
+  "expires_in": 900,
+  "refresh_token": "oc_...",
+  "refresh_expires_in": 604800,
+  "user": {
+    "id": 1,
+    "domain": "ssa.dialme.cn",
+    "username": "admin",
+    "display_name": "Administrator",
+    "role": "admin",
+    "extension": "",
+    "enabled": true
+  }
+}
+```
+
+- access token 默认 15 分钟，refresh token 默认 7 天；
+- refresh token 每次刷新都会轮换；重放上一代 refresh token 时，该用户全部 session 会被撤销；
+- 用户禁用、删除、logout 或管理员重置密码后，对应 access token 立即失效；
+- 自助改密只撤销其他 session，当前 session 保留；
+- 登录失败统一返回 `401 INVALID_CREDENTIALS`。
+
+### 刷新
+
+```http
+POST /api/v1/auth/refresh
+Content-Type: application/json
+
+{"refresh_token":"oc_..."}
+```
+
+响应字段与登录一致（包含新的 access/refresh token）。
+
+### 当前用户 / 登出 / 改密
+
+```http
+GET  /api/v1/auth/me
+POST /api/v1/auth/logout
+POST /api/v1/auth/password
+```
+
+改密请求：
+
+```json
+{"old_password":"...","new_password":"..."}
+```
+
+改密成功会撤销该用户其他 session，当前 session 保留。logout 返回 `204`。
+
+### 用户管理
+
+仅 `role=admin` 可访问；domain 自动取当前 token。
+
+```http
+GET    /api/v1/users
+POST   /api/v1/users
+GET    /api/v1/users/{id}
+PUT    /api/v1/users/{id}
+DELETE /api/v1/users/{id}
+```
+
+创建：
+
+```json
+{
+  "username": "alice",
+  "password": "Pwd#12345",
+  "display_name": "Alice",
+  "role": "agent",
+  "extension": "1001",
+  "enabled": true
+}
+```
+
+- `username` 全局唯一，不可修改；
+- 密码 8–72 字节，使用 bcrypt 存储；
+- `role`：`admin` / `supervisor` / `agent`；
+- `extension` 可选；必须指向同 domain 下已启用的设备，且非空时不能与其他账号重复；
+- `PUT` 必须带 `version`，冲突返回 `409 USER_VERSION_CONFLICT`；
+- 密码和密码 hash 不会出现在任何响应中；
+- 禁止删除/禁用自己，也禁止删除或降级最后一个启用的 admin；
+- 并发更新/删除 admin 时会在数据库层锁住本 domain 的启用 admin，避免出现 0 admin。
+
+用户错误码：
+
+- `404 USER_NOT_FOUND`；
+- `409 USER_EXISTS`：username 已存在；
+- `409 EXTENSION_IN_USE`：extension 已绑定其他账号；
+- `409 USER_VERSION_CONFLICT`：版本冲突；
+- `409 LAST_ADMIN`：操作会导致 domain 没有启用 admin。
+
+### 审计日志
+
+```http
+GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
+```
+
+仅 `role=admin` 可访问。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
+方法、路径、状态码、IP、user-agent、request_id 和耗时；不记录请求体和 token。
+审计写入为异步队列，不阻塞业务响应；队列满或数据库写入失败时记录错误日志。
+当前不自动清理历史记录，生产环境需要按需归档或定期删除。
+
+### 认证错误码
+
+- `401 UNAUTHORIZED`：缺少或无效 Bearer token；
+- `401 TOKEN_EXPIRED`：access token 过期，应先调用 refresh；
+- `401 INVALID_CREDENTIALS`：登录用户名/密码错误或账号禁用；
+- `401 INVALID_REFRESH_TOKEN`：refresh token 无效、过期、已撤销或检测到复用；
+- `403 FORBIDDEN`：当前角色没有该接口权限；
+- `400 USER_EXTENSION_REQUIRED`：账号没有绑定分机，但调用了自服务接口。
+
+## 角色与权限
+
+除登录、刷新、健康检查和 `/fs/xml` 外，所有接口都需要 JWT。业务权限按角色限制：
+
+| 能力 | admin | supervisor | agent |
+|---|---|---|---|
+| `/api/v1/users`、`/api/v1/audit-logs` | ✅ | ❌ | ❌ |
+| devices / trunks / outbound-routes / inbound-routes / flows 全部 | ✅ | ❌ | ❌ |
+| queues 写操作 | ✅ | ❌ | ❌ |
+| system/config/reload、system/config/status、system/status | ✅ | ❌ | ❌ |
+| CDR、calls、monitors、queues、agents 查询 | ✅ | ✅ | ❌ |
+| originate / hangup / transfer / hold / mute | ✅ | ✅ | ❌ |
+| 显式 `/extensions/{ext}/...` 控制 | ✅ | ✅ | ❌ |
+| 自服务 `/extension/...`、`/agent/...` | ✅ | ✅ | ✅ |
+| `/auth/me`、`/auth/password`、`/api/v1/version` | ✅ | ✅ | ✅ |
+
+agent 只能操作 token 绑定的分机；显式分机控制和全局呼叫控制仅 admin/supervisor。
 
 ## 健康检查
 
@@ -81,17 +227,17 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 运行时注册/坐席状态不在这里，仍由 `DeviceRegistry` 维护。
 
 ```http
-GET    /api/v1/domains/{domain}/devices
-POST   /api/v1/domains/{domain}/devices
-GET    /api/v1/domains/{domain}/devices/{extension}
-PUT    /api/v1/domains/{domain}/devices/{extension}
-DELETE /api/v1/domains/{domain}/devices/{extension}
+GET    /api/v1/devices
+POST   /api/v1/devices
+GET    /api/v1/devices/{extension}
+PUT    /api/v1/devices/{extension}
+DELETE /api/v1/devices/{extension}
 ```
 
 创建：
 
 ```json
-POST /api/v1/domains/ssa.dialme.cn/devices
+POST /api/v1/devices
 {
   "extension": "15626585645",
   "display_name": "pjsua A",
@@ -129,17 +275,17 @@ POST /api/v1/domains/ssa.dialme.cn/devices
 `default` flow。
 
 ```http
-GET    /api/v1/domains/{domain}/inbound-routes
-POST   /api/v1/domains/{domain}/inbound-routes
-GET    /api/v1/domains/{domain}/inbound-routes/{destination}
-PUT    /api/v1/domains/{domain}/inbound-routes/{destination}
-DELETE /api/v1/domains/{domain}/inbound-routes/{destination}
+GET    /api/v1/inbound-routes
+POST   /api/v1/inbound-routes
+GET    /api/v1/inbound-routes/{destination}
+PUT    /api/v1/inbound-routes/{destination}
+DELETE /api/v1/inbound-routes/{destination}
 ```
 
 创建：
 
 ```json
-POST /api/v1/domains/ssa.dialme.cn/inbound-routes
+POST /api/v1/inbound-routes
 {
   "destination": "4008001234",
   "flow_id": "support",
@@ -171,12 +317,12 @@ trunk 是外呼线路，全部配置存 MySQL，支持三种模式：
 - `remote-register`：外部网关注册到 FreeSWITCH。
 
 ```http
-GET    /api/v1/domains/{domain}/trunks
-POST   /api/v1/domains/{domain}/trunks
-GET    /api/v1/domains/{domain}/trunks/{name}
-GET    /api/v1/domains/{domain}/trunks/{name}/state
-PUT    /api/v1/domains/{domain}/trunks/{name}
-DELETE /api/v1/domains/{domain}/trunks/{name}
+GET    /api/v1/trunks
+POST   /api/v1/trunks
+GET    /api/v1/trunks/{name}
+GET    /api/v1/trunks/{name}/state
+PUT    /api/v1/trunks/{name}
+DELETE /api/v1/trunks/{name}
 ```
 
 创建示例：
@@ -241,11 +387,11 @@ remote-register 示例：
 ## Outbound route
 
 ```http
-GET    /api/v1/domains/{domain}/outbound-routes
-POST   /api/v1/domains/{domain}/outbound-routes
-GET    /api/v1/domains/{domain}/outbound-routes/{name}
-PUT    /api/v1/domains/{domain}/outbound-routes/{name}
-DELETE /api/v1/domains/{domain}/outbound-routes/{name}
+GET    /api/v1/outbound-routes
+POST   /api/v1/outbound-routes
+GET    /api/v1/outbound-routes/{name}
+PUT    /api/v1/outbound-routes/{name}
+DELETE /api/v1/outbound-routes/{name}
 ```
 
 ```json
@@ -274,21 +420,21 @@ DELETE /api/v1/domains/{domain}/outbound-routes/{name}
 流程严格按 `domain + flow_id` 隔离，版本不可变。
 
 ```http
-GET    /api/v1/domains/{domain}/flows
-POST   /api/v1/domains/{domain}/flows
-GET    /api/v1/domains/{domain}/flows/{flow_id}
-GET    /api/v1/domains/{domain}/flows/{flow_id}/versions
-GET    /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}
-POST   /api/v1/domains/{domain}/flows/{flow_id}/versions
-PUT    /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}/enabled
-DELETE /api/v1/domains/{domain}/flows/{flow_id}/versions/{version}
-POST   /api/v1/domains/{domain}/flows/{flow_id}/reload
+GET    /api/v1/flows
+POST   /api/v1/flows
+GET    /api/v1/flows/{flow_id}
+GET    /api/v1/flows/{flow_id}/versions
+GET    /api/v1/flows/{flow_id}/versions/{version}
+POST   /api/v1/flows/{flow_id}/versions
+PUT    /api/v1/flows/{flow_id}/versions/{version}/enabled
+DELETE /api/v1/flows/{flow_id}/versions/{version}
+POST   /api/v1/flows/{flow_id}/reload
 ```
 
 创建流程：
 
 ```json
-POST /api/v1/domains/ssa.dialme.cn/flows
+POST /api/v1/flows
 {
   "flow_id": "support",
   "name": "support ivr",
@@ -323,13 +469,13 @@ POST /api/v1/domains/ssa.dialme.cn/flows
 队列严格按 `domain + name` 隔离，同名队列在不同 domain 下互相独立。
 
 ```http
-GET    /api/v1/domains/{domain}/queues
-POST   /api/v1/domains/{domain}/queues
-GET    /api/v1/domains/{domain}/queues/{name}
-GET    /api/v1/domains/{domain}/queues/{name}/state
-PUT    /api/v1/domains/{domain}/queues/{name}
-DELETE /api/v1/domains/{domain}/queues/{name}
-PUT    /api/v1/domains/{domain}/queues/{name}/members
+GET    /api/v1/queues
+POST   /api/v1/queues
+GET    /api/v1/queues/{name}
+GET    /api/v1/queues/{name}/state
+PUT    /api/v1/queues/{name}
+DELETE /api/v1/queues/{name}
+PUT    /api/v1/queues/{name}/members
 ```
 
 创建 / 更新：
@@ -378,7 +524,7 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
 ### 队列实时状态
 
 ```http
-GET /api/v1/domains/{domain}/queues/{name}/state
+GET /api/v1/queues/{name}/state
 ```
 
 ```json
@@ -427,21 +573,38 @@ GET /api/v1/domains/{domain}/queues/{name}/state
 同一分机号可以出现在多个 domain。一个 `{domain, extension}` 同一时间最多
 一个活跃通话；振铃、通话、保持期间都视为 busy。
 
+显式指定分机：
+
 ```http
-GET  /api/v1/domains/{domain}/extensions/{ext}
-POST /api/v1/domains/{domain}/extensions/{ext}/answer
-POST /api/v1/domains/{domain}/extensions/{ext}/hangup
-POST /api/v1/domains/{domain}/extensions/{ext}/transfer
-POST /api/v1/domains/{domain}/extensions/{ext}/hold
-POST /api/v1/domains/{domain}/extensions/{ext}/unhold
-POST /api/v1/domains/{domain}/extensions/{ext}/mute
-POST /api/v1/domains/{domain}/extensions/{ext}/unmute
+GET  /api/v1/extensions/{ext}
+POST /api/v1/extensions/{ext}/answer
+POST /api/v1/extensions/{ext}/hangup
+POST /api/v1/extensions/{ext}/transfer
+POST /api/v1/extensions/{ext}/hold
+POST /api/v1/extensions/{ext}/unhold
+POST /api/v1/extensions/{ext}/mute
+POST /api/v1/extensions/{ext}/unmute
 ```
+
+如果登录账号绑定了分机，可以省略 `{ext}`，直接使用当前账号的分机：
+
+```http
+GET  /api/v1/extension
+POST /api/v1/extension/answer
+POST /api/v1/extension/hangup
+POST /api/v1/extension/transfer
+POST /api/v1/extension/hold
+POST /api/v1/extension/unhold
+POST /api/v1/extension/mute
+POST /api/v1/extension/unmute
+```
+
+账号没有绑定分机时，自服务接口返回 `400 USER_EXTENSION_REQUIRED`。
 
 ### 查询分机状态
 
 ```http
-GET /api/v1/domains/ssa.dialme.cn/extensions/1001
+GET /api/v1/extensions/1001
 ```
 
 空闲：
@@ -527,11 +690,20 @@ GET /api/v1/domains/ssa.dialme.cn/extensions/1001
 ### 坐席登录 / 暂停
 
 ```http
-GET  /api/v1/domains/ssa.dialme.cn/agents
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/login
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/logout
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/pause?reason=break
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/resume
+GET  /api/v1/agents
+POST /api/v1/extensions/1001/agent/login
+POST /api/v1/extensions/1001/agent/logout
+POST /api/v1/extensions/1001/agent/pause?reason=break
+POST /api/v1/extensions/1001/agent/resume
+```
+
+账号绑定分机后，可使用自服务路径（无需传 `1001`）：
+
+```http
+POST /api/v1/agent/login
+POST /api/v1/agent/logout
+POST /api/v1/agent/pause?reason=break
+POST /api/v1/agent/resume
 ```
 
 - `login` 后坐席才参与 ACD 分配；默认新设备是 `logged_out`；
@@ -558,7 +730,7 @@ POST /api/v1/domains/ssa.dialme.cn/extensions/1001/agent/resume
 ### 挂断
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/hangup?cause=USER_BUSY
+POST /api/v1/extensions/1001/hangup?cause=USER_BUSY
 ```
 
 MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客户回队列”的策略。
@@ -566,7 +738,7 @@ MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客�
 ### 转接
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/transfer
+POST /api/v1/extensions/1001/transfer
 Content-Type: application/json
 
 {
@@ -575,9 +747,9 @@ Content-Type: application/json
 }
 ```
 
-`target_domain` 可选；不传时默认当前分机所在 domain。跨 domain 转接只允许
-目标分机与当前 Call 在同一台 FreeSWITCH 节点；如果目标 domain 不在当前
-节点，返回 `409 CROSS_NODE_TRANSFER_UNSUPPORTED`。
+`target_domain` 可选；不传时默认当前登录账号的 domain。当前版本禁止跨 domain
+转接，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`；跨 domain 能力后续
+配合平台管理员角色再开放。
 
 默认 `mode=extension`：opencc 自己 originate 目标分机，目标应答后执行
 `uuid_bridge`，不依赖 `default` context 或外部 Lua/dialplan。目标 leg 会带上
@@ -604,10 +776,10 @@ Content-Type: application/json
 ### 保持 / 静音
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/hold
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unhold
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/mute
-POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
+POST /api/v1/extensions/1001/hold
+POST /api/v1/extensions/1001/unhold
+POST /api/v1/extensions/1001/mute
+POST /api/v1/extensions/1001/unmute
 ```
 
 - `hold/unhold` 操作对端 leg；
@@ -629,7 +801,7 @@ POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
 
 ### 分机错误码
 
-- `400 INVALID_ARGUMENT`：domain/分机号/目标/context 非法；
+- `400 INVALID_ARGUMENT`：分机号/目标/context 非法；
 - `400 DOMAIN_NOT_CONFIGURED`：domain 没有配置对应节点；
 - `409 EXTENSION_IDLE`：分机当前没有活跃通话；
 - `409 EXTENSION_BUSY`：分机已有活跃通话，不能再分配/发起；
@@ -637,7 +809,8 @@ POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
 - `409 AGENT_NOT_LOGGED_IN`：坐席尚未 login；
 - `404 AGENT_NOT_FOUND`：坐席状态不存在（从未 login 且没有运行状态）；
 - `409 CALL_NOT_ACTIVE`：分机通话没有可控制的 leg；
-- `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
+- `403 CROSS_DOMAIN_FORBIDDEN`：尝试跨 domain 转接；
+- `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标分机不在当前 FS 节点；
 - `409 NODE_AMBIGUOUS`：domain 对应多个节点，需要指定节点；
 - `409 CONNECT_BUSY`：该 Call 已有进行中的 originate + bridge；
 - `503 CONNECT_UNAVAILABLE`：ConnectManager 未配置；
@@ -646,19 +819,19 @@ POST /api/v1/domains/ssa.dialme.cn/extensions/1001/unmute
 
 ## 呼叫
 
-> `/api/v1/domains/ssa.dialme.cn/calls/{id}/...` 保留为精确控制和内部调试接口；业务调用方优先使用
+> `/api/v1/calls/{id}/...` 保留为精确控制和内部调试接口；业务调用方优先使用
 > 上面的分机接口。
 
 ### 查询
 
 ```http
-GET /api/v1/domains/ssa.dialme.cn/calls?node=fs1&limit=100&offset=0
-GET /api/v1/domains/ssa.dialme.cn/calls/{id}?node=fs1
+GET /api/v1/calls?node=fs1&limit=100&offset=0
+GET /api/v1/calls/{id}?node=fs1
 ```
 
 - `node` 可选；不传时返回所有节点。
 - `limit` 默认 100，最大 1000；`offset` 默认 0。
-- domain 是 Call 的 owner domain；跨 domain 的同节点转接不会改变 owner。
+- domain 是 Call 的 owner domain；当前禁止跨 domain 转接。
 - Call 的唯一标识是 `{node, id}`。同一个 `id` 可能出现在多个节点，
   此时查询详情必须传 `node`，否则返回 `409 CALL_AMBIGUOUS`。
 - `CallInfo` 中 `domain` 是 owner domain；`leg_details[].domain` 是该 leg
@@ -708,7 +881,7 @@ new → ringing → answered → bridged → ended
 ### 发起呼叫
 
 ```http
-POST /api/v1/domains/{domain}/calls
+POST /api/v1/calls
 Content-Type: application/json
 
 {
@@ -726,9 +899,9 @@ Content-Type: application/json
 
 - `endpoint` 必填，使用 FreeSWITCH origination endpoint 语法，例如
   `user/1000@example.com`、`sofia/gateway/gw1/13800138000`。
-- domain 由路径提供，写入 `cc_domain`。
-- `extension` 可选；不传时会尝试从 `user/<ext>@domain` 解析。设置后该
-  leg 会关联到 `{domain, extension}`，并在分机 busy 时返回 `409 EXTENSION_BUSY`。
+- domain 自动取当前登录账号，写入 `cc_domain`。
+- `extension` 可选；显式传入时关联该分机；不传且账号绑定了分机时默认使用
+  账号分机。设置后该 leg 会在分机 busy 时返回 `409 EXTENSION_BUSY`。
 - `role` 可选，默认 `callee`，写入 `cc_role`。
 - `node` 可选；domain 只配置了一个可用节点时可省略；配置多个节点时必须显式指定。
 - `timeout` 单位秒，0 表示使用 FreeSWITCH 默认值。
@@ -753,7 +926,7 @@ Content-Type: application/json
 ### 挂断
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/calls/{id}/hangup?node=fs1&cause=USER_BUSY
+POST /api/v1/calls/{id}/hangup?node=fs1&cause=USER_BUSY
 ```
 
 - `cause` 可选，默认 `NORMAL_CLEARING`。
@@ -763,7 +936,7 @@ POST /api/v1/domains/ssa.dialme.cn/calls/{id}/hangup?node=fs1&cause=USER_BUSY
 ### 转接
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/calls/{id}/transfer?node=fs1
+POST /api/v1/calls/{id}/transfer?node=fs1
 Content-Type: application/json
 
 {
@@ -775,13 +948,10 @@ Content-Type: application/json
 ```
 
 - `target` 必填，扩展号/目的地。
-- `target_domain` 可选；默认当前 Call 的 owner domain。
+- `target_domain` 可选；默认当前 Call 的 owner domain。当前版本只允许同
+  domain，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`。
 - `mode` 可选：默认 `dialplan`；`extension` 时走 opencc originate + bridge，
   `target` 必须是分机号。
-- 跨 domain 转接仅支持同一台 FreeSWITCH 节点；否则返回
-  `409 CROSS_NODE_TRANSFER_UNSUPPORTED`。
-- `mode=dialplan` 时，跨 domain 会在被转接 leg 上设置 `cc_transfer_domain`；
-  目标 dialplan 应把它写入目标 leg 的 `cc_domain`（或直接保留该变量）。
 - `context` 可选；仅 `mode=dialplan` 时使用 `XML` dialplan 和该 context。
 - `leg` 可选：`a`（默认）、`b`、`both`。
 - 成功返回 `{"status":"transfer_requested","call_id":"...","node":"..."}`；
@@ -790,10 +960,10 @@ Content-Type: application/json
 ### 保持 / 静音
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/calls/{id}/hold?node=fs1
-POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unhold?node=fs1
-POST /api/v1/domains/ssa.dialme.cn/calls/{id}/mute?node=fs1
-POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unmute?node=fs1
+POST /api/v1/calls/{id}/hold?node=fs1
+POST /api/v1/calls/{id}/unhold?node=fs1
+POST /api/v1/calls/{id}/mute?node=fs1
+POST /api/v1/calls/{id}/unmute?node=fs1
 ```
 
 - 均无需请求体。
@@ -807,7 +977,8 @@ POST /api/v1/domains/ssa.dialme.cn/calls/{id}/unmute?node=fs1
 - `404 CALL_NOT_FOUND`：Call 不存在；
 - `409 CALL_NOT_ACTIVE`：Call 没有可控制的活跃 leg；
 - `409 CALL_AMBIGUOUS`：多节点存在同名 Call，未指定 `node`；
-- `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标 domain 不在当前 FS 节点；
+- `403 CROSS_DOMAIN_FORBIDDEN`：尝试跨 domain 转接；
+- `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标分机不在当前 FS 节点；
 - `409 NODE_AMBIGUOUS`：domain 对应多个节点，Originate 未指定 node；
 - `409 CONNECT_BUSY`：该 Call 已有进行中的 originate + bridge；
 - `503 CONNECT_UNAVAILABLE`：ConnectManager 未配置；
@@ -828,14 +999,15 @@ FreeSWITCH `eavesdrop`，把班长接入一条已经 bridged 的通话。
 - 每通电话同时只允许 1 个监控会话；
 - 每个 supervisor 同时只允许 1 个监控会话；
 - 监控只处理音频，不包含录音、视频、转写；
-- 当前为全局 API Key，任何调用方都可以指定任意有效分机作为 supervisor；
+- supervisor 默认使用当前登录账号绑定的分机；也允许在请求体显式指定同 domain
+  的有效分机；
 - 监控会产生一条 supervisor 的外呼 CDR，channel 上带 `cc_scene=monitor`，
   但当前 CDR 查询未使用该变量；监控呼叫会以 supervisor 为 `device` 出现。
 
 ### 创建
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/monitors
+POST /api/v1/monitors
 Content-Type: application/json
 ```
 
@@ -867,7 +1039,7 @@ Content-Type: application/json
 
 | 字段 | 说明 |
 |---|---|
-| `supervisor` | 必填，班长分机；必须在 `devices` 中存在且启用 |
+| `supervisor` | 可选，班长分机；不传时使用当前账号绑定分机；必须在 `devices` 中存在且启用 |
 | `target_extension` | 被监听分机，和 `target_call_id` 二选一 |
 | `target_call_id` | 被监听 Call ID，和 `target_extension` 二选一 |
 | `node` | 仅 `target_call_id` 时可选；多节点同名时必填 |
@@ -912,9 +1084,9 @@ channel 后出现，正常情况下等于 `id`。
 ### 查询
 
 ```http
-GET /api/v1/domains/ssa.dialme.cn/monitors
-GET /api/v1/domains/ssa.dialme.cn/monitors?state=all
-GET /api/v1/domains/ssa.dialme.cn/monitors/{id}
+GET /api/v1/monitors
+GET /api/v1/monitors?state=all
+GET /api/v1/monitors/{id}
 ```
 
 - 默认只返回活跃会话；
@@ -936,7 +1108,7 @@ normal | stopped | target_ended | target_unbridged | no_answer | busy | canceled
 ### 停止
 
 ```http
-POST /api/v1/domains/ssa.dialme.cn/monitors/{id}/stop
+POST /api/v1/monitors/{id}/stop
 ```
 
 返回：
@@ -950,7 +1122,7 @@ POST /api/v1/domains/ssa.dialme.cn/monitors/{id}/stop
 ### 切换模式
 
 ```http
-PUT /api/v1/domains/ssa.dialme.cn/monitors/{id}/mode
+PUT /api/v1/monitors/{id}/mode
 Content-Type: application/json
 
 {
@@ -1005,8 +1177,8 @@ Content-Type: application/json
 ## CDR 查询
 
 ```http
-GET /api/v1/domains/{domain}/cdr/calls
-GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}
+GET /api/v1/cdr/calls
+GET /api/v1/cdr/calls/{call_uuid}
 ```
 
 列表过滤：

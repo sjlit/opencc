@@ -166,14 +166,13 @@ func (f *fakeOutboundRouteStore) DeleteOutboundRoute(_ context.Context, domain, 
 
 func newTrunkTestServer(trunks TrunkStore, routes OutboundRouteStore) *Server {
 	cfg := config.Default()
-	cfg.Auth.APIKey = "secret"
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, Trunks: trunks, OutboundRoutes: routes})
 }
 
 func trunkTestRequest(method, path, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("X-API-Key", "secret")
+	req = authorizeTestRequest(req, testDomainAlt)
 	req.Header.Set("Content-Type", "application/json")
 	return req
 }
@@ -189,7 +188,7 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 		"enabled":true
 	}`
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/trunks", body))
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPost, "/api/v1/trunks", body))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -203,7 +202,7 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 
 	update := `{"name":"peer-a","mode":"peer","proxy":"192.0.2.11:5060","transport":"udp","enabled":true,"version":1}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/trunks/peer-a", update))
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/trunks/peer-a", update))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -216,13 +215,13 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/trunks/peer-a", update))
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/trunks/peer-a", update))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "CONFIG_VERSION_CONFLICT") {
 		t.Fatalf("expected version conflict, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodDelete, "/api/v1/domains/ssa.dialme.cn/trunks/peer-a", ""))
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodDelete, "/api/v1/trunks/peer-a", ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -247,7 +246,7 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 		"enabled":true
 	}`
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/outbound-routes", body))
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPost, "/api/v1/outbound-routes", body))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
@@ -261,7 +260,7 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 
 	update := `{"priority":5,"match_prefix":"9","strip_digits":1,"trunk_name":"peer-a","caller_id_mode":"trunk","enabled":true,"version":1}`
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/outbound-routes/nine", update))
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/outbound-routes/nine", update))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
@@ -47,6 +48,21 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	if err = st.Migrate(ctx); err != nil {
 		_ = st.Close()
 		return nil, err
+	}
+	authService := auth.NewService(
+		auth.NewTokens(
+			cfg.Auth.JWT.Secret,
+			cfg.Auth.JWT.Issuer,
+			cfg.Auth.JWT.Audience,
+			cfg.Auth.JWT.AccessTTL.Duration,
+		),
+		st.Users(),
+		st.Sessions(),
+		cfg.Auth.JWT.RefreshTTL.Duration,
+	)
+	if err = auth.Bootstrap(ctx, st.Users(), cfg.Auth.Bootstrap, logger); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("bootstrap auth: %w", err)
 	}
 	snapshots := st.SnapshotManager()
 	if err = snapshots.Reload(ctx); err != nil {
@@ -180,6 +196,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Trunks:          st.Trunks(),
 		OutboundRoutes:  st.OutboundRoutes(),
 		Store:           st,
+		Auth:            authService,
+		Users:           st.Users(),
+		Audit:           st.AuditLogs(),
 	})
 
 	return &App{
@@ -325,6 +344,9 @@ func (a *App) reconcileOnce(ctx context.Context) {
 }
 
 func (a *App) close() {
+	if a.api != nil {
+		a.api.Close()
+	}
 	// Stop flow actors before event ingestion and call actors, then drain
 	// call actors, and finally close the database. CDR flushing in later
 	// stages relies on this order.
