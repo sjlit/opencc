@@ -23,7 +23,7 @@ type QueueStore interface {
 	ListQueues(ctx context.Context, domain string) ([]acd.QueueDefinition, error)
 	CreateQueue(ctx context.Context, def acd.QueueDefinition) error
 	UpdateQueue(ctx context.Context, def acd.QueueDefinition) error
-	ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember) error
+	ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedVersion uint64) error
 	DeleteQueue(ctx context.Context, domain, name string) error
 }
 
@@ -70,44 +70,78 @@ type InboundRouteStore interface {
 	DeleteInboundRoute(ctx context.Context, domain, destination string) error
 }
 
+type TrunkStore interface {
+	ListTrunks(ctx context.Context, domain string) ([]store.Trunk, error)
+	GetTrunk(ctx context.Context, domain, name string) (*store.Trunk, error)
+	CreateTrunk(ctx context.Context, trunk store.Trunk) error
+	UpdateTrunk(ctx context.Context, trunk store.Trunk) error
+	DeleteTrunk(ctx context.Context, domain, name string) error
+}
+
+type ConfigSnapshot interface {
+	Reload(ctx context.Context) error
+	Status() store.SnapshotStatus
+}
+
+type GatewayReloader interface {
+	RequestGateway(profile string)
+	RequestKillGateway(profile, gateway string)
+}
+
+type OutboundRouteStore interface {
+	ListOutboundRoutes(ctx context.Context, domain string) ([]store.OutboundRoute, error)
+	GetOutboundRoute(ctx context.Context, domain, name string) (*store.OutboundRoute, error)
+	CreateOutboundRoute(ctx context.Context, route store.OutboundRoute) error
+	UpdateOutboundRoute(ctx context.Context, route store.OutboundRoute) error
+	DeleteOutboundRoute(ctx context.Context, domain, name string) error
+}
+
 type Deps struct {
-	Config        *config.Config
-	Logger        *slog.Logger
-	Nodes         *esl.NodeManager
-	Calls         *telephony.Manager
-	Service       telephony.CallService
-	Extensions    telephony.ExtensionService
-	Queues        QueueStore
-	ACD           QueueReloader
-	QueueStates   QueueStateProvider
-	Devices       DeviceStore
-	CDR           CDRStore
-	Flows         FlowStore
-	FlowCache     FlowCache
-	InboundRoutes InboundRouteStore
-	FSXML         fsxml.Provider
-	Store         *store.Store
+	Config          *config.Config
+	Logger          *slog.Logger
+	Nodes           *esl.NodeManager
+	Calls           *telephony.Manager
+	Service         telephony.CallService
+	Extensions      telephony.ExtensionService
+	Queues          QueueStore
+	ACD             QueueReloader
+	QueueStates     QueueStateProvider
+	Devices         DeviceStore
+	CDR             CDRStore
+	Flows           FlowStore
+	FlowCache       FlowCache
+	InboundRoutes   InboundRouteStore
+	Trunks          TrunkStore
+	OutboundRoutes  OutboundRouteStore
+	ConfigSnapshot  ConfigSnapshot
+	GatewayReloader GatewayReloader
+	FSXML           fsxml.Provider
+	Store           *store.Store
 }
 
 type Server struct {
-	cfg           *config.Config
-	logger        *slog.Logger
-	nodes         *esl.NodeManager
-	calls         *telephony.Manager
-	service       telephony.CallService
-	extensions    telephony.ExtensionService
-	queues        QueueStore
-	acd           QueueReloader
-	queueStates   QueueStateProvider
-	devices       DeviceStore
-	cdr           CDRStore
-	flows         FlowStore
-	flowCache     FlowCache
-	inboundRoutes InboundRouteStore
-	fsxml         fsxml.Provider
-	store         *store.Store
-	handler       http.Handler
-	startAt       time.Time
+	cfg             *config.Config
+	logger          *slog.Logger
+	nodes           *esl.NodeManager
+	calls           *telephony.Manager
+	service         telephony.CallService
+	extensions      telephony.ExtensionService
+	queues          QueueStore
+	acd             QueueReloader
+	queueStates     QueueStateProvider
+	devices         DeviceStore
+	cdr             CDRStore
+	flows           FlowStore
+	flowCache       FlowCache
+	inboundRoutes   InboundRouteStore
+	trunks          TrunkStore
+	outboundRoutes  OutboundRouteStore
+	configSnapshot  ConfigSnapshot
+	gatewayReloader GatewayReloader
+	fsxml           fsxml.Provider
+	store           *store.Store
+	handler         http.Handler
+	startAt         time.Time
 }
 
 func New(deps Deps) *Server {
@@ -116,23 +150,27 @@ func New(deps Deps) *Server {
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:           deps.Config,
-		logger:        logger,
-		nodes:         deps.Nodes,
-		calls:         deps.Calls,
-		service:       deps.Service,
-		extensions:    deps.Extensions,
-		queues:        deps.Queues,
-		acd:           deps.ACD,
-		queueStates:   deps.QueueStates,
-		devices:       deps.Devices,
-		cdr:           deps.CDR,
-		flows:         deps.Flows,
-		flowCache:     deps.FlowCache,
-		inboundRoutes: deps.InboundRoutes,
-		fsxml:         deps.FSXML,
-		store:         deps.Store,
-		startAt:       time.Now(),
+		cfg:             deps.Config,
+		logger:          logger,
+		nodes:           deps.Nodes,
+		calls:           deps.Calls,
+		service:         deps.Service,
+		extensions:      deps.Extensions,
+		queues:          deps.Queues,
+		acd:             deps.ACD,
+		queueStates:     deps.QueueStates,
+		devices:         deps.Devices,
+		cdr:             deps.CDR,
+		flows:           deps.Flows,
+		flowCache:       deps.FlowCache,
+		inboundRoutes:   deps.InboundRoutes,
+		trunks:          deps.Trunks,
+		outboundRoutes:  deps.OutboundRoutes,
+		configSnapshot:  deps.ConfigSnapshot,
+		gatewayReloader: deps.GatewayReloader,
+		fsxml:           deps.FSXML,
+		store:           deps.Store,
+		startAt:         time.Now(),
 	}
 	s.handler = s.routes()
 	return s
@@ -155,6 +193,8 @@ func (s *Server) routes() http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/version", s.handleVersion)
 	api.HandleFunc("GET /api/v1/system/status", s.handleSystemStatus)
+	api.HandleFunc("GET /api/v1/system/config/status", s.handleConfigStatus)
+	api.HandleFunc("POST /api/v1/system/config/reload", s.handleConfigReload)
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", s.handleESLAPI)
 	}
@@ -165,6 +205,17 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("DELETE /api/v1/domains/{domain}/devices/{extension}", s.handleDeviceDelete)
 	api.HandleFunc("GET /api/v1/domains/{domain}/cdr/calls", s.handleCDRCalls)
 	api.HandleFunc("GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}", s.handleCDRCall)
+	api.HandleFunc("GET /api/v1/domains/{domain}/trunks", s.handleTrunks)
+	api.HandleFunc("POST /api/v1/domains/{domain}/trunks", s.handleTrunkCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/trunks/{name}", s.handleTrunk)
+	api.HandleFunc("GET /api/v1/domains/{domain}/trunks/{name}/state", s.handleTrunkState)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/trunks/{name}", s.handleTrunkUpdate)
+	api.HandleFunc("DELETE /api/v1/domains/{domain}/trunks/{name}", s.handleTrunkDelete)
+	api.HandleFunc("GET /api/v1/domains/{domain}/outbound-routes", s.handleOutboundRoutes)
+	api.HandleFunc("POST /api/v1/domains/{domain}/outbound-routes", s.handleOutboundRouteCreate)
+	api.HandleFunc("GET /api/v1/domains/{domain}/outbound-routes/{name}", s.handleOutboundRoute)
+	api.HandleFunc("PUT /api/v1/domains/{domain}/outbound-routes/{name}", s.handleOutboundRouteUpdate)
+	api.HandleFunc("DELETE /api/v1/domains/{domain}/outbound-routes/{name}", s.handleOutboundRouteDelete)
 	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes", s.handleInboundRoutes)
 	api.HandleFunc("POST /api/v1/domains/{domain}/inbound-routes", s.handleInboundRouteCreate)
 	api.HandleFunc("GET /api/v1/domains/{domain}/inbound-routes/{destination}", s.handleInboundRoute)

@@ -26,9 +26,9 @@ domain=ssa.dialme.cn
 user=15626585645
 ```
 
-- `user` 非空：返回该分机；
-- `user` 为空：返回该 domain 下所有 enabled 分机；
-- 该 domain 在 `devices` 中**一条记录都没有**：返回空
+- `user` 非空：依次查 `devices` 和 `remote-register` trunk，返回该用户；
+- `user` 为空：返回该 domain 下所有 enabled 分机和 remote-register trunk；
+- 该 domain 在 `devices` 和 remote-register trunk 中**一条记录都没有**：返回空
   `<document type="freeswitch/xml"></document>`，由 FreeSWITCH 回退到本地静态
   directory，避免首次切换 xml_curl 时因未导入分机导致全部无法注册；
 - 该 domain 已有设备记录，但请求的分机不存在或 disabled：返回
@@ -41,8 +41,9 @@ user=15626585645
 </document>
 ```
 
-> 一个 domain 只要在 `devices` 里存在任意记录（包括 disabled），就视为已接管：
-> 未导入的分机不会被静态 XML 兜底。切换前应把该 domain 的所有分机导入。
+> 一个 domain 只要在 `devices` 或 remote-register trunk 中存在任意记录（包括
+> disabled），就视为已接管：未导入的用户不会被静态 XML 兜底。切换前应把该
+> domain 的所有分机/trunk 注册账号导入。
 
 生成的目录示例：
 
@@ -130,11 +131,56 @@ user=15626585645
 - 非 `opencc` context 返回空 `<document type="freeswitch/xml"></document>`，
   FreeSWITCH 会回退到本地静态 XML。
 
+## opencc_outbound dialplan
+
+已注册分机拨外部号码时，静态 `default.xml` 将其转到 `opencc_outbound`：
+
+```xml
+<extension name="opencc_outbound_test">
+  <condition field="destination_number" expression="^9[0-9]{3,}$">
+    <action application="transfer" data="${destination_number} XML opencc_outbound"/>
+  </condition>
+</extension>
+```
+
+`/fs/xml` 读取配置快照：
+
+- 按最长 `match_prefix` 和 priority 选 outbound route；
+- 应用 `strip_digits` / `prepend`；
+- 选择 caller ID；
+- `peer`/`register`：`bridge sofia/gateway/<gateway>/<number>`；
+- `remote-register`：`bridge user/<register_user>@<domain>`。
+
+## sofia.conf 动态 gateway
+
+`section=configuration&key_value=sofia.conf` 返回由 trunk 生成的 sofia 配置：
+
+- `peer` → `register=false`；
+- `register` → `register=true` + 认证；
+- `remote-register` 不生成 gateway；
+- profile 模板内置在 opencc 中，gateway 从 `trunks` 表注入。
+
+启用 configuration binding 后，静态 `sip_profiles/gateways/*.xml` 不再生效。
+切换前必须把现有 gateway 导入 `trunks`，否则会丢失线路。
+
+trunk 变更后 opencc 会通过后台 reload worker（2 秒 debounce）执行：
+
+```bash
+fs_cli -x "reloadxml"
+fs_cli -x "sofia profile default rescan"
+```
+
+删除/禁用 gateway 时先执行：
+
+```bash
+fs_cli -x "sofia profile default killgw <gateway_name>"
+```
+
 ## 测试环境配置
 
 ### `xml_curl.conf.xml`
 
-同时绑定 dialplan 和 directory：
+同时绑定 dialplan、directory 和 configuration：
 
 ```xml
 <configuration name="xml_curl.conf" description="cURL XML Gateway">
@@ -142,14 +188,15 @@ user=15626585645
     <binding name="opencc">
       <param name="gateway-url"
              value="http://192.168.6.76:32180/fs/xml"
-             bindings="dialplan directory"/>
+             bindings="dialplan directory configuration"/>
       <param name="timeout" value="5"/>
     </binding>
   </bindings>
 </configuration>
 ```
 
-切换前先把现有分机写入 `devices` 表，否则会无法注册。
+切换前先把现有分机写入 `devices`、现有 gateway 写入 `trunks`，否则会无法注册
+或丢失线路。
 
 ### `default.xml` 测试入口
 

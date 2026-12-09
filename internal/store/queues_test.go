@@ -71,7 +71,7 @@ func TestQueueRepositoryCRUD(t *testing.T) {
 		t.Fatalf("unexpected updated queue: %+v", loaded)
 	}
 
-	if err := repo.ReplaceMembers(ctx, domain, name, []acd.QueueMember{{Extension: "1004", Penalty: 0, Enabled: true}}); err != nil {
+	if err := repo.ReplaceMembers(ctx, domain, name, []acd.QueueMember{{Extension: "1004", Penalty: 0, Enabled: true}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = repo.LoadQueue(ctx, domain, name)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
@@ -114,6 +115,25 @@ func (s *Server) handleFlow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, flowResponseFrom(*item))
 }
 
+func (s *Server) validateFlowQueues(ctx context.Context, domain string, flow ivr.Flow) error {
+	if s.queues == nil {
+		return nil
+	}
+	for _, node := range flow.Nodes {
+		if node.Runable != "queue" {
+			continue
+		}
+		name := strings.TrimSpace(fmt.Sprint(node.Args["queue"]))
+		if _, err := s.queues.LoadQueue(ctx, domain, name); err != nil {
+			if errors.Is(err, acd.ErrQueueNotFound) {
+				return fmt.Errorf("%w: queue %q not found", store.ErrFlowInvalid, name)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 	if s.flows == nil || s.flowCache == nil {
 		writeFlowUnavailable(w, r)
@@ -135,6 +155,10 @@ func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, err := flowFromBody(domain, flowID, body, true)
 	if err != nil {
+		writeFlowError(w, r, err)
+		return
+	}
+	if err := s.validateFlowQueues(r.Context(), domain, flow); err != nil {
 		writeFlowError(w, r, err)
 		return
 	}
@@ -232,6 +256,10 @@ func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request)
 	}
 	flow, err := flowFromBody(domain, flowID, body, false)
 	if err != nil {
+		writeFlowError(w, r, err)
+		return
+	}
+	if err := s.validateFlowQueues(r.Context(), domain, flow); err != nil {
 		writeFlowError(w, r, err)
 		return
 	}

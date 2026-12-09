@@ -2,6 +2,7 @@ package fsxml
 
 import (
 	"context"
+	_ "embed"
 	"encoding/xml"
 	"errors"
 	"strconv"
@@ -10,10 +11,17 @@ import (
 	"github.com/sjlit/opencc/internal/store"
 )
 
+//go:embed sofia_profile.xml
+var sofiaProfileTemplate string
+
 // DefaultDialplanContext is the FreeSWITCH context served by the opencc entry
 // dialplan. Other contexts return an empty document so FreeSWITCH can fall
 // back to its local XML configuration.
 const DefaultDialplanContext = "opencc"
+
+// OutboundDialplanContext is used by registered extensions dialing external
+// numbers. The static default context transfers those calls here.
+const OutboundDialplanContext = "opencc_outbound"
 
 // InboundRouteProvider resolves a called number to a flow. It is intentionally
 // small so store.InboundRouteRepository can implement it without coupling the
@@ -30,12 +38,28 @@ type DeviceProvider interface {
 	CountDevices(ctx context.Context, domain string) (int64, error)
 }
 
+// TrunkProvider supplies remote-register trunks, which also appear in the
+// FreeSWITCH directory so their gateways can register to us.
+type TrunkProvider interface {
+	GetRemoteRegister(ctx context.Context, domain, user string) (*store.Trunk, error)
+	ListRemoteRegisters(ctx context.Context, domain string) ([]store.Trunk, error)
+	CountRemoteRegisters(ctx context.Context, domain string) (int64, error)
+	ListGateways(ctx context.Context) ([]store.Trunk, error)
+}
+
+// OutboundRouteProvider resolves an external number to a trunk.
+type OutboundRouteProvider interface {
+	LookupOutbound(ctx context.Context, domain, destination string) (*store.OutboundRoute, *store.Trunk, error)
+}
+
 // StaticProvider serves the minimal opencc entry dialplan and, when a device
 // provider is configured, the MySQL-backed directory. Business flow
 // definitions live in the Go flow engine, not in this XML.
 type StaticProvider struct {
-	routes  InboundRouteProvider
-	devices DeviceProvider
+	routes   InboundRouteProvider
+	devices  DeviceProvider
+	trunks   TrunkProvider
+	outbound OutboundRouteProvider
 }
 
 func NewStaticProvider(routes ...InboundRouteProvider) *StaticProvider {
@@ -54,8 +78,17 @@ func NewProvider(routes InboundRouteProvider, devices DeviceProvider) *StaticPro
 	return p
 }
 
+// NewFullProvider wires directory trunks and outbound routing in addition to
+// the original device/inbound providers.
+func NewFullProvider(routes InboundRouteProvider, devices DeviceProvider, trunks TrunkProvider, outbound OutboundRouteProvider) *StaticProvider {
+	p := NewProvider(routes, devices)
+	p.trunks = trunks
+	p.outbound = outbound
+	return p
+}
+
 func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]byte, error) {
-	if p.devices == nil {
+	if p.devices == nil && p.trunks == nil {
 		// Backward-compatible behavior: let FreeSWITCH fall back to static XML.
 		return []byte(emptyXML), nil
 	}
@@ -65,49 +98,208 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 	}
 	user = strings.TrimSpace(user)
 	if user != "" {
-		device, err := p.devices.GetDevice(ctx, domain, user)
-		if err != nil {
-			if errors.Is(err, store.ErrDeviceNotFound) {
-				// An entirely unconfigured domain is treated as "not migrated
-				// yet" so FreeSWITCH can fall back to static XML during the
-				// initial xml_curl rollout. Once any device exists, missing or
-				// disabled users are denied.
-				count, countErr := p.devices.CountDevices(ctx, domain)
-				if countErr != nil {
-					return nil, countErr
+		if p.devices != nil {
+			device, err := p.devices.GetDevice(ctx, domain, user)
+			if err == nil {
+				if !device.Enabled {
+					return []byte(directoryNotFoundXML), nil
 				}
-				if count == 0 {
-					return []byte(emptyXML), nil
-				}
-				return []byte(directoryNotFoundXML), nil
+				return marshalDirectory(domain, []directoryUserConfig{directoryUserFromDevice(*device)})
 			}
+			if !errors.Is(err, store.ErrDeviceNotFound) {
+				return nil, err
+			}
+		}
+		if p.trunks != nil {
+			trunk, err := p.trunks.GetRemoteRegister(ctx, domain, user)
+			if err == nil {
+				return marshalDirectory(domain, []directoryUserConfig{directoryUserFromTrunk(*trunk)})
+			}
+			if !errors.Is(err, store.ErrTrunkNotFound) {
+				return nil, err
+			}
+		}
+		// An entirely unconfigured domain is treated as "not migrated yet" so
+		// FreeSWITCH can fall back to static XML during the initial rollout.
+		total, err := p.directoryCount(ctx, domain)
+		if err != nil {
 			return nil, err
 		}
-		if !device.Enabled {
-			return []byte(directoryNotFoundXML), nil
+		if total == 0 {
+			return []byte(emptyXML), nil
 		}
-		return marshalDirectory(domain, []store.Device{*device})
+		return []byte(directoryNotFoundXML), nil
 	}
 
-	devices, err := p.devices.ListDevices(ctx, domain)
+	users := make([]directoryUserConfig, 0)
+	if p.devices != nil {
+		devices, err := p.devices.ListDevices(ctx, domain)
+		if err != nil {
+			return nil, err
+		}
+		for _, device := range devices {
+			if device.Enabled {
+				users = append(users, directoryUserFromDevice(device))
+			}
+		}
+		if len(devices) == 0 && p.trunks == nil {
+			return []byte(emptyXML), nil
+		}
+	}
+	if p.trunks != nil {
+		trunks, err := p.trunks.ListRemoteRegisters(ctx, domain)
+		if err != nil {
+			return nil, err
+		}
+		for _, trunk := range trunks {
+			users = append(users, directoryUserFromTrunk(trunk))
+		}
+	}
+	if len(users) == 0 {
+		total, err := p.directoryCount(ctx, domain)
+		if err != nil {
+			return nil, err
+		}
+		if total == 0 {
+			return []byte(emptyXML), nil
+		}
+	}
+	return marshalDirectory(domain, users)
+}
+
+func (p *StaticProvider) directoryCount(ctx context.Context, domain string) (int64, error) {
+	var total int64
+	if p.devices != nil {
+		count, err := p.devices.CountDevices(ctx, domain)
+		if err != nil {
+			return 0, err
+		}
+		total += count
+	}
+	if p.trunks != nil {
+		count, err := p.trunks.CountRemoteRegisters(ctx, domain)
+		if err != nil {
+			return 0, err
+		}
+		total += count
+	}
+	return total, nil
+}
+
+// Configuration serves the sofia.conf generated from peer/register trunks.
+// remote-register trunks are directory users, not gateways, and are skipped.
+func (p *StaticProvider) Configuration(ctx context.Context, name string) ([]byte, error) {
+	if name != "sofia.conf" || p.trunks == nil {
+		return []byte(emptyXML), nil
+	}
+	trunks, err := p.trunks.ListGateways(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(devices) == 0 {
-		// Same rollout rule as the single-user path: an empty table falls back
-		// to the local static directory instead of serving an empty domain.
-		return []byte(emptyXML), nil
+	gateways := make([]string, 0, len(trunks))
+	for _, trunk := range trunks {
+		if trunk.Mode != store.TrunkModePeer && trunk.Mode != store.TrunkModeRegister {
+			continue
+		}
+		gateways = append(gateways, gatewayXML(trunk))
 	}
-	enabled := devices[:0]
-	for _, device := range devices {
-		if device.Enabled {
-			enabled = append(enabled, device)
+	profile := injectGateways(sofiaProfileTemplate, gateways)
+	body := `<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml">
+  <section name="configuration">
+    <configuration name="sofia.conf" description="opencc dynamic sofia profile">
+      <global_settings>
+        <param name="log-level" value="0"/>
+      </global_settings>
+      <profiles>
+` + profile + `
+      </profiles>
+    </configuration>
+  </section>
+</document>`
+	return []byte(body), nil
+}
+
+func injectGateways(profile string, gateways []string) string {
+	start := strings.Index(profile, "<gateways>")
+	end := strings.Index(profile, "</gateways>")
+	if start < 0 || end < start {
+		return profile
+	}
+	start += len("<gateways>")
+	var body strings.Builder
+	body.WriteString("\n")
+	for _, gateway := range gateways {
+		body.WriteString("    ")
+		body.WriteString(gateway)
+		body.WriteString("\n")
+	}
+	body.WriteString("  ")
+	return profile[:start] + body.String() + profile[end:]
+}
+
+func gatewayXML(trunk store.Trunk) string {
+	register := "false"
+	if trunk.Mode == store.TrunkModeRegister {
+		register = "true"
+	}
+	fromDomain := trunk.FromDomain
+	if fromDomain == "" {
+		fromDomain = trunk.Domain
+	}
+	fromUser := trunk.FromUser
+	if fromUser == "" {
+		fromUser = trunk.Username
+	}
+	var b strings.Builder
+	b.WriteString(`<gateway name="`)
+	b.WriteString(escapeXMLValue(trunk.GatewayName))
+	b.WriteString(`">`)
+	writeGatewayParam(&b, "proxy", trunk.Proxy)
+	writeGatewayParam(&b, "register", register)
+	if trunk.Mode == store.TrunkModeRegister {
+		writeGatewayParam(&b, "username", trunk.Username)
+		writeGatewayParam(&b, "password", trunk.Password)
+		writeGatewayParam(&b, "from-domain", fromDomain)
+		if fromUser != "" {
+			writeGatewayParam(&b, "from-user", fromUser)
+		}
+		writeGatewayParam(&b, "expire-seconds", strconv.Itoa(trunk.ExpireSeconds))
+		writeGatewayParam(&b, "retry-seconds", strconv.Itoa(trunk.RetrySeconds))
+	} else {
+		writeGatewayParam(&b, "from-domain", fromDomain)
+		if fromUser != "" {
+			writeGatewayParam(&b, "from-user", fromUser)
 		}
 	}
-	return marshalDirectory(domain, enabled)
+	if trunk.CallerIDNumber != "" {
+		writeGatewayParam(&b, "caller-id-in-from", "true")
+		if trunk.Mode == store.TrunkModePeer {
+			writeGatewayParam(&b, "from-user", trunk.CallerIDNumber)
+		}
+	}
+	if trunk.CodecPrefs != "" {
+		writeGatewayParam(&b, "codec-prefs", trunk.CodecPrefs)
+	}
+	b.WriteString(`</gateway>`)
+	return b.String()
+}
+
+func writeGatewayParam(b *strings.Builder, name, value string) {
+	if value == "" {
+		return
+	}
+	b.WriteString(`<param name="`)
+	b.WriteString(escapeXMLValue(name))
+	b.WriteString(`" value="`)
+	b.WriteString(escapeXMLValue(value))
+	b.WriteString(`"/>`)
 }
 
 func (p *StaticProvider) Dialplan(ctx context.Context, params map[string]string) ([]byte, error) {
+	if params["context"] == OutboundDialplanContext {
+		return p.outboundDialplan(ctx, params)
+	}
 	if params["context"] != DefaultDialplanContext {
 		return []byte(emptyXML), nil
 	}
@@ -160,6 +352,105 @@ func openccEntryDialplan(domain, flowID string, flowVersion int) string {
           <action application="export" data="cc_domain=` + domain + `"/>
           <action application="answer"/>
           <action application="park"/>
+        </condition>
+      </extension>
+    </context>
+  </section>
+</document>`
+}
+
+func (p *StaticProvider) outboundDialplan(ctx context.Context, params map[string]string) ([]byte, error) {
+	domain := strings.ToLower(strings.TrimSpace(params["domain"]))
+	if domain == "" {
+		domain = "default"
+	}
+	destination := strings.TrimSpace(params["destination"])
+	if p.outbound == nil || destination == "" {
+		return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
+	}
+	route, trunk, err := p.outbound.LookupOutbound(ctx, domain, destination)
+	if err != nil {
+		if errors.Is(err, store.ErrOutboundRouteNotFound) || errors.Is(err, store.ErrTrunkNotFound) {
+			return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
+		}
+		return nil, err
+	}
+	if route.StripDigits > len(destination) {
+		return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
+	}
+	number := route.Prepend + destination[route.StripDigits:]
+	callerNumber := strings.TrimSpace(params["caller_number"])
+	callerName := strings.TrimSpace(params["caller_name"])
+	switch route.CallerIDMode {
+	case "trunk":
+		if trunk.CallerIDNumber != "" {
+			callerNumber = trunk.CallerIDNumber
+		}
+		if trunk.CallerIDName != "" {
+			callerName = trunk.CallerIDName
+		}
+	case "custom":
+		callerNumber = route.CallerIDNumber
+	}
+	if callerNumber == "" {
+		callerNumber = number
+	}
+	if callerName == "" {
+		callerName = callerNumber
+	}
+	endpoint := ""
+	if trunk.Mode == store.TrunkModeRemoteRegister {
+		if trunk.RegisterUser == "" {
+			return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
+		}
+		endpoint = "user/" + trunk.RegisterUser + "@" + domain
+	} else {
+		if trunk.GatewayName == "" {
+			return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
+		}
+		endpoint = "sofia/gateway/" + trunk.GatewayName + "/" + number
+	}
+	return []byte(outboundDialplanXML(domain, route.Name, trunk.Name, number, callerName, callerNumber, endpoint)), nil
+}
+
+func escapeXMLValue(value string) string {
+	var builder strings.Builder
+	if err := xml.EscapeText(&builder, []byte(value)); err != nil {
+		return ""
+	}
+	return builder.String()
+}
+
+func outboundDialplanXML(domain, routeName, trunkName, number, callerName, callerNumber, endpoint string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml">
+  <section name="dialplan">
+    <context name="` + OutboundDialplanContext + `">
+      <extension name="opencc_outbound_entry">
+        <condition field="destination_number" expression="^.*$">
+          <action application="set" data="cc_domain=` + escapeXMLValue(domain) + `"/>
+          <action application="set" data="cc_outbound_route=` + escapeXMLValue(routeName) + `"/>
+          <action application="set" data="cc_trunk=` + escapeXMLValue(trunkName) + `"/>
+          <action application="set" data="cc_outbound_number=` + escapeXMLValue(number) + `"/>
+          <action application="set" data="effective_caller_id_name=` + escapeXMLValue(callerName) + `"/>
+          <action application="set" data="effective_caller_id_number=` + escapeXMLValue(callerNumber) + `"/>
+          <action application="export" data="cc_domain=` + escapeXMLValue(domain) + `"/>
+          <action application="bridge" data="` + escapeXMLValue(endpoint) + `"/>
+        </condition>
+      </extension>
+    </context>
+  </section>
+</document>`
+}
+
+func outboundHangupDialplan(cause string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml">
+  <section name="dialplan">
+    <context name="` + OutboundDialplanContext + `">
+      <extension name="opencc_outbound_entry">
+        <condition field="destination_number" expression="^.*$">
+          <action application="hangup" data="` + escapeXMLValue(cause) + `"/>
         </condition>
       </extension>
     </context>
@@ -226,7 +517,17 @@ type directoryDocument struct {
 	Section directorySection `xml:"section"`
 }
 
-func marshalDirectory(domain string, devices []store.Device) ([]byte, error) {
+type directoryUserConfig struct {
+	ID             string
+	Password       string
+	DisplayName    string
+	UserContext    string
+	CallerIDName   string
+	CallerIDNumber string
+	CallTimeout    int
+}
+
+func marshalDirectory(domain string, users []directoryUserConfig) ([]byte, error) {
 	doc := directoryDocument{
 		Type: "freeswitch/xml",
 		Section: directorySection{
@@ -239,13 +540,13 @@ func marshalDirectory(domain string, devices []store.Device) ([]byte, error) {
 				}},
 				Groups: directoryGroups{Group: directoryGroup{
 					Name:  "default",
-					Users: directoryUsers{User: make([]directoryUser, 0, len(devices))},
+					Users: directoryUsers{User: make([]directoryUser, 0, len(users))},
 				}},
 			},
 		},
 	}
-	for _, device := range devices {
-		doc.Section.Domain.Groups.Group.Users.User = append(doc.Section.Domain.Groups.Group.Users.User, directoryUserFromDevice(device))
+	for _, user := range users {
+		doc.Section.Domain.Groups.Group.Users.User = append(doc.Section.Domain.Groups.Group.Users.User, directoryUserXML(user))
 	}
 	body, err := xml.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -254,33 +555,33 @@ func marshalDirectory(domain string, devices []store.Device) ([]byte, error) {
 	return append([]byte(xml.Header), body...), nil
 }
 
-func directoryUserFromDevice(device store.Device) directoryUser {
-	extension := strings.TrimSpace(device.Extension)
-	displayName := strings.TrimSpace(device.DisplayName)
+func directoryUserXML(config directoryUserConfig) directoryUser {
+	extension := strings.TrimSpace(config.ID)
+	displayName := strings.TrimSpace(config.DisplayName)
 	if displayName == "" {
 		displayName = extension
 	}
-	callerName := strings.TrimSpace(device.CallerIDName)
+	callerName := strings.TrimSpace(config.CallerIDName)
 	if callerName == "" {
 		callerName = displayName
 	}
-	callerNumber := strings.TrimSpace(device.CallerIDNumber)
+	callerNumber := strings.TrimSpace(config.CallerIDNumber)
 	if callerNumber == "" {
 		callerNumber = extension
 	}
-	userContext := strings.TrimSpace(device.UserContext)
+	userContext := strings.TrimSpace(config.UserContext)
 	if userContext == "" {
 		userContext = "default"
 	}
-	callTimeout := device.CallTimeout
+	callTimeout := config.CallTimeout
 	if callTimeout <= 0 {
 		callTimeout = 30
 	}
-	user := directoryUser{
+	return directoryUser{
 		ID: extension,
 		Params: directoryParams{Param: []directoryValue{
-			{Name: "password", Value: device.Password},
-			{Name: "vm-password", Value: device.Password},
+			{Name: "password", Value: config.Password},
+			{Name: "vm-password", Value: config.Password},
 		}},
 		Variables: directoryVariables{Variable: []directoryValue{
 			{Name: "toll_allow", Value: "domestic,international,local"},
@@ -294,5 +595,29 @@ func directoryUserFromDevice(device store.Device) directoryUser {
 			{Name: "ring_timeout", Value: strconv.Itoa(callTimeout)},
 		}},
 	}
-	return user
+}
+
+func directoryUserFromDevice(device store.Device) directoryUserConfig {
+	extension := strings.TrimSpace(device.Extension)
+	return directoryUserConfig{
+		ID:             extension,
+		Password:       device.Password,
+		DisplayName:    device.DisplayName,
+		UserContext:    device.UserContext,
+		CallerIDName:   device.CallerIDName,
+		CallerIDNumber: device.CallerIDNumber,
+		CallTimeout:    device.CallTimeout,
+	}
+}
+
+func directoryUserFromTrunk(trunk store.Trunk) directoryUserConfig {
+	return directoryUserConfig{
+		ID:             strings.TrimSpace(trunk.RegisterUser),
+		Password:       trunk.RegisterPassword,
+		DisplayName:    trunk.Name,
+		UserContext:    "default",
+		CallerIDName:   trunk.CallerIDName,
+		CallerIDNumber: trunk.CallerIDNumber,
+		CallTimeout:    30,
+	}
 }

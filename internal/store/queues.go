@@ -24,7 +24,7 @@ func (r *QueueRepository) LoadQueue(ctx context.Context, domain, name string) (*
 	row := r.db.QueryRowContext(ctx, `
 SELECT id, domain, name, strategy, max_wait, ring_timeout, retry_delay, wrap_up,
        max_waiting, service_level, moh, tts_engine, tts_voice, announce_interval,
-       announce_template, enabled
+       announce_template, enabled, version
 FROM queues
 WHERE domain = ? AND name = ?`, domain, name)
 	def, id, err := scanQueueRow(row)
@@ -49,7 +49,7 @@ func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]acd.
 	rows, err := r.db.QueryContext(ctx, `
 SELECT id, domain, name, strategy, max_wait, ring_timeout, retry_delay, wrap_up,
        max_waiting, service_level, moh, tts_engine, tts_voice, announce_interval,
-       announce_template, enabled
+       announce_template, enabled, version
 FROM queues
 WHERE domain = ?
 ORDER BY name`, domain)
@@ -98,11 +98,12 @@ func scanQueueRow(row rowScanner) (*acd.QueueDefinition, int64, error) {
 		maxWait, ringTimeout, retryDelay, wrapUp  int
 		maxWaiting, serviceLevel, announceSeconds int
 		enabled                                   int
+		version                                   uint64
 	)
 	if err := row.Scan(
 		&id, &def.Domain, &def.Name, &strategy, &maxWait, &ringTimeout, &retryDelay, &wrapUp,
 		&maxWaiting, &serviceLevel, &def.MOH, &def.TTSEngine, &def.TTSVoice, &announceSeconds,
-		&def.AnnounceTemplate, &enabled,
+		&def.AnnounceTemplate, &enabled, &version,
 	); err != nil {
 		return nil, 0, err
 	}
@@ -115,6 +116,7 @@ func scanQueueRow(row rowScanner) (*acd.QueueDefinition, int64, error) {
 	def.ServiceLevel = time.Duration(serviceLevel) * time.Second
 	def.AnnounceInterval = time.Duration(announceSeconds) * time.Second
 	def.Enabled = enabled != 0
+	def.Version = version
 	return &def, id, nil
 }
 
@@ -195,18 +197,33 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 		}
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	query := `
 UPDATE queues
 SET strategy = ?, max_wait = ?, ring_timeout = ?, retry_delay = ?, wrap_up = ?,
     max_waiting = ?, service_level = ?, moh = ?, tts_engine = ?, tts_voice = ?,
-    announce_interval = ?, announce_template = ?, enabled = ?
-WHERE id = ?`,
+    announce_interval = ?, announce_template = ?, enabled = ?, version = version + 1
+WHERE id = ?`
+	args := []any{
 		string(def.Strategy), seconds(def.MaxWait), seconds(def.RingTimeout),
 		seconds(def.RetryDelay), seconds(def.WrapUp), def.MaxWaiting,
 		seconds(def.ServiceLevel), def.MOH, def.TTSEngine, def.TTSVoice,
 		seconds(def.AnnounceInterval), def.AnnounceTemplate, boolInt(def.Enabled),
-		queueID); err != nil {
+		queueID,
+	}
+	if def.Version > 0 {
+		query += " AND version = ?"
+		args = append(args, def.Version)
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
 		return fmt.Errorf("update queue %s/%s: %w", def.Domain, def.Name, err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrVersionConflict
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM queue_members WHERE queue_id = ?", queueID); err != nil {
 		return err
@@ -217,7 +234,7 @@ WHERE id = ?`,
 	return tx.Commit()
 }
 
-func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember) error {
+func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedVersion uint64) error {
 	normalized := acd.QueueDefinition{Domain: domain, Name: name, Members: members, Enabled: true}
 	if err := acd.NormalizeQueueDefinition(&normalized); err != nil {
 		return err
@@ -229,16 +246,29 @@ func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name strin
 	defer tx.Rollback()
 	var queueID int64
 	if err := tx.QueryRowContext(ctx,
-		"SELECT id FROM queues WHERE domain = ? AND name = ?", domain, name).Scan(&queueID); err != nil {
+		"SELECT id FROM queues WHERE domain = ? AND name = ? FOR UPDATE", domain, name).Scan(&queueID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return acd.ErrQueueNotFound
 		}
 		return err
 	}
+	if expectedVersion > 0 {
+		var current uint64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT version FROM queues WHERE id = ?", queueID).Scan(&current); err != nil {
+			return err
+		}
+		if current != expectedVersion {
+			return ErrVersionConflict
+		}
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM queue_members WHERE queue_id = ?", queueID); err != nil {
 		return err
 	}
 	if err := insertMembers(ctx, tx, queueID, normalized.Members); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE queues SET version = version + 1 WHERE id = ?", queueID); err != nil {
 		return err
 	}
 	return tx.Commit()

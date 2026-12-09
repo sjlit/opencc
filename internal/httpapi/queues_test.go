@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/store"
 )
 
 type fakeQueueStore struct {
@@ -62,6 +63,7 @@ func (f *fakeQueueStore) CreateQueue(_ context.Context, def acd.QueueDefinition)
 	if _, ok := f.defs[key]; ok {
 		return acd.ErrQueueExists
 	}
+	def.Version = 1
 	f.defs[key] = def
 	f.lastWrite = def
 	return nil
@@ -72,15 +74,20 @@ func (f *fakeQueueStore) UpdateQueue(_ context.Context, def acd.QueueDefinition)
 		return f.err
 	}
 	key := queueStoreKey(def.Domain, def.Name)
-	if _, ok := f.defs[key]; !ok {
+	existing, ok := f.defs[key]
+	if !ok {
 		return acd.ErrQueueNotFound
 	}
+	if def.Version > 0 && def.Version != existing.Version {
+		return store.ErrVersionConflict
+	}
+	def.Version = existing.Version + 1
 	f.defs[key] = def
 	f.lastWrite = def
 	return nil
 }
 
-func (f *fakeQueueStore) ReplaceMembers(_ context.Context, domain, name string, members []acd.QueueMember) error {
+func (f *fakeQueueStore) ReplaceMembers(_ context.Context, domain, name string, members []acd.QueueMember, expectedVersion uint64) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -89,7 +96,11 @@ func (f *fakeQueueStore) ReplaceMembers(_ context.Context, domain, name string, 
 	if !ok {
 		return acd.ErrQueueNotFound
 	}
+	if expectedVersion > 0 && expectedVersion != def.Version {
+		return store.ErrVersionConflict
+	}
 	def.Members = members
+	def.Version++
 	f.defs[key] = def
 	return nil
 }
@@ -207,7 +218,7 @@ func TestQueueCRUD(t *testing.T) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	update := `{"strategy":"longest-idle-agent","max_wait":90,"ring_timeout":25,"enabled":true}`
+	update := `{"strategy":"longest-idle-agent","max_wait":90,"ring_timeout":25,"enabled":true,"version":1}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/domains/example.com/queues/support", update))
 	if rec.Code != http.StatusOK {
@@ -223,7 +234,7 @@ func TestQueueCRUD(t *testing.T) {
 		t.Fatalf("PUT should reset omitted fields: %+v", got)
 	}
 
-	members := `{"members":[{"extension":"1002","penalty":0,"enabled":true}]}`
+	members := `{"members":[{"extension":"1002","penalty":0,"enabled":true}],"version":2}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/domains/example.com/queues/support/members", members))
 	if rec.Code != http.StatusOK {

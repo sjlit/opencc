@@ -257,3 +257,182 @@ func TestStaticProviderDynamicDirectoryError(t *testing.T) {
 		t.Fatalf("expected provider error, got %v", err)
 	}
 }
+
+type fakeTrunkProvider struct {
+	remote   map[string]store.Trunk
+	list     []store.Trunk
+	gateways []store.Trunk
+	err      error
+}
+
+func (f fakeTrunkProvider) GetRemoteRegister(_ context.Context, domain, user string) (*store.Trunk, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	trunk, ok := f.remote[domain+"/"+user]
+	if !ok {
+		return nil, store.ErrTrunkNotFound
+	}
+	return &trunk, nil
+}
+
+func (f fakeTrunkProvider) ListRemoteRegisters(context.Context, string) ([]store.Trunk, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.list, nil
+}
+
+func (f fakeTrunkProvider) CountRemoteRegisters(context.Context, string) (int64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	return int64(len(f.list)), nil
+}
+
+func (f fakeTrunkProvider) ListGateways(context.Context) ([]store.Trunk, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.gateways, nil
+}
+
+type fakeOutboundProvider struct {
+	route *store.OutboundRoute
+	trunk *store.Trunk
+	err   error
+}
+
+func (f fakeOutboundProvider) LookupOutbound(context.Context, string, string) (*store.OutboundRoute, *store.Trunk, error) {
+	return f.route, f.trunk, f.err
+}
+
+func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
+	trunks := fakeTrunkProvider{
+		list: []store.Trunk{{
+			Domain:           "ssa.dialme.cn",
+			Name:             "remote-a",
+			Mode:             store.TrunkModeRemoteRegister,
+			RegisterUser:     "gw100",
+			RegisterPassword: "pwd100",
+			Enabled:          true,
+		}},
+		remote: map[string]store.Trunk{
+			"ssa.dialme.cn/gw100": {
+				Domain:           "ssa.dialme.cn",
+				Name:             "remote-a",
+				Mode:             store.TrunkModeRemoteRegister,
+				RegisterUser:     "gw100",
+				RegisterPassword: "pwd100",
+				Enabled:          true,
+			},
+		},
+	}
+	provider := NewFullProvider(nil, fakeDeviceProvider{}, trunks, nil)
+	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "gw100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := string(body)
+	if !strings.Contains(xml, `<user id="gw100">`) || !strings.Contains(xml, `name="password" value="pwd100"`) {
+		t.Fatalf("remote-register trunk missing from directory: %s", xml)
+	}
+}
+
+func TestStaticProviderOutboundDialplan(t *testing.T) {
+	route := &store.OutboundRoute{
+		Domain:       "ssa.dialme.cn",
+		Name:         "nine",
+		MatchPrefix:  "9",
+		StripDigits:  1,
+		Prepend:      "0",
+		TrunkName:    "peer-a",
+		CallerIDMode: "trunk",
+		Enabled:      true,
+	}
+	trunk := &store.Trunk{
+		Domain:      "ssa.dialme.cn",
+		Name:        "peer-a",
+		Mode:        store.TrunkModePeer,
+		GatewayName: "cc_peer-a",
+		Enabled:     true,
+	}
+	provider := NewFullProvider(nil, nil, nil, fakeOutboundProvider{route: route, trunk: trunk})
+	body, err := provider.Dialplan(context.Background(), map[string]string{
+		"context":       OutboundDialplanContext,
+		"domain":        "ssa.dialme.cn",
+		"destination":   "90123",
+		"caller_number": "1001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := string(body)
+	for _, fragment := range []string{
+		`<context name="opencc_outbound">`,
+		`data="cc_outbound_route=nine"`,
+		`data="cc_outbound_number=00123"`,
+		`data="sofia/gateway/cc_peer-a/00123"`,
+	} {
+		if !strings.Contains(xml, fragment) {
+			t.Fatalf("outbound dialplan missing %q:\n%s", fragment, xml)
+		}
+	}
+
+	trunk.Mode = store.TrunkModeRemoteRegister
+	trunk.GatewayName = ""
+	trunk.RegisterUser = "gw100"
+	body, err = provider.Dialplan(context.Background(), map[string]string{
+		"context":     OutboundDialplanContext,
+		"domain":      "ssa.dialme.cn",
+		"destination": "90123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `data="user/gw100@ssa.dialme.cn"`) {
+		t.Fatalf("remote-register outbound endpoint missing:\n%s", body)
+	}
+}
+
+func TestStaticProviderConfigurationGateways(t *testing.T) {
+	provider := NewFullProvider(nil, nil, fakeTrunkProvider{gateways: []store.Trunk{
+		{
+			Domain:      "ssa.dialme.cn",
+			Name:        "peer-a",
+			Mode:        store.TrunkModePeer,
+			GatewayName: "cc_peer-a",
+			Proxy:       "192.0.2.10:5060",
+			Enabled:     true,
+		},
+		{
+			Domain:        "ssa.dialme.cn",
+			Name:          "register-a",
+			Mode:          store.TrunkModeRegister,
+			GatewayName:   "cc_register-a",
+			Proxy:         "sip.example.com:5060",
+			Username:      "user",
+			Password:      "pass",
+			FromDomain:    "example.com",
+			ExpireSeconds: 600,
+			RetrySeconds:  30,
+			Enabled:       true,
+		},
+	}}, nil)
+	body, err := provider.Configuration(context.Background(), "sofia.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := string(body)
+	for _, fragment := range []string{
+		`<configuration name="sofia.conf"`,
+		`<gateway name="cc_peer-a">`,
+		`<gateway name="cc_register-a">`,
+		`<param name="register" value="true"/>`,
+		`<param name="username" value="user"/>`,
+	} {
+		if !strings.Contains(xml, fragment) {
+			t.Fatalf("configuration missing %q:\n%s", fragment, xml)
+		}
+	}
+}

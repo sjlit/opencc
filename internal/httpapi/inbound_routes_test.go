@@ -56,6 +56,7 @@ func (f *fakeInboundRouteStore) CreateInboundRoute(_ context.Context, route stor
 		return store.ErrInboundRouteExists
 	}
 	now := time.Now()
+	route.Version = 1
 	route.CreatedAt = now
 	route.UpdatedAt = now
 	f.routes[key] = route
@@ -70,6 +71,10 @@ func (f *fakeInboundRouteStore) UpdateInboundRoute(_ context.Context, route stor
 	if !ok {
 		return store.ErrInboundRouteNotFound
 	}
+	if route.Version > 0 && route.Version != existing.Version {
+		return store.ErrVersionConflict
+	}
+	route.Version = existing.Version + 1
 	route.CreatedAt = existing.CreatedAt
 	route.UpdatedAt = time.Now()
 	f.routes[key] = route
@@ -128,7 +133,7 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 	}
 
 	rec = inboundRouteRequest(t, s, http.MethodPut, "/api/v1/domains/example.com/inbound-routes/9999",
-		`{"flow_id":"support","flow_version":2,"enabled":false}`)
+		`{"flow_id":"support","flow_version":2,"enabled":false,"version":1}`)
 	if rec.Code != http.StatusOK ||
 		!strings.Contains(rec.Body.String(), `"flow_id":"support"`) ||
 		!strings.Contains(rec.Body.String(), `"enabled":false`) {

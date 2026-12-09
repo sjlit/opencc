@@ -306,6 +306,7 @@ type inboundRoute struct {
 	FlowID      string `json:"flow_id"`
 	FlowVersion int    `json:"flow_version"`
 	Enabled     bool   `json:"enabled"`
+	Version     uint64 `json:"version"`
 }
 
 func (c *apiClient) getRoute(ctx context.Context, domain, destination string) (*inboundRoute, error) {
@@ -336,6 +337,11 @@ func (c *apiClient) setRoute(ctx context.Context, domain, destination, flowID st
 func (c *apiClient) setRouteVersion(ctx context.Context, domain string, route inboundRoute) error {
 	if route.Destination == "" {
 		return fmt.Errorf("route destination is required")
+	}
+	if route.Version == 0 {
+		if existing, err := c.getRoute(ctx, domain, route.Destination); err == nil && existing != nil {
+			route.Version = existing.Version
+		}
 	}
 	status, data, err := c.do(ctx, http.MethodPut, "/api/v1/domains/"+domain+"/inbound-routes/"+route.Destination, route)
 	if err != nil {
@@ -375,6 +381,7 @@ type queueMemberBody struct {
 }
 
 type queueBody struct {
+	Version          uint64            `json:"version,omitempty"`
 	Name             string            `json:"name"`
 	Strategy         string            `json:"strategy"`
 	MaxWait          int               `json:"max_wait"`
@@ -415,6 +422,13 @@ func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, member
 	if status != http.StatusConflict {
 		return fmt.Errorf("create queue %s: HTTP %d %s", name, status, truncate(data))
 	}
+	var existing queueBody
+	if status, err = c.getJSON(ctx, "/api/v1/domains/"+domain+"/queues/"+name, &existing); err != nil {
+		return err
+	} else if status != http.StatusOK {
+		return fmt.Errorf("get queue %s: HTTP %d", name, status)
+	}
+	body.Version = existing.Version
 	status, data, err = c.do(ctx, http.MethodPut, "/api/v1/domains/"+domain+"/queues/"+name, body)
 	if err != nil {
 		return err

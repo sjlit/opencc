@@ -1,0 +1,275 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/store"
+)
+
+type fakeTrunkStore struct {
+	mutex  sync.Mutex
+	trunks map[string]store.Trunk
+}
+
+func newFakeTrunkStore() *fakeTrunkStore {
+	return &fakeTrunkStore{trunks: make(map[string]store.Trunk)}
+}
+
+func (f *fakeTrunkStore) ListTrunks(_ context.Context, domain string) ([]store.Trunk, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	result := make([]store.Trunk, 0)
+	for key, trunk := range f.trunks {
+		if strings.HasPrefix(key, domain+"/") {
+			result = append(result, trunk)
+		}
+	}
+	return result, nil
+}
+
+func (f *fakeTrunkStore) GetTrunk(_ context.Context, domain, name string) (*store.Trunk, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	trunk, ok := f.trunks[domain+"/"+name]
+	if !ok {
+		return nil, store.ErrTrunkNotFound
+	}
+	return &trunk, nil
+}
+
+func (f *fakeTrunkStore) CreateTrunk(_ context.Context, trunk store.Trunk) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := trunk.Domain + "/" + trunk.Name
+	if _, ok := f.trunks[key]; ok {
+		return store.ErrTrunkExists
+	}
+	trunk.Version = 1
+	trunk.CreatedAt = time.Now()
+	trunk.UpdatedAt = trunk.CreatedAt
+	f.trunks[key] = trunk
+	return nil
+}
+
+func (f *fakeTrunkStore) UpdateTrunk(_ context.Context, trunk store.Trunk) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := trunk.Domain + "/" + trunk.Name
+	existing, ok := f.trunks[key]
+	if !ok {
+		return store.ErrTrunkNotFound
+	}
+	if trunk.Version > 0 && trunk.Version != existing.Version {
+		return store.ErrVersionConflict
+	}
+	trunk.Version = existing.Version + 1
+	trunk.CreatedAt = existing.CreatedAt
+	trunk.UpdatedAt = time.Now()
+	f.trunks[key] = trunk
+	return nil
+}
+
+func (f *fakeTrunkStore) DeleteTrunk(_ context.Context, domain, name string) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := domain + "/" + name
+	if _, ok := f.trunks[key]; !ok {
+		return store.ErrTrunkNotFound
+	}
+	delete(f.trunks, key)
+	return nil
+}
+
+type fakeOutboundRouteStore struct {
+	mutex  sync.Mutex
+	routes map[string]store.OutboundRoute
+}
+
+func newFakeOutboundRouteStore() *fakeOutboundRouteStore {
+	return &fakeOutboundRouteStore{routes: make(map[string]store.OutboundRoute)}
+}
+
+func (f *fakeOutboundRouteStore) ListOutboundRoutes(_ context.Context, domain string) ([]store.OutboundRoute, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	result := make([]store.OutboundRoute, 0)
+	for key, route := range f.routes {
+		if strings.HasPrefix(key, domain+"/") {
+			result = append(result, route)
+		}
+	}
+	return result, nil
+}
+
+func (f *fakeOutboundRouteStore) GetOutboundRoute(_ context.Context, domain, name string) (*store.OutboundRoute, error) {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	route, ok := f.routes[domain+"/"+name]
+	if !ok {
+		return nil, store.ErrOutboundRouteNotFound
+	}
+	return &route, nil
+}
+
+func (f *fakeOutboundRouteStore) CreateOutboundRoute(_ context.Context, route store.OutboundRoute) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := route.Domain + "/" + route.Name
+	if _, ok := f.routes[key]; ok {
+		return store.ErrOutboundRouteExists
+	}
+	route.Version = 1
+	route.CreatedAt = time.Now()
+	route.UpdatedAt = route.CreatedAt
+	f.routes[key] = route
+	return nil
+}
+
+func (f *fakeOutboundRouteStore) UpdateOutboundRoute(_ context.Context, route store.OutboundRoute) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := route.Domain + "/" + route.Name
+	existing, ok := f.routes[key]
+	if !ok {
+		return store.ErrOutboundRouteNotFound
+	}
+	if route.Version > 0 && route.Version != existing.Version {
+		return store.ErrVersionConflict
+	}
+	route.Version = existing.Version + 1
+	route.CreatedAt = existing.CreatedAt
+	route.UpdatedAt = time.Now()
+	f.routes[key] = route
+	return nil
+}
+
+func (f *fakeOutboundRouteStore) DeleteOutboundRoute(_ context.Context, domain, name string) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := domain + "/" + name
+	if _, ok := f.routes[key]; !ok {
+		return store.ErrOutboundRouteNotFound
+	}
+	delete(f.routes, key)
+	return nil
+}
+
+func newTrunkTestServer(trunks TrunkStore, routes OutboundRouteStore) *Server {
+	cfg := config.Default()
+	cfg.Auth.APIKey = "secret"
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(Deps{Config: cfg, Logger: logger, Trunks: trunks, OutboundRoutes: routes})
+}
+
+func trunkTestRequest(method, path, body string) *http.Request {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("X-API-Key", "secret")
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func TestTrunkCRUDAndVersion(t *testing.T) {
+	trunks := newFakeTrunkStore()
+	s := newTrunkTestServer(trunks, newFakeOutboundRouteStore())
+
+	body := `{
+		"name":"peer-a",
+		"mode":"peer",
+		"proxy":"192.0.2.10:5060",
+		"enabled":true
+	}`
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/trunks", body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	var created trunkResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Version != 1 || created.GatewayName == "" || created.PasswordSet {
+		t.Fatalf("unexpected trunk: %+v", created)
+	}
+
+	update := `{"name":"peer-a","mode":"peer","proxy":"192.0.2.11:5060","transport":"udp","enabled":true,"version":1}`
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/trunks/peer-a", update))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated trunkResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Proxy != "192.0.2.11:5060" || updated.Version != 2 {
+		t.Fatalf("unexpected updated trunk: %+v", updated)
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/trunks/peer-a", update))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "CONFIG_VERSION_CONFLICT") {
+		t.Fatalf("expected version conflict, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodDelete, "/api/v1/domains/ssa.dialme.cn/trunks/peer-a", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOutboundRouteCRUDAndVersion(t *testing.T) {
+	trunks := newFakeTrunkStore()
+	trunks.trunks["ssa.dialme.cn/peer-a"] = store.Trunk{
+		Domain: "ssa.dialme.cn", Name: "peer-a", Mode: store.TrunkModePeer,
+		GatewayName: "cc_peer-a", Proxy: "192.0.2.10:5060", Enabled: true, Version: 1,
+	}
+	routes := newFakeOutboundRouteStore()
+	s := newTrunkTestServer(trunks, routes)
+
+	body := `{
+		"name":"nine",
+		"priority":10,
+		"match_prefix":"9",
+		"strip_digits":1,
+		"trunk_name":"peer-a",
+		"caller_id_mode":"trunk",
+		"enabled":true
+	}`
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPost, "/api/v1/domains/ssa.dialme.cn/outbound-routes", body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	var created outboundRouteResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Version != 1 || created.MatchPrefix != "9" {
+		t.Fatalf("unexpected route: %+v", created)
+	}
+
+	update := `{"priority":5,"match_prefix":"9","strip_digits":1,"trunk_name":"peer-a","caller_id_mode":"trunk","enabled":true,"version":1}`
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/outbound-routes/nine", update))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated outboundRouteResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Version != 2 || updated.Priority != 5 {
+		t.Fatalf("unexpected updated route: %+v", updated)
+	}
+}

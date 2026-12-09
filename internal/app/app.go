@@ -22,18 +22,20 @@ import (
 )
 
 type App struct {
-	cfg        *config.Config
-	logger     *slog.Logger
-	store      *store.Store
-	nodes      *esl.NodeManager
-	calls      *telephony.Manager
-	flow       *ivr.Manager
-	connect    *telephony.ConnectManager
-	acdMgr     acd.Manager
-	cdrWriter  *cdr.Writer
-	flowWriter *cdr.FlowWriter
-	janitor    *cdr.Janitor
-	api        *httpapi.Server
+	cfg             *config.Config
+	logger          *slog.Logger
+	store           *store.Store
+	nodes           *esl.NodeManager
+	calls           *telephony.Manager
+	flow            *ivr.Manager
+	connect         *telephony.ConnectManager
+	acdMgr          acd.Manager
+	cdrWriter       *cdr.Writer
+	flowWriter      *cdr.FlowWriter
+	janitor         *cdr.Janitor
+	snapshots       *store.SnapshotManager
+	gatewayReloader *GatewayReloader
+	api             *httpapi.Server
 }
 
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
@@ -44,6 +46,11 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	if err = st.Migrate(ctx); err != nil {
 		_ = st.Close()
 		return nil, err
+	}
+	snapshots := st.SnapshotManager()
+	if err = snapshots.Reload(ctx); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("load config snapshot: %w", err)
 	}
 
 	clients := make([]*esl.Client, 0, len(cfg.FreeSWITCH.Nodes))
@@ -77,6 +84,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	domains := telephony.NewDomainRouter(cfg.Telephony.DefaultDomain, domainRoutes, allNodes)
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
 	cdrStore := st.CDR()
+	gatewayReloader := NewGatewayReloader(nodes, logger)
 	cdrWriter := cdr.NewWriter(cdrStore, logger)
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
@@ -148,37 +156,43 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Connect: connect,
 	})
 	api := httpapi.New(httpapi.Deps{
-		Config:        cfg,
-		Logger:        logger,
-		Nodes:         nodes,
-		Calls:         calls,
-		Service:       control,
-		Extensions:    control,
-		Queues:        st.Queues(),
-		ACD:           acdMgr,
-		QueueStates:   acdMgr,
-		Devices:       st.Devices(),
-		CDR:           cdrStore,
-		Flows:         st.Flows(),
-		FlowCache:     flow,
-		FSXML:         fsxml.NewProvider(st.InboundRoutes(), st.Devices()),
-		InboundRoutes: st.InboundRoutes(),
-		Store:         st,
+		Config:          cfg,
+		Logger:          logger,
+		Nodes:           nodes,
+		Calls:           calls,
+		Service:         control,
+		Extensions:      control,
+		Queues:          st.Queues(),
+		ACD:             acdMgr,
+		QueueStates:     acdMgr,
+		Devices:         st.Devices(),
+		CDR:             cdrStore,
+		Flows:           st.Flows(),
+		FlowCache:       flow,
+		FSXML:           fsxml.NewFullProvider(snapshots, snapshots, snapshots, snapshots),
+		ConfigSnapshot:  snapshots,
+		GatewayReloader: gatewayReloader,
+		InboundRoutes:   st.InboundRoutes(),
+		Trunks:          st.Trunks(),
+		OutboundRoutes:  st.OutboundRoutes(),
+		Store:           st,
 	})
 
 	return &App{
-		cfg:        cfg,
-		logger:     logger,
-		store:      st,
-		nodes:      nodes,
-		calls:      calls,
-		flow:       flow,
-		connect:    connect,
-		acdMgr:     acdMgr,
-		cdrWriter:  cdrWriter,
-		flowWriter: flowWriter,
-		janitor:    janitor,
-		api:        api,
+		cfg:             cfg,
+		logger:          logger,
+		store:           st,
+		nodes:           nodes,
+		calls:           calls,
+		flow:            flow,
+		connect:         connect,
+		acdMgr:          acdMgr,
+		cdrWriter:       cdrWriter,
+		flowWriter:      flowWriter,
+		janitor:         janitor,
+		snapshots:       snapshots,
+		gatewayReloader: gatewayReloader,
+		api:             api,
 	}, nil
 }
 
@@ -204,6 +218,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.janitor != nil {
 		go a.janitor.Run(runCtx)
+	}
+	if a.gatewayReloader != nil {
+		go a.gatewayReloader.Run(runCtx)
 	}
 
 	srv := &http.Server{

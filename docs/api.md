@@ -31,8 +31,38 @@ GET /readyz
 ```http
 GET  /api/v1/version
 GET  /api/v1/system/status
+GET  /api/v1/system/config/status
+POST /api/v1/system/config/reload
 POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 ```
+
+`GET /api/v1/system/config/status` 返回配置快照：
+
+```json
+{
+  "generation": 12,
+  "loaded_at": "2026-12-09T10:00:00+08:00",
+  "devices": 2,
+  "inbound_routes": 1,
+  "trunks": 3,
+  "outbound_routes": 2
+}
+```
+
+`POST /api/v1/system/config/reload`：
+
+```json
+{
+  "nodes": ["fs1"],
+  "scope": "all",
+  "profile": "default"
+}
+```
+
+- `scope`：`all` / `gateway`；
+- 请求进入后台 reload worker，2 秒内合并；
+- worker 执行 `reloadxml` + `sofia profile <profile> rescan`；
+- 接口返回 `202 reload_requested`，不等待命令完成。
 
 `POST /api/v1/system/esl/api`：
 
@@ -75,8 +105,9 @@ POST /api/v1/domains/ssa.dialme.cn/devices
 }
 ```
 
-- 响应不返回 `password`，只返回 `password_set: true/false`；
+- 响应不返回 `password`，只返回 `password_set: true/false` 和 `version`；
 - 列表会返回 disabled 设备；`/fs/xml` directory 只返回 enabled 设备；
+- `PUT` 必须带 `version`，版本不匹配返回 `409 CONFIG_VERSION_CONFLICT`；
 - `PUT` 时 `password` 为空表示保留原密码，`enabled` 省略表示保留原值，其他字段按请求替换；
 - `contact` 目前只保存，directory 的 domain dial-string 仍使用默认值；
 - 新增/修改后下一次 REGISTER/认证立即生效；已经存在的注册不会被主动踢掉，
@@ -119,9 +150,10 @@ POST /api/v1/domains/ssa.dialme.cn/inbound-routes
 
 - `destination` 是精确被叫号码，允许 `+ * # . @ - _` 等字符；
 - `flow_version=0` 表示该 flow 的最新 enabled 版本；
+- 创建/更新时校验 flow/version 是否存在且 enabled；
 - 路由禁用或删除后，该被叫号码回到 `default` flow；
-- `/fs/xml` 每次请求直接查 MySQL，修改后不需要重启；当前没有路由缓存；
-- flow 必须存在，否则通话进入 flow 加载失败流程；API 暂不做引用校验。
+- `/fs/xml` 读取内存配置快照，修改成功后自动重建，不需要重启；
+- `PUT` 必须带 `version`，冲突返回 `409 CONFIG_VERSION_CONFLICT`。
 
 错误码：
 
@@ -129,6 +161,112 @@ POST /api/v1/domains/ssa.dialme.cn/inbound-routes
 - `409 INBOUND_ROUTE_EXISTS`：同 domain/destination 已存在；
 - `400 INVALID_ARGUMENT`：destination/flow_id/version 非法；
 - `503 INBOUND_ROUTE_STORE_UNAVAILABLE`：路由存储未配置。
+
+## Trunk
+
+trunk 是外呼线路，全部配置存 MySQL，支持三种模式：
+
+- `peer`：点对点/IP 白名单，不注册；
+- `register`：FreeSWITCH 注册到外部线路；
+- `remote-register`：外部网关注册到 FreeSWITCH。
+
+```http
+GET    /api/v1/domains/{domain}/trunks
+POST   /api/v1/domains/{domain}/trunks
+GET    /api/v1/domains/{domain}/trunks/{name}
+GET    /api/v1/domains/{domain}/trunks/{name}/state
+PUT    /api/v1/domains/{domain}/trunks/{name}
+DELETE /api/v1/domains/{domain}/trunks/{name}
+```
+
+创建示例：
+
+```json
+{
+  "name": "carrier-a",
+  "mode": "register",
+  "profile": "default",
+  "gateway_name": "carrier-a",
+  "proxy": "sip.carrier.example:5060",
+  "transport": "udp",
+  "username": "10086",
+  "password": "secret",
+  "from_domain": "carrier.example",
+  "expire_seconds": 600,
+  "retry_seconds": 30,
+  "caller_id_number": "4008001234",
+  "enabled": true
+}
+```
+
+remote-register 示例：
+
+```json
+{
+  "name": "customer-gw",
+  "mode": "remote-register",
+  "register_user": "gw100",
+  "register_password": "secret",
+  "caller_id_number": "gw100",
+  "enabled": true
+}
+```
+
+说明：
+
+- `peer`/`register` 用于生成 `sofia.conf` 中的 gateway；
+- `gateway_name` 省略时按 domain+name 自动生成；
+- `peer` 不保存用户名密码，按 IP 白名单；
+- `register` 必须提供 `proxy`、`username`、`password`；
+- `remote-register` 不生成 gateway，`register_user/password` 会合并进 directory；
+- trunk 的 `register_user` 不能与同 domain 的 device extension 冲突；
+- 密码不回显，只返回 `password_set` / `register_password_set`；
+- `PUT` 必须带 `version`，冲突返回 `409 CONFIG_VERSION_CONFLICT`；
+- trunk 变更后 opencc 会刷新配置快照，并触发 `reloadxml` + `sofia profile <profile> rescan`；
+- 删除/禁用 gateway 会先 `killgw`；
+- `GET .../state` 返回 remote-register 的 SIP 注册状态，或 register gateway 的
+  `sofia status gateway` 文本。
+
+错误码：
+
+- `404 TRUNK_NOT_FOUND`；
+- `409 TRUNK_EXISTS`；
+- `409 TRUNK_IN_USE`：仍有 outbound route 引用；
+- `409 DIRECTORY_USER_EXISTS`：remote-register 用户名与设备冲突；
+- `409 CONFIG_VERSION_CONFLICT`；
+- `400 INVALID_ARGUMENT`：模式字段组合或号码格式非法；
+- `503 TRUNK_STORE_UNAVAILABLE`。
+
+## Outbound route
+
+```http
+GET    /api/v1/domains/{domain}/outbound-routes
+POST   /api/v1/domains/{domain}/outbound-routes
+GET    /api/v1/domains/{domain}/outbound-routes/{name}
+PUT    /api/v1/domains/{domain}/outbound-routes/{name}
+DELETE /api/v1/domains/{domain}/outbound-routes/{name}
+```
+
+```json
+{
+  "name": "mobile",
+  "priority": 10,
+  "match_prefix": "9",
+  "strip_digits": 1,
+  "prepend": "0",
+  "trunk_name": "carrier-a",
+  "caller_id_mode": "trunk",
+  "caller_id_number": "",
+  "enabled": true
+}
+```
+
+- 匹配规则：最长 `match_prefix` 优先，同前缀按 `priority`；
+- 被叫处理：先去掉 `strip_digits` 位，再拼 `prepend`；
+- `caller_id_mode`：`trunk` / `extension` / `custom`；
+- `trunk_name` 必须是同 domain 下 enabled 的 trunk；
+- `PUT` 必须带 `version`；
+- 不支持正则，只有前缀匹配。
 
 ## 流程管理
 
@@ -220,6 +358,8 @@ PUT    /api/v1/domains/{domain}/queues/{name}/members
 
 - `PUT` 是完整替换：未提供的字段使用默认值，未提供 `members` 会清空成员；
   仅更新成员请使用 `PUT .../members`；
+- `PUT` 和 `PUT .../members` 必须带 `version`，冲突返回 `409 CONFIG_VERSION_CONFLICT`；
+- 队列成员必须是同 domain 下存在的设备；
 - 服务写入 `queues`/`queue_members` 后调用 ACD `ReloadQueue`；
 - `strategy` 支持 `longest-idle-agent`、`round-robin`；
 - `penalty` 越小优先级越高；
@@ -745,14 +885,38 @@ Content-Type: application/x-www-form-urlencoded
 默认关闭；只有 `fsxml.enabled=true` 且配置了 provider 时才可用。
 `fsxml.allowed_cidrs` 非空时会校验来源 IP。
 
-`/fs/xml` 提供 directory 和 dialplan 两类 section：
+`/fs/xml` 提供 directory、dialplan 和 configuration 三类 section：
 
-- `section=directory`：从 MySQL `devices` 生成分机 XML；domain 没有任何设备记录时
-  返回空文档回退静态 directory，已有设备记录但分机不存在/禁用时返回
-  `user not found`；
+- `section=directory`：从 MySQL `devices` 和 remote-register trunk 生成用户 XML；
+  domain 完全没有配置时返回空文档回退静态 directory，已有配置但用户不存在/禁用
+  时返回 `user not found`；
 - `Hunt-Context=opencc`：返回 `opencc` entry dialplan；
-- 其他 context：返回空 `<document type="freeswitch/xml"></document>`，
-  由 FreeSWITCH 回退到本地静态 XML。
+- `Hunt-Context=opencc_outbound`：按 outbound route/trunk 生成外呼 bridge；
+- `section=configuration` + `key_value=sofia.conf`：从 peer/register trunk 生成
+  sofia gateway 列表；
+- 其他 context / configuration：返回空文档，由 FreeSWITCH 回退本地静态 XML。
+
+`opencc_outbound` dialplan 负责：
+
+```text
+set cc_domain
+set cc_outbound_route
+set cc_trunk
+set cc_outbound_number
+set effective_caller_id_name/number
+peer/register:     bridge sofia/gateway/<gateway>/<number>
+remote-register:   bridge user/<register_user>@<domain>
+```
+
+`mod_xml_curl` 的测试环境绑定为：
+
+```xml
+bindings="dialplan directory configuration"
+```
+
+启用 configuration 后会接管 `sofia.conf`，**所有 gateway 必须先在 trunks 表中
+创建**；静态 `sip_profiles/gateways/*.xml` 不再生效。trunk 变更后执行
+`reloadxml` + `sofia profile <profile> rescan`。
 
 `opencc` entry dialplan 负责：
 
@@ -778,8 +942,6 @@ park
 `/fs/xml` 从 channel 变量提取 domain（`variable_cc_transfer_domain`、
 `variable_cc_domain`、`variable_domain_name`、`variable_sip_to_host`），并写入
 `cc_domain`。被叫号码来自 `Caller-Destination-Number` /
-`Hunt-Destination-Number`；opencc 按 `domain + destination` 查询
+`Hunt-Destination-Number`；opencc 从配置快照按 `domain + destination` 查询
 `inbound_routes`，命中时使用 route 的 `flow_id/flow_version`，否则回退
 `default` flow。后续 Flow 按 `{domain, flow_id, version}` 加载。
-
-`mod_xml_curl` 只绑定 `bindings="dialplan"`，不绑定 directory。

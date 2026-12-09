@@ -3,21 +3,24 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
 )
 
 var inboundDestinationPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.@\-]{1,64}$`)
 
 type inboundRouteBody struct {
-	Destination string `json:"destination"`
-	FlowID      string `json:"flow_id"`
-	FlowVersion int    `json:"flow_version"`
-	Enabled     *bool  `json:"enabled"`
+	Destination string  `json:"destination"`
+	FlowID      string  `json:"flow_id"`
+	FlowVersion int     `json:"flow_version"`
+	Enabled     *bool   `json:"enabled"`
+	Version     *uint64 `json:"version"`
 }
 
 type inboundRouteResponse struct {
@@ -26,6 +29,7 @@ type inboundRouteResponse struct {
 	FlowID      string    `json:"flow_id"`
 	FlowVersion int       `json:"flow_version"`
 	Enabled     bool      `json:"enabled"`
+	Version     uint64    `json:"version"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -72,6 +76,19 @@ func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, inboundRouteResponseFrom(*route))
 }
 
+func (s *Server) validateInboundRouteFlow(ctx context.Context, route store.InboundRoute) error {
+	if s.flows == nil || !route.Enabled {
+		return nil
+	}
+	if _, err := s.flows.LoadFlowVersion(ctx, route.Domain, route.FlowID, route.FlowVersion); err != nil {
+		if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
+			return fmt.Errorf("flow %s version %d not found", route.FlowID, route.FlowVersion)
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request) {
 	if s.inboundRoutes == nil {
 		writeInboundRouteUnavailable(w, r)
@@ -91,10 +108,15 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 		writeInboundRouteError(w, r, err)
 		return
 	}
+	if err := s.validateInboundRouteFlow(r.Context(), route); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
 	if err := s.inboundRoutes.CreateInboundRoute(r.Context(), route); err != nil {
 		writeInboundRouteError(w, r, err)
 		return
 	}
+	s.reloadSnapshot(r.Context())
 	created, err := s.inboundRoutes.GetInboundRoute(r.Context(), route.Domain, route.Destination)
 	if err != nil {
 		writeInboundRouteError(w, r, err)
@@ -130,9 +152,17 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "destination does not match path", requestID(r.Context()))
 		return
 	}
+	if body.Version == nil {
+		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
+		return
+	}
 	route, err := inboundRouteFromBody(domain, body, false, *existing)
 	if err != nil {
 		writeInboundRouteError(w, r, err)
+		return
+	}
+	if err := s.validateInboundRouteFlow(r.Context(), route); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
 	route.Destination = destination
@@ -140,6 +170,7 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 		writeInboundRouteError(w, r, err)
 		return
 	}
+	s.reloadSnapshot(r.Context())
 	updated, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
 	if err != nil {
 		writeInboundRouteError(w, r, err)
@@ -165,6 +196,7 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 		writeInboundRouteError(w, r, err)
 		return
 	}
+	s.reloadSnapshot(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -197,12 +229,17 @@ func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, e
 	} else if !creating {
 		enabled = existing.Enabled
 	}
+	var routeVersion uint64
+	if body.Version != nil {
+		routeVersion = *body.Version
+	}
 	return store.InboundRoute{
 		Domain:      domain,
 		Destination: destination,
 		FlowID:      flowID,
 		FlowVersion: version,
 		Enabled:     enabled,
+		Version:     routeVersion,
 	}, nil
 }
 
@@ -222,6 +259,7 @@ func inboundRouteResponseFrom(route store.InboundRoute) inboundRouteResponse {
 		FlowID:      route.FlowID,
 		FlowVersion: route.FlowVersion,
 		Enabled:     route.Enabled,
+		Version:     route.Version,
 		CreatedAt:   route.CreatedAt,
 		UpdatedAt:   route.UpdatedAt,
 	}
@@ -250,6 +288,8 @@ func writeInboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "INBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrInboundRouteExists):
 		writeError(w, http.StatusConflict, "INBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrVersionConflict):
+		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "INBOUND_ROUTE_TIMEOUT", err.Error(), requestID(r.Context()))
 	default:

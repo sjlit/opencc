@@ -1,6 +1,7 @@
 package fsxml
 
 import (
+	"context"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +14,10 @@ type Options struct {
 	Enabled      bool
 	AllowAll     bool
 	AllowedCIDRs []string
+}
+
+type configurationProvider interface {
+	Configuration(ctx context.Context, name string) ([]byte, error)
 }
 
 type Handler struct {
@@ -97,16 +102,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params := map[string]string{
-			"domain":      domain,
-			"destination": destination,
-			"user":        user,
-			"context":     r.FormValue("Hunt-Context"),
-			"section":     section,
+			"domain":        domain,
+			"destination":   destination,
+			"user":          user,
+			"context":       r.FormValue("Hunt-Context"),
+			"section":       section,
+			"caller_number": firstFormValue(r, "Caller-Caller-ID-Number", "variable_effective_caller_id_number"),
+			"caller_name":   firstFormValue(r, "Caller-Caller-ID-Name", "variable_effective_caller_id_name"),
 		}
 		body, err := h.provider.Dialplan(r.Context(), params)
 		if err != nil {
 			h.logger.Warn("fsxml dialplan failed", "domain", domain, "error", err)
 			http.Error(w, "dialplan lookup failed", http.StatusBadGateway)
+			return
+		}
+		writeXML(w, body)
+	case "configuration":
+		configProvider, ok := h.provider.(configurationProvider)
+		if !ok {
+			writeXML(w, []byte(emptyXML))
+			return
+		}
+		name := strings.TrimSpace(r.FormValue("key_value"))
+		if name == "" {
+			name = strings.TrimSpace(r.FormValue("key_name"))
+		}
+		body, err := configProvider.Configuration(r.Context(), name)
+		if err != nil {
+			h.logger.Warn("fsxml configuration failed", "name", name, "error", err)
+			http.Error(w, "configuration lookup failed", http.StatusBadGateway)
 			return
 		}
 		writeXML(w, body)
@@ -187,3 +211,12 @@ func writeXML(w http.ResponseWriter, body []byte) {
 
 const emptyXML = `<?xml version="1.0" encoding="UTF-8"?>
 <document type="freeswitch/xml"></document>`
+
+func firstFormValue(r *http.Request, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(r.FormValue(key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}

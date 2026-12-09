@@ -342,6 +342,21 @@ Manager
   queue/transfer/hangup；
 - 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、fs_node。
 
+## 动态配置与 trunk
+
+- 可变配置（devices、queues、inbound_routes、trunks、outbound_routes）带
+  `version`，更新使用乐观锁；冲突返回 `409 CONFIG_VERSION_CONFLICT`；
+- 启动时加载配置快照，写成功后原子替换；`/fs/xml` 的 directory、
+  inbound/outbound dialplan 和 sofia.conf 都读快照，不逐请求查 MySQL；
+- trunk 三种模式：`peer`（IP 白名单）、`register`（FS 注册到线路）、
+  `remote-register`（外部网关注册到 FS）；
+- peer/register trunk 生成 sofia gateway；remote-register trunk 合并进
+  directory，外呼使用 `user/<register_user>@<domain>`；
+- 启用 `configuration` binding 后 opencc 接管 `sofia.conf`；trunk 写成功后
+  `reloadxml` + `sofia profile <profile> rescan`，删除时先 `killgw`；
+- 静态 `sip_profiles/gateways/*.xml` 不再生效，切换前必须把现有 gateway 导入
+  `trunks`。
+
 ## 失败处理
 
 - ESL reader 断开：进入重连，不立即销毁 Call；
@@ -360,7 +375,8 @@ Manager
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
   缓冲队列满时记录告警并丢弃新到达的快照；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；当前同时绑定
-  dialplan 和 directory，directory 依赖 MySQL `devices` 表；
+  dialplan、directory 和 configuration，directory 依赖 MySQL `devices`，sofia.conf
+  依赖 `trunks`；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。
 
 ## 后续阶段

@@ -20,6 +20,7 @@ type InboundRoute struct {
 	FlowID      string
 	FlowVersion int
 	Enabled     bool
+	Version     uint64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -62,7 +63,7 @@ LIMIT 1`, domain, destination).Scan(&flowID, &flowVersion)
 func (r *InboundRouteRepository) ListInboundRoutes(ctx context.Context, domain string) ([]InboundRoute, error) {
 	domain = normalizeFlowDomain(domain)
 	rows, err := r.db.QueryContext(ctx, `
-SELECT domain, destination, flow_id, flow_version, enabled, created_at, updated_at
+SELECT domain, destination, flow_id, flow_version, enabled, version, created_at, updated_at
 FROM inbound_routes
 WHERE domain = ?
 ORDER BY destination`, domain)
@@ -91,7 +92,7 @@ func (r *InboundRouteRepository) GetInboundRoute(ctx context.Context, domain, de
 		return nil, ErrInboundRouteNotFound
 	}
 	route, err := scanInboundRoute(r.db.QueryRowContext(ctx, `
-SELECT domain, destination, flow_id, flow_version, enabled, created_at, updated_at
+SELECT domain, destination, flow_id, flow_version, enabled, version, created_at, updated_at
 FROM inbound_routes
 WHERE domain = ? AND destination = ?
 LIMIT 1`, domain, destination))
@@ -125,11 +126,16 @@ func (r *InboundRouteRepository) UpdateInboundRoute(ctx context.Context, route I
 	route.Domain = normalizeFlowDomain(route.Domain)
 	route.Destination = strings.TrimSpace(route.Destination)
 	route.FlowID = strings.TrimSpace(route.FlowID)
-	result, err := r.db.ExecContext(ctx, `
+	query := `
 UPDATE inbound_routes
-SET flow_id = ?, flow_version = ?, enabled = ?
-WHERE domain = ? AND destination = ?`,
-		route.FlowID, route.FlowVersion, boolInt(route.Enabled), route.Domain, route.Destination)
+SET flow_id = ?, flow_version = ?, enabled = ?, version = version + 1
+WHERE domain = ? AND destination = ?`
+	args := []any{route.FlowID, route.FlowVersion, boolInt(route.Enabled), route.Domain, route.Destination}
+	if route.Version > 0 {
+		query += " AND version = ?"
+		args = append(args, route.Version)
+	}
+	result, err := r.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("update inbound route %s/%s: %w", route.Domain, route.Destination, err)
 	}
@@ -140,15 +146,17 @@ WHERE domain = ? AND destination = ?`,
 	if rows > 0 {
 		return nil
 	}
-	// MySQL reports zero affected rows when the values did not change.
-	var exists int
+	var current uint64
 	if err := r.db.QueryRowContext(ctx, `
-SELECT 1 FROM inbound_routes WHERE domain = ? AND destination = ? LIMIT 1`,
-		route.Domain, route.Destination).Scan(&exists); err != nil {
+SELECT version FROM inbound_routes WHERE domain = ? AND destination = ? LIMIT 1`,
+		route.Domain, route.Destination).Scan(&current); err != nil {
 		if err == sql.ErrNoRows {
 			return ErrInboundRouteNotFound
 		}
 		return fmt.Errorf("check inbound route %s/%s: %w", route.Domain, route.Destination, err)
+	}
+	if route.Version > 0 {
+		return ErrVersionConflict
 	}
 	return nil
 }
@@ -178,10 +186,30 @@ func scanInboundRoute(row rowScanner) (*InboundRoute, error) {
 	)
 	if err := row.Scan(
 		&route.Domain, &route.Destination, &route.FlowID, &route.FlowVersion,
-		&enabled, &route.CreatedAt, &route.UpdatedAt,
+		&enabled, &route.Version, &route.CreatedAt, &route.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
 	route.Enabled = enabled != 0
 	return &route, nil
+}
+
+func (r *InboundRouteRepository) ListAllInboundRoutes(ctx context.Context) ([]InboundRoute, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT domain, destination, flow_id, flow_version, enabled, version, created_at, updated_at
+FROM inbound_routes
+ORDER BY domain, destination`)
+	if err != nil {
+		return nil, fmt.Errorf("list all inbound routes: %w", err)
+	}
+	defer rows.Close()
+	result := make([]InboundRoute, 0)
+	for rows.Next() {
+		route, err := scanInboundRoute(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan all inbound routes: %w", err)
+		}
+		result = append(result, *route)
+	}
+	return result, rows.Err()
 }

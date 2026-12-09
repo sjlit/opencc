@@ -469,6 +469,19 @@ func (c *Client) beginCommand() bool {
 
 // API 执行 FreeSWITCH api 命令，command 不包含 "api " 前缀。
 func (c *Client) API(ctx context.Context, command string) (string, error) {
+	return c.apiWithTimeout(ctx, c.opts.CommandTimeout, command)
+}
+
+// APIWithTimeout runs one API command with a caller-provided timeout. It is
+// used for slow administrative commands such as reloadxml and sofia rescan.
+func (c *Client) APIWithTimeout(ctx context.Context, timeout time.Duration, command string) (string, error) {
+	if timeout <= 0 {
+		timeout = c.opts.CommandTimeout
+	}
+	return c.apiWithTimeout(ctx, timeout, command)
+}
+
+func (c *Client) apiWithTimeout(ctx context.Context, timeout time.Duration, command string) (string, error) {
 	if c.ctx == nil {
 		return "", errors.New("esl client not started")
 	}
@@ -476,7 +489,7 @@ func (c *Client) API(ctx context.Context, command string) (string, error) {
 		return "", errors.New("esl client is closed")
 	}
 	defer c.commandWG.Done()
-	cmdCtx, cancel := c.commandContext(ctx)
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	conn, err := c.acquireWriter(cmdCtx)

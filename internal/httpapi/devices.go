@@ -18,15 +18,16 @@ var (
 )
 
 type deviceBody struct {
-	Extension      string `json:"extension"`
-	DisplayName    string `json:"display_name"`
-	Password       string `json:"password"`
-	CallTimeout    int    `json:"call_timeout"`
-	Contact        string `json:"contact"`
-	UserContext    string `json:"user_context"`
-	CallerIDName   string `json:"caller_id_name"`
-	CallerIDNumber string `json:"caller_id_number"`
-	Enabled        *bool  `json:"enabled"`
+	Extension      string  `json:"extension"`
+	DisplayName    string  `json:"display_name"`
+	Password       string  `json:"password"`
+	CallTimeout    int     `json:"call_timeout"`
+	Contact        string  `json:"contact"`
+	UserContext    string  `json:"user_context"`
+	CallerIDName   string  `json:"caller_id_name"`
+	CallerIDNumber string  `json:"caller_id_number"`
+	Enabled        *bool   `json:"enabled"`
+	Version        *uint64 `json:"version"`
 }
 
 type deviceResponse struct {
@@ -40,6 +41,7 @@ type deviceResponse struct {
 	CallerIDNumber string    `json:"caller_id_number,omitempty"`
 	Enabled        bool      `json:"enabled"`
 	PasswordSet    bool      `json:"password_set"`
+	Version        uint64    `json:"version"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
@@ -109,6 +111,7 @@ func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
 		writeDeviceError(w, r, err)
 		return
 	}
+	s.reloadSnapshot(r.Context())
 	created, err := s.devices.GetDevice(r.Context(), device.Domain, device.Extension)
 	if err != nil {
 		writeDeviceError(w, r, err)
@@ -144,6 +147,10 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "extension does not match path", requestID(r.Context()))
 		return
 	}
+	if body.Version == nil {
+		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
+		return
+	}
 	device, err := deviceFromBody(domain, body, existing)
 	if err != nil {
 		writeDeviceError(w, r, err)
@@ -154,6 +161,7 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 		writeDeviceError(w, r, err)
 		return
 	}
+	s.reloadSnapshot(r.Context())
 	updated, err := s.devices.GetDevice(r.Context(), domain, extension)
 	if err != nil {
 		writeDeviceError(w, r, err)
@@ -179,6 +187,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
 		writeDeviceError(w, r, err)
 		return
 	}
+	s.reloadSnapshot(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "device_deleted",
 		"domain":    domain,
@@ -261,6 +270,10 @@ func deviceFromBody(domain string, body deviceBody, existing *store.Device) (sto
 	} else if existing != nil {
 		enabled = existing.Enabled
 	}
+	var version uint64
+	if body.Version != nil {
+		version = *body.Version
+	}
 	return store.Device{
 		Domain:         domain,
 		Extension:      extension,
@@ -272,6 +285,7 @@ func deviceFromBody(domain string, body deviceBody, existing *store.Device) (sto
 		CallerIDName:   callerIDName,
 		CallerIDNumber: callerIDNumber,
 		Enabled:        enabled,
+		Version:        version,
 	}, nil
 }
 
@@ -287,6 +301,7 @@ func deviceResponseFrom(device store.Device) deviceResponse {
 		CallerIDNumber: device.CallerIDNumber,
 		Enabled:        device.Enabled,
 		PasswordSet:    device.Password != "",
+		Version:        device.Version,
 		CreatedAt:      device.CreatedAt,
 		UpdatedAt:      device.UpdatedAt,
 	}
@@ -311,6 +326,10 @@ func writeDeviceError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "DEVICE_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrDeviceExists):
 		writeError(w, http.StatusConflict, "DEVICE_EXISTS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrVersionConflict):
+		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrDirectoryUserExists):
+		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "DEVICE_STORE_TIMEOUT", err.Error(), requestID(r.Context()))
 	default:

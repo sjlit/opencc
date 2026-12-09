@@ -31,6 +31,7 @@ type QueueMember struct {
 type QueueDefinition struct {
 	Domain           string        `json:"domain"`
 	Name             string        `json:"name"`
+	Version          uint64        `json:"version"`
 	Strategy         Strategy      `json:"strategy"`
 	MaxWait          time.Duration `json:"-"`
 	RingTimeout      time.Duration `json:"-"`

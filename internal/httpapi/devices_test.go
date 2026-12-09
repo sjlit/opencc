@@ -66,6 +66,7 @@ func (f *fakeDeviceStore) CreateDevice(_ context.Context, device store.Device) e
 		return store.ErrDeviceExists
 	}
 	now := time.Now()
+	device.Version = 1
 	device.CreatedAt = now
 	device.UpdatedAt = now
 	f.devices[key] = device
@@ -83,6 +84,10 @@ func (f *fakeDeviceStore) UpdateDevice(_ context.Context, device store.Device) e
 	if !ok {
 		return store.ErrDeviceNotFound
 	}
+	if device.Version > 0 && device.Version != existing.Version {
+		return store.ErrVersionConflict
+	}
+	device.Version = existing.Version + 1
 	device.CreatedAt = existing.CreatedAt
 	device.UpdatedAt = time.Now()
 	f.devices[key] = device
@@ -150,7 +155,7 @@ func TestDeviceCRUD(t *testing.T) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	update := `{"display_name":"pjsua A2","call_timeout":60,"enabled":true}`
+	update := `{"display_name":"pjsua A2","call_timeout":60,"enabled":true,"version":1}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPut, "/api/v1/domains/ssa.dialme.cn/devices/15626585645", update))
 	if rec.Code != http.StatusOK {
