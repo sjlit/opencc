@@ -30,7 +30,7 @@ func (s *Server) metricsHandler() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !allowAll {
-			ip := net.ParseIP(clientIP(r))
+			ip := net.ParseIP(s.clientIP(r))
 			if ip == nil || len(allowed) == 0 {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return

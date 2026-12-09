@@ -52,6 +52,43 @@ freeswitch:
 	}
 }
 
+func TestLoadTrustedProxiesAndCDRWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(`
+http:
+  trusted_proxies: ["127.0.0.1/32", "10.0.0.0/8"]
+database:
+  dsn: "user:pass@tcp(127.0.0.1:3306)/test"
+auth:
+  jwt:
+    secret: "test-secret-at-least-32-bytes-long!!"
+freeswitch:
+  nodes:
+    - name: fs1
+      addr: "127.0.0.1:8021"
+cdr:
+  writer:
+    batch_size: 50
+    max_flush_records: 200
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.HTTP.TrustedProxies) != 2 || cfg.HTTP.TrustedProxies[0] != "127.0.0.1/32" {
+		t.Fatalf("trusted proxies = %v", cfg.HTTP.TrustedProxies)
+	}
+	if cfg.CDR.Writer.BatchSize != 50 || cfg.CDR.Writer.MaxFlushRecords != 200 {
+		t.Fatalf("writer = %+v", cfg.CDR.Writer)
+	}
+	if cfg.CDR.Writer.QueueSize != 4096 {
+		t.Fatalf("writer default queue size = %d", cfg.CDR.Writer.QueueSize)
+	}
+}
+
 func TestLoadRejectsUnknownFields(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -133,6 +170,54 @@ func TestValidateMetricsRequiresCIDR(t *testing.T) {
 	cfg.Metrics.AllowedCIDRs = []string{"192.0.2.0/24"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid metrics config rejected: %v", err)
+	}
+}
+
+func TestValidateTrustedProxies(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.JWT.Secret = testJWTSecret
+	cfg.FreeSWITCH.AllowNoNodes = true
+	cfg.HTTP.TrustedProxies = []string{"10.0.0.0/8", "192.0.2.5", "::1"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid trusted proxies rejected: %v", err)
+	}
+	cfg.HTTP.TrustedProxies = []string{"not-an-ip"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid trusted proxy error")
+	}
+	cfg.HTTP.TrustedProxies = []string{""}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected empty trusted proxy error")
+	}
+}
+
+func TestValidateCDRWriter(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.JWT.Secret = testJWTSecret
+	cfg.FreeSWITCH.AllowNoNodes = true
+	cfg.CDR.Writer = CDRWriter{}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("zero writer config rejected: %v", err)
+	}
+	if cfg.CDR.Writer.QueueSize != 4096 || cfg.CDR.Writer.BatchSize != 100 {
+		t.Fatalf("writer defaults not applied: %+v", cfg.CDR.Writer)
+	}
+
+	cfg.CDR.Writer.BatchSize = 1000
+	cfg.CDR.Writer.MaxPendingRecords = 100
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected max_pending_records validation error")
+	}
+	cfg.CDR.Writer.MaxPendingRecords = 5000
+	cfg.CDR.Writer.MaxFlushRecords = 100
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected max_flush_records validation error")
+	}
+	cfg.CDR.Writer.MaxFlushRecords = 5000
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid writer config rejected: %v", err)
 	}
 }
 

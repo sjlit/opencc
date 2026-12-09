@@ -2,13 +2,18 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/acd"
 )
@@ -45,14 +50,21 @@ type SnapshotStatus struct {
 type SnapshotManager struct {
 	store    *Store
 	current  atomic.Pointer[ConfigSnapshot]
-	previous atomic.Pointer[ConfigSnapshot]
 	reloadMu sync.Mutex
 
 	statusMu            sync.RWMutex
+	logger              *slog.Logger
 	lastAttemptAt       time.Time
 	lastError           string
 	consecutiveFailures int
-	onRecover           func()
+	onRecover           func(base, current *ConfigSnapshot)
+	// recoveryBase is the snapshot that was active when the failure window
+	// began. It is the baseline for re-applying derived state; it is kept
+	// until a recovery run has applied the diff, so a delayed recovery still
+	// sees deletions that happened during the failure window.
+	recoveryBase  *ConfigSnapshot
+	recovering    bool
+	recoveryAgain bool
 
 	// dirty wakes RetryLoop after a failed Reload. It has capacity one so a
 	// burst of failed writes only schedules one retry pass.
@@ -63,10 +75,35 @@ func (s *Store) SnapshotManager() *SnapshotManager {
 	return &SnapshotManager{store: s, dirty: make(chan struct{}, 1)}
 }
 
+// SetLogger installs the logger used for recovery failures. It must be called
+// before SetOnRecover is activated (normally during App startup).
+func (m *SnapshotManager) SetLogger(logger *slog.Logger) {
+	if m == nil {
+		return
+	}
+	m.statusMu.Lock()
+	m.logger = logger
+	m.statusMu.Unlock()
+}
+
+func (m *SnapshotManager) log() *slog.Logger {
+	if m == nil {
+		return slog.Default()
+	}
+	m.statusMu.RLock()
+	logger := m.logger
+	m.statusMu.RUnlock()
+	if logger == nil {
+		return slog.Default()
+	}
+	return logger
+}
+
 // SetOnRecover installs a callback that runs after a Reload succeeds following
-// one or more failures. It is used to re-apply derived state (gateway reloads,
-// ACD queue definitions) that may have missed the failed write.
-func (m *SnapshotManager) SetOnRecover(fn func()) {
+// one or more failures. base is the snapshot captured when the failure window
+// began; current is the new snapshot. The callback may be retried when multiple
+// failures/successes overlap.
+func (m *SnapshotManager) SetOnRecover(fn func(base, current *ConfigSnapshot)) {
 	if m == nil {
 		return
 	}
@@ -125,6 +162,13 @@ func (m *SnapshotManager) recordFailure(err error) {
 		return
 	}
 	m.statusMu.Lock()
+	// Capture the state that was active before the failure window started.
+	// Keeping the first value (rather than the immediately previous snapshot)
+	// makes a delayed recovery still see every deletion that happened while
+	// reloads were failing.
+	if m.recoveryBase == nil {
+		m.recoveryBase = m.current.Load()
+	}
 	m.lastAttemptAt = time.Now()
 	m.consecutiveFailures++
 	m.lastError = err.Error()
@@ -141,14 +185,81 @@ func (m *SnapshotManager) recordSuccess() (recovered bool) {
 	m.lastAttemptAt = time.Now()
 	m.consecutiveFailures = 0
 	m.lastError = ""
-	fn := m.onRecover
-	m.statusMu.Unlock()
-	if recovered && fn != nil {
-		// Re-applying gateways/queues can touch the database and FreeSWITCH.
-		// Never block the caller (often an HTTP handler) on recovery work.
-		go fn()
+	if recovered && m.onRecover != nil {
+		if m.recovering {
+			m.recoveryAgain = true
+		} else {
+			m.recovering = true
+			// Re-applying gateways/queues can touch the database and
+			// FreeSWITCH. Never block the caller (often an HTTP handler).
+			go m.runRecovery()
+		}
 	}
+	m.statusMu.Unlock()
 	return recovered
+}
+
+// runRecovery applies the pending recovery diff and coalesces further failures
+// or successes that happen while it runs. At most one recovery goroutine exists.
+func (m *SnapshotManager) runRecovery() {
+	for {
+		m.statusMu.Lock()
+		fn := m.onRecover
+		base := m.recoveryBase
+		m.recoveryBase = nil
+		current := m.current.Load()
+		m.statusMu.Unlock()
+
+		if fn == nil || current == nil {
+			m.finishRecovery()
+			return
+		}
+		if !m.callRecovery(fn, base, current) {
+			// A panicking callback left derived state partially applied.
+			// Prefer the older base so the next run covers every change in
+			// the failure window; a nil base only means startup was never
+			// applied, so keep any newer base captured meanwhile.
+			m.statusMu.Lock()
+			if base != nil {
+				m.recoveryBase = base
+			}
+			m.recovering = false
+			m.recoveryAgain = false
+			m.statusMu.Unlock()
+			return
+		}
+
+		m.statusMu.Lock()
+		again := m.recoveryAgain || m.recoveryBase != nil
+		m.recoveryAgain = false
+		if !again {
+			m.recovering = false
+			m.statusMu.Unlock()
+			return
+		}
+		m.statusMu.Unlock()
+	}
+}
+
+func (m *SnapshotManager) finishRecovery() {
+	m.statusMu.Lock()
+	m.recovering = false
+	m.recoveryAgain = false
+	m.statusMu.Unlock()
+}
+
+func (m *SnapshotManager) callRecovery(fn func(base, current *ConfigSnapshot), base, current *ConfigSnapshot) (ok bool) {
+	defer func() {
+		if value := recover(); value != nil {
+			m.log().Error("config recovery panic",
+				"panic", value,
+				"stack", string(debug.Stack()),
+			)
+			ok = false
+		}
+	}()
+	fn(base, current)
+	return true
 }
 
 func (m *SnapshotManager) Reload(ctx context.Context) error {
@@ -168,28 +279,65 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 		m.recordFailure(err)
 		return err
 	}
-
-	devices, err := m.store.Devices().ListAllDevices(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	trunks, err := m.store.Trunks().ListAllTrunks(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	inbound, err := m.store.InboundRoutes().ListAllInboundRoutes(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	outbound, err := m.store.OutboundRoutes().ListAllOutboundRoutes(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	queues, err := m.store.Queues().ListAllQueues(ctx)
-	if err != nil {
-		return fail(err)
+	if m.store.db == nil {
+		return fail(errors.New("store database is not configured"))
 	}
 
+	var (
+		devices  []Device
+		trunks   []Trunk
+		inbound  []InboundRoute
+		outbound []OutboundRoute
+		queues   []acd.QueueDefinition
+	)
+	err := m.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		if devices, err = (&DeviceRepository{db: tx}).ListAllDevices(ctx); err != nil {
+			return err
+		}
+		if trunks, err = (&TrunkRepository{db: tx}).ListAllTrunks(ctx); err != nil {
+			return err
+		}
+		if inbound, err = (&InboundRouteRepository{db: tx}).ListAllInboundRoutes(ctx); err != nil {
+			return err
+		}
+		if outbound, err = (&OutboundRouteRepository{db: tx}).ListAllOutboundRoutes(ctx); err != nil {
+			return err
+		}
+		if queues, err = (&QueueRepository{db: tx}).ListAllQueues(ctx); err != nil {
+			return err
+		}
+		return nil
+	}, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	snapshot := buildConfigSnapshot(devices, trunks, inbound, outbound, queues)
+	current := m.current.Load()
+	snapshot.Generation = 1
+	if current != nil {
+		snapshot.Generation = current.Generation + 1
+	}
+	snapshot.LoadedAt = time.Now()
+	m.current.Store(snapshot)
+	unlock()
+	m.recordSuccess()
+	return nil
+}
+
+// buildConfigSnapshot converts the rows read in one transaction into the
+// immutable lookup structure served by /fs/xml.
+func buildConfigSnapshot(
+	devices []Device,
+	trunks []Trunk,
+	inbound []InboundRoute,
+	outbound []OutboundRoute,
+	queues []acd.QueueDefinition,
+) *ConfigSnapshot {
 	snapshot := &ConfigSnapshot{
 		devices:  make(map[string]map[string]Device),
 		inbound:  make(map[string]map[string]InboundRoute),
@@ -255,18 +403,7 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 	sort.Slice(snapshot.gateways, func(i, j int) bool {
 		return snapshot.gateways[i].GatewayName < snapshot.gateways[j].GatewayName
 	})
-
-	previous := m.current.Load()
-	snapshot.Generation = 1
-	if previous != nil {
-		snapshot.Generation = previous.Generation + 1
-	}
-	snapshot.LoadedAt = time.Now()
-	m.current.Store(snapshot)
-	m.previous.Store(previous)
-	unlock()
-	m.recordSuccess()
-	return nil
+	return snapshot
 }
 
 func (m *SnapshotManager) Current() *ConfigSnapshot {
@@ -274,16 +411,6 @@ func (m *SnapshotManager) Current() *ConfigSnapshot {
 		return nil
 	}
 	return m.current.Load()
-}
-
-// Previous returns the snapshot that was active before the latest successful
-// reload. Recovery uses it to find gateways and queues removed by a write whose
-// first reload failed.
-func (m *SnapshotManager) Previous() *ConfigSnapshot {
-	if m == nil {
-		return nil
-	}
-	return m.previous.Load()
 }
 
 func (m *SnapshotManager) Status() SnapshotStatus {

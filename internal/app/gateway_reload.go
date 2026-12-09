@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
@@ -25,6 +26,7 @@ type GatewayReloader struct {
 	mutex   sync.Mutex
 	pending map[string]map[string]struct{}
 	wake    chan struct{}
+	closed  atomic.Bool
 
 	retryMutex sync.Mutex
 	retries    map[string]int
@@ -53,6 +55,15 @@ func (r *GatewayReloader) RequestKillGateway(profile, gateway string) {
 	r.enqueue(gatewayReloadRequest{profile: profile, gateway: gateway})
 }
 
+// Close prevents timers created by scheduleRetry from enqueueing work after
+// shutdown. It is safe to call more than once.
+func (r *GatewayReloader) Close() {
+	if r == nil {
+		return
+	}
+	r.closed.Store(true)
+}
+
 func (r *GatewayReloader) resetRetries(profile string) {
 	if r == nil {
 		return
@@ -66,7 +77,7 @@ func (r *GatewayReloader) resetRetries(profile string) {
 }
 
 func (r *GatewayReloader) enqueue(req gatewayReloadRequest) {
-	if r == nil {
+	if r == nil || r.closed.Load() {
 		return
 	}
 	profile := req.profile
@@ -180,6 +191,9 @@ func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[stri
 // failure. takePending already cleared the request, so without this a failed
 // reloadxml/rescan would be lost until the next admin write.
 func (r *GatewayReloader) scheduleRetry(profile string, gateways map[string]struct{}) {
+	if r == nil || r.closed.Load() {
+		return
+	}
 	if profile == "" {
 		profile = "default"
 	}

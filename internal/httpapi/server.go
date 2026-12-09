@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -190,6 +191,7 @@ type Server struct {
 	auditDone       chan struct{}
 	auditCloseOnce  sync.Once
 	loginLimiter    *rateLimiter
+	trustedProxies  []*net.IPNet
 	handler         http.Handler
 	startAt         time.Time
 }
@@ -226,6 +228,9 @@ func New(deps Deps) *Server {
 		audit:           deps.Audit,
 		loginLimiter:    newRateLimiter(),
 		startAt:         time.Now(),
+	}
+	if s.cfg != nil {
+		s.trustedProxies = parseTrustedProxies(s.cfg.HTTP.TrustedProxies)
 	}
 	s.handler = s.routes()
 	if s.audit != nil {

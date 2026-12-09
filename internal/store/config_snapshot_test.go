@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,14 +76,11 @@ func TestConfigSnapshotManager(t *testing.T) {
 	if profiles := snapshot.GatewayProfiles(); len(profiles) != 1 || profiles[0] != "default" {
 		t.Fatalf("gateway profiles = %v", profiles)
 	}
-	if manager.Previous() != nil {
-		t.Fatal("first reload should not have a previous snapshot")
-	}
 	if err := manager.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if previous := manager.Previous(); previous == nil || previous.Generation != 1 {
-		t.Fatalf("previous snapshot = %+v", previous)
+	if generation := manager.Current().Generation; generation != 2 {
+		t.Fatalf("generation after second reload = %d", generation)
 	}
 }
 
@@ -96,6 +96,106 @@ func TestSnapshotManagerTracksReloadFailures(t *testing.T) {
 	if status.Stale || status.ConsecutiveFailures != 0 || status.LastError != "" {
 		t.Fatalf("unexpected success status: %+v", status)
 	}
+}
+
+func TestSnapshotManagerRecoveryUsesFailureBase(t *testing.T) {
+	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
+	base := &ConfigSnapshot{Generation: 1}
+	manager.current.Store(base)
+	manager.recordFailure(errors.New("database is down"))
+
+	current := &ConfigSnapshot{Generation: 2}
+	manager.current.Store(current)
+
+	type result struct {
+		base    *ConfigSnapshot
+		current *ConfigSnapshot
+	}
+	got := make(chan result, 1)
+	manager.SetOnRecover(func(b, c *ConfigSnapshot) {
+		got <- result{base: b, current: c}
+	})
+	manager.recordSuccess()
+
+	select {
+	case value := <-got:
+		if value.base != base || value.current != current {
+			t.Fatalf("recovery got base=%p current=%p", value.base, value.current)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recovery callback was not invoked")
+	}
+}
+
+func TestSnapshotManagerRecoverySurvivesPanic(t *testing.T) {
+	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
+	manager.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	base := &ConfigSnapshot{Generation: 1}
+	manager.current.Store(base)
+	manager.recordFailure(errors.New("database is down"))
+
+	started := make(chan struct{})
+	manager.SetOnRecover(func(_, _ *ConfigSnapshot) {
+		close(started)
+		panic("boom")
+	})
+	manager.recordSuccess()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("recovery callback was not invoked")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		manager.statusMu.RLock()
+		restored := manager.recoveryBase == base
+		recovering := manager.recovering
+		manager.statusMu.RUnlock()
+		if restored && !recovering {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("panic recovery did not restore the base and reset state")
+}
+
+func TestSnapshotManagerRecoveryCoalescesOverlappingRuns(t *testing.T) {
+	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
+	first := &ConfigSnapshot{Generation: 1}
+	manager.current.Store(first)
+	manager.recordFailure(errors.New("database is down"))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	manager.SetOnRecover(func(_, _ *ConfigSnapshot) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	})
+	manager.recordSuccess()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("first recovery callback was not invoked")
+	}
+
+	second := &ConfigSnapshot{Generation: 2}
+	manager.current.Store(second)
+	manager.recordFailure(errors.New("database is down again"))
+	manager.recordSuccess()
+	close(release)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if calls.Load() >= 2 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("recovery calls = %d, want at least 2", calls.Load())
 }
 
 func TestConfigSnapshotDerivedLists(t *testing.T) {

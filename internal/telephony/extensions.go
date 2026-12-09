@@ -198,29 +198,43 @@ func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, boo
 	now := time.Now()
 	r.mutex.RLock()
 	binding, ok := r.byExtension[key]
-	if ok && binding.LegIDs != nil {
-		legs := make(map[LegKey]struct{}, len(binding.LegIDs))
-		for legID := range binding.LegIDs {
-			legs[legID] = struct{}{}
-		}
-		binding.LegIDs = legs
-	}
 	r.mutex.RUnlock()
 	if !ok {
 		return ExtensionBinding{}, false
 	}
 	if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
-		// Expired reservations are treated as free. Take the write lock only
-		// for the rare cleanup path.
+		// Expired reservations are treated as free. Re-check under the write
+		// lock: another goroutine may have rebound the extension between the
+		// read lock and this point.
 		r.mutex.Lock()
 		current, found := r.byExtension[key]
-		if found && current.Reserved && now.Sub(current.StartedAt) >= extensionReservationTTL {
-			r.dropExpiredReservationLocked(key, current, now)
+		if !found {
+			r.mutex.Unlock()
+			return ExtensionBinding{}, false
 		}
+		if current.Reserved && now.Sub(current.StartedAt) >= extensionReservationTTL {
+			r.dropExpiredReservationLocked(key, current, now)
+			r.mutex.Unlock()
+			return ExtensionBinding{}, false
+		}
+		result := cloneBinding(current)
 		r.mutex.Unlock()
-		return ExtensionBinding{}, false
+		return result, true
 	}
-	return binding, true
+	return cloneBinding(binding), true
+}
+
+// cloneBinding copies the leg set so callers cannot mutate registry state.
+func cloneBinding(binding ExtensionBinding) ExtensionBinding {
+	if binding.LegIDs == nil {
+		return binding
+	}
+	legs := make(map[LegKey]struct{}, len(binding.LegIDs))
+	for legID := range binding.LegIDs {
+		legs[legID] = struct{}{}
+	}
+	binding.LegIDs = legs
+	return binding
 }
 
 // SetRegistration records the latest SIP registration for an extension. The

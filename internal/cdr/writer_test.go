@@ -82,6 +82,36 @@ func waitFor(t *testing.T, d time.Duration, fn func() bool) {
 	t.Fatal("timeout waiting for condition")
 }
 
+func TestWriterOptions(t *testing.T) {
+	w := NewWriter(newFakeRepository(), testLogger(), WriterOptions{
+		QueueSize:         7,
+		BatchSize:         2,
+		FlushInterval:     time.Millisecond,
+		WriteTimeout:      3 * time.Second,
+		MaxPendingRecords: 9,
+		MaxFlushRecords:   3,
+	})
+	if cap(w.queue) != 7 {
+		t.Fatalf("queue capacity = %d", cap(w.queue))
+	}
+	if w.batchSize != 2 || w.maxPending != 9 || w.maxFlush != 3 {
+		t.Fatalf("options not applied: %+v", w)
+	}
+	if w.flushInterval != time.Millisecond || w.writeTimeout != 3*time.Second {
+		t.Fatalf("durations not applied: %+v", w)
+	}
+}
+
+func TestWriterOptionsDefaults(t *testing.T) {
+	w := NewWriter(newFakeRepository(), testLogger())
+	if cap(w.queue) != defaultCDRQueueSize || w.batchSize != defaultCDRBatchSize {
+		t.Fatalf("defaults not applied: cap=%d batch=%d", cap(w.queue), w.batchSize)
+	}
+	if w.maxFlush != maxFlushRecords || w.maxPending != maxPendingRecords {
+		t.Fatalf("default limits not applied: %+v", w)
+	}
+}
+
 func TestWriterKeepsLatestRecordAndFlushesOnClose(t *testing.T) {
 	repo := newFakeRepository()
 	w := NewWriter(repo, testLogger())

@@ -947,22 +947,26 @@ func (m *manager) recordWaiterResult(w *waiter, err error) {
 		return
 	}
 	labels := map[string]string{"domain": w.req.Domain, "queue": w.req.Queue}
+	metricName := ""
 	m.mutex.Lock()
 	switch {
 	case err == nil:
 		w.stats.Answered++
-		metrics.Counter("acd_answered_total", labels).Add(1)
+		metricName = "acd_answered_total"
 	case errors.Is(err, ErrQueueTimeout):
 		w.stats.Timeout++
-		metrics.Counter("acd_timeout_total", labels).Add(1)
+		metricName = "acd_timeout_total"
 	case errors.Is(err, ErrQueueCanceled):
 		w.stats.Abandoned++
-		metrics.Counter("acd_abandoned_total", labels).Add(1)
+		metricName = "acd_abandoned_total"
 	case errors.Is(err, ErrQueueUnavailable):
 		w.stats.Overflow++
-		metrics.Counter("acd_overflow_total", labels).Add(1)
+		metricName = "acd_overflow_total"
 	}
 	m.mutex.Unlock()
+	if metricName != "" {
+		metrics.Counter(metricName, labels).Add(1)
+	}
 }
 
 func (m *manager) queueDefinition(ctx context.Context, qk queueKey) (*QueueDefinition, error) {

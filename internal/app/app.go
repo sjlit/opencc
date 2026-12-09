@@ -107,7 +107,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
 	cdrStore := st.CDR()
 	gatewayReloader := NewGatewayReloader(nodes, logger)
-	cdrWriter := cdr.NewWriter(cdrStore, logger)
+	cdrWriter := cdr.NewWriter(cdrStore, logger, cdr.WriterOptions{
+		QueueSize:         cfg.CDR.Writer.QueueSize,
+		BatchSize:         cfg.CDR.Writer.BatchSize,
+		FlushInterval:     cfg.CDR.Writer.FlushInterval.Duration,
+		WriteTimeout:      cfg.CDR.Writer.WriteTimeout.Duration,
+		MaxPendingRecords: cfg.CDR.Writer.MaxPendingRecords,
+		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
+	})
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
 		Repository: cdrStore,
@@ -224,7 +231,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	// A failed config snapshot reload may have missed derived state (gateway
 	// configuration and ACD queue definitions). Re-apply it once the snapshot
-	// retry loop succeeds.
+	// retry loop succeeds. The callback receives the snapshot that was active
+	// when the failure window began, so deletions are not lost if recovery is
+	// delayed by another successful reload.
+	snapshots.SetLogger(logger)
 	snapshots.SetOnRecover(app.recoverConfig)
 	return app, nil
 }
@@ -375,23 +385,21 @@ func (a *App) sessionJanitor(ctx context.Context) {
 // recoverConfig re-applies state derived from the configuration snapshot after
 // a failed reload eventually succeeds. The write already committed; without
 // this, FreeSWITCH gateways and ACD queues would keep the pre-failure state.
-func (a *App) recoverConfig() {
-	if a == nil || a.snapshots == nil {
+// base is the snapshot captured when the failure window began; current is the
+// new snapshot. A nil base means no earlier snapshot was available, so only
+// current objects need to be reloaded.
+func (a *App) recoverConfig(base, current *store.ConfigSnapshot) {
+	if a == nil || current == nil {
 		return
 	}
-	current := a.snapshots.Current()
-	if current == nil {
-		return
-	}
-	previous := a.snapshots.Previous()
 
 	if a.gatewayReloader != nil {
-		if previous != nil {
+		if base != nil {
 			currentGateways := make(map[string]struct{})
 			for _, trunk := range current.ListGateways() {
 				currentGateways[trunk.Profile+"\x00"+trunk.GatewayName] = struct{}{}
 			}
-			for _, trunk := range previous.ListGateways() {
+			for _, trunk := range base.ListGateways() {
 				if _, ok := currentGateways[trunk.Profile+"\x00"+trunk.GatewayName]; !ok {
 					a.gatewayReloader.RequestKillGateway(trunk.Profile, trunk.GatewayName)
 				}
@@ -403,27 +411,31 @@ func (a *App) recoverConfig() {
 	}
 
 	if a.acdMgr != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		currentQueues := make(map[string]struct{})
 		for _, queue := range current.QueueDefinitions() {
 			currentQueues[queue.Domain+"\x00"+queue.Name] = struct{}{}
 		}
-		if previous != nil {
-			for _, queue := range previous.QueueDefinitions() {
+		if base != nil {
+			for _, queue := range base.QueueDefinitions() {
 				if _, ok := currentQueues[queue.Domain+"\x00"+queue.Name]; ok {
 					continue
 				}
 				// The queue was deleted by the write whose reload failed.
 				// ReloadQueue observes ErrQueueNotFound and removes it.
-				if err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name); err != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name)
+				cancel()
+				if err != nil {
 					a.logger.Warn("queue removal after snapshot recovery failed",
 						"domain", queue.Domain, "queue", queue.Name, "error", err)
 				}
 			}
 		}
 		for _, queue := range current.QueueDefinitions() {
-			if err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name)
+			cancel()
+			if err != nil {
 				a.logger.Warn("queue reload after snapshot recovery failed",
 					"domain", queue.Domain, "queue", queue.Name, "error", err)
 			}
@@ -476,6 +488,11 @@ func (a *App) reconcileOnce(ctx context.Context) {
 }
 
 func (a *App) close() {
+	// Stop accepting new gateway reload work before loops are drained. Timers
+	// created by retries check this flag before enqueueing.
+	if a.gatewayReloader != nil {
+		a.gatewayReloader.Close()
+	}
 	// Periodic loops observe runCtx cancellation; wait briefly so they do not
 	// touch dependencies that are about to close.
 	waitTimeout(&a.loops, 5*time.Second)

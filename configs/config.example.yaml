@@ -5,6 +5,9 @@ http:
   write_timeout: 15s
   idle_timeout: 60s
   shutdown_timeout: 10s
+  # 可信反代 IP/CIDR；只有直接来源命中列表时才解析 X-Forwarded-For。
+  # 留空表示始终使用 TCP 对端地址，避免客户端伪造代理头绕过限流。
+  trusted_proxies: []
 
 log:
   level: info
@@ -90,3 +93,13 @@ cdr:
   stale_after: 2h
   # 清理任务执行间隔；设为 0 关闭。
   janitor_interval: 5m
+  # 异步 writer 参数；全部可省略，省略时使用下列默认值。
+  writer:
+    queue_size: 4096
+    batch_size: 100
+    flush_interval: 1s
+    write_timeout: 5s
+    # 数据库故障期间保留的待写快照上限；final 记录优先保留。
+    max_pending_records: 50000
+    # 单次 flush 最多写入的记录数。
+    max_flush_records: 500

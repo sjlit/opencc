@@ -55,6 +55,9 @@ type HTTP struct {
 	WriteTimeout      Duration `yaml:"write_timeout"`
 	IdleTimeout       Duration `yaml:"idle_timeout"`
 	ShutdownTimeout   Duration `yaml:"shutdown_timeout"`
+	// TrustedProxies lists reverse-proxy IPs or CIDRs. X-Forwarded-For is only
+	// honored when the direct peer matches one of these entries.
+	TrustedProxies []string `yaml:"trusted_proxies"`
 }
 
 type Log struct {
@@ -147,8 +150,20 @@ type FSXML struct {
 }
 
 type CDR struct {
-	StaleAfter      Duration `yaml:"stale_after"`
-	JanitorInterval Duration `yaml:"janitor_interval"`
+	StaleAfter      Duration  `yaml:"stale_after"`
+	JanitorInterval Duration  `yaml:"janitor_interval"`
+	Writer          CDRWriter `yaml:"writer"`
+}
+
+// CDRWriter bounds the asynchronous CDR writer. The zero value is replaced by
+// the defaults in Validate.
+type CDRWriter struct {
+	QueueSize         int      `yaml:"queue_size"`
+	BatchSize         int      `yaml:"batch_size"`
+	FlushInterval     Duration `yaml:"flush_interval"`
+	WriteTimeout      Duration `yaml:"write_timeout"`
+	MaxPendingRecords int      `yaml:"max_pending_records"`
+	MaxFlushRecords   int      `yaml:"max_flush_records"`
 }
 
 type Metrics struct {
@@ -209,6 +224,14 @@ func Default() *Config {
 		CDR: CDR{
 			StaleAfter:      Duration{2 * time.Hour},
 			JanitorInterval: Duration{5 * time.Minute},
+			Writer: CDRWriter{
+				QueueSize:         4096,
+				BatchSize:         100,
+				FlushInterval:     Duration{time.Second},
+				WriteTimeout:      Duration{5 * time.Second},
+				MaxPendingRecords: 50000,
+				MaxFlushRecords:   500,
+			},
 		},
 		Auth: Auth{
 			JWT: JWT{
@@ -284,6 +307,18 @@ func (c *Config) Validate() error {
 		c.HTTP.WriteTimeout.Duration < 0 || c.HTTP.IdleTimeout.Duration < 0 ||
 		c.HTTP.ShutdownTimeout.Duration < 0 {
 		return fmt.Errorf("http timeouts must not be negative")
+	}
+	for i, raw := range c.HTTP.TrustedProxies {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return fmt.Errorf("http.trusted_proxies[%d] must not be empty", i)
+		}
+		if _, _, err := net.ParseCIDR(raw); err != nil {
+			if ip := net.ParseIP(raw); ip == nil {
+				return fmt.Errorf("invalid http.trusted_proxies entry %q", raw)
+			}
+		}
+		c.HTTP.TrustedProxies[i] = raw
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Log.Level)) {
 	case "", "debug", "info", "warn", "warning", "error":
@@ -371,6 +406,9 @@ func (c *Config) Validate() error {
 	}
 	if c.CDR.StaleAfter.Duration < 0 || c.CDR.JanitorInterval.Duration < 0 {
 		return fmt.Errorf("cdr durations must not be negative")
+	}
+	if err := validateCDRWriter(&c.CDR.Writer); err != nil {
+		return err
 	}
 	c.Telephony.DefaultDomain = normalizeDomain(c.Telephony.DefaultDomain)
 	if c.Telephony.DefaultDomain == "" {
@@ -460,6 +498,43 @@ func (c *Config) Validate() error {
 		if _, _, err := net.ParseCIDR(raw); err != nil {
 			return fmt.Errorf("invalid metrics.allowed_cidrs entry %q: %w", raw, err)
 		}
+	}
+	return nil
+}
+
+func validateCDRWriter(w *CDRWriter) error {
+	if w.QueueSize < 0 || w.BatchSize < 0 || w.MaxPendingRecords < 0 || w.MaxFlushRecords < 0 {
+		return fmt.Errorf("cdr.writer sizes must not be negative")
+	}
+	if w.FlushInterval.Duration < 0 || w.WriteTimeout.Duration < 0 {
+		return fmt.Errorf("cdr.writer durations must not be negative")
+	}
+	if w.QueueSize == 0 {
+		w.QueueSize = 4096
+	}
+	if w.BatchSize == 0 {
+		w.BatchSize = 100
+	}
+	if w.FlushInterval.Duration == 0 {
+		w.FlushInterval = Duration{time.Second}
+	}
+	if w.WriteTimeout.Duration == 0 {
+		w.WriteTimeout = Duration{5 * time.Second}
+	}
+	if w.MaxPendingRecords == 0 {
+		w.MaxPendingRecords = 50000
+	}
+	if w.MaxFlushRecords == 0 {
+		w.MaxFlushRecords = 500
+	}
+	if w.MaxPendingRecords < w.BatchSize {
+		return fmt.Errorf("cdr.writer.max_pending_records must be at least batch_size")
+	}
+	if w.MaxFlushRecords < w.BatchSize {
+		return fmt.Errorf("cdr.writer.max_flush_records must be at least batch_size")
+	}
+	if w.MaxFlushRecords > w.MaxPendingRecords {
+		return fmt.Errorf("cdr.writer.max_flush_records must not exceed max_pending_records")
 	}
 	return nil
 }

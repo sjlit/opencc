@@ -51,6 +51,41 @@ func TestRateLimiterDisabledAndReset(t *testing.T) {
 	}
 }
 
+func TestClientIPResolution(t *testing.T) {
+	server := &Server{trustedProxies: parseTrustedProxies([]string{
+		"10.0.0.0/8",
+		"192.0.2.5",
+		"2001:db8::/32",
+	})}
+	tests := []struct {
+		name   string
+		remote string
+		xff    string
+		want   string
+	}{
+		{name: "direct peer ignores forwarded", remote: "203.0.113.9:1234", xff: "198.51.100.1", want: "203.0.113.9"},
+		{name: "trusted proxy single hop", remote: "10.1.2.3:1234", xff: "198.51.100.1", want: "198.51.100.1"},
+		{name: "trusted proxy chain", remote: "10.1.2.3:1234", xff: "203.0.113.7, 198.51.100.1, 10.2.3.4", want: "198.51.100.1"},
+		{name: "rightmost untrusted wins", remote: "10.1.2.3:1234", xff: "203.0.113.7, 198.51.100.1", want: "198.51.100.1"},
+		{name: "malformed chain falls back", remote: "10.1.2.3:1234", xff: "not-an-ip", want: "10.1.2.3"},
+		{name: "no forwarded header", remote: "10.1.2.3:1234", want: "10.1.2.3"},
+		{name: "ipv6 proxy", remote: "[2001:db8::1]:1234", xff: "[2001:db9::9]:5060", want: "2001:db9::9"},
+		{name: "bare trusted ipv4", remote: "192.0.2.5:1234", xff: "198.51.100.1", want: "198.51.100.1"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = test.remote
+			if test.xff != "" {
+				req.Header.Set("X-Forwarded-For", test.xff)
+			}
+			if got := server.clientIP(req); got != test.want {
+				t.Fatalf("clientIP = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestLoginRateLimit(t *testing.T) {
 	svc := &fakeAuthService{loginErr: auth.ErrInvalidCredentials}
 	s := newAuthTestServer(svc)

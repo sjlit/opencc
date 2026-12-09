@@ -61,7 +61,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.cfg != nil && s.loginLimiter != nil {
 		limit := s.cfg.Auth.LoginRateLimit
-		if ip := clientIP(r); ip != "" {
+		if ip := s.clientIP(r); ip != "" {
 			if ok, retry := s.loginLimiter.allow("login:ip:"+ip, limit.PerIPPerMinute, limit.Burst); !ok {
 				writeRateLimited(w, r, retry)
 				return
@@ -107,7 +107,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.cfg != nil && s.loginLimiter != nil {
 		limit := s.cfg.Auth.LoginRateLimit
-		if ip := clientIP(r); ip != "" {
+		if ip := s.clientIP(r); ip != "" {
 			if ok, retry := s.loginLimiter.allow("refresh:ip:"+ip, limit.RefreshPerIPPerMinute, limit.Burst); !ok {
 				writeRateLimited(w, r, retry)
 				return

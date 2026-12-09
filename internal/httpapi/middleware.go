@@ -50,7 +50,14 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 			"status": strconv.Itoa(status),
 		}).Add(1)
 		principal, _ := auth.PrincipalFromContext(r.Context())
-		s.logger.Info("http request",
+		logAt := s.logger.Info
+		switch route {
+		case "GET /metrics", "GET /healthz", "GET /readyz":
+			// Probes and Prometheus scrapes are periodic; keep them out of the
+			// normal access log unless debug logging is enabled.
+			logAt = s.logger.Debug
+		}
+		logAt("http request",
 			"request_id", requestID(r.Context()),
 			"user_id", principal.UserID,
 			"username", principal.Username,

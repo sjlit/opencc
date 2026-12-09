@@ -282,6 +282,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInfo`。`cdr.Writer`
 按 `{node, call_uuid}` 合并同一通话的最新快照，批量 upsert `cdr_calls` 和
 `cdr_legs`；写失败时保留未成功的记录并退避重试，不阻塞 Call 关闭。
+`cdr.writer` 可调整队列长度、批量大小、flush 间隔、写超时、待写上限和单次
+flush 记录数；省略时使用内置默认值。
 
 关闭顺序固定为：
 
@@ -419,6 +421,12 @@ Manager
   `pending` 有上限并优先保留 final 快照，恢复后连续排空；
 - 配置快照 reload 失败：写操作已提交，API 返回 pending 错误，后台重试；
   不再出现“接口成功但 `/fs/xml` 仍读旧配置”的静默状态；
+- 配置快照在一个只读 `REPEATABLE READ` 事务中读取五张配置表，避免并发写
+  产生“新旧混合”的快照；恢复以失败窗口开始时的快照为基准做 diff，即使恢复
+  被后续成功写延迟，也不会漏掉删除的 gateway/queue；
+- 登录/刷新限流和 `/metrics` CIDR 使用同一个客户端 IP 解析：默认只看 TCP
+  对端地址；配置 `http.trusted_proxies` 后，仅当直接来源是可信代理时才解析
+  `X-Forwarded-For`，并从右向左取第一个不可信地址；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；当前同时绑定
   dialplan、directory 和 configuration，directory 依赖数据库 `devices`，sofia.conf
   依赖 `trunks`；

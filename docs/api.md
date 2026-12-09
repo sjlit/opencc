@@ -57,7 +57,8 @@ Content-Type: application/json
 - 登录失败统一返回 `401 INVALID_CREDENTIALS`；
 - 登录和刷新受 `auth.login_rate_limit` 限流；超过阈值返回
   `429 RATE_LIMITED`，并带 `Retry-After` 头。限流按客户端 IP 和用户名分别
-  计数，进程内状态；`X-Forwarded-For` 默认不信任。
+  计数，进程内状态；`X-Forwarded-For` 默认不信任，部署在可信反代后时配置
+  `http.trusted_proxies`（IP 或 CIDR）。
 
 ### 刷新
 

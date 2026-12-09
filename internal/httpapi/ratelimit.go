@@ -89,18 +89,108 @@ func (l *rateLimiter) cleanupLocked(now time.Time) {
 	}
 }
 
-// clientIP returns the peer address used for rate limiting. X-Forwarded-For
-// is intentionally ignored: trusting it without an explicit trusted-proxy
-// configuration would let clients bypass the limiter.
-func clientIP(r *http.Request) string {
+// clientIP returns the peer address used for rate limiting and metrics access.
+// X-Forwarded-For is only honored when the direct peer is listed in
+// http.trusted_proxies; otherwise a client could spoof the header and bypass
+// per-IP limits.
+func (s *Server) clientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	peer := remoteHost(r.RemoteAddr)
+	if peer == "" {
+		return ""
+	}
+	if s == nil || len(s.trustedProxies) == 0 || !ipInNetworks(peer, s.trustedProxies) {
+		return peer
+	}
+
+	const maxForwardedEntries = 32
+	entries := make([]string, 0, 4)
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(header, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if len(entries) >= maxForwardedEntries {
+				return peer
+			}
+			entries = append(entries, part)
+		}
+	}
+	// Walk from the closest hop to the client. The first address that is not
+	// a trusted proxy is the real client.
+	for i := len(entries) - 1; i >= 0; i-- {
+		ip := normalizeForwardedIP(entries[i])
+		if ip == "" {
+			// A malformed chain is treated as untrusted instead of guessing.
+			return peer
+		}
+		if !ipInNetworks(ip, s.trustedProxies) {
+			return ip
+		}
+	}
+	return peer
+}
+
+func remoteHost(addr string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err == nil {
 		return host
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return strings.TrimSpace(addr)
+}
+
+func normalizeForwardedIP(raw string) string {
+	raw = strings.Trim(strings.TrimSpace(raw), `"`)
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "[")
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
+}
+
+func parseTrustedProxies(values []string) []*net.IPNet {
+	result := make([]*net.IPNet, 0, len(values))
+	for _, raw := range values {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if _, network, err := net.ParseCIDR(raw); err == nil {
+			result = append(result, network)
+			continue
+		}
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			continue
+		}
+		bits := 128
+		if ip.To4() != nil {
+			bits = 32
+			ip = ip.To4()
+		}
+		result = append(result, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+	}
+	return result
+}
+
+func ipInNetworks(value string, networks []*net.IPNet) bool {
+	ip := net.ParseIP(value)
+	if ip == nil {
+		return false
+	}
+	for _, network := range networks {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {

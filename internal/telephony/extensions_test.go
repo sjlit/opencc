@@ -152,6 +152,39 @@ func TestExtensionRegistryTracksAllLegsOfOneCall(t *testing.T) {
 	}
 }
 
+func TestExtensionRegistryGetReturnsDetachedLegSet(t *testing.T) {
+	reg := NewExtensionRegistry()
+	binding := ExtensionBinding{
+		Extension: "1001",
+		Domain:    testDomain,
+		CallKey:   CallKey{Node: "fs1", ID: "call-1"},
+		LegID:     "leg-1",
+		LegIDs: map[LegKey]struct{}{
+			{Node: "fs1", ID: "leg-2"}: {},
+		},
+	}
+	if err := reg.Bind(binding); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := reg.Get(testDomain, "1001")
+	if !ok {
+		t.Fatal("binding not found")
+	}
+	if len(first.LegIDs) != 2 {
+		t.Fatalf("leg set size = %d", len(first.LegIDs))
+	}
+	for leg := range first.LegIDs {
+		delete(first.LegIDs, leg)
+	}
+	second, ok := reg.Get(testDomain, "1001")
+	if !ok {
+		t.Fatal("binding disappeared after caller mutated the result")
+	}
+	if len(second.LegIDs) != 2 {
+		t.Fatalf("registry leg set was mutated: %+v", second.LegIDs)
+	}
+}
+
 func TestExtensionRegistryReservation(t *testing.T) {
 	reg := NewExtensionRegistry()
 	if err := reg.TryReserve(testDomain, "1000", "call-1", "fs1"); err != nil {

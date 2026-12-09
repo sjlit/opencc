@@ -25,6 +25,17 @@ const (
 	recoveryFlushBudget = 2 * time.Second
 )
 
+// WriterOptions overrides the default queue and retry limits. Zero fields use
+// the package defaults, which match the historical hard-coded values.
+type WriterOptions struct {
+	QueueSize         int
+	BatchSize         int
+	FlushInterval     time.Duration
+	WriteTimeout      time.Duration
+	MaxPendingRecords int
+	MaxFlushRecords   int
+}
+
 // Writer batches call snapshots by call and retries failed writes. Enqueue is
 // non-blocking so a call actor is never stalled by MySQL.
 type Writer struct {
@@ -54,6 +65,7 @@ type Writer struct {
 	flushInterval time.Duration
 	writeTimeout  time.Duration
 	maxPending    int
+	maxFlush      int
 }
 
 // WriterStats is a monotonically increasing snapshot used by metrics and load
@@ -79,20 +91,43 @@ func (w *Writer) Stats() WriterStats {
 	}
 }
 
-func NewWriter(repo Repository, logger *slog.Logger) *Writer {
+func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *Writer {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	opts := WriterOptions{}
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	if opts.QueueSize <= 0 {
+		opts.QueueSize = defaultCDRQueueSize
+	}
+	if opts.BatchSize <= 0 {
+		opts.BatchSize = defaultCDRBatchSize
+	}
+	if opts.FlushInterval <= 0 {
+		opts.FlushInterval = defaultCDRFlushInterval
+	}
+	if opts.WriteTimeout <= 0 {
+		opts.WriteTimeout = defaultCDRWriteTimeout
+	}
+	if opts.MaxPendingRecords <= 0 {
+		opts.MaxPendingRecords = maxPendingRecords
+	}
+	if opts.MaxFlushRecords <= 0 {
+		opts.MaxFlushRecords = maxFlushRecords
 	}
 	w := &Writer{
 		repo:          repo,
 		logger:        logger,
-		queue:         make(chan Record, defaultCDRQueueSize),
+		queue:         make(chan Record, opts.QueueSize),
 		stop:          make(chan struct{}),
 		done:          make(chan struct{}),
-		batchSize:     defaultCDRBatchSize,
-		flushInterval: defaultCDRFlushInterval,
-		writeTimeout:  defaultCDRWriteTimeout,
-		maxPending:    maxPendingRecords,
+		batchSize:     opts.BatchSize,
+		flushInterval: opts.FlushInterval,
+		writeTimeout:  opts.WriteTimeout,
+		maxPending:    opts.MaxPendingRecords,
+		maxFlush:      opts.MaxFlushRecords,
 	}
 	w.enqueuedMetric = metrics.Counter("cdr_enqueued_total", nil)
 	w.writtenMetric = metrics.Counter("cdr_written_total", nil)
@@ -260,8 +295,12 @@ func (w *Writer) flush(pending map[string]Record) error {
 	// per-call writes so one bad row cannot block every other call's CDR.
 	keys := make([]string, 0, len(pending))
 	records := make([]Record, 0, len(pending))
+	maxFlush := w.maxFlush
+	if maxFlush <= 0 {
+		maxFlush = maxFlushRecords
+	}
 	for key, record := range pending {
-		if len(records) >= maxFlushRecords {
+		if len(records) >= maxFlush {
 			break
 		}
 		keys = append(keys, key)

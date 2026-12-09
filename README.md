@@ -34,6 +34,8 @@ domain 与 node 的关系：
 - access token 默认 15 分钟，refresh token 默认 7 天并在服务端可撤销；
 - 登录/刷新默认限流（`auth.login_rate_limit`），超限返回 `429 RATE_LIMITED`；
   过期 session 由后台 janitor 清理，不在登录路径执行全表删除；
+- 部署在 Nginx/网关后时配置 `http.trusted_proxies`；未配置时只使用 TCP 对端
+  地址，`X-Forwarded-For` 不会被信任；
 - `debug.enabled` 默认 false，调试 ESL API 不注册；
 - `fsxml.enabled` 默认 false，阶段 2 实现 provider 后再开启；启用时必须配置
   `fsxml.allowed_cidrs`，或显式设置 `fsxml.allow_all: true`（仅本地开发）；
