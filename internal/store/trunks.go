@@ -281,6 +281,9 @@ func (r *TrunkRepository) CreateTrunk(ctx context.Context, trunk Trunk) error {
 	if err := r.ensureDirectoryAvailable(ctx, trunk, ""); err != nil {
 		return err
 	}
+	if err := r.ensureGatewayAvailable(ctx, r.db, trunk, ""); err != nil {
+		return err
+	}
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO trunks
 (domain, name, mode, profile, gateway_name, proxy, transport,
@@ -327,6 +330,9 @@ SELECT id, version FROM trunks WHERE domain = ? AND name = ? FOR UPDATE`,
 	if err := r.ensureDirectoryAvailableTx(ctx, tx, trunk, trunk.Name); err != nil {
 		return err
 	}
+	if err := r.ensureGatewayAvailable(ctx, tx, trunk, trunk.Name); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE trunks
 SET mode = ?, profile = ?, gateway_name = ?, proxy = ?, transport = ?,
@@ -369,6 +375,24 @@ SELECT COUNT(*) FROM outbound_routes WHERE domain = ? AND trunk_name = ?`,
 		return ErrTrunkNotFound
 	}
 	return nil
+}
+
+func (r *TrunkRepository) ensureGatewayAvailable(ctx context.Context, q trunkQueryer, trunk Trunk, selfName string) error {
+	if trunk.Mode != TrunkModePeer && trunk.Mode != TrunkModeRegister {
+		return nil
+	}
+	var exists int
+	err := q.QueryRowContext(ctx, `
+SELECT 1 FROM trunks
+WHERE profile = ? AND gateway_name = ? AND name <> ?
+LIMIT 1`, trunk.Profile, trunk.GatewayName, selfName).Scan(&exists)
+	if err == nil {
+		return ErrTrunkExists
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return fmt.Errorf("check gateway name conflict %s: %w", trunk.GatewayName, err)
 }
 
 func (r *TrunkRepository) ensureDirectoryAvailable(ctx context.Context, trunk Trunk, selfName string) error {

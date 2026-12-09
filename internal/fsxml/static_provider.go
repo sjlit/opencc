@@ -251,6 +251,9 @@ func gatewayXML(trunk store.Trunk) string {
 	if fromUser == "" {
 		fromUser = trunk.Username
 	}
+	if trunk.Mode == store.TrunkModePeer && trunk.CallerIDNumber != "" {
+		fromUser = trunk.CallerIDNumber
+	}
 	var b strings.Builder
 	b.WriteString(`<gateway name="`)
 	b.WriteString(escapeXMLValue(trunk.GatewayName))
@@ -274,9 +277,6 @@ func gatewayXML(trunk store.Trunk) string {
 	}
 	if trunk.CallerIDNumber != "" {
 		writeGatewayParam(&b, "caller-id-in-from", "true")
-		if trunk.Mode == store.TrunkModePeer {
-			writeGatewayParam(&b, "from-user", trunk.CallerIDNumber)
-		}
 	}
 	if trunk.CodecPrefs != "" {
 		writeGatewayParam(&b, "codec-prefs", trunk.CodecPrefs)
