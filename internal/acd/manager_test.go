@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -278,12 +279,7 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	}
 	h.answerAgent(t, "call-queue", "agent-leg", "1001", match[1])
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge caller-leg agent-leg" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge caller-leg agent-leg")
 	})
 	h.bridge("call-queue", "caller-leg", "agent-leg")
 	select {
@@ -416,12 +412,7 @@ func TestQueueMOHStartsAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_broadcast caller-moh local_stream://default aleg" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_broadcast caller-moh local_stream://default aleg")
 	})
 	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_extension=1001") })
 	match := connectIDPattern.FindStringSubmatch(h.bgapi())
@@ -430,21 +421,11 @@ func TestQueueMOHStartsAndStops(t *testing.T) {
 	}
 	h.answerAgent(t, "call-moh", "agent-moh", "1001", match[1])
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge caller-moh agent-moh" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge caller-moh agent-moh")
 	})
 	h.bridge("call-moh", "caller-moh", "agent-moh")
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_break caller-moh all" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_break caller-moh all")
 	})
 }
 
@@ -856,12 +837,7 @@ func TestQueueRetriesNextAgent(t *testing.T) {
 	}
 	h.answerAgent(t, "call-retry", "agent-leg-2", "1002", match[1])
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge caller-retry agent-leg-2" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge caller-retry agent-leg-2")
 	})
 	h.bridge("call-retry", "caller-retry", "agent-leg-2")
 	select {
@@ -910,20 +886,10 @@ func TestQueueStopsTTSOnAgentAnswer(t *testing.T) {
 	}
 	h.answerAgent(t, "call-tts-answer", "agent-tts-answer", "1001", match[1])
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge caller-tts-answer agent-tts-answer" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge caller-tts-answer agent-tts-answer")
 	})
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_break caller-tts-answer all" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_break caller-tts-answer all")
 	})
 	h.bridge("call-tts-answer", "caller-tts-answer", "agent-tts-answer")
 	time.Sleep(200 * time.Millisecond)

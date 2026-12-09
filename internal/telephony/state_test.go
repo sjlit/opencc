@@ -1,7 +1,6 @@
 package telephony
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -30,8 +29,7 @@ func TestNormalizeEndReason(t *testing.T) {
 }
 
 func TestCallGraceCloseForcesRemainingLegsEnded(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-grace"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
@@ -73,8 +71,7 @@ func TestCallGraceCloseForcesRemainingLegsEnded(t *testing.T) {
 }
 
 func TestCallEndReasonUsesLaterCause(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-cause"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
 		closed <- info
@@ -105,8 +102,7 @@ func TestCallEndReasonUsesLaterCause(t *testing.T) {
 }
 
 func TestCallHeldEventsUpdateLeg(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-held"}, testDomain, time.Now(), testLogger(), nil, nil, time.Second, 0)
 	call.start()
 

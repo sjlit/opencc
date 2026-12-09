@@ -78,10 +78,7 @@ func (r *AuditRepository) List(ctx context.Context, filter AuditLogFilter) ([]Au
 	if limit > 500 {
 		limit = 500
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 	var rows []model.AuditLog
 	if err := auditLogQuery(r.db.WithContext(ctx), filter).
 		Order("id DESC").

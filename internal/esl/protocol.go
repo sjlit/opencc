@@ -45,8 +45,8 @@ func (m *message) replyError() error {
 	if reply == "" {
 		return errors.New("esl: empty reply")
 	}
-	if strings.HasPrefix(reply, "-ERR") {
-		return errors.New(strings.TrimSpace(strings.TrimPrefix(reply, "-ERR")))
+	if after, ok := strings.CutPrefix(reply, "-ERR"); ok {
+		return errors.New(strings.TrimSpace(after))
 	}
 	return fmt.Errorf("esl: unexpected reply %q", reply)
 }

@@ -3,6 +3,7 @@ package telephony
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -167,12 +168,7 @@ func TestConnectOriginateAnswerBridge(t *testing.T) {
 	h.calls.HandleEvent(answer)
 
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge leg-a leg-b" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
 	})
 
 	bridge := bridgeEvent("leg-a", "call-connect", "leg-a", "leg-b")
@@ -239,12 +235,7 @@ func TestConnectBridgeTimeoutUsesCallSnapshot(t *testing.T) {
 	answer.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(answer)
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge leg-a leg-b" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
 	})
 
 	// Remove ConnectManager from the event sinks so the bridge confirmation
@@ -333,12 +324,7 @@ func TestConnectTimeoutDoesNotTrustExistingCallBridge(t *testing.T) {
 	answer.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(answer)
 	waitFor(t, time.Second, func() bool {
-		for _, command := range h.apiCommands() {
-			if command == "uuid_bridge leg-a leg-c" {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-c")
 	})
 
 	select {

@@ -1,7 +1,6 @@
 package esl_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -27,8 +26,7 @@ func TestClientReconnect(t *testing.T) {
 		ReconnectMax:   300 * time.Millisecond,
 		Logger:         testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

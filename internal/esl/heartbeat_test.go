@@ -1,7 +1,6 @@
 package esl_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -28,8 +27,7 @@ func TestClientHeartbeatTimeoutReconnects(t *testing.T) {
 		ReconnectMax:     50 * time.Millisecond,
 		Logger:           testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +61,7 @@ func TestClientHeartbeatPreventsReconnect(t *testing.T) {
 		ReconnectMax:     50 * time.Millisecond,
 		Logger:           testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +100,7 @@ probeLoop:
 
 	heartbeat := esl.NewEvent()
 	heartbeat.Set("Event-Name", "HEARTBEAT")
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if err := server.SendEvent(heartbeat); err != nil {
 			t.Fatal(err)
 		}

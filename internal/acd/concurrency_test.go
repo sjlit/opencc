@@ -42,7 +42,7 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 	})
 	h.login(t, "1001", "1002")
 
-	for i := 0; i < callers; i++ {
+	for i := range callers {
 		h.createCallerWithExtension(t,
 			fmt.Sprintf("queue-concurrent-call-%d", i),
 			fmt.Sprintf("queue-concurrent-leg-%d", i),
@@ -56,7 +56,7 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 	}
 	results := make(chan enqueueResult, callers)
 	var wg sync.WaitGroup
-	for i := 0; i < callers; i++ {
+	for i := range callers {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

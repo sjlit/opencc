@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -878,16 +879,11 @@ func monitorEventInvolvesLeg(event *esl.Event, leg string) bool {
 	if leg == "" {
 		return false
 	}
-	for _, id := range []string{
+	return slices.Contains([]string{
 		event.UniqueID(),
 		event.Get("Bridge-A-Unique-ID"),
 		event.Get("Bridge-B-Unique-ID"),
-	} {
-		if id == leg {
-			return true
-		}
-	}
-	return false
+	}, leg)
 }
 
 func monitorHangupResult(cause string) (string, string) {

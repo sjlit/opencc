@@ -39,7 +39,7 @@ type Stats struct {
 	Addr           string    `json:"addr"`
 	Connected      bool      `json:"connected"`
 	WriterCount    int       `json:"writer_count"`
-	LastEventAt    time.Time `json:"last_event_at,omitempty"`
+	LastEventAt    time.Time `json:"last_event_at"`
 	ReconnectCount int64     `json:"reconnect_count"`
 }
 
@@ -504,8 +504,8 @@ func (c *Client) apiWithTimeout(ctx context.Context, timeout time.Duration, comm
 	c.releaseWriter(conn)
 	if msg.contentType() == ContentTypeAPIResponse {
 		body := string(msg.body)
-		if strings.HasPrefix(body, "-ERR") {
-			return body, errors.New(strings.TrimSpace(strings.TrimPrefix(body, "-ERR")))
+		if after, ok := strings.CutPrefix(body, "-ERR"); ok {
+			return body, errors.New(strings.TrimSpace(after))
 		}
 		return body, nil
 	}

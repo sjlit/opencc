@@ -54,15 +54,13 @@ func (t *Tokens) Issue(user store.User, sessionID string) (string, time.Time, er
 		Role:      user.Role,
 		Extension: user.Extension,
 		SessionID: sessionID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    t.issuer,
-			Audience:  jwt.ClaimStrings{t.audience},
-			Subject:   strconv.FormatUint(user.ID, 10),
-			ID:        uuid.NewString(),
-			IssuedAt:  jwt.NewNumericDate(now),
-			NotBefore: jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
-		},
+		Issuer:    t.issuer,
+		Audience:  jwt.ClaimStrings{t.audience},
+		Subject:   strconv.FormatUint(user.ID, 10),
+		ID:        uuid.NewString(),
+		IssuedAt:  jwt.NewNumericDate(now),
+		NotBefore: jwt.NewNumericDate(now),
+		ExpiresAt: jwt.NewNumericDate(expiresAt),
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(t.secret)
 	if err != nil {

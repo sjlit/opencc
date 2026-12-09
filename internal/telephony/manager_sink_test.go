@@ -1,7 +1,6 @@
 package telephony
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
@@ -28,8 +27,7 @@ func (s *recordingEventSink) CallClosed(key CallKey) {
 }
 
 func TestManagerEventSink(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 	sink := &recordingEventSink{}
 	mgr.SetEventSink(sink)
@@ -55,8 +53,7 @@ func TestManagerEventSink(t *testing.T) {
 }
 
 func TestManagerEventSinkFanout(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 	first := &recordingEventSink{}
 	second := &recordingEventSink{}

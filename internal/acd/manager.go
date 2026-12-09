@@ -351,10 +351,7 @@ func (m *manager) announce(id uint64) {
 		return
 	}
 	position := m.positionLocked(w)
-	waitSeconds := int(time.Since(w.enqueuedAt) / time.Second)
-	if waitSeconds < 0 {
-		waitSeconds = 0
-	}
+	waitSeconds := max(int(time.Since(w.enqueuedAt)/time.Second), 0)
 	text := renderAnnouncement(w.announceTemplate, position, waitSeconds, w.req.Queue)
 	engine, voice := w.ttsEngine, w.ttsVoice
 	w.announcePlaying = true
@@ -476,10 +473,7 @@ func renderAnnouncement(template string, position, waitSeconds int, queue string
 
 func estimateAnnounceDuration(text string) time.Duration {
 	runes := utf8.RuneCountInString(text)
-	d := 3*time.Second + time.Duration(runes)*350*time.Millisecond
-	if d < 4*time.Second {
-		d = 4 * time.Second
-	}
+	d := max(3*time.Second+time.Duration(runes)*350*time.Millisecond, 4*time.Second)
 	if d > 30*time.Second {
 		d = 30 * time.Second
 	}
@@ -1190,7 +1184,7 @@ func (m *manager) pickAgentLocked(qs *queueState, w *waiter, def *QueueDefinitio
 	order := make([]int, 0, len(candidates))
 	if def.Strategy == StrategyRoundRobin {
 		start := qs.cursor % len(candidates)
-		for i := 0; i < len(candidates); i++ {
+		for i := range candidates {
 			order = append(order, (start+i)%len(candidates))
 		}
 	} else {

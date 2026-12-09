@@ -47,10 +47,8 @@ func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.Fl
 	}
 	now := time.Now()
 	item := store.FlowVersion{
-		FlowVersionInfo: store.FlowVersionInfo{
-			Domain: domain, FlowID: flow.ID, Name: flow.Name, Version: 1,
-			Enabled: true, CreatedAt: now, UpdatedAt: now,
-		},
+		Domain: domain, FlowID: flow.ID, Name: flow.Name, Version: 1,
+		Enabled: true, CreatedAt: now, UpdatedAt: now,
 		Definition: flow,
 	}
 	item.Definition.Version = 1
@@ -81,10 +79,8 @@ func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID stri
 	flow.Name = name
 	flow.Version = latest + 1
 	item := store.FlowVersion{
-		FlowVersionInfo: store.FlowVersionInfo{
-			Domain: domain, FlowID: flowID, Name: name, Version: flow.Version,
-			Enabled: true, CreatedAt: now, UpdatedAt: now,
-		},
+		Domain: domain, FlowID: flowID, Name: name, Version: flow.Version,
+		Enabled: true, CreatedAt: now, UpdatedAt: now,
 		Definition: flow,
 	}
 	versions[flow.Version] = item

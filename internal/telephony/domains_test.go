@@ -103,8 +103,7 @@ func TestServiceOriginateRejectsAmbiguousDomainNode(t *testing.T) {
 	}
 	defer server2.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	client1 := esl.NewClient(esl.Options{
 		Name: "fs1", Addr: server1.Addr(), Password: "test",
 		EventBuffer: 16, WriterPool: 1, CommandTimeout: time.Second, Logger: testLogger(),
@@ -146,8 +145,7 @@ func TestServiceRejectsCrossNodeTransfer(t *testing.T) {
 	}
 	defer server2.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	client1 := esl.NewClient(esl.Options{
 		Name: "fs1", Addr: server1.Addr(), Password: "test",
 		EventBuffer: 16, WriterPool: 1, CommandTimeout: time.Second, Logger: testLogger(),

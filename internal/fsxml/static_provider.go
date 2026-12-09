@@ -317,10 +317,7 @@ func (p *StaticProvider) Dialplan(ctx context.Context, params map[string]string)
 		}
 		if found && strings.TrimSpace(routeFlowID) != "" {
 			flowID = strings.TrimSpace(routeFlowID)
-			flowVersion = routeVersion
-			if flowVersion < 0 {
-				flowVersion = 0
-			}
+			flowVersion = max(routeVersion, 0)
 		}
 	}
 	var escaped strings.Builder

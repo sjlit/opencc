@@ -31,8 +31,7 @@ func TestClientAPIAndEvent(t *testing.T) {
 		CommandTimeout: time.Second,
 		Logger:         testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +93,7 @@ func TestClientCommandTimeout(t *testing.T) {
 		CommandTimeout: 20 * time.Millisecond,
 		Logger:         testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +123,7 @@ func TestClientAuthFailure(t *testing.T) {
 		ReconnectMax:   50 * time.Millisecond,
 		Logger:         testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +156,7 @@ func TestClientChannels(t *testing.T) {
 		CommandTimeout: time.Second,
 		Logger:         testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +187,7 @@ func TestClientExecuteAndHangup(t *testing.T) {
 		CommandTimeout: time.Second,
 		Logger:         testLogger(),
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := client.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

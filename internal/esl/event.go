@@ -1,6 +1,7 @@
 package esl
 
 import (
+	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -92,15 +93,13 @@ func (e *Event) Timestamp() time.Time {
 
 func (e *Event) Values() map[string]string {
 	out := make(map[string]string, len(e.values))
-	for k, v := range e.values {
-		out[k] = v
-	}
+	maps.Copy(out, e.values)
 	return out
 }
 
 func parsePlainEvent(buf []byte) *Event {
 	event := newEvent(ContentTypeEventPlain)
-	for _, rawLine := range strings.Split(string(buf), "\n") {
+	for rawLine := range strings.SplitSeq(string(buf), "\n") {
 		line := strings.TrimSuffix(rawLine, "\r")
 		if line == "" {
 			continue

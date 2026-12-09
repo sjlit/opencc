@@ -123,15 +123,13 @@ func (r *FlowRepository) LoadFlowVersion(ctx context.Context, domain, flowID str
 		return nil, fmt.Errorf("load flow %s/%s/%d: %w", domain, flowID, version, err)
 	}
 	item := FlowVersion{
-		FlowVersionInfo: FlowVersionInfo{
-			Domain:    row.Domain,
-			FlowID:    row.FlowID,
-			Name:      row.Name,
-			Version:   row.Version,
-			Enabled:   row.Enabled,
-			CreatedAt: row.CreatedAt,
-			UpdatedAt: row.UpdatedAt,
-		},
+		Domain:    row.Domain,
+		FlowID:    row.FlowID,
+		Name:      row.Name,
+		Version:   row.Version,
+		Enabled:   row.Enabled,
+		CreatedAt: row.CreatedAt,
+		UpdatedAt: row.UpdatedAt,
 	}
 	if err := json.Unmarshal([]byte(row.Definition), &item.Definition); err != nil {
 		return nil, fmt.Errorf("decode flow %s/%s/%d: %w", domain, flowID, version, err)
@@ -248,7 +246,7 @@ func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID s
 		return nil, ivr.ErrFlowNotFound
 	}
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for range 3 {
 		createdVersion := 0
 		err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var latest model.Flow

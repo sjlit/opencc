@@ -54,8 +54,7 @@ func waitFor(t *testing.T, d time.Duration, fn func() bool) {
 }
 
 func TestManagerGroupsLegsByCallID(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-1"))
@@ -92,8 +91,7 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 }
 
 func TestManagerForceHangupCallback(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	forced := make(chan CallInfo, 1)
 	mgr := NewManager(ctx, testLogger(), ManagerOptions{
 		PrimaryHangupGrace: 20 * time.Millisecond,
@@ -127,8 +125,7 @@ func TestManagerForceHangupCallback(t *testing.T) {
 }
 
 func TestManagerDestroyOneLegKeepsCall(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-2"))
@@ -146,8 +143,7 @@ func TestManagerDestroyOneLegKeepsCall(t *testing.T) {
 }
 
 func TestManagerLateEventAfterCloseDoesNotCreateCall(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-3"))
@@ -172,8 +168,7 @@ func TestManagerLateEventAfterCloseDoesNotCreateCall(t *testing.T) {
 }
 
 func TestManagerBridgeHeaderMapsBothLegs(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-4"))
@@ -198,8 +193,7 @@ func TestManagerBridgeHeaderMapsBothLegs(t *testing.T) {
 }
 
 func TestBridgeDoesNotCopyLegMetadata(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 	defer mgr.Close()
 
@@ -290,8 +284,7 @@ func TestRecoverCallSwallowsPanic(t *testing.T) {
 }
 
 func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-history"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
@@ -353,8 +346,7 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 }
 
 func TestCallMaxLifetimeEndReason(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	closed := make(chan CallInfo, 1)
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-max"}, testDomain, time.Now(), testLogger(), func(_ *Call, info CallInfo) {
@@ -392,8 +384,7 @@ func TestCallShutdownEndReason(t *testing.T) {
 }
 
 func TestCallExplicitPrimaryOverridesFirstSeen(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-b", "call-primary"))
@@ -418,8 +409,7 @@ func TestCallExplicitPrimaryOverridesFirstSeen(t *testing.T) {
 }
 
 func TestManagerKeepsSameCallIDOnDifferentNodes(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(eventOnNode("CHANNEL_CREATE", "leg-a1", "shared", "fs1"))
@@ -449,8 +439,7 @@ func TestManagerKeepsSameCallIDOnDifferentNodes(t *testing.T) {
 }
 
 func TestManagerReconcileRemovesGhostCall(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger(), ManagerOptions{
 		ReconcileGrace: time.Nanosecond,
 	})
@@ -473,8 +462,7 @@ func TestManagerReconcileRemovesGhostCall(t *testing.T) {
 }
 
 func TestManagerReconcileRespectsGrace(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-reconcile-grace"))
@@ -489,8 +477,7 @@ func TestManagerReconcileRespectsGrace(t *testing.T) {
 }
 
 func TestManagerMaxCallDuration(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger(), ManagerOptions{
 		MaxCallDuration: 30 * time.Millisecond,
 	})
@@ -524,8 +511,7 @@ func (s *recordingSink) stats() (int, int) {
 }
 
 func TestManagerEmitsSnapshotsToSink(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	sink := &recordingSink{}
 	mgr := NewManager(ctx, testLogger(), ManagerOptions{Sink: sink})
 
@@ -548,8 +534,7 @@ func TestManagerEmitsSnapshotsToSink(t *testing.T) {
 }
 
 func TestManagerDoesNotCreateCallWithoutID(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 
 	e := esl.NewEvent()

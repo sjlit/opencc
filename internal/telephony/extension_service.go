@@ -544,7 +544,7 @@ func addExportVars(vars map[string]string, names ...string) {
 	seen := make(map[string]bool, len(names)+2)
 	values := make([]string, 0, len(names)+2)
 	if raw := vars["export_vars"]; raw != "" {
-		for _, item := range strings.Split(raw, ",") {
+		for item := range strings.SplitSeq(raw, ",") {
 			item = strings.TrimSpace(item)
 			if item == "" || seen[item] {
 				continue

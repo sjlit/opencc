@@ -72,8 +72,7 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	client := esl.NewClient(esl.Options{
 		Name:           "fs1",
 		Addr:           server.Addr(),
@@ -253,8 +252,7 @@ func TestOriginateExtensionBusyAndExportVars(t *testing.T) {
 		return "job-1", nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	client := esl.NewClient(esl.Options{
 		Name:           "fs1",
 		Addr:           server.Addr(),

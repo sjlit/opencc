@@ -78,8 +78,8 @@ func parseRegistrationURL(raw string) (profile, contact string) {
 		return "", raw
 	}
 	rest := strings.TrimPrefix(raw, "sofia/")
-	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
-		return rest[:idx], rest[idx+1:]
+	if before, after, ok := strings.Cut(rest, "/"); ok {
+		return before, after
 	}
 	return rest, ""
 }

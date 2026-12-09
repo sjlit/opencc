@@ -83,8 +83,7 @@ func TestServiceTransferAcrossDomainsOnSameNode(t *testing.T) {
 		return "+OK", nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	client := esl.NewClient(esl.Options{
 		Name: "fs1", Addr: server.Addr(), Password: "test",
 		EventBuffer: 16, WriterPool: 1, CommandTimeout: time.Second, Logger: testLogger(),
@@ -164,8 +163,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 		return "job-123", nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	client := esl.NewClient(esl.Options{
 		Name:           "fs1",
 		Addr:           server.Addr(),
@@ -292,8 +290,7 @@ func TestServiceHangup(t *testing.T) {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	client := esl.NewClient(esl.Options{
 		Name:           "fs1",

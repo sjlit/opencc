@@ -2,6 +2,7 @@ package telephony
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/sjlit/opencc/internal/esl"
@@ -184,10 +185,5 @@ func (r *DomainRouter) Allowed(domain, node string) bool {
 	if len(nodes) == 0 {
 		return false
 	}
-	for _, name := range nodes {
-		if name == node {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(nodes, node)
 }

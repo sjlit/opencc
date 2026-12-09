@@ -1,7 +1,6 @@
 package telephony
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -12,13 +11,12 @@ import (
 func TestManagerConcurrentCalls(t *testing.T) {
 	const total = 100
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 	defer mgr.Close()
 
 	var wg sync.WaitGroup
-	for i := 0; i < total; i++ {
+	for i := range total {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -30,14 +28,14 @@ func TestManagerConcurrentCalls(t *testing.T) {
 	wg.Wait()
 	waitFor(t, 5*time.Second, func() bool { return mgr.Count() == total })
 
-	for i := 0; i < total; i++ {
+	for i := range total {
 		key := CallKey{Node: "fs1", ID: fmt.Sprintf("concurrent-call-%d", i)}
 		if _, ok := mgr.Get(key); !ok {
 			t.Fatalf("call %s was not created", key.ID)
 		}
 	}
 
-	for i := 0; i < total; i++ {
+	for i := range total {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -64,14 +62,13 @@ func TestManagerDuplicateEventsConcurrently(t *testing.T) {
 		copies = 5
 	)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger())
 	defer mgr.Close()
 
 	var wg sync.WaitGroup
-	for i := 0; i < total; i++ {
-		for copyIndex := 0; copyIndex < copies; copyIndex++ {
+	for i := range total {
+		for range copies {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
@@ -84,8 +81,8 @@ func TestManagerDuplicateEventsConcurrently(t *testing.T) {
 	wg.Wait()
 	waitFor(t, 5*time.Second, func() bool { return mgr.Count() == total })
 
-	for i := 0; i < total; i++ {
-		for copyIndex := 0; copyIndex < copies; copyIndex++ {
+	for i := range total {
+		for range copies {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
@@ -114,10 +111,8 @@ func TestConnectConcurrentSameCall(t *testing.T) {
 	const attempts = 20
 	results := make(chan error, attempts)
 	var wg sync.WaitGroup
-	for i := 0; i < attempts; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range attempts {
+		wg.Go(func() {
 			_, err := h.connect.Connect(h.ctx, ConnectRequest{
 				CallKey:         CallKey{Node: "fs1", ID: "concurrent-connect-call"},
 				SourceLeg:       "leg-a",
@@ -126,7 +121,7 @@ func TestConnectConcurrentSameCall(t *testing.T) {
 				Timeout:         5 * time.Second,
 			})
 			results <- err
-		}()
+		})
 	}
 	wg.Wait()
 	close(results)

@@ -242,7 +242,7 @@ func TestWriterCapsFlushBatch(t *testing.T) {
 	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
 	w := NewWriter(repo, testLogger())
 	pending := make(map[string]Record, 600)
-	for i := 0; i < 600; i++ {
+	for i := range 600 {
 		record := testRecord("completed")
 		record.Call.CallUUID = fmt.Sprintf("call-%d", i)
 		pending[recordKey(record)] = record
@@ -263,7 +263,7 @@ func TestWriterFlushOnStopWritesAllCappedBatches(t *testing.T) {
 	w := NewWriter(repo, testLogger())
 
 	pending := make(map[string]Record, 600)
-	for i := 0; i < 600; i++ {
+	for i := range 600 {
 		record := testRecord("completed")
 		record.Call.CallUUID = fmt.Sprintf("call-%d", i)
 		pending[recordKey(record)] = record
@@ -293,7 +293,7 @@ func TestWriterRunLoopKeepsRecordsBeyondFlushCap(t *testing.T) {
 		_ = w.Close(ctx)
 	}()
 
-	for i := 0; i < 600; i++ {
+	for i := range 600 {
 		record := testRecord("completed")
 		record.Call.CallUUID = fmt.Sprintf("run-%d", i)
 		w.Enqueue(record)

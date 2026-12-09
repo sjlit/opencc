@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjlit/opencc/internal/auth"
@@ -109,11 +110,9 @@ func (s *Server) requireRoles(roles ...string) func(http.HandlerFunc) http.Handl
 			if !ok {
 				return
 			}
-			for _, role := range roles {
-				if principal.Role == role {
-					next(w, r)
-					return
-				}
+			if slices.Contains(roles, principal.Role) {
+				next(w, r)
+				return
 			}
 			writeError(w, http.StatusForbidden, "FORBIDDEN", "insufficient role", requestID(r.Context()))
 		}
