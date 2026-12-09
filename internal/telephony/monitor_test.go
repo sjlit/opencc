@@ -61,7 +61,7 @@ func newMonitorHarness(t *testing.T) *monitorHarness {
 	})
 	h.calls = NewManager(h.ctx, testLogger(), ManagerOptions{DefaultDomain: "ssa.dialme.cn"})
 	t.Cleanup(h.calls.Close)
-	h.monitors = NewMonitorManager(h.ctx, h.calls, nodes,
+	h.monitors = NewMonitorManager(h.calls, nodes,
 		NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}), testLogger())
 	h.calls.SetEventSink(h.monitors)
 	return h
@@ -405,4 +405,72 @@ func TestMonitorCrossNodeRejected(t *testing.T) {
 	if _, err := h.monitors.Start(h.ctx, testMonitorRequest("1002")); !errors.Is(err, ErrMonitorCrossNode) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+func TestMonitorStarDTMFEndsNormally(t *testing.T) {
+	h := newMonitorHarness(t)
+	h.createBridgedCall(t, "target-call", "1002")
+	state, err := h.monitors.Start(h.ctx, testMonitorRequest("1002"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.activateMonitor(t, state)
+	current, _ := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+
+	dtmf := esl.NewEvent()
+	dtmf.Node = "fs1"
+	dtmf.Set("Event-Name", "DTMF")
+	dtmf.Set("Unique-ID", current.SupervisorLeg)
+	dtmf.Set("DTMF-Digit", "*")
+	h.calls.HandleEvent(dtmf)
+
+	waitFor(t, time.Second, func() bool {
+		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		return err == nil && current.State == monitorStateEnding && current.EndReason == "supervisor_ended"
+	})
+
+	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", current.SupervisorLeg, state.ID, "fs1")
+	hangup.Set("Hangup-Cause", "NORMAL_CLEARING")
+	h.calls.HandleEvent(hangup)
+	waitFor(t, time.Second, func() bool {
+		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		return err == nil && current.State == monitorStateEnded && current.EndReason == "supervisor_ended"
+	})
+}
+
+func TestMonitorSupervisorRegisteredOnAnotherNode(t *testing.T) {
+	h := newMonitorHarness(t)
+	h.createBridgedCall(t, "target-call", "1002")
+	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", Registration{Node: "fs2"})
+
+	if _, err := h.monitors.Start(h.ctx, testMonitorRequest("1002")); !errors.Is(err, ErrMonitorCrossNode) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestMonitorPeerUnbridgeStopsSupervisor(t *testing.T) {
+	h := newMonitorHarness(t)
+	h.createBridgedCall(t, "target-call", "1002")
+	state, err := h.monitors.Start(h.ctx, testMonitorRequest("1002"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.activateMonitor(t, state)
+	current, _ := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+
+	unbridge := eventOnNode("CHANNEL_UNBRIDGE", "leg-target-call-caller", "target-call", "fs1")
+	unbridge.Set("variable_cc_call_uuid", "target-call")
+	h.calls.HandleEvent(unbridge)
+	waitFor(t, time.Second, func() bool {
+		for _, command := range h.apiCommands() {
+			if strings.Contains(command, "uuid_kill "+current.SupervisorLeg) {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, time.Second, func() bool {
+		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		return err == nil && current.State == monitorStateEnding && current.EndReason == "target_unbridged"
+	})
 }

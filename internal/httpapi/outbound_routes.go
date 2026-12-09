@@ -50,7 +50,7 @@ func (s *Server) handleOutboundRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	routes, err := s.outboundRoutes.ListOutboundRoutes(r.Context(), domain)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	result := make([]outboundRouteResponse, 0, len(routes))
@@ -75,7 +75,7 @@ func (s *Server) handleOutboundRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	route, err := s.outboundRoutes.GetOutboundRoute(r.Context(), domain, name)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, outboundRouteResponseFrom(*route))
@@ -97,17 +97,17 @@ func (s *Server) handleOutboundRouteCreate(w http.ResponseWriter, r *http.Reques
 	}
 	route, err := outboundRouteFromBody(domain, body, nil)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	if err := s.outboundRoutes.CreateOutboundRoute(r.Context(), route); err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	created, err := s.outboundRoutes.GetOutboundRoute(r.Context(), route.Domain, route.Name)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, outboundRouteResponseFrom(*created))
@@ -128,7 +128,7 @@ func (s *Server) handleOutboundRouteUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	existing, err := s.outboundRoutes.GetOutboundRoute(r.Context(), domain, name)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	var body outboundRouteBody
@@ -146,18 +146,18 @@ func (s *Server) handleOutboundRouteUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	route, err := outboundRouteFromBody(domain, body, existing)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	route.Name = name
 	if err := s.outboundRoutes.UpdateOutboundRoute(r.Context(), route); err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	updated, err := s.outboundRoutes.GetOutboundRoute(r.Context(), domain, name)
 	if err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, outboundRouteResponseFrom(*updated))
@@ -177,7 +177,7 @@ func (s *Server) handleOutboundRouteDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := s.outboundRoutes.DeleteOutboundRoute(r.Context(), domain, name); err != nil {
-		writeOutboundRouteError(w, r, err)
+		s.writeOutboundRouteError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
@@ -250,7 +250,7 @@ func writeOutboundRouteUnavailable(w http.ResponseWriter, r *http.Request) {
 		"outbound route store is not configured", requestID(r.Context()))
 }
 
-func writeOutboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeOutboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrOutboundRouteNotFound), errors.Is(err, store.ErrTrunkNotFound):
 		writeError(w, http.StatusNotFound, "OUTBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
@@ -261,8 +261,10 @@ func writeOutboundRouteError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, store.ErrVersionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "OUTBOUND_ROUTE_STORE_TIMEOUT", err.Error(), requestID(r.Context()))
+		s.logger.Error("outbound route store timeout", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusGatewayTimeout, "OUTBOUND_ROUTE_STORE_TIMEOUT", "outbound route store timed out", requestID(r.Context()))
 	default:
-		writeError(w, http.StatusInternalServerError, "OUTBOUND_ROUTE_STORE_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("outbound route store error", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "OUTBOUND_ROUTE_STORE_ERROR", "outbound route store error", requestID(r.Context()))
 	}
 }

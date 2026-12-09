@@ -145,6 +145,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 					"node_id", record.NodeID,
 					"error", err,
 				)
+				delete(w.attempts, flowRecordKey(record))
 				pending = pending[1:]
 				continue
 			}

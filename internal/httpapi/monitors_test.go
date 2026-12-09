@@ -245,6 +245,13 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 	if recorder.Code != http.StatusOK || monitors.mode != telephony.MonitorWhisper || monitors.whisper != telephony.WhisperTargetPeer {
 		t.Fatalf("status = %d body=%s mode=%q whisper=%q", recorder.Code, recorder.Body.String(), monitors.mode, monitors.whisper)
 	}
+
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPut,
+		"/api/v1/domains/ssa.dialme.cn/monitors/monitor-1/mode", `{}`))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("empty mode status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
 }
 
 func TestMonitorErrorMapping(t *testing.T) {

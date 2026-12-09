@@ -257,3 +257,52 @@ func TestWriterCapsFlushBatch(t *testing.T) {
 		t.Fatalf("batch calls = %d, want 1", repo.batchCount())
 	}
 }
+
+func TestWriterFlushOnStopWritesAllCappedBatches(t *testing.T) {
+	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
+	w := NewWriter(repo, testLogger())
+
+	pending := make(map[string]Record, 600)
+	for i := 0; i < 600; i++ {
+		record := testRecord("completed")
+		record.Call.CallUUID = fmt.Sprintf("call-%d", i)
+		pending[recordKey(record)] = record
+	}
+
+	w.flushOnStop(pending)
+	if len(pending) != 0 {
+		t.Fatalf("pending = %d after shutdown flush, want 0", len(pending))
+	}
+	if repo.writeCount() != 600 {
+		t.Fatalf("writes = %d, want 600", repo.writeCount())
+	}
+	if repo.batchCount() != 2 {
+		t.Fatalf("batch calls = %d, want 2", repo.batchCount())
+	}
+}
+
+func TestWriterRunLoopKeepsRecordsBeyondFlushCap(t *testing.T) {
+	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
+	w := NewWriter(repo, testLogger())
+	w.batchSize = 1000
+	w.flushInterval = 10 * time.Millisecond
+	w.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = w.Close(ctx)
+	}()
+
+	for i := 0; i < 600; i++ {
+		record := testRecord("completed")
+		record.Call.CallUUID = fmt.Sprintf("run-%d", i)
+		w.Enqueue(record)
+	}
+
+	waitFor(t, 3*time.Second, func() bool {
+		return repo.writeCount() == 600
+	})
+	if repo.batchCount() < 2 {
+		t.Fatalf("batch calls = %d, want at least 2", repo.batchCount())
+	}
+}

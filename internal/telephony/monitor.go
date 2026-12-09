@@ -117,7 +117,6 @@ type monitorSession struct {
 // lifecycle. It is a CallEventSink and must be registered on the telephony
 // Manager after construction.
 type MonitorManager struct {
-	ctx     context.Context
 	calls   *Manager
 	nodes   *esl.NodeManager
 	domains *DomainRouter
@@ -130,15 +129,11 @@ type MonitorManager struct {
 	closed       bool
 }
 
-func NewMonitorManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *MonitorManager {
+func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *MonitorManager {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	return &MonitorManager{
-		ctx:          ctx,
 		calls:        calls,
 		nodes:        nodes,
 		domains:      domains,
@@ -192,7 +187,12 @@ func (m *MonitorManager) expire() []monitorHangup {
 			}
 		case monitorStateEnding:
 			if !session.endingAt.IsZero() && now.Sub(session.endingAt) > monitorEndingGrace {
+				leg := session.state.SupervisorLeg
+				if leg == "" {
+					leg = session.state.ID
+				}
 				m.finalizeLocked(session, monitorStateEnded, session.state.EndReason, "")
+				hangups = append(hangups, monitorHangup{node: session.state.Node, leg: leg})
 			}
 		case monitorStateEnded, monitorStateFailed:
 			if session.state.EndedAt != nil && now.Sub(*session.state.EndedAt) > monitorRetention {
@@ -210,8 +210,8 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 		return MonitorState{}, ErrMonitorUnavailable
 	}
 	domain := NormalizeDomain(req.Domain)
-	if domain == "" {
-		return MonitorState{}, fmt.Errorf("%w: domain is required", ErrInvalidArgument)
+	if domain == "" || !domainPattern.MatchString(domain) {
+		return MonitorState{}, fmt.Errorf("%w: invalid domain", ErrInvalidArgument)
 	}
 	supervisor := strings.TrimSpace(req.Supervisor)
 	if supervisor == "" || len(supervisor) > 64 || !extensionPattern.MatchString(supervisor) {
@@ -233,6 +233,10 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 		if err := m.checkNode(domain, target.node); err != nil {
 			return MonitorState{}, err
 		}
+	}
+	if registration, ok := m.calls.Devices().Registration(domain, supervisor); ok &&
+		registration.Node != "" && registration.Node != target.node {
+		return MonitorState{}, ErrMonitorCrossNode
 	}
 
 	mode := req.Mode
@@ -600,15 +604,25 @@ func (m *MonitorManager) resolveTarget(ctx context.Context, domain string, req M
 	}
 	// Prefer the leg that actually belongs to the requested extension. The
 	// registry anchor is normally the agent leg, but a device can appear on
-	// more than one leg of the same call.
+	// more than one leg of the same call. If none of the extension's legs are
+	// bridged, do not silently monitor a different party.
+	matched := false
 	for _, item := range info.LegDetails {
-		if item.ID == binding.LegID && item.State == string(LegBridged) {
+		if item.State != string(LegBridged) {
+			continue
+		}
+		if item.ID == binding.LegID {
 			leg = item
+			matched = true
 			break
 		}
+		if !matched && strings.TrimSpace(item.Extension) == targetExtension {
+			leg = item
+			matched = true
+		}
 	}
-	if leg.ID == "" {
-		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotActive
+	if !matched {
+		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotBridged
 	}
 	return monitorTarget{
 		key:       binding.CallKey,
@@ -806,7 +820,9 @@ func (m *MonitorManager) handleSupervisorEventLocked(session *monitorSession, ev
 		state, reason := monitorHangupResult(cause)
 		if session.state.EndReason != "" {
 			reason = session.state.EndReason
-			if reason != "normal" && reason != "stopped" && reason != "target_ended" && reason != "target_unbridged" {
+			switch reason {
+			case "normal", "stopped", "target_ended", "target_unbridged", "supervisor_ended":
+			default:
 				state = monitorStateFailed
 			}
 		}
@@ -845,17 +861,17 @@ func (m *MonitorManager) applyDTMFDigitLocked(session *monitorSession, digit byt
 }
 
 func (m *MonitorManager) handleTargetEvent(session *monitorSession, event *esl.Event) {
-	if event.Name() != "CHANNEL_HANGUP_COMPLETE" && event.Name() != "CHANNEL_DESTROY" && event.Name() != "CHANNEL_UNBRIDGE" {
-		return
+	switch event.Name() {
+	case "CHANNEL_UNBRIDGE":
+		// Any unbridge in the monitored call means the target leg may no
+		// longer be in a conversation (transfer, hold, peer hangup). Stop
+		// conservatively instead of leaving a supervisor listening to silence.
+		m.stopSupervisorAsync(session, "target_unbridged")
+	case "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
+		if monitorEventInvolvesLeg(event, session.state.TargetLeg) {
+			m.stopSupervisorAsync(session, "target_ended")
+		}
 	}
-	if !monitorEventInvolvesLeg(event, session.state.TargetLeg) {
-		return
-	}
-	reason := "target_ended"
-	if event.Name() == "CHANNEL_UNBRIDGE" {
-		reason = "target_unbridged"
-	}
-	m.stopSupervisorAsync(session, reason)
 }
 
 func monitorEventInvolvesLeg(event *esl.Event, leg string) bool {

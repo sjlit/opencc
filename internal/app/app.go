@@ -137,7 +137,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ForceHangup:        forceHangup,
 	})
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
-	monitors := telephony.NewMonitorManager(ctx, calls, nodes, domains, logger)
+	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger)
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueProvider(st.Queues()),

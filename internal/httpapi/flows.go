@@ -72,7 +72,7 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	}
 	flows, err := s.flows.ListFlows(r.Context(), domain)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	result := make([]flowSummaryResponse, 0, len(flows))
@@ -109,7 +109,7 @@ func (s *Server) handleFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, version)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, flowResponseFrom(*item))
@@ -155,16 +155,16 @@ func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, err := flowFromBody(domain, flowID, body, true)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	if err := s.validateFlowQueues(r.Context(), domain, flow); err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	item, err := s.flows.CreateFlow(r.Context(), domain, flow)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
@@ -187,7 +187,7 @@ func (s *Server) handleFlowVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := s.flows.ListFlowVersions(r.Context(), domain, flowID)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	result := make([]flowVersionResponse, 0, len(items))
@@ -225,7 +225,7 @@ func (s *Server) handleFlowVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, version)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, flowResponseFrom(*item))
@@ -256,16 +256,16 @@ func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request)
 	}
 	flow, err := flowFromBody(domain, flowID, body, false)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	if err := s.validateFlowQueues(r.Context(), domain, flow); err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	item, err := s.flows.CreateFlowVersion(r.Context(), domain, flowID, flow)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
@@ -300,13 +300,13 @@ func (s *Server) handleFlowVersionEnabled(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.flows.SetFlowVersionEnabled(r.Context(), domain, flowID, version, *body.Enabled); err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
 	item, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, version)
 	if err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, flowResponseFrom(*item))
@@ -331,7 +331,7 @@ func (s *Server) handleFlowVersionDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.flows.SetFlowVersionEnabled(r.Context(), domain, flowID, version, false); err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
@@ -353,7 +353,7 @@ func (s *Server) handleFlowReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, 0); err != nil {
-		writeFlowError(w, r, err)
+		s.writeFlowError(w, r, err)
 		return
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
@@ -438,7 +438,7 @@ func writeFlowUnavailable(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "FLOW_STORE_UNAVAILABLE", "flow store is not configured", requestID(r.Context()))
 }
 
-func writeFlowError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ivr.ErrFlowNotFound):
 		writeError(w, http.StatusNotFound, "FLOW_NOT_FOUND", err.Error(), requestID(r.Context()))
@@ -449,8 +449,10 @@ func writeFlowError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrFlowInvalid):
 		writeError(w, http.StatusBadRequest, "FLOW_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "FLOW_STORE_TIMEOUT", err.Error(), requestID(r.Context()))
+		s.logger.Error("flow store timeout", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusGatewayTimeout, "FLOW_STORE_TIMEOUT", "flow store timed out", requestID(r.Context()))
 	default:
-		writeError(w, http.StatusInternalServerError, "FLOW_STORE_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("flow store error", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "FLOW_STORE_ERROR", "flow store error", requestID(r.Context()))
 	}
 }

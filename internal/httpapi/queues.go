@@ -75,7 +75,7 @@ func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
 	}
 	queues, err := s.queues.ListQueues(r.Context(), domain)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	result := make([]queueResponse, 0, len(queues))
@@ -92,7 +92,7 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	def, err := s.loadQueue(r)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, queueResponseFrom(*def))
@@ -111,7 +111,7 @@ func (s *Server) handleQueueState(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err := s.queueStates.QueueState(r.Context(), domain, name)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, state)
@@ -152,7 +152,7 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	def, err := queueDefinitionFromBody(domain, body)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.validateQueueMembers(r.Context(), domain, def.Members); err != nil {
@@ -160,16 +160,16 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.queues.CreateQueue(r.Context(), def); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	created, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, queueResponseFrom(*created))
@@ -182,7 +182,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.loadQueue(r)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	var body queueBody
@@ -197,7 +197,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	body.Name = existing.Name
 	def, err := queueDefinitionFromBody(existing.Domain, body)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.validateQueueMembers(r.Context(), def.Domain, def.Members); err != nil {
@@ -206,16 +206,16 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	def.Name = existing.Name
 	if err := s.queues.UpdateQueue(r.Context(), def); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, queueResponseFrom(*updated))
@@ -228,15 +228,15 @@ func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	def, err := s.loadQueue(r)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.queues.DeleteQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "queue_deleted", "domain": def.Domain, "name": def.Name})
@@ -249,7 +249,7 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	def, err := s.loadQueue(r)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	var body membersBody
@@ -259,7 +259,7 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	members, err := queueMembersFromBody(body.Members)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.validateQueueMembers(r.Context(), def.Domain, members); err != nil {
@@ -271,16 +271,16 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.queues.ReplaceMembers(r.Context(), def.Domain, def.Name, members, *body.Version); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
 	if err != nil {
-		writeQueueError(w, r, err)
+		s.writeQueueError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, queueResponseFrom(*updated))
@@ -383,7 +383,7 @@ func queueResponseFrom(def acd.QueueDefinition) queueResponse {
 	}
 }
 
-func writeQueueError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeQueueError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, acd.ErrQueueNotFound):
 		writeError(w, http.StatusNotFound, "QUEUE_NOT_FOUND", err.Error(), requestID(r.Context()))
@@ -396,6 +396,7 @@ func writeQueueError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, telephony.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	default:
-		writeError(w, http.StatusInternalServerError, "QUEUE_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("queue store error", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "QUEUE_ERROR", "queue store error", requestID(r.Context()))
 	}
 }

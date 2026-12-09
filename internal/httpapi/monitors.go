@@ -168,6 +168,10 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
+	if strings.TrimSpace(body.Mode) == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "mode is required", requestID(r.Context()))
+		return
+	}
 	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperTo)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))

@@ -45,7 +45,7 @@ func (s *Server) handleInboundRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	routes, err := s.inboundRoutes.ListInboundRoutes(r.Context(), domain)
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	result := make([]inboundRouteResponse, 0, len(routes))
@@ -70,7 +70,7 @@ func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	route, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, inboundRouteResponseFrom(*route))
@@ -105,7 +105,7 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 	}
 	route, err := inboundRouteFromBody(domain, body, true, store.InboundRoute{})
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	if err := s.validateInboundRouteFlow(r.Context(), route); err != nil {
@@ -113,13 +113,13 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.inboundRoutes.CreateInboundRoute(r.Context(), route); err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	created, err := s.inboundRoutes.GetInboundRoute(r.Context(), route.Domain, route.Destination)
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, inboundRouteResponseFrom(*created))
@@ -140,7 +140,7 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 	}
 	existing, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	var body inboundRouteBody
@@ -158,7 +158,7 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 	}
 	route, err := inboundRouteFromBody(domain, body, false, *existing)
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	if err := s.validateInboundRouteFlow(r.Context(), route); err != nil {
@@ -167,13 +167,13 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 	}
 	route.Destination = destination
 	if err := s.inboundRoutes.UpdateInboundRoute(r.Context(), route); err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	updated, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
 	if err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, inboundRouteResponseFrom(*updated))
@@ -193,7 +193,7 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.inboundRoutes.DeleteInboundRoute(r.Context(), domain, destination); err != nil {
-		writeInboundRouteError(w, r, err)
+		s.writeInboundRouteError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
@@ -279,7 +279,7 @@ func writeInboundRouteUnavailable(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "INBOUND_ROUTE_STORE_UNAVAILABLE", "inbound route store is not configured", requestID(r.Context()))
 }
 
-func writeInboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeInboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
 	var invalid *inboundRouteError
 	switch {
 	case errors.As(err, &invalid):
@@ -291,8 +291,10 @@ func writeInboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrVersionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "INBOUND_ROUTE_TIMEOUT", err.Error(), requestID(r.Context()))
+		s.logger.Error("inbound route store timeout", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusGatewayTimeout, "INBOUND_ROUTE_TIMEOUT", "inbound route store timed out", requestID(r.Context()))
 	default:
-		writeError(w, http.StatusInternalServerError, "INBOUND_ROUTE_STORE_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("inbound route store error", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "INBOUND_ROUTE_STORE_ERROR", "inbound route store error", requestID(r.Context()))
 	}
 }

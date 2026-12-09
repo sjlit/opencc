@@ -131,7 +131,8 @@ func (w *Writer) run() {
 			}
 			return
 		}
-		clear(pending)
+		// flush deletes only the records it wrote. A capped flush may leave
+		// more than maxFlushRecords pending; the next tick continues with them.
 		backoff = w.flushInterval
 	}
 
@@ -212,6 +213,10 @@ func (w *Writer) flush(pending map[string]Record) error {
 func (w *Writer) flushOnStop(pending map[string]Record) {
 	deadline := time.Now().Add(shutdownFlushTimeout)
 	for len(pending) > 0 {
+		if time.Now().After(deadline) {
+			w.logger.Error("cdr flush on shutdown timed out", "records", len(pending))
+			return
+		}
 		if err := w.flush(pending); err != nil {
 			if time.Now().After(deadline) {
 				w.logger.Error("cdr flush on shutdown failed",
@@ -221,9 +226,7 @@ func (w *Writer) flushOnStop(pending map[string]Record) {
 			w.logger.Warn("cdr flush on shutdown failed, retrying",
 				"records", len(pending), "error", err)
 			time.Sleep(200 * time.Millisecond)
-			continue
 		}
-		clear(pending)
 	}
 }
 

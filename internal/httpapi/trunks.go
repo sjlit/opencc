@@ -72,7 +72,7 @@ func (s *Server) handleTrunks(w http.ResponseWriter, r *http.Request) {
 	}
 	trunks, err := s.trunks.ListTrunks(r.Context(), domain)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	result := make([]trunkResponse, 0, len(trunks))
@@ -97,7 +97,7 @@ func (s *Server) handleTrunk(w http.ResponseWriter, r *http.Request) {
 	}
 	trunk, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, trunkResponseFrom(*trunk))
@@ -119,17 +119,17 @@ func (s *Server) handleTrunkCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	trunk, err := trunkFromBody(domain, body, nil)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	if err := s.trunks.CreateTrunk(r.Context(), trunk); err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	created, err := s.trunks.GetTrunk(r.Context(), trunk.Domain, trunk.Name)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	if created.Mode == store.TrunkModePeer || created.Mode == store.TrunkModeRegister {
@@ -153,7 +153,7 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	var body trunkBody
@@ -171,18 +171,18 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	trunk, err := trunkFromBody(domain, body, existing)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	trunk.Name = name
 	if err := s.trunks.UpdateTrunk(r.Context(), trunk); err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
 	updated, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	if existing.Mode == store.TrunkModePeer || existing.Mode == store.TrunkModeRegister ||
@@ -213,11 +213,11 @@ func (s *Server) handleTrunkDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	if err := s.trunks.DeleteTrunk(r.Context(), domain, name); err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	s.reloadSnapshot(r.Context())
@@ -336,7 +336,7 @@ func (s *Server) handleTrunkState(w http.ResponseWriter, r *http.Request) {
 	}
 	trunk, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
-		writeTrunkError(w, r, err)
+		s.writeTrunkError(w, r, err)
 		return
 	}
 	result := map[string]any{
@@ -389,7 +389,7 @@ func writeTrunkUnavailable(w http.ResponseWriter, r *http.Request) {
 		"trunk store is not configured", requestID(r.Context()))
 }
 
-func writeTrunkError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeTrunkError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrTrunkNotFound):
 		writeError(w, http.StatusNotFound, "TRUNK_NOT_FOUND", err.Error(), requestID(r.Context()))
@@ -404,8 +404,10 @@ func writeTrunkError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrDirectoryUserExists):
 		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, "TRUNK_STORE_TIMEOUT", err.Error(), requestID(r.Context()))
+		s.logger.Error("trunk store timeout", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusGatewayTimeout, "TRUNK_STORE_TIMEOUT", "trunk store timed out", requestID(r.Context()))
 	default:
-		writeError(w, http.StatusInternalServerError, "TRUNK_STORE_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("trunk store error", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "TRUNK_STORE_ERROR", "trunk store error", requestID(r.Context()))
 	}
 }

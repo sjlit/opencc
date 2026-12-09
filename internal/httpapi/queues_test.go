@@ -324,3 +324,23 @@ func TestQueueAPIErrors(t *testing.T) {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestQueueStoreErrorRedacted(t *testing.T) {
+	queues := newFakeQueueStore()
+	queues.err = errors.New("Error 1045: Access denied for user 'opencc'@'localhost'")
+	server := newQueueTestServer(queues, &fakeQueueReloader{})
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, queueRequest(http.MethodGet,
+		"/api/v1/domains/ssa.dialme.cn/queues", ""))
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, "Access denied") || strings.Contains(body, "1045") {
+		t.Fatalf("store error leaked: %s", body)
+	}
+	if !strings.Contains(body, "queue store error") {
+		t.Fatalf("unexpected body: %s", body)
+	}
+}
