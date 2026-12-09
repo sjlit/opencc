@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 var (
@@ -33,7 +36,7 @@ type Device struct {
 }
 
 type DeviceRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) Devices() *DeviceRepository {
@@ -46,42 +49,30 @@ func (r *DeviceRepository) GetDevice(ctx context.Context, domain, extension stri
 	if extension == "" {
 		return nil, ErrDeviceNotFound
 	}
-	device, err := scanDevice(r.db.QueryRowContext(ctx, `
-SELECT domain, extension, display_name, password, call_timeout, contact,
-       user_context, caller_id_name, caller_id_number, enabled, version, created_at, updated_at
-FROM devices
-WHERE domain = ? AND extension = ?
-LIMIT 1`, domain, extension))
+	var row model.Device
+	err := r.db.WithContext(ctx).
+		Where("domain = ? AND extension = ?", domain, extension).
+		First(&row).Error
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDeviceNotFound
 		}
 		return nil, fmt.Errorf("get device %s/%s: %w", domain, extension, err)
 	}
-	return device, nil
+	device := deviceFromModel(row)
+	return &device, nil
 }
 
 func (r *DeviceRepository) ListDevices(ctx context.Context, domain string) ([]Device, error) {
 	domain = normalizeFlowDomain(domain)
-	rows, err := r.db.QueryContext(ctx, `
-SELECT domain, extension, display_name, password, call_timeout, contact,
-       user_context, caller_id_name, caller_id_number, enabled, version, created_at, updated_at
-FROM devices
-WHERE domain = ?
-ORDER BY extension`, domain)
-	if err != nil {
+	var rows []model.Device
+	if err := r.db.WithContext(ctx).
+		Where("domain = ?", domain).
+		Order("extension").
+		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list devices %s: %w", domain, err)
 	}
-	defer rows.Close()
-	result := make([]Device, 0)
-	for rows.Next() {
-		device, err := scanDevice(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan device %s: %w", domain, err)
-		}
-		result = append(result, *device)
-	}
-	return result, rows.Err()
+	return devicesFromModels(rows), nil
 }
 
 // CountDevices reports how many device rows exist for a domain, including
@@ -90,9 +81,9 @@ ORDER BY extension`, domain)
 func (r *DeviceRepository) CountDevices(ctx context.Context, domain string) (int64, error) {
 	domain = normalizeFlowDomain(domain)
 	var count int64
-	if err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM devices WHERE domain = ?`, domain,
-	).Scan(&count); err != nil {
+	if err := r.db.WithContext(ctx).Model(&model.Device{}).
+		Where("domain = ?", domain).
+		Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("count devices %s: %w", domain, err)
 	}
 	return count, nil
@@ -104,15 +95,8 @@ func (r *DeviceRepository) CreateDevice(ctx context.Context, device Device) erro
 	if err := r.ensureNoTrunkConflict(ctx, device.Domain, device.Extension); err != nil {
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO devices
-(domain, extension, display_name, password, call_timeout, contact,
- user_context, caller_id_name, caller_id_number, enabled)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		device.Domain, device.Extension, device.DisplayName, device.Password,
-		device.CallTimeout, device.Contact, device.UserContext,
-		device.CallerIDName, device.CallerIDNumber, boolInt(device.Enabled))
-	if err != nil {
+	row := newDeviceModel(device)
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		if isDuplicateKey(err) {
 			return ErrDeviceExists
 		}
@@ -127,37 +111,33 @@ func (r *DeviceRepository) UpdateDevice(ctx context.Context, device Device) erro
 	if err := r.ensureNoTrunkConflict(ctx, device.Domain, device.Extension); err != nil {
 		return err
 	}
-	query := `
-UPDATE devices
-SET display_name = ?, password = ?, call_timeout = ?, contact = ?,
-    user_context = ?, caller_id_name = ?, caller_id_number = ?, enabled = ?,
-    version = version + 1
-WHERE domain = ? AND extension = ?`
-	args := []any{
-		device.DisplayName, device.Password, device.CallTimeout, device.Contact,
-		device.UserContext, device.CallerIDName, device.CallerIDNumber, boolInt(device.Enabled),
-		device.Domain, device.Extension,
-	}
+	query := r.db.WithContext(ctx).Model(&model.Device{}).
+		Where("domain = ? AND extension = ?", device.Domain, device.Extension)
 	if device.Version > 0 {
-		query += " AND version = ?"
-		args = append(args, device.Version)
+		query = query.Where("version = ?", device.Version)
 	}
-	result, err := r.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("update device %s/%s: %w", device.Domain, device.Extension, err)
+	result := query.Updates(map[string]any{
+		"display_name":     device.DisplayName,
+		"password":         device.Password,
+		"call_timeout":     device.CallTimeout,
+		"contact":          device.Contact,
+		"user_context":     device.UserContext,
+		"caller_id_name":   device.CallerIDName,
+		"caller_id_number": device.CallerIDNumber,
+		"enabled":          device.Enabled,
+		"version":          gorm.Expr("version + 1"),
+	})
+	if result.Error != nil {
+		return fmt.Errorf("update device %s/%s: %w", device.Domain, device.Extension, result.Error)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows > 0 {
+	if result.RowsAffected > 0 {
 		return nil
 	}
-	var current uint64
-	if err := r.db.QueryRowContext(ctx, `
-SELECT version FROM devices WHERE domain = ? AND extension = ? LIMIT 1`,
-		device.Domain, device.Extension).Scan(&current); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	var row model.Device
+	if err := r.db.WithContext(ctx).Select("version").
+		Where("domain = ? AND extension = ?", device.Domain, device.Extension).
+		First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrDeviceNotFound
 		}
 		return fmt.Errorf("check device %s/%s: %w", device.Domain, device.Extension, err)
@@ -171,72 +151,79 @@ SELECT version FROM devices WHERE domain = ? AND extension = ? LIMIT 1`,
 // ensureNoTrunkConflict prevents a device extension from colliding with a
 // remote-register trunk username in the same directory domain.
 func (r *DeviceRepository) ensureNoTrunkConflict(ctx context.Context, domain, extension string) error {
-	var exists int
-	err := r.db.QueryRowContext(ctx, `
-SELECT 1 FROM trunks
-WHERE domain = ? AND mode = 'remote-register' AND register_user = ?
-LIMIT 1`, domain, extension).Scan(&exists)
-	if err == nil {
+	var count int64
+	if err := r.db.WithContext(ctx).Model(&model.Trunk{}).
+		Where("domain = ? AND mode = ? AND register_user = ?", domain, string(TrunkModeRemoteRegister), extension).
+		Count(&count).Error; err != nil {
+		return fmt.Errorf("check trunk user conflict %s/%s: %w", domain, extension, err)
+	}
+	if count > 0 {
 		return ErrDirectoryUserExists
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	return fmt.Errorf("check trunk user conflict %s/%s: %w", domain, extension, err)
+	return nil
 }
 
 func (r *DeviceRepository) DeleteDevice(ctx context.Context, domain, extension string) error {
 	domain = normalizeFlowDomain(domain)
 	extension = strings.TrimSpace(extension)
-	result, err := r.db.ExecContext(ctx, `
-DELETE FROM devices WHERE domain = ? AND extension = ?`, domain, extension)
-	if err != nil {
-		return fmt.Errorf("delete device %s/%s: %w", domain, extension, err)
+	result := r.db.WithContext(ctx).
+		Where("domain = ? AND extension = ?", domain, extension).
+		Delete(&model.Device{})
+	if result.Error != nil {
+		return fmt.Errorf("delete device %s/%s: %w", domain, extension, result.Error)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
+	if result.RowsAffected == 0 {
 		return ErrDeviceNotFound
 	}
 	return nil
 }
 
-func scanDevice(row rowScanner) (*Device, error) {
-	var (
-		device  Device
-		enabled int
-	)
-	if err := row.Scan(
-		&device.Domain, &device.Extension, &device.DisplayName, &device.Password,
-		&device.CallTimeout, &device.Contact, &device.UserContext,
-		&device.CallerIDName, &device.CallerIDNumber, &enabled,
-		&device.Version, &device.CreatedAt, &device.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	device.Enabled = enabled != 0
-	return &device, nil
-}
-
 func (r *DeviceRepository) ListAllDevices(ctx context.Context) ([]Device, error) {
-	rows, err := r.db.QueryContext(ctx, `
-SELECT domain, extension, display_name, password, call_timeout, contact,
-       user_context, caller_id_name, caller_id_number, enabled, version, created_at, updated_at
-FROM devices
-ORDER BY domain, extension`)
-	if err != nil {
+	var rows []model.Device
+	if err := r.db.WithContext(ctx).Order("domain, extension").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list all devices: %w", err)
 	}
-	defer rows.Close()
-	result := make([]Device, 0)
-	for rows.Next() {
-		device, err := scanDevice(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan all devices: %w", err)
-		}
-		result = append(result, *device)
+	return devicesFromModels(rows), nil
+}
+
+func deviceFromModel(row model.Device) Device {
+	return Device{
+		Domain:         row.Domain,
+		Extension:      row.Extension,
+		DisplayName:    row.DisplayName,
+		Password:       row.Password,
+		CallTimeout:    row.CallTimeout,
+		Contact:        row.Contact,
+		UserContext:    row.UserContext,
+		CallerIDName:   row.CallerIDName,
+		CallerIDNumber: row.CallerIDNumber,
+		Enabled:        row.Enabled,
+		Version:        row.Version,
+		CreatedAt:      row.CreatedAt,
+		UpdatedAt:      row.UpdatedAt,
 	}
-	return result, rows.Err()
+}
+
+func devicesFromModels(rows []model.Device) []Device {
+	result := make([]Device, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, deviceFromModel(row))
+	}
+	return result
+}
+
+func newDeviceModel(device Device) model.Device {
+	return model.Device{
+		Domain:         device.Domain,
+		Extension:      device.Extension,
+		DisplayName:    device.DisplayName,
+		Password:       device.Password,
+		CallTimeout:    device.CallTimeout,
+		Contact:        device.Contact,
+		UserContext:    device.UserContext,
+		CallerIDName:   device.CallerIDName,
+		CallerIDNumber: device.CallerIDNumber,
+		Enabled:        device.Enabled,
+		Version:        1,
+	}
 }

@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 var (
@@ -44,7 +48,7 @@ type User struct {
 }
 
 type UserRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) Users() *UserRepository {
@@ -53,19 +57,14 @@ func (s *Store) Users() *UserRepository {
 
 func (r *UserRepository) CreateUser(ctx context.Context, user User) error {
 	user.Domain = normalizeFlowDomain(user.Domain)
-	user.Username = strings.TrimSpace(user.Username)
+	user.Username = strings.ToLower(strings.TrimSpace(user.Username))
 	if user.Role == "" {
 		user.Role = UserRoleAgent
 	}
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO users
-(domain, username, display_name, password_hash, role, extension, enabled)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		user.Domain, user.Username, user.DisplayName, user.PasswordHash,
-		user.Role, user.Extension, boolInt(user.Enabled))
-	if err != nil {
-		if mapped := mapUserDuplicate(err); mapped != nil {
-			return mapped
+	row := newUserModel(user)
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
+		if isDuplicateKey(err) {
+			return r.classifyUserDuplicate(ctx, r.db.WithContext(ctx), user)
 		}
 		return fmt.Errorf("create user %s/%s: %w", user.Domain, user.Username, err)
 	}
@@ -73,236 +72,194 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (r *UserRepository) GetUserByID(ctx context.Context, id uint64) (*User, error) {
-	user, err := scanUser(r.db.QueryRowContext(ctx, `
-SELECT id, domain, username, display_name, password_hash, role, extension,
-       enabled, version, last_login_at, created_at, updated_at
-FROM users
-WHERE id = ?
-LIMIT 1`, id))
+	user, err := r.getUserByID(ctx, r.db.WithContext(ctx), id, false)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrUserNotFound
-		}
-		return nil, fmt.Errorf("get user %d: %w", id, err)
+		return nil, err
 	}
 	return user, nil
 }
 
 func (r *UserRepository) GetUserByUsername(ctx context.Context, username string) (*User, error) {
-	username = strings.TrimSpace(username)
+	username = strings.ToLower(strings.TrimSpace(username))
 	if username == "" {
 		return nil, ErrUserNotFound
 	}
-	user, err := scanUser(r.db.QueryRowContext(ctx, `
-SELECT id, domain, username, display_name, password_hash, role, extension,
-       enabled, version, last_login_at, created_at, updated_at
-FROM users
-WHERE username = ?
-LIMIT 1`, username))
+	var row model.User
+	err := r.db.WithContext(ctx).Where("username = ?", username).First(&row).Error
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
 		}
 		return nil, fmt.Errorf("get user by username %q: %w", username, err)
 	}
-	return user, nil
+	user := userFromModel(row)
+	return &user, nil
 }
 
 func (r *UserRepository) ListUsers(ctx context.Context, domain string) ([]User, error) {
 	domain = normalizeFlowDomain(domain)
-	rows, err := r.db.QueryContext(ctx, `
-SELECT id, domain, username, display_name, password_hash, role, extension,
-       enabled, version, last_login_at, created_at, updated_at
-FROM users
-WHERE domain = ?
-ORDER BY username`, domain)
-	if err != nil {
+	var rows []model.User
+	if err := r.db.WithContext(ctx).
+		Where("domain = ?", domain).
+		Order("username").
+		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list users %s: %w", domain, err)
 	}
-	defer rows.Close()
-	result := make([]User, 0)
-	for rows.Next() {
-		user, err := scanUser(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan user %s: %w", domain, err)
-		}
-		result = append(result, *user)
+	result := make([]User, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, userFromModel(row))
 	}
-	return result, rows.Err()
+	return result, nil
 }
 
 // UpdateUser updates mutable fields. Domain and Username are immutable.
 // All user updates are transactional and lock the domain's enabled admins so
 // concurrent demotions/disables cannot leave a domain without an admin.
 func (r *UserRepository) UpdateUser(ctx context.Context, user User) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := r.getUserByID(ctx, tx, user.ID, false)
-	if err != nil {
-		return err
-	}
-	adminCount, err := lockEnabledAdmins(ctx, tx, current.Domain)
-	if err != nil {
-		return err
-	}
-	current, err = r.getUserByID(ctx, tx, user.ID, true)
-	if err != nil {
-		return err
-	}
-	if user.Version > 0 && current.Version != user.Version {
-		return ErrVersionConflict
-	}
-	if isActiveAdmin(*current) && !isActiveAdmin(user) && adminCount <= 1 {
-		return ErrLastAdmin
-	}
-
-	result, err := tx.ExecContext(ctx, userUpdateQuery(user), userUpdateArgs(user)...)
-	if err != nil {
-		if mapped := mapUserDuplicate(err); mapped != nil {
-			return mapped
+	duplicate := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := r.getUserByID(ctx, tx, user.ID, false)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("update user %d: %w", user.ID, err)
+		adminCount, err := lockEnabledAdmins(ctx, tx, current.Domain)
+		if err != nil {
+			return err
+		}
+		current, err = r.getUserByID(ctx, tx, user.ID, true)
+		if err != nil {
+			return err
+		}
+		if user.Version > 0 && current.Version != user.Version {
+			return ErrVersionConflict
+		}
+		if isActiveAdmin(*current) && !isActiveAdmin(user) && adminCount <= 1 {
+			return ErrLastAdmin
+		}
+
+		result := tx.Model(&model.User{}).
+			Where("id = ?", user.ID).
+			Updates(map[string]any{
+				"display_name":  user.DisplayName,
+				"password_hash": user.PasswordHash,
+				"role":          user.Role,
+				"extension":     nullableString(user.Extension),
+				"enabled":       user.Enabled,
+				"version":       gorm.Expr("version + 1"),
+			})
+		if result.Error != nil {
+			if isDuplicateKey(result.Error) {
+				duplicate = true
+				return result.Error
+			}
+			return fmt.Errorf("update user %d: %w", user.ID, result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return ErrVersionConflict
+		}
+		return nil
+	})
+	if duplicate {
+		// PostgreSQL aborts the transaction after a constraint violation, so
+		// classify the duplicate only after the transaction has rolled back.
+		return r.classifyUserDuplicate(ctx, r.db.WithContext(ctx), user)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrVersionConflict
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit user %d update: %w", user.ID, err)
-	}
-	return nil
+	return err
 }
 
 func (r *UserRepository) DeleteUser(ctx context.Context, id uint64) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	current, err := r.getUserByID(ctx, tx, id, false)
-	if err != nil {
-		return err
-	}
-	adminCount, err := lockEnabledAdmins(ctx, tx, current.Domain)
-	if err != nil {
-		return err
-	}
-	current, err = r.getUserByID(ctx, tx, id, true)
-	if err != nil {
-		return err
-	}
-	if isActiveAdmin(*current) && adminCount <= 1 {
-		return ErrLastAdmin
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("delete user %d: %w", id, err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrUserNotFound
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit user %d delete: %w", id, err)
-	}
-	return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := r.getUserByID(ctx, tx, id, false)
+		if err != nil {
+			return err
+		}
+		adminCount, err := lockEnabledAdmins(ctx, tx, current.Domain)
+		if err != nil {
+			return err
+		}
+		current, err = r.getUserByID(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		if isActiveAdmin(*current) && adminCount <= 1 {
+			return ErrLastAdmin
+		}
+		// auth_sessions.user_id has ON DELETE CASCADE.
+		result := tx.Where("id = ?", id).Delete(&model.User{})
+		if result.Error != nil {
+			return fmt.Errorf("delete user %d: %w", id, result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return ErrUserNotFound
+		}
+		return nil
+	})
 }
 
-func (r *UserRepository) getUserByID(ctx context.Context, q queryer, id uint64, forUpdate bool) (*User, error) {
-	query := `
-SELECT id, domain, username, display_name, password_hash, role, extension,
-       enabled, version, last_login_at, created_at, updated_at
-FROM users
-WHERE id = ?
-LIMIT 1`
+func (r *UserRepository) getUserByID(ctx context.Context, db *gorm.DB, id uint64, forUpdate bool) (*User, error) {
+	query := db.WithContext(ctx)
 	if forUpdate {
-		query += " FOR UPDATE"
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	user, err := scanUser(q.QueryRowContext(ctx, query, id))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	var row model.User
+	if err := query.Where("id = ?", id).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
 		}
 		return nil, fmt.Errorf("get user %d: %w", id, err)
 	}
-	return user, nil
+	user := userFromModel(row)
+	return &user, nil
 }
 
-func lockEnabledAdmins(ctx context.Context, tx *sql.Tx, domain string) (int64, error) {
-	rows, err := tx.QueryContext(ctx, `
-SELECT id FROM users
-WHERE domain = ? AND role = ? AND enabled = 1
-ORDER BY id
-FOR UPDATE`, normalizeFlowDomain(domain), UserRoleAdmin)
-	if err != nil {
+func lockEnabledAdmins(ctx context.Context, tx *gorm.DB, domain string) (int64, error) {
+	// SELECT ... FOR UPDATE cannot be combined with COUNT on PostgreSQL, so
+	// lock the rows by selecting their ids instead.
+	query := tx.WithContext(ctx).Model(&model.User{}).
+		Where("domain = ? AND role = ? AND enabled = ?", normalizeFlowDomain(domain), UserRoleAdmin, true).
+		Order("id").
+		Clauses(clause.Locking{Strength: "UPDATE"})
+	var ids []uint64
+	if err := query.Pluck("id", &ids).Error; err != nil {
 		return 0, fmt.Errorf("lock admins %s: %w", domain, err)
 	}
-	defer rows.Close()
-	var count int64
-	for rows.Next() {
-		var id uint64
-		if err := rows.Scan(&id); err != nil {
-			return 0, fmt.Errorf("scan admin %s: %w", domain, err)
-		}
-		count++
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("iterate admins %s: %w", domain, err)
-	}
-	return count, nil
+	return int64(len(ids)), nil
 }
 
 func isActiveAdmin(user User) bool {
 	return user.Role == UserRoleAdmin && user.Enabled
 }
 
-func mapUserDuplicate(err error) error {
-	if !isDuplicateKey(err) {
-		return nil
+// classifyUserDuplicate maps a unique-key violation to a stable domain error.
+// The MySQL driver translates duplicate errors to a sentinel that no longer
+// carries the index name, so the constraint is identified with a follow-up
+// query instead of driver-specific error text.
+func (r *UserRepository) classifyUserDuplicate(ctx context.Context, db *gorm.DB, user User) error {
+	var count int64
+	if err := db.WithContext(ctx).Model(&model.User{}).
+		Where("username = ?", strings.ToLower(strings.TrimSpace(user.Username))).
+		Count(&count).Error; err != nil {
+		return fmt.Errorf("classify user duplicate: %w", err)
 	}
-	if strings.Contains(strings.ToLower(err.Error()), "uk_users_domain_extension_key") {
-		return ErrUserExtensionTaken
+	if count > 0 {
+		return ErrUserExists
+	}
+	if user.Extension != "" {
+		if err := db.WithContext(ctx).Model(&model.User{}).
+			Where("domain = ? AND extension = ?", normalizeFlowDomain(user.Domain), user.Extension).
+			Count(&count).Error; err != nil {
+			return fmt.Errorf("classify user extension duplicate: %w", err)
+		}
+		if count > 0 {
+			return ErrUserExtensionTaken
+		}
 	}
 	return ErrUserExists
 }
 
-func userUpdateQuery(user User) string {
-	query := `
-UPDATE users
-SET display_name = ?, password_hash = ?, role = ?, extension = ?, enabled = ?,
-    version = version + 1
-WHERE id = ?`
-	if user.Version > 0 {
-		query += " AND version = ?"
-	}
-	return query
-}
-
-func userUpdateArgs(user User) []any {
-	args := []any{
-		user.DisplayName, user.PasswordHash, user.Role, user.Extension,
-		boolInt(user.Enabled), user.ID,
-	}
-	if user.Version > 0 {
-		args = append(args, user.Version)
-	}
-	return args
-}
-
 func (r *UserRepository) CountUsers(ctx context.Context) (int64, error) {
 	var count int64
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+	if err := r.db.WithContext(ctx).Model(&model.User{}).Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
 	}
 	return count, nil
@@ -313,40 +270,53 @@ func (r *UserRepository) CountUsers(ctx context.Context) (int64, error) {
 func (r *UserRepository) CountEnabledAdmins(ctx context.Context, domain string, excludeID uint64) (int64, error) {
 	domain = normalizeFlowDomain(domain)
 	var count int64
-	if err := r.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM users
-WHERE domain = ? AND role = ? AND enabled = 1 AND id <> ?`,
-		domain, UserRoleAdmin, excludeID,
-	).Scan(&count); err != nil {
+	if err := r.db.WithContext(ctx).Model(&model.User{}).
+		Where("domain = ? AND role = ? AND enabled = ? AND id <> ?", domain, UserRoleAdmin, true, excludeID).
+		Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("count admins %s: %w", domain, err)
 	}
 	return count, nil
 }
 
 func (r *UserRepository) UpdateLastLogin(ctx context.Context, id uint64) error {
-	if _, err := r.db.ExecContext(ctx, `UPDATE users SET last_login_at = CURRENT_TIMESTAMP(3) WHERE id = ?`, id); err != nil {
+	if err := r.db.WithContext(ctx).Model(&model.User{}).
+		Where("id = ?", id).
+		Update("last_login_at", time.Now()).Error; err != nil {
 		return fmt.Errorf("update last login %d: %w", id, err)
 	}
 	return nil
 }
 
-func scanUser(row rowScanner) (*User, error) {
-	var (
-		user        User
-		enabled     int
-		lastLoginAt sql.NullTime
-	)
-	if err := row.Scan(
-		&user.ID, &user.Domain, &user.Username, &user.DisplayName, &user.PasswordHash,
-		&user.Role, &user.Extension, &enabled, &user.Version, &lastLoginAt,
-		&user.CreatedAt, &user.UpdatedAt,
-	); err != nil {
-		return nil, err
+func userFromModel(row model.User) User {
+	user := User{
+		ID:           row.ID,
+		Domain:       row.Domain,
+		Username:     row.Username,
+		DisplayName:  row.DisplayName,
+		PasswordHash: row.PasswordHash,
+		Role:         row.Role,
+		Enabled:      row.Enabled,
+		Version:      row.Version,
+		LastLoginAt:  row.LastLoginAt,
+		CreatedAt:    row.CreatedAt,
+		UpdatedAt:    row.UpdatedAt,
 	}
-	user.Enabled = enabled != 0
-	if lastLoginAt.Valid {
-		value := lastLoginAt.Time
-		user.LastLoginAt = &value
+	if row.Extension != nil {
+		user.Extension = *row.Extension
 	}
-	return &user, nil
+	return user
+}
+
+func newUserModel(user User) model.User {
+	return model.User{
+		Domain:       normalizeFlowDomain(user.Domain),
+		Username:     strings.ToLower(strings.TrimSpace(user.Username)),
+		DisplayName:  user.DisplayName,
+		PasswordHash: user.PasswordHash,
+		Role:         user.Role,
+		Extension:    nullableString(user.Extension),
+		Enabled:      user.Enabled,
+		Version:      1,
+		LastLoginAt:  user.LastLoginAt,
+	}
 }

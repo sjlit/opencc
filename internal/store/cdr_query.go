@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 var (
@@ -90,11 +94,8 @@ type CDRCallDetail struct {
 
 // ListCalls returns one page of calls plus the total number of matching rows.
 func (r *CDRRepository) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
-	where, args := cdrCallWhere(filter)
 	var total int64
-	if err := r.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM cdr_calls WHERE "+where, args...,
-	).Scan(&total); err != nil {
+	if err := cdrCallQuery(r.db.WithContext(ctx), filter).Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count cdr calls: %w", err)
 	}
 
@@ -110,32 +111,49 @@ func (r *CDRRepository) ListCalls(ctx context.Context, filter CDRCallFilter) ([]
 		offset = 0
 	}
 
-	query := `
-SELECT node, call_uuid, domain, direction, caller, callee, device, status,
-       start_epoch, answer_epoch, hangup_epoch, bill_seconds, hangup_cause,
-       interrupted, created_at, updated_at
-FROM cdr_calls
-WHERE ` + where + `
-ORDER BY start_epoch DESC, id DESC
-LIMIT ? OFFSET ?`
-	rows, err := r.db.QueryContext(ctx, query, append(args, limit, offset)...)
-	if err != nil {
+	var rows []model.CDRCall
+	if err := cdrCallQuery(r.db.WithContext(ctx), filter).
+		Order("start_epoch DESC, id DESC").
+		Limit(limit).
+		Offset(offset).
+		Find(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list cdr calls: %w", err)
 	}
-	defer rows.Close()
-
-	calls := make([]CDRCall, 0, limit)
-	for rows.Next() {
-		call, err := scanCDRCall(rows)
-		if err != nil {
-			return nil, 0, fmt.Errorf("scan cdr call: %w", err)
-		}
-		calls = append(calls, *call)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("list cdr calls: %w", err)
+	calls := make([]CDRCall, 0, len(rows))
+	for _, row := range rows {
+		calls = append(calls, cdrCallFromModel(row))
 	}
 	return calls, total, nil
+}
+
+func cdrCallQuery(db *gorm.DB, filter CDRCallFilter) *gorm.DB {
+	query := db.Model(&model.CDRCall{}).
+		Where("domain = ?", normalizeFlowDomain(filter.Domain))
+	if value := strings.TrimSpace(filter.Node); value != "" {
+		query = query.Where("node = ?", value)
+	}
+	if value := strings.TrimSpace(filter.Caller); value != "" {
+		query = query.Where("caller = ?", value)
+	}
+	if value := strings.TrimSpace(filter.Callee); value != "" {
+		query = query.Where("callee = ?", value)
+	}
+	if value := strings.TrimSpace(filter.Device); value != "" {
+		query = query.Where("device = ?", value)
+	}
+	if value := strings.TrimSpace(filter.Status); value != "" {
+		query = query.Where("status = ?", value)
+	}
+	if value := strings.TrimSpace(filter.Direction); value != "" {
+		query = query.Where("direction = ?", value)
+	}
+	if filter.From > 0 {
+		query = query.Where("start_epoch >= ?", filter.From)
+	}
+	if filter.To > 0 {
+		query = query.Where("start_epoch <= ?", filter.To)
+	}
+	return query
 }
 
 // GetCall returns a call with its legs and flow node executions.
@@ -146,37 +164,16 @@ func (r *CDRRepository) GetCall(ctx context.Context, domain, node, callUUID stri
 		return nil, ErrCDRNotFound
 	}
 
-	where := "domain = ? AND call_uuid = ?"
-	args := []any{domain, callUUID}
+	query := r.db.WithContext(ctx).Model(&model.CDRCall{}).
+		Where("domain = ? AND call_uuid = ?", domain, callUUID)
 	if node = strings.TrimSpace(node); node != "" {
-		where += " AND node = ?"
-		args = append(args, node)
+		query = query.Where("node = ?", node)
 	}
-	rows, err := r.db.QueryContext(ctx, `
-SELECT node, call_uuid, domain, direction, caller, callee, device, status,
-       start_epoch, answer_epoch, hangup_epoch, bill_seconds, hangup_cause,
-       interrupted, created_at, updated_at
-FROM cdr_calls
-WHERE `+where+`
-ORDER BY id
-LIMIT 2`, args...)
-	if err != nil {
+	var rows []model.CDRCall
+	if err := query.Order("id").Limit(2).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("get cdr call %s: %w", callUUID, err)
 	}
-	defer rows.Close()
-
-	calls := make([]CDRCall, 0, 2)
-	for rows.Next() {
-		call, err := scanCDRCall(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan cdr call %s: %w", callUUID, err)
-		}
-		calls = append(calls, *call)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("get cdr call %s: %w", callUUID, err)
-	}
-	switch len(calls) {
+	switch len(rows) {
 	case 0:
 		return nil, ErrCDRNotFound
 	case 1:
@@ -184,7 +181,8 @@ LIMIT 2`, args...)
 		return nil, ErrCDRAmbiguous
 	}
 
-	detail := &CDRCallDetail{Call: calls[0]}
+	detail := &CDRCallDetail{Call: cdrCallFromModel(rows[0])}
+	var err error
 	if detail.Legs, err = r.listLegs(ctx, domain, node, callUUID); err != nil {
 		return nil, err
 	}
@@ -195,130 +193,80 @@ LIMIT 2`, args...)
 }
 
 func (r *CDRRepository) listLegs(ctx context.Context, domain, node, callUUID string) ([]CDRLeg, error) {
-	where := "domain = ? AND call_uuid = ?"
-	args := []any{domain, callUUID}
+	query := r.db.WithContext(ctx).Model(&model.CDRLeg{}).
+		Where("domain = ? AND call_uuid = ?", domain, callUUID)
 	if node != "" {
-		where += " AND node = ?"
-		args = append(args, node)
+		query = query.Where("node = ?", node)
 	}
-	rows, err := r.db.QueryContext(ctx, `
-SELECT node, leg_uuid, domain, device, direction, status,
-       start_epoch, answer_epoch, hangup_epoch, hangup_cause, created_at, updated_at
-FROM cdr_legs
-WHERE `+where+`
-ORDER BY start_epoch, id`, args...)
-	if err != nil {
+	var rows []model.CDRLeg
+	if err := query.Order("start_epoch, id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list cdr legs %s: %w", callUUID, err)
 	}
-	defer rows.Close()
-
-	legs := make([]CDRLeg, 0, 2)
-	for rows.Next() {
-		var leg CDRLeg
-		if err = rows.Scan(
-			&leg.Node, &leg.LegUUID, &leg.Domain, &leg.Device, &leg.Direction,
-			&leg.Status, &leg.StartEpoch, &leg.AnswerEpoch, &leg.HangupEpoch,
-			&leg.HangupCause, &leg.CreatedAt, &leg.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan cdr leg %s: %w", callUUID, err)
-		}
-		legs = append(legs, leg)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("list cdr legs %s: %w", callUUID, err)
+	legs := make([]CDRLeg, 0, len(rows))
+	for _, row := range rows {
+		legs = append(legs, CDRLeg{
+			Node:        row.Node,
+			LegUUID:     row.LegUUID,
+			Domain:      row.Domain,
+			Device:      row.Device,
+			Direction:   row.Direction,
+			Status:      row.Status,
+			StartEpoch:  row.StartEpoch,
+			AnswerEpoch: row.AnswerEpoch,
+			HangupEpoch: row.HangupEpoch,
+			HangupCause: row.HangupCause,
+			CreatedAt:   row.CreatedAt,
+			UpdatedAt:   row.UpdatedAt,
+		})
 	}
 	return legs, nil
 }
 
 func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callUUID string) ([]CDRFlow, error) {
-	where := "domain = ? AND call_uuid = ?"
-	args := []any{domain, callUUID}
+	query := r.db.WithContext(ctx).Model(&model.CDRFlow{}).
+		Where("domain = ? AND call_uuid = ?", domain, callUUID)
 	if node != "" {
-		where += " AND fs_node = ?"
-		args = append(args, node)
+		query = query.Where("fs_node = ?", node)
 	}
-	rows, err := r.db.QueryContext(ctx, `
-SELECT fs_node, node_id, name, type, arguments, result, error,
-       start_epoch, end_epoch, created_at
-FROM cdr_flows
-WHERE `+where+`
-ORDER BY start_epoch, id`, args...)
-	if err != nil {
+	var rows []model.CDRFlow
+	if err := query.Order("start_epoch, id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list cdr flows %s: %w", callUUID, err)
 	}
-	defer rows.Close()
-
-	flows := make([]CDRFlow, 0, 8)
-	for rows.Next() {
-		var flow CDRFlow
-		if err = rows.Scan(
-			&flow.FSNode, &flow.NodeID, &flow.Name, &flow.Type, &flow.Arguments,
-			&flow.Result, &flow.Error, &flow.StartEpoch, &flow.EndEpoch,
-			&flow.CreatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan cdr flow %s: %w", callUUID, err)
-		}
-		flows = append(flows, flow)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, fmt.Errorf("list cdr flows %s: %w", callUUID, err)
+	flows := make([]CDRFlow, 0, len(rows))
+	for _, row := range rows {
+		flows = append(flows, CDRFlow{
+			FSNode:     row.FSNode,
+			NodeID:     row.NodeID,
+			Name:       row.Name,
+			Type:       row.Type,
+			Arguments:  row.Arguments,
+			Result:     row.Result,
+			Error:      row.Error,
+			StartEpoch: row.StartEpoch,
+			EndEpoch:   row.EndEpoch,
+			CreatedAt:  row.CreatedAt,
+		})
 	}
 	return flows, nil
 }
 
-func cdrCallWhere(filter CDRCallFilter) (string, []any) {
-	clauses := []string{"domain = ?"}
-	args := []any{normalizeFlowDomain(filter.Domain)}
-	if value := strings.TrimSpace(filter.Node); value != "" {
-		clauses = append(clauses, "node = ?")
-		args = append(args, value)
+func cdrCallFromModel(row model.CDRCall) CDRCall {
+	return CDRCall{
+		Node:        row.Node,
+		CallUUID:    row.CallUUID,
+		Domain:      row.Domain,
+		Direction:   row.Direction,
+		Caller:      row.Caller,
+		Callee:      row.Callee,
+		Device:      row.Device,
+		Status:      row.Status,
+		StartEpoch:  row.StartEpoch,
+		AnswerEpoch: row.AnswerEpoch,
+		HangupEpoch: row.HangupEpoch,
+		BillSeconds: row.BillSeconds,
+		HangupCause: row.HangupCause,
+		Interrupted: row.Interrupted,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
 	}
-	if value := strings.TrimSpace(filter.Caller); value != "" {
-		clauses = append(clauses, "caller = ?")
-		args = append(args, value)
-	}
-	if value := strings.TrimSpace(filter.Callee); value != "" {
-		clauses = append(clauses, "callee = ?")
-		args = append(args, value)
-	}
-	if value := strings.TrimSpace(filter.Device); value != "" {
-		clauses = append(clauses, "device = ?")
-		args = append(args, value)
-	}
-	if value := strings.TrimSpace(filter.Status); value != "" {
-		clauses = append(clauses, "status = ?")
-		args = append(args, value)
-	}
-	if value := strings.TrimSpace(filter.Direction); value != "" {
-		clauses = append(clauses, "direction = ?")
-		args = append(args, value)
-	}
-	if filter.From > 0 {
-		clauses = append(clauses, "start_epoch >= ?")
-		args = append(args, filter.From)
-	}
-	if filter.To > 0 {
-		clauses = append(clauses, "start_epoch <= ?")
-		args = append(args, filter.To)
-	}
-	return strings.Join(clauses, " AND "), args
-}
-
-type cdrCallScanner interface {
-	Scan(dest ...any) error
-}
-
-func scanCDRCall(row cdrCallScanner) (*CDRCall, error) {
-	var call CDRCall
-	var interrupted int
-	if err := row.Scan(
-		&call.Node, &call.CallUUID, &call.Domain, &call.Direction, &call.Caller,
-		&call.Callee, &call.Device, &call.Status, &call.StartEpoch,
-		&call.AnswerEpoch, &call.HangupEpoch, &call.BillSeconds,
-		&call.HangupCause, &interrupted, &call.CreatedAt, &call.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	call.Interrupted = interrupted != 0
-	return &call, nil
 }

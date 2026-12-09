@@ -8,7 +8,57 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/store/model"
 )
+
+func TestQueueDeleteCascadesMembers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.Queues()
+	domain := fmt.Sprintf("queue-cascade-%d.example.com", time.Now().UnixNano())
+	name := "support"
+	def := acd.QueueDefinition{
+		Domain: domain, Name: name, Strategy: acd.StrategyRoundRobin,
+		MaxWait: time.Minute, Enabled: true,
+		Members: []acd.QueueMember{{Extension: "1001", Penalty: 0, Enabled: true}},
+	}
+	if err := repo.CreateQueue(ctx, def); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_ = repo.DeleteQueue(cleanupCtx, domain, name)
+	})
+
+	var queue model.Queue
+	if err := st.GORM().WithContext(ctx).
+		Where("domain = ? AND name = ?", domain, name).
+		First(&queue).Error; err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := st.GORM().WithContext(ctx).Model(&model.QueueMember{}).
+		Where("queue_id = ?", queue.ID).Count(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if before != 1 {
+		t.Fatalf("queue_members before delete = %d, want 1", before)
+	}
+
+	if err := repo.DeleteQueue(ctx, domain, name); err != nil {
+		t.Fatal(err)
+	}
+	var after int64
+	if err := st.GORM().WithContext(ctx).Model(&model.QueueMember{}).
+		Where("queue_id = ?", queue.ID).Count(&after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after != 0 {
+		t.Fatalf("queue_members after delete = %d, want 0", after)
+	}
+}
 
 func TestQueueRepositoryCRUD(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

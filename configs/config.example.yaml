@@ -13,6 +13,9 @@ log:
 database:
   driver: mysql
   dsn: "opencc:CHANGE_ME@tcp(127.0.0.1:3306)/opencc?charset=utf8mb4&parseTime=true&loc=Local"
+  # 开发环境可设为 true，让启动时按模型自动建表；
+  # 非开发环境保持 false，由部署流程管理 schema。
+  auto_migrate: false
   max_open_conns: 20
   max_idle_conns: 5
   conn_max_lifetime: 30m

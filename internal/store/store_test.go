@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,20 +16,15 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 )
 
-func TestMigrationsLoad(t *testing.T) {
-	db, err := sql.Open("mysql", "opencc:opencc@tcp(127.0.0.1:1)/opencc_test")
-	if err != nil {
-		t.Fatal(err)
+func testDriver() string {
+	driver := strings.ToLower(strings.TrimSpace(os.Getenv("OPENCC_TEST_DRIVER")))
+	if driver == "" {
+		return "mysql"
 	}
-	defer db.Close()
-	provider, err := newMigrationProvider(db)
-	if err != nil {
-		t.Fatal(err)
+	if driver == "postgresql" {
+		return "postgres"
 	}
-	sources := provider.ListSources()
-	if len(sources) < 2 {
-		t.Fatalf("migrations = %d, want at least 2", len(sources))
-	}
+	return driver
 }
 
 func testDSN() string {
@@ -36,8 +33,9 @@ func testDSN() string {
 
 func testDatabase(dsn string) config.Database {
 	return config.Database{
-		Driver:          "mysql",
+		Driver:          testDriver(),
 		DSN:             dsn,
+		AutoMigrate:     true,
 		MaxOpenConns:    2,
 		MaxIdleConns:    1,
 		ConnMaxLifetime: config.Duration{Duration: time.Minute},
@@ -50,7 +48,7 @@ func openTestStore(t *testing.T, ctx context.Context) *Store {
 	if dsn == "" {
 		t.Skip("OPENCC_TEST_DSN is not set")
 	}
-	st, err := Open(ctx, testDatabase(dsn))
+	st, err := OpenWithLogger(ctx, testDatabase(dsn), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +60,15 @@ func openTestStore(t *testing.T, ctx context.Context) *Store {
 		t.Fatal(err)
 	}
 	return st
+}
+
+// testExec runs raw cleanup SQL through GORM so the placeholder syntax is
+// handled by the active dialect.
+func testExec(tb testing.TB, st *Store, ctx context.Context, query string, args ...any) {
+	tb.Helper()
+	if err := st.GORM().WithContext(ctx).Exec(query, args...).Error; err != nil {
+		tb.Logf("exec %q: %v", query, err)
+	}
 }
 
 // TestMigrate runs against a disposable test database when OPENCC_TEST_DSN is
@@ -104,8 +111,8 @@ func TestCDRUpsert(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = st.DB().ExecContext(cleanupCtx, "DELETE FROM cdr_legs WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
-		_, _ = st.DB().ExecContext(cleanupCtx, "DELETE FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
+		testExec(t, st, cleanupCtx, "DELETE FROM cdr_legs WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
+		testExec(t, st, cleanupCtx, "DELETE FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
 	})
 
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
@@ -125,29 +132,26 @@ func TestCDRUpsert(t *testing.T) {
 	var status string
 	var billSeconds int
 	var callCount int
-	if err := st.DB().QueryRowContext(ctx,
-		"SELECT status, bill_seconds FROM cdr_calls WHERE node = ? AND call_uuid = ?",
-		call.Node, call.CallUUID,
-	).Scan(&status, &billSeconds); err != nil {
+	if err := st.GORM().WithContext(ctx).
+		Raw("SELECT status, bill_seconds FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID).
+		Row().Scan(&status, &billSeconds); err != nil {
 		t.Fatal(err)
 	}
 	if status != "completed" || billSeconds != 25 {
 		t.Fatalf("unexpected call row status=%q bill=%d", status, billSeconds)
 	}
-	if err := st.DB().QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM cdr_calls WHERE node = ? AND call_uuid = ?",
-		call.Node, call.CallUUID,
-	).Scan(&callCount); err != nil {
+	if err := st.GORM().WithContext(ctx).
+		Raw("SELECT COUNT(*) FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID).
+		Row().Scan(&callCount); err != nil {
 		t.Fatal(err)
 	}
 	if callCount != 1 {
 		t.Fatalf("call rows = %d, want 1", callCount)
 	}
 	var legStatus string
-	if err := st.DB().QueryRowContext(ctx,
-		"SELECT status FROM cdr_legs WHERE node = ? AND leg_uuid = ?",
-		legs[0].Node, legs[0].LegUUID,
-	).Scan(&legStatus); err != nil {
+	if err := st.GORM().WithContext(ctx).
+		Raw("SELECT status FROM cdr_legs WHERE node = ? AND leg_uuid = ?", legs[0].Node, legs[0].LegUUID).
+		Row().Scan(&legStatus); err != nil {
 		t.Fatal(err)
 	}
 	if legStatus != "ended" {
@@ -175,12 +179,15 @@ func TestNormalizeDSN(t *testing.T) {
 }
 
 func TestSessionTimeZoneMatchesLocal(t *testing.T) {
+	if testDriver() != "mysql" {
+		t.Skip("MySQL-specific time zone check")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 
 	var zone string
-	if err := st.DB().QueryRowContext(ctx, "SELECT @@session.time_zone").Scan(&zone); err != nil {
+	if err := st.GORM().WithContext(ctx).Raw("SELECT @@session.time_zone").Row().Scan(&zone); err != nil {
 		t.Fatal(err)
 	}
 	_, offset := time.Now().In(time.Local).Zone()
@@ -189,7 +196,7 @@ func TestSessionTimeZoneMatchesLocal(t *testing.T) {
 	}
 
 	var now time.Time
-	if err := st.DB().QueryRowContext(ctx, "SELECT NOW()").Scan(&now); err != nil {
+	if err := st.GORM().WithContext(ctx).Raw("SELECT NOW()").Row().Scan(&now); err != nil {
 		t.Fatal(err)
 	}
 	if delta := time.Until(now); delta > 5*time.Second || delta < -5*time.Second {

@@ -27,8 +27,19 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
-    env:
-      OPENCC_TEST_DSN: "opencc:opencc@tcp(127.0.0.1:3306)/opencc_test?charset=utf8mb4&parseTime=true&loc=Local"
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: opencc
+          POSTGRES_PASSWORD: opencc
+          POSTGRES_DB: opencc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U opencc -d opencc_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -37,5 +48,25 @@ jobs:
           cache: true
       - name: Download modules
         run: go mod download
-      - name: Run CI
-        run: make ci
+      - name: Format, vet, build
+        run: make fmt-check vet build
+      - name: Test MySQL
+        run: go test -p 1 ./...
+        env:
+          OPENCC_TEST_DRIVER: mysql
+          OPENCC_TEST_DSN: "opencc:opencc@tcp(127.0.0.1:3306)/opencc_test?charset=utf8mb4&parseTime=true&loc=Local"
+      - name: Race MySQL
+        run: go test -race -p 1 ./...
+        env:
+          OPENCC_TEST_DRIVER: mysql
+          OPENCC_TEST_DSN: "opencc:opencc@tcp(127.0.0.1:3306)/opencc_test?charset=utf8mb4&parseTime=true&loc=Local"
+      - name: Test PostgreSQL
+        run: go test -p 1 ./...
+        env:
+          OPENCC_TEST_DRIVER: postgres
+          OPENCC_TEST_DSN: "host=127.0.0.1 user=opencc password=opencc dbname=opencc_test port=5432 sslmode=disable TimeZone=UTC"
+      - name: Race PostgreSQL
+        run: go test -race -p 1 ./...
+        env:
+          OPENCC_TEST_DRIVER: postgres
+          OPENCC_TEST_DSN: "host=127.0.0.1 user=opencc password=opencc dbname=opencc_test port=5432 sslmode=disable TimeZone=UTC"

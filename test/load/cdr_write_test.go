@@ -37,7 +37,7 @@ func TestP316CDRWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	st, err := store.Open(ctx, openccconfig.Database{
-		Driver:          "mysql",
+		Driver:          envOr("OPENCC_LOADTEST_DRIVER", "mysql"),
 		DSN:             dsn,
 		MaxOpenConns:    20,
 		MaxIdleConns:    5,
@@ -58,7 +58,7 @@ func TestP316CDRWrite(t *testing.T) {
 			"DELETE FROM cdr_legs WHERE node = ?",
 			"DELETE FROM cdr_calls WHERE node = ?",
 		} {
-			if _, err := st.DB().ExecContext(cleanupCtx, statement, node); err != nil {
+			if err := st.GORM().WithContext(cleanupCtx).Exec(statement, node).Error; err != nil {
 				t.Logf("cleanup %q: %v", statement, err)
 			}
 		}
@@ -150,14 +150,14 @@ func TestP316CDRWrite(t *testing.T) {
 	}
 
 	var rows, legs int64
-	if err := st.DB().QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM cdr_calls WHERE node = ?", node,
-	).Scan(&rows); err != nil {
+	if err := st.GORM().WithContext(ctx).
+		Raw("SELECT COUNT(*) FROM cdr_calls WHERE node = ?", node).
+		Row().Scan(&rows); err != nil {
 		t.Fatalf("count cdr rows: %v", err)
 	}
-	if err := st.DB().QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM cdr_legs WHERE node = ?", node,
-	).Scan(&legs); err != nil {
+	if err := st.GORM().WithContext(ctx).
+		Raw("SELECT COUNT(*) FROM cdr_legs WHERE node = ?", node).
+		Row().Scan(&legs); err != nil {
 		t.Fatalf("count cdr legs: %v", err)
 	}
 	if rows != int64(count) {

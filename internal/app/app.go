@@ -41,7 +41,7 @@ type App struct {
 }
 
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
-	st, err := store.Open(ctx, cfg.Database)
+	st, err := store.OpenWithLogger(ctx, cfg.Database, logger)
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,7 @@
 
 ## 存储
 
-流程定义存放在 MySQL `flows` 表：
+流程定义存放在数据库 `flows` 表：
 
 ```sql
 flows (
@@ -25,7 +25,7 @@ cc_flow_version=<route flow_version，fallback 0>
 `inbound_routes`；没有命中或路由禁用时回退到 `default` flow。route 的
 `flow_version=0` 表示最新 enabled 版本。
 
-`ivr.Manager` 按 `domain + flow_id + version` 从 MySQL 加载并缓存；运行中的
+`ivr.Manager` 按 `domain + flow_id + version` 从数据库加载并缓存；运行中的
 通话固定使用启动时的版本。修改 flow 或 inbound route 后，新通话立即生效。
 
 `default` flow 允许跨 domain 回退：某个 domain 没有自己的 `default` flow 时，
@@ -98,8 +98,8 @@ flow 的 domain。
 ```
 
 - 队列成员、strategy、max_wait、ring_timeout、retry_delay、wrap_up 全部来自
-  MySQL `queues`/`queue_members`，按 `domain + name` 严格隔离；
-- 当前按单 FS/MySQL directory 设计，坐席用 `user/<ext>@<domain>` originate；
+  数据库 `queues`/`queue_members`，按 `domain + name` 严格隔离；
+- 当前按单 FS/数据库 directory 设计，坐席用 `user/<ext>@<domain>` originate；
   设备注册在 Kamailio 时，endpoint 路由需要后续单独扩展；
 - flow 节点只用队列名；`max_wait` 可以作为可选覆盖参数；
 - `queue` 成功桥接后结束 Flow，但不挂断通话；
@@ -151,7 +151,7 @@ start_epoch, end_epoch
 ## 当前限制
 
 - queue/ACD 已实现 MVP，坐席登录/暂停接口已提供，坐席状态由
-  `DeviceRegistry` 统一持有；队列配置已落 MySQL，等待音乐已接入，队列实时
+  `DeviceRegistry` 统一持有；队列配置已落数据库，等待音乐已接入，队列实时
   状态 API（waiting/assigned/坐席计数/统计）已接入；
 - 流程 CRUD/reload 已接入；共享 `default` flow 存放在 `default` domain；
 - pjsua 已验证真实 SIP 的 playback/DTMF/bridge/queue；

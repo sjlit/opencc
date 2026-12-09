@@ -16,9 +16,7 @@ func cleanupTrunkTest(t *testing.T, st *Store, domain string) {
 		"DELETE FROM trunks WHERE domain = ?",
 		"DELETE FROM devices WHERE domain = ?",
 	} {
-		if _, err := st.DB().ExecContext(ctx, statement, domain); err != nil {
-			t.Logf("cleanup %q: %v", statement, err)
-		}
+		testExec(t, st, ctx, statement, domain)
 	}
 }
 

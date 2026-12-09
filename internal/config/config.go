@@ -65,6 +65,7 @@ type Log struct {
 type Database struct {
 	Driver          string   `yaml:"driver"`
 	DSN             string   `yaml:"dsn"`
+	AutoMigrate     bool     `yaml:"auto_migrate"`
 	MaxOpenConns    int      `yaml:"max_open_conns"`
 	MaxIdleConns    int      `yaml:"max_idle_conns"`
 	ConnMaxLifetime Duration `yaml:"conn_max_lifetime"`
@@ -168,6 +169,7 @@ func Default() *Config {
 		},
 		Database: Database{
 			Driver:          "mysql",
+			AutoMigrate:     false,
 			MaxOpenConns:    20,
 			MaxIdleConns:    5,
 			ConnMaxLifetime: Duration{30 * time.Minute},
@@ -234,6 +236,9 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("OPENCC_HTTP_ADDR"); v != "" {
 		cfg.HTTP.Addr = v
 	}
+	if v := os.Getenv("OPENCC_DB_DRIVER"); v != "" {
+		cfg.Database.Driver = v
+	}
 	if v := os.Getenv("OPENCC_DB_DSN"); v != "" {
 		cfg.Database.DSN = v
 	}
@@ -270,8 +275,11 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Database.Driver) == "" {
 		return fmt.Errorf("database.driver is required")
 	}
-	if strings.ToLower(strings.TrimSpace(c.Database.Driver)) != "mysql" {
-		return fmt.Errorf("database.driver must be mysql")
+	switch driver := strings.ToLower(strings.TrimSpace(c.Database.Driver)); driver {
+	case "mysql", "postgres", "postgresql":
+		c.Database.Driver = driver
+	default:
+		return fmt.Errorf("database.driver must be mysql or postgres")
 	}
 	if strings.TrimSpace(c.Database.DSN) == "" {
 		return fmt.Errorf("database.dsn is required")

@@ -3,34 +3,38 @@ package store
 import (
 	"context"
 	"database/sql"
-	"embed"
 	"fmt"
-	"io/fs"
+	"log/slog"
+	"strings"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-	"github.com/pressly/goose/v3"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	gormmysql "gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/config"
 )
 
-//go:embed migrations/*.sql
-var migrations embed.FS
-
+// Store owns the GORM handle and the underlying *sql.DB. Repositories are
+// thin views over the same handle. DB is kept for health checks.
 type Store struct {
-	db *sql.DB
+	db          *gorm.DB
+	sqlDB       *sql.DB
+	autoMigrate bool
 }
 
 // normalizeDSN aligns the MySQL session time zone with Go's local zone so
 // CURRENT_TIMESTAMP / DATETIME columns are parsed with the same offset they
-// were written with. Without this, a UTC MariaDB container plus loc=Local in
-// the DSN produces timestamps that are off by the local UTC offset.
+// were written with. It also forces parseTime because the GORM MySQL driver
+// expects time.Time values.
 func normalizeDSN(raw string) (string, error) {
-	dsn, err := mysql.ParseDSN(raw)
+	dsn, err := mysqldriver.ParseDSN(raw)
 	if err != nil {
 		return "", fmt.Errorf("parse database dsn: %w", err)
 	}
 	dsn.Loc = time.Local
+	dsn.ParseTime = true
 	if dsn.Params == nil {
 		dsn.Params = make(map[string]string)
 	}
@@ -49,57 +53,74 @@ func formatZoneOffset(offset int) string {
 }
 
 func Open(ctx context.Context, cfg config.Database) (*Store, error) {
-	dsn, err := normalizeDSN(cfg.DSN)
-	if err != nil {
-		return nil, err
+	return OpenWithLogger(ctx, cfg, slog.Default())
+}
+
+// OpenWithLogger is Open with an explicit slog logger for GORM diagnostics.
+func OpenWithLogger(ctx context.Context, cfg config.Database, logger *slog.Logger) (*Store, error) {
+	driver := strings.ToLower(strings.TrimSpace(cfg.Driver))
+	var dialector gorm.Dialector
+	switch driver {
+	case "mysql":
+		dsn, err := normalizeDSN(cfg.DSN)
+		if err != nil {
+			return nil, err
+		}
+		dialector = gormmysql.Open(dsn)
+	case "postgres", "postgresql":
+		dialector = postgres.Open(cfg.DSN)
+	default:
+		return nil, fmt.Errorf("unsupported database driver %q", cfg.Driver)
 	}
-	db, err := sql.Open(cfg.Driver, dsn)
+
+	db, err := gorm.Open(dialector, &gorm.Config{
+		TranslateError: true,
+		Logger:         newGormLogger(logger),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	db.SetMaxOpenConns(cfg.MaxOpenConns)
-	db.SetMaxIdleConns(cfg.MaxIdleConns)
-	db.SetConnMaxLifetime(cfg.ConnMaxLifetime.Duration)
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, fmt.Errorf("get database handle: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
+	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
+	sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime.Duration)
 
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err = db.PingContext(pingCtx); err != nil {
-		_ = db.Close()
+	if err = sqlDB.PingContext(pingCtx); err != nil {
+		_ = sqlDB.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{
+		db:          db,
+		sqlDB:       sqlDB,
+		autoMigrate: cfg.AutoMigrate,
+	}, nil
 }
 
-func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
-	migrationFS, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		return nil, fmt.Errorf("open embedded migrations: %w", err)
-	}
-	provider, err := goose.NewProvider(goose.DialectMySQL, db, migrationFS)
-	if err != nil {
-		return nil, fmt.Errorf("init goose provider: %w", err)
-	}
-	return provider, nil
-}
-
-func (s *Store) Migrate(ctx context.Context) error {
-	provider, err := newMigrationProvider(s.db)
-	if err != nil {
-		return err
-	}
-	if _, err = provider.Up(ctx); err != nil {
-		return fmt.Errorf("run migrations: %w", err)
-	}
-	return nil
-}
-
+// DB returns the underlying database handle for health checks.
 func (s *Store) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.sqlDB
+}
+
+// GORM exposes the GORM handle. Tests use it for raw cleanup and assertions;
+// application code should go through the repositories.
+func (s *Store) GORM() *gorm.DB {
+	if s == nil {
+		return nil
+	}
 	return s.db
 }
 
 func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil || s.sqlDB == nil {
 		return nil
 	}
-	return s.db.Close()
+	return s.sqlDB.Close()
 }

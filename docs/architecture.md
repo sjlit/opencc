@@ -32,7 +32,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
                               │
                 ┌─────────────┼─────────────┐
                 ▼             ▼             ▼
-             MySQL         FreeSWITCH     FreeSWITCH
+             Database      FreeSWITCH     FreeSWITCH
 ```
 
 ## 状态所有权
@@ -46,7 +46,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 | HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
 | 设备/坐席运行时（含分机 ↔ 活跃 Call、SIP 注册） | DeviceRegistry | 同一把锁下的呼叫占用、预留、坐席状态、assignment、SIP 注册和统计 |
 | CDR | cdr.Writer | 非阻塞快照队列 + 批量 upsert |
-| 配置 / CDR 存储 | MySQL | 通过 store 访问 |
+| 配置 / CDR 存储 | MySQL / PostgreSQL | 通过 GORM store 访问 |
 
 原则：**一个可变状态只有一个写者。** Call 的内部状态由 actor goroutine 独占；
 对外只发布不可变 `CallInfo` 快照，HTTP/CDR 读取快照时不需要加锁。
@@ -226,7 +226,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 无应答/忙/超时释放 assignment 并设置冷却；caller 挂断/取消时释放 assignment；
 - `CallClosed` 时由 registry 计算话后处理截止时间和通话统计；
 - ACD 只保留等待队列、策略游标和 `call -> agent` 的即时任务；
-- 队列定义和成员存 MySQL `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
+- 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
   flow 节点只引用队列名，修改成员不需要改 flow；
 - 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
   deadline；队列删除/禁用会释放等待者并走 `@overflow`；
@@ -237,7 +237,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
   `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
 - 坐席应答/取消时会取消 TTS 定时器并发送无条件停止媒体命令，避免 TTS 进入 bridge；
-- 当前按单 FS/MySQL directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
+- 当前按单 FS/数据库 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；
 - 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
 
@@ -286,7 +286,7 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
 关闭顺序固定为：
 
 ```text
-停止事件接入 → 关闭所有 Call Actor → 刷新 CDR → 关闭 MySQL
+停止事件接入 → 关闭所有 Call Actor → 刷新 CDR → 关闭数据库
 ```
 
 `cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
@@ -305,12 +305,12 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 失败时整轮跳过，不把失败的查询当成空通道列表。确认不存在后才标记
 `interrupted` / `stale_cleanup`，不删除记录。
 
-`store.Open` 会把 MySQL session `time_zone` 对齐到 Go 的本地时区，避免
+`store.Open` 在 MySQL 下会把 session `time_zone` 对齐到 Go 的本地时区，避免
 `CURRENT_TIMESTAMP`/`DATETIME` 与 DSN `loc=Local` 不一致导致 API 时间偏差。
 
 ## FreeSWITCH 入口
 
-`/fs/xml` 提供 `opencc` context 的 entry dialplan 和 MySQL-backed directory，
+`/fs/xml` 提供 `opencc` context 的 entry dialplan 和数据库-backed directory，
 不承载业务流程：
 
 ```text
@@ -331,7 +331,7 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
        park
 ```
 
-- directory 从 MySQL `devices` 生成 XML；`/api/v1/devices` 管理
+- directory 从数据库 `devices` 生成 XML；`/api/v1/devices` 管理
   配置，设备不存在/禁用返回 `user not found`；
 - 其他 dialplan context 返回空文档，由 FreeSWITCH 回退到本地静态 dialplan；
 - `cc_call_uuid` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸
@@ -359,8 +359,8 @@ Manager
 - 事件必须带匹配的 `cc_flow_exec` 才被当前节点接受，迟到事件丢弃；
 - 节点超时、挂断、FlowManager 关闭都会取消当前节点；
 - mailbox 满时停止 FlowActor，不做静默丢弃；
-- 流程定义存储在 MySQL `flows`，按 `domain + flow_id + version` 加载并缓存；
-  `cc_flow_version=0` 取最新 enabled 版本；migration 会 seed `default` domain
+- 流程定义存储在数据库 `flows`，按 `domain + flow_id + version` 加载并缓存；
+  `cc_flow_version=0` 取最新 enabled 版本；启动 seed 会写入 `default` domain
   的 `default` v1；
 - 流程 CRUD 写入后调用 `ivr.Manager.InvalidateFlow`，新通话重新加载；运行中的
   FlowActor 继续使用已加载的 `*Flow`；
@@ -373,7 +373,7 @@ Manager
 - 可变配置（devices、queues、inbound_routes、trunks、outbound_routes）带
   `version`，更新使用乐观锁；冲突返回 `409 CONFIG_VERSION_CONFLICT`；
 - 启动时加载配置快照，写成功后原子替换；`/fs/xml` 的 directory、
-  inbound/outbound dialplan 和 sofia.conf 都读快照，不逐请求查 MySQL；
+  inbound/outbound dialplan 和 sofia.conf 都读快照，不逐请求查数据库；
 - trunk 三种模式：`peer`（IP 白名单）、`register`（FS 注册到线路）、
   `remote-register`（外部网关注册到 FS）；
 - peer/register trunk 生成 sofia gateway；remote-register trunk 合并进
@@ -401,7 +401,7 @@ Manager
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
   缓冲队列满时记录告警并丢弃新到达的快照；
 - `/fs/xml` 默认关闭，启用时必须配置 provider/来源 CIDR；当前同时绑定
-  dialplan、directory 和 configuration，directory 依赖 MySQL `devices`，sofia.conf
+  dialplan、directory 和 configuration，directory 依赖数据库 `devices`，sofia.conf
   依赖 `trunks`；
 - 调试用 `/api/v1/system/esl/api` 默认关闭，仅 `debug.enabled=true` 时注册。
 

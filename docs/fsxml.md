@@ -2,7 +2,7 @@
 
 `/fs/xml` 现在提供两部分：
 
-- `section=directory`：从 MySQL `devices` 生成 SIP 分机目录；
+- `section=directory`：从数据库 `devices` 生成 SIP 分机目录；
 - `section=dialplan`：只提供 `opencc` context 的入口 dialplan。
 
 业务 IVR/ACD 仍由 opencc Flow Engine 通过 ESL 执行，不写进 XML。
@@ -90,7 +90,7 @@ user=15626585645
 - 密码目前为明文存储，API 不返回密码；
 - 修改/禁用/删除后，下一次 REGISTER/认证生效；已经成立的注册不会被主动踢掉，
   需要等过期或手工清理；
-- directory 请求每次都查 MySQL，当前没有缓存。
+- directory 请求每次都查数据库，当前没有缓存。
 
 ## opencc 返回的 dialplan
 

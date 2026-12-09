@@ -110,12 +110,30 @@ internal/ivr           IVR（阶段 2）
 internal/acd           ACD（阶段 2）
 internal/cdr           CDR（阶段 3）
 internal/fsxml         FreeSWITCH XML 配置接口
-internal/store         MySQL 连接与迁移
+internal/store         GORM 存储层（MySQL / PostgreSQL）
 internal/logger        日志
 internal/version       版本
 configs                配置示例
 ```
 
-## 迁移
+## 数据库
 
-启动时自动执行 `internal/store/migrations` 下的 goose 迁移。
+存储层使用 GORM。`database.driver` 支持 `mysql` 和 `postgres`。
+`database.auto_migrate` 默认关闭；开发期在 `configs/config.local.yaml`
+中设为 `true`，启动会按 `internal/store/model` 中的模型自动建表，
+并写入默认 flow。关闭该开关后，启动只连接数据库，不修改 schema。
+
+> AutoMigrate 只创建或补充表结构，不会删除已移除的列或索引。开发期修改模型后，
+> 如果字段/索引需要收缩，直接删除数据库并重启，让 AutoMigrate 从空库重建。
+
+`auth_sessions.user_id` 和 `queue_members.queue_id` 使用数据库级外键，
+删除用户或队列时由 `ON DELETE CASCADE` 清理关联行。
+
+PostgreSQL 示例：
+
+```yaml
+database:
+  driver: postgres
+  dsn: "host=127.0.0.1 user=opencc password=opencc dbname=opencc port=5432 sslmode=disable TimeZone=UTC"
+  auto_migrate: true
+```

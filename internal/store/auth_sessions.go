@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 var (
@@ -31,7 +35,7 @@ type AuthSession struct {
 }
 
 type SessionRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) Sessions() *SessionRepository {
@@ -39,13 +43,16 @@ func (s *Store) Sessions() *SessionRepository {
 }
 
 func (r *SessionRepository) CreateSession(ctx context.Context, session AuthSession) error {
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO auth_sessions
-(id, user_id, token_hash, previous_token_hash, user_agent, remote_addr, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		session.ID, session.UserID, session.TokenHash, session.PreviousTokenHash,
-		session.UserAgent, session.RemoteAddr, session.ExpiresAt)
-	if err != nil {
+	row := model.AuthSession{
+		ID:                session.ID,
+		UserID:            session.UserID,
+		TokenHash:         session.TokenHash,
+		PreviousTokenHash: session.PreviousTokenHash,
+		UserAgent:         session.UserAgent,
+		RemoteAddr:        session.RemoteAddr,
+		ExpiresAt:         session.ExpiresAt,
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		return fmt.Errorf("create session %s: %w", session.ID, err)
 	}
 	return nil
@@ -54,99 +61,101 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 // ValidateSession returns the session and its user only when the session is
 // active (not revoked, not expired) and the user is enabled.
 func (r *SessionRepository) ValidateSession(ctx context.Context, id string) (*AuthSession, *User, error) {
-	session, err := scanSession(r.db.QueryRowContext(ctx, `
-SELECT id, user_id, token_hash, previous_token_hash, user_agent, remote_addr,
-       expires_at, revoked_at, last_used_at, created_at
-FROM auth_sessions
-WHERE id = ? AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP(3)
-LIMIT 1`, id))
+	var row model.AuthSession
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND revoked_at IS NULL AND expires_at > ?", id, time.Now()).
+		First(&row).Error
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrSessionNotFound
 		}
 		return nil, nil, fmt.Errorf("validate session %s: %w", id, err)
 	}
-	user, err := r.loadUser(ctx, r.db, session.UserID)
+	user, err := r.loadUser(ctx, r.db.WithContext(ctx), row.UserID)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !user.Enabled {
 		return nil, nil, ErrSessionNotFound
 	}
-	return session, user, nil
+	session := sessionFromModel(row)
+	return &session, user, nil
 }
 
 // ConsumeRefreshToken validates and rotates a refresh token in one
 // transaction. The session id is kept stable so access tokens issued for the
 // same session remain valid until their own expiry.
 func (r *SessionRepository) ConsumeRefreshToken(ctx context.Context, tokenHash, newTokenHash string) (*AuthSession, *User, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
+	var (
+		resultErr error
+		session   AuthSession
+		user      *User
+	)
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row model.AuthSession
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("token_hash = ? OR (previous_token_hash <> '' AND previous_token_hash = ?)", tokenHash, tokenHash).
+			First(&row).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSessionNotFound
+			}
+			return fmt.Errorf("load refresh session: %w", err)
+		}
+		now := time.Now()
+		if row.RevokedAt != nil {
+			if err := revokeUserSessions(ctx, tx, row.UserID, ""); err != nil {
+				return fmt.Errorf("revoke reused session: %w", err)
+			}
+			resultErr = ErrSessionRevoked
+			return nil
+		}
+		if !row.ExpiresAt.After(now) {
+			return ErrSessionExpired
+		}
+		if row.PreviousTokenHash != "" && row.PreviousTokenHash == tokenHash {
+			if err := revokeUserSessions(ctx, tx, row.UserID, ""); err != nil {
+				return fmt.Errorf("revoke reused sessions: %w", err)
+			}
+			resultErr = ErrSessionReuse
+			return nil
+		}
+		if err := tx.Model(&model.AuthSession{}).
+			Where("id = ?", row.ID).
+			Updates(map[string]any{
+				"previous_token_hash": row.TokenHash,
+				"token_hash":          newTokenHash,
+				"last_used_at":        now,
+			}).Error; err != nil {
+			return fmt.Errorf("rotate refresh token: %w", err)
+		}
+		loaded, err := r.loadUser(ctx, tx, row.UserID)
+		if err != nil {
+			return err
+		}
+		if !loaded.Enabled {
+			return ErrSessionNotFound
+		}
+		row.PreviousTokenHash = row.TokenHash
+		row.TokenHash = newTokenHash
+		row.LastUsedAt = &now
+		session = sessionFromModel(row)
+		user = loaded
+		return nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	session, err := scanSession(tx.QueryRowContext(ctx, `
-SELECT id, user_id, token_hash, previous_token_hash, user_agent, remote_addr,
-       expires_at, revoked_at, last_used_at, created_at
-FROM auth_sessions
-WHERE token_hash = ? OR (previous_token_hash <> '' AND previous_token_hash = ?)
-LIMIT 1
-FOR UPDATE`, tokenHash, tokenHash))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, ErrSessionNotFound
-		}
-		return nil, nil, fmt.Errorf("load refresh session: %w", err)
+	if resultErr != nil {
+		return nil, nil, resultErr
 	}
-	now := time.Now()
-	if session.RevokedAt != nil {
-		if err := revokeUserSessions(ctx, tx, session.UserID, ""); err != nil {
-			return nil, nil, fmt.Errorf("revoke reused session: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, nil, fmt.Errorf("commit reused session revocation: %w", err)
-		}
-		return nil, nil, ErrSessionRevoked
-	}
-	if !session.ExpiresAt.After(now) {
-		return nil, nil, ErrSessionExpired
-	}
-	if session.PreviousTokenHash != "" && session.PreviousTokenHash == tokenHash {
-		if err := revokeUserSessions(ctx, tx, session.UserID, ""); err != nil {
-			return nil, nil, fmt.Errorf("revoke reused sessions: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, nil, fmt.Errorf("commit reuse revocation: %w", err)
-		}
-		return nil, nil, ErrSessionReuse
-	}
-	if _, err = tx.ExecContext(ctx, `
-UPDATE auth_sessions
-SET previous_token_hash = token_hash, token_hash = ?, last_used_at = CURRENT_TIMESTAMP(3)
-WHERE id = ?`, newTokenHash, session.ID); err != nil {
-		return nil, nil, fmt.Errorf("rotate refresh token: %w", err)
-	}
-	user, err := r.loadUser(ctx, tx, session.UserID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !user.Enabled {
-		return nil, nil, ErrSessionNotFound
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, nil, fmt.Errorf("commit refresh rotation: %w", err)
-	}
-	session.PreviousTokenHash = session.TokenHash
-	session.TokenHash = newTokenHash
-	session.LastUsedAt = &now
-	return session, user, nil
+	return &session, user, nil
 }
 
 func (r *SessionRepository) RevokeSession(ctx context.Context, id string) error {
-	if _, err := r.db.ExecContext(ctx, `
-UPDATE auth_sessions SET revoked_at = CURRENT_TIMESTAMP(3)
-WHERE id = ? AND revoked_at IS NULL`, id); err != nil {
+	if err := r.db.WithContext(ctx).Model(&model.AuthSession{}).
+		Where("id = ? AND revoked_at IS NULL", id).
+		Updates(map[string]any{"revoked_at": time.Now()}).Error; err != nil {
 		return fmt.Errorf("revoke session %s: %w", id, err)
 	}
 	return nil
@@ -155,76 +164,53 @@ WHERE id = ? AND revoked_at IS NULL`, id); err != nil {
 // RevokeUserSessions revokes all sessions for a user except exceptID (which
 // may be empty). It is used on password changes, disable and delete.
 func (r *SessionRepository) RevokeUserSessions(ctx context.Context, userID uint64, exceptID string) error {
-	if err := revokeUserSessions(ctx, r.db, userID, exceptID); err != nil {
+	if err := revokeUserSessions(ctx, r.db.WithContext(ctx), userID, exceptID); err != nil {
 		return fmt.Errorf("revoke user sessions %d: %w", userID, err)
 	}
 	return nil
 }
 
 func (r *SessionRepository) DeleteExpiredSessions(ctx context.Context, before time.Time) error {
-	if _, err := r.db.ExecContext(ctx, `
-DELETE FROM auth_sessions
-WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)`, before, before); err != nil {
+	if err := r.db.WithContext(ctx).
+		Where("expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)", before, before).
+		Delete(&model.AuthSession{}).Error; err != nil {
 		return fmt.Errorf("delete expired sessions: %w", err)
 	}
 	return nil
 }
 
-func (r *SessionRepository) loadUser(ctx context.Context, q queryer, id uint64) (*User, error) {
-	user, err := scanUser(q.QueryRowContext(ctx, `
-SELECT id, domain, username, display_name, password_hash, role, extension,
-       enabled, version, last_login_at, created_at, updated_at
-FROM users
-WHERE id = ?
-LIMIT 1`, id))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+func (r *SessionRepository) loadUser(ctx context.Context, db *gorm.DB, id uint64) (*User, error) {
+	var row model.User
+	if err := db.WithContext(ctx).Where("id = ?", id).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
 		}
 		return nil, fmt.Errorf("load session user %d: %w", id, err)
 	}
-	return user, nil
+	user := userFromModel(row)
+	return &user, nil
 }
 
-type queryer interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func revokeUserSessions(ctx context.Context, db execer, userID uint64, exceptID string) error {
-	query := `UPDATE auth_sessions SET revoked_at = CURRENT_TIMESTAMP(3) WHERE user_id = ? AND revoked_at IS NULL`
-	args := []any{userID}
+func revokeUserSessions(ctx context.Context, db *gorm.DB, userID uint64, exceptID string) error {
+	query := db.WithContext(ctx).Model(&model.AuthSession{}).
+		Where("user_id = ? AND revoked_at IS NULL", userID)
 	if exceptID != "" {
-		query += ` AND id <> ?`
-		args = append(args, exceptID)
+		query = query.Where("id <> ?", exceptID)
 	}
-	_, err := db.ExecContext(ctx, query, args...)
-	return err
+	return query.Updates(map[string]any{"revoked_at": time.Now()}).Error
 }
 
-func scanSession(row rowScanner) (*AuthSession, error) {
-	var (
-		session    AuthSession
-		revokedAt  sql.NullTime
-		lastUsedAt sql.NullTime
-	)
-	if err := row.Scan(
-		&session.ID, &session.UserID, &session.TokenHash, &session.PreviousTokenHash,
-		&session.UserAgent, &session.RemoteAddr, &session.ExpiresAt, &revokedAt,
-		&lastUsedAt, &session.CreatedAt,
-	); err != nil {
-		return nil, err
+func sessionFromModel(row model.AuthSession) AuthSession {
+	return AuthSession{
+		ID:                row.ID,
+		UserID:            row.UserID,
+		TokenHash:         row.TokenHash,
+		PreviousTokenHash: row.PreviousTokenHash,
+		UserAgent:         row.UserAgent,
+		RemoteAddr:        row.RemoteAddr,
+		ExpiresAt:         row.ExpiresAt,
+		RevokedAt:         row.RevokedAt,
+		LastUsedAt:        row.LastUsedAt,
+		CreatedAt:         row.CreatedAt,
 	}
-	if revokedAt.Valid {
-		value := revokedAt.Time
-		session.RevokedAt = &value
-	}
-	if lastUsedAt.Valid {
-		value := lastUsedAt.Time
-		session.LastUsedAt = &value
-	}
-	return &session, nil
 }

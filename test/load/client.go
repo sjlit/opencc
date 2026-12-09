@@ -5,7 +5,6 @@ package load
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	openccconfig "github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/store"
 )
 
 type config struct {
@@ -27,6 +27,7 @@ type config struct {
 	password    string
 	domain      string
 	node        string
+	driver      string
 	dsn         string
 	count       int
 	concurrency int
@@ -42,6 +43,7 @@ func loadConfig(t *testing.T) config {
 		password:    os.Getenv("OPENCC_LOADTEST_PASSWORD"),
 		domain:      envOr("OPENCC_LOADTEST_DOMAIN", "ssa.dialme.cn"),
 		node:        envOr("OPENCC_LOADTEST_NODE", "fs1"),
+		driver:      envOr("OPENCC_LOADTEST_DRIVER", "mysql"),
 		dsn:         os.Getenv("OPENCC_LOADTEST_DSN"),
 		count:       envInt("OPENCC_LOADTEST_COUNT", 50),
 		concurrency: envInt("OPENCC_LOADTEST_CONCURRENCY", 20),
@@ -668,7 +670,10 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 		t.Log("OPENCC_LOADTEST_DSN is not set; skipping CDR assertions")
 		return
 	}
-	db, err := sql.Open("mysql", cfg.dsn)
+	db, err := store.Open(ctx, openccconfig.Database{
+		Driver: cfg.driver,
+		DSN:    cfg.dsn,
+	})
 	if err != nil {
 		t.Fatalf("open CDR database: %v", err)
 	}
@@ -679,10 +684,10 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		query := `SELECT
-			COALESCE(SUM(status = 'completed'), 0),
-			COALESCE(SUM(status IN ('initiated','ringing','answered','bridged','ending','in_progress')), 0)
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status IN ('initiated','ringing','answered','bridged','ending','in_progress') THEN 1 ELSE 0 END), 0)
 			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND start_epoch >= ?`
-		if err := db.QueryRowContext(ctx, query, cfg.node, cfg.domain, caller, since.Unix()).Scan(&completed, &active); err != nil {
+		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since.Unix()).Row().Scan(&completed, &active); err != nil {
 			t.Fatalf("query CDR: %v", err)
 		}
 		if completed >= expected {
@@ -706,7 +711,10 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 		t.Log("OPENCC_LOADTEST_DSN is not set; skipping queue CDR assertions")
 		return
 	}
-	db, err := sql.Open("mysql", cfg.dsn)
+	db, err := store.Open(ctx, openccconfig.Database{
+		Driver: cfg.driver,
+		DSN:    cfg.dsn,
+	})
 	if err != nil {
 		t.Fatalf("open CDR database: %v", err)
 	}
@@ -718,11 +726,11 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 	var completed, active, withDevice int
 	for time.Now().Before(deadline) {
 		query := `SELECT
-			COALESCE(SUM(status = 'completed'), 0),
-			COALESCE(SUM(status IN ('initiated','ringing','answered','bridged','ending','in_progress')), 0),
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status IN ('initiated','ringing','answered','bridged','ending','in_progress') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN device <> '' THEN 1 ELSE 0 END), 0)
 			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND start_epoch >= ?`
-		if err := db.QueryRowContext(ctx, query, cfg.node, cfg.domain, caller, since.Unix()).Scan(&completed, &active, &withDevice); err != nil {
+		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since.Unix()).Row().Scan(&completed, &active, &withDevice); err != nil {
 			t.Fatalf("query queue CDR: %v", err)
 		}
 		if completed >= expected && active == 0 {

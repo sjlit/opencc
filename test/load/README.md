@@ -1,7 +1,8 @@
 # P2-17 并发压测 / P3-16 CDR 写入压测
 
 这些测试带 `load` build tag，默认不进入 CI。呼叫测试需要一个运行中的 opencc、
-真实 FreeSWITCH 和至少两个已注册的 pjsua 分机；CDR 写入压测只需要 MySQL。
+真实 FreeSWITCH 和至少两个已注册的 pjsua 分机；CDR 写入压测只需要一个
+MySQL 或 PostgreSQL 实例。
 
 ## 环境变量
 
@@ -11,6 +12,7 @@ OPENCC_LOADTEST_USERNAME=admin
 OPENCC_LOADTEST_PASSWORD=admin12345
 OPENCC_LOADTEST_DOMAIN=ssa.dialme.cn
 OPENCC_LOADTEST_NODE=fs1
+OPENCC_LOADTEST_DRIVER=mysql
 
 # 可选：做 CDR 断言
 OPENCC_LOADTEST_DSN=opencc:opencc_dev_2026@tcp(192.168.9.199:3306)/opencc?charset=utf8mb4&parseTime=true

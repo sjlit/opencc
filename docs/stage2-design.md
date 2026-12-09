@@ -88,7 +88,7 @@ park
 - 非 opencc context 返回空文档，依赖 FreeSWITCH 静态回退；
 - 不在 XML 里裸 `export cc_call_id`，需要传 B-leg 时使用 originate 的
   `export_vars=cc_call_uuid,cc_domain` 或显式赋值 export；
-- `cc_flow_id/cc_flow_version` 从 MySQL `inbound_routes` 按 domain + 被叫号码
+- `cc_flow_id/cc_flow_version` 从数据库 `inbound_routes` 按 domain + 被叫号码
   选择；未命中回退 default；Flow Actor 从 `CHANNEL_PARK` 接管。
 
 ## IVR
@@ -98,7 +98,7 @@ park
 - FlowActor 通过 `CallEventSink` 订阅 Manager 事件；
 - 节点执行前先设置 `cc_flow_exec=<uuid>`，再发 ESL 命令；事件按 token 匹配；
 - FlowActor 不保存 Call 的权威状态，只保存流程变量和当前节点；
-- Flow 节点定义使用 JSON，存 MySQL `flows`，按 `flow_id + version` 加载并缓存；
+- Flow 节点定义使用 JSON，存数据库 `flows`，按 `flow_id + version` 加载并缓存；
 - 播放/DTMF 结果通过 ESL 事件回到 FlowActor，失败/超时要走 error/timeout 边；
 - 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `cdr_flows`；
 - `transfer` 节点目前仍是 `uuid_transfer`，结束 Flow 但不挂断通话；接入
@@ -116,9 +116,9 @@ park
 - 已实现 `longest-idle-agent` 和 `round-robin`；
 - queue 节点入队/取消，成功桥接后结束 Flow 但不挂断；
 - 已提供坐席 login/logout/pause/resume 接口；pause 只影响 ACD 分配；
-- 队列定义和成员存 MySQL `queues`/`queue_members`，按 `domain + name` 严格隔离；
+- 队列定义和成员存数据库 `queues`/`queue_members`，按 `domain + name` 严格隔离；
   flow 节点只引用队列名；
-- 当前按单 FS/MySQL directory 设计；设备注册在 Kamailio 时的 endpoint 路由后续扩展；
+- 当前按单 FS/数据库 directory 设计；设备注册在 Kamailio 时的 endpoint 路由后续扩展；
 - 无应答、忙、超时会释放 assignment 并设置冷却，caller 继续排队到 max_wait；
 - 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
 - 多实例部署前不引入 Redis/NATS，先保持单进程队列；

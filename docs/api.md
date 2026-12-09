@@ -170,7 +170,7 @@ GET /healthz
 GET /readyz
 ```
 
-`/readyz` 检查 MySQL 连接和至少一个 FreeSWITCH ESL 节点。
+`/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。
 
 ## 系统
 
@@ -223,7 +223,7 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 
 ## 设备 / directory
 
-设备配置存 MySQL `devices` 表，`/fs/xml` 的 `directory` 从这里生成。
+设备配置存数据库 `devices` 表，`/fs/xml` 的 `directory` 从这里生成。
 运行时注册/坐席状态不在这里，仍由 `DeviceRegistry` 维护。
 
 ```http
@@ -310,7 +310,7 @@ POST /api/v1/inbound-routes
 
 ## Trunk
 
-trunk 是外呼线路，全部配置存 MySQL，支持三种模式：
+trunk 是外呼线路，全部配置存数据库，支持三种模式：
 
 - `peer`：点对点/IP 白名单，不注册；
 - `register`：FreeSWITCH 注册到外部线路；
@@ -1249,7 +1249,7 @@ Content-Type: application/x-www-form-urlencoded
 
 `/fs/xml` 提供 directory、dialplan 和 configuration 三类 section：
 
-- `section=directory`：从 MySQL `devices` 和 remote-register trunk 生成用户 XML；
+- `section=directory`：从数据库 `devices` 和 remote-register trunk 生成用户 XML；
   domain 完全没有配置时返回空文档回退静态 directory，已有配置但用户不存在/禁用
   时返回 `user not found`；
 - `Hunt-Context=opencc`：返回 `opencc` entry dialplan；

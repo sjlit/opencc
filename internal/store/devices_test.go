@@ -46,6 +46,9 @@ func TestDeviceRepositoryCRUD(t *testing.T) {
 	if got.Password != device.Password || got.CallTimeout != 30 || !got.Enabled {
 		t.Fatalf("unexpected device: %+v", got)
 	}
+	if got.Version != 1 {
+		t.Fatalf("device version = %d, want 1", got.Version)
+	}
 
 	device.DisplayName = "Updated"
 	device.CallTimeout = 60

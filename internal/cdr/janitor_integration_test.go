@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,17 +28,25 @@ func TestJanitorIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	st, err := store.Open(ctx, config.Database{
-		Driver:          "mysql",
+	driver := strings.ToLower(strings.TrimSpace(os.Getenv("OPENCC_TEST_DRIVER")))
+	if driver == "" {
+		driver = "mysql"
+	}
+	st, err := store.OpenWithLogger(ctx, config.Database{
+		Driver:          driver,
 		DSN:             dsn,
+		AutoMigrate:     true,
 		MaxOpenConns:    2,
 		MaxIdleConns:    1,
 		ConnMaxLifetime: config.Duration{Duration: time.Minute},
-	})
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	repo := st.CDR()
 	node := "janitor-test-node"
@@ -49,7 +58,7 @@ func TestJanitorIntegration(t *testing.T) {
 			"DELETE FROM cdr_legs WHERE node = ?",
 			"DELETE FROM cdr_calls WHERE node = ?",
 		} {
-			_, _ = st.DB().ExecContext(cleanupCtx, statement, node)
+			_ = st.GORM().WithContext(cleanupCtx).Exec(statement, node).Error
 		}
 	}
 	cleanup()

@@ -26,8 +26,8 @@ func BenchmarkCDRUpsertCalls(b *testing.B) {
 	b.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
-		_, _ = st.DB().ExecContext(cleanupCtx, "DELETE FROM cdr_legs WHERE node = ?", node)
-		_, _ = st.DB().ExecContext(cleanupCtx, "DELETE FROM cdr_calls WHERE node = ?", node)
+		testExec(b, st, cleanupCtx, "DELETE FROM cdr_legs WHERE node = ?", node)
+		testExec(b, st, cleanupCtx, "DELETE FROM cdr_calls WHERE node = ?", node)
 	})
 
 	for _, size := range []int{1, 10, 100} {

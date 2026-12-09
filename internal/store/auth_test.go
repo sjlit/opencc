@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 func TestUserRepositoryCRUD(t *testing.T) {
@@ -19,7 +21,7 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = st.DB().ExecContext(cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
 	})
 
 	user := User{
@@ -92,7 +94,7 @@ func TestUserRepositoryLastAdminGuard(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = st.DB().ExecContext(cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
 	})
 
 	adminA := User{Domain: domain, Username: "admin-a", PasswordHash: "hash", Role: UserRoleAdmin, Enabled: true}
@@ -141,7 +143,7 @@ func TestUserRepositoryExtensionUnique(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_, _ = st.DB().ExecContext(cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
 	})
 
 	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", Role: UserRoleAgent, Extension: "1001", Enabled: true}
@@ -230,6 +232,64 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	}
 	if _, _, err := sessions.ValidateSession(ctx, session.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("revoked session = %v", err)
+	}
+}
+
+func TestUserDeleteCascadesSessions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	users := st.Users()
+	sessions := st.Sessions()
+	domain := fmt.Sprintf("cascade-%d.example.com", time.Now().UnixNano())
+	username := fmt.Sprintf("cascade-%d", time.Now().UnixNano())
+	var user *User
+	t.Cleanup(func() {
+		if user == nil {
+			return
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_ = users.DeleteUser(cleanupCtx, user.ID)
+	})
+
+	if err := users.CreateUser(ctx, User{
+		Domain: domain, Username: username, PasswordHash: "hash",
+		Role: UserRoleAgent, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	user, err = users.GetUserByUsername(ctx, username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := AuthSession{
+		ID:        fmt.Sprintf("sess-%d", time.Now().UnixNano()),
+		UserID:    user.ID,
+		TokenHash: fmt.Sprintf("token-%d", time.Now().UnixNano()),
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+	if err := sessions.CreateSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sessions.ValidateSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := users.DeleteUser(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := st.GORM().WithContext(ctx).Model(&model.AuthSession{}).
+		Where("user_id = ?", user.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("auth_sessions after user delete = %d, want 0", count)
+	}
+	if _, _, err := sessions.ValidateSession(ctx, session.ID); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("session after user delete = %v", err)
 	}
 }
 

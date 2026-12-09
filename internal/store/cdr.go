@@ -2,87 +2,47 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"strings"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 type CDRRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) CDR() *CDRRepository {
 	return &CDRRepository{db: s.db}
 }
 
-const upsertCDRCallSQL = `
-INSERT INTO cdr_calls (
-	node, call_uuid, domain, direction, caller, callee, device, status,
-	start_epoch, answer_epoch, hangup_epoch, bill_seconds, hangup_cause, interrupted
-) VALUES `
-
-const upsertCDRCallUpdate = `
-ON DUPLICATE KEY UPDATE
-	domain = VALUES(domain),
-	direction = VALUES(direction),
-	caller = VALUES(caller),
-	callee = VALUES(callee),
-	device = VALUES(device),
-	status = VALUES(status),
-	start_epoch = VALUES(start_epoch),
-	answer_epoch = VALUES(answer_epoch),
-	hangup_epoch = VALUES(hangup_epoch),
-	bill_seconds = VALUES(bill_seconds),
-	hangup_cause = VALUES(hangup_cause),
-	interrupted = VALUES(interrupted)`
-
-const upsertCDRLegSQL = `
-INSERT INTO cdr_legs (
-	node, call_uuid, leg_uuid, domain, device, direction, status,
-	start_epoch, answer_epoch, hangup_epoch, hangup_cause
-) VALUES `
-
-const upsertCDRLegUpdate = `
-ON DUPLICATE KEY UPDATE
-	call_uuid = VALUES(call_uuid),
-	domain = VALUES(domain),
-	device = VALUES(device),
-	direction = VALUES(direction),
-	status = VALUES(status),
-	start_epoch = VALUES(start_epoch),
-	answer_epoch = VALUES(answer_epoch),
-	hangup_epoch = VALUES(hangup_epoch),
-	hangup_cause = VALUES(hangup_cause)`
-
-const (
-	cdrCallColumns = 14
-	cdrLegColumns  = 11
-	cdrChunkSize   = 500
-)
+const cdrChunkSize = 500
 
 func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
-	var execID any
-	if record.ExecID != "" {
-		execID = record.ExecID
+	row := model.CDRFlow{
+		Domain:     record.Domain,
+		FSNode:     record.FSNode,
+		CallUUID:   record.CallUUID,
+		ExecID:     nullableString(record.ExecID),
+		NodeID:     record.NodeID,
+		Name:       record.Name,
+		Type:       record.Type,
+		Arguments:  record.Arguments,
+		Result:     record.Result,
+		Error:      record.Error,
+		StartEpoch: record.StartEpoch,
+		EndEpoch:   record.EndEpoch,
 	}
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO cdr_flows (
-	domain, fs_node, call_uuid, exec_id, node_id, name, type, arguments, result, error, start_epoch, end_epoch
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON DUPLICATE KEY UPDATE
-	node_id = VALUES(node_id),
-	name = VALUES(name),
-	type = VALUES(type),
-	arguments = VALUES(arguments),
-	result = VALUES(result),
-	error = VALUES(error),
-	start_epoch = VALUES(start_epoch),
-	end_epoch = VALUES(end_epoch)`,
-		record.Domain, record.FSNode, record.CallUUID, execID, record.NodeID, record.Name, record.Type,
-		record.Arguments, record.Result, record.Error, record.StartEpoch, record.EndEpoch,
-	)
+	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "fs_node"}, {Name: "exec_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"node_id", "name", "type", "arguments", "result", "error",
+			"start_epoch", "end_epoch",
+		}),
+	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("insert cdr flow %s/%s: %w", record.CallUUID, record.NodeID, err)
 	}
@@ -90,105 +50,114 @@ ON DUPLICATE KEY UPDATE
 }
 
 // UpsertCall writes one call and its current leg snapshots. It is a thin
-// wrapper around UpsertCalls so single and batch writes share the same SQL.
+// wrapper around UpsertCalls so single and batch writes share the same code.
 func (r *CDRRepository) UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error {
 	return r.UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: legs}})
 }
 
-// UpsertCalls writes a batch of calls and legs in one transaction. Calls and
-// legs are sent as multi-row INSERT statements (chunked to keep packets small),
-// which amortizes both commit/fsync and network round trips.
+// UpsertCalls writes a batch of calls and legs in one transaction. Rows are
+// deduplicated by their conflict keys first: PostgreSQL rejects an
+// ON CONFLICT DO UPDATE statement that touches the same row twice.
 func (r *CDRRepository) UpsertCalls(ctx context.Context, records []cdr.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin cdr transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	for start := 0; start < len(records); start += cdrChunkSize {
-		end := start + cdrChunkSize
-		if end > len(records) {
-			end = len(records)
+	calls := dedupeCalls(records)
+	legs := dedupeLegs(records)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(calls) > 0 {
+			if err := tx.Clauses(callUpsertClause()).CreateInBatches(calls, cdrChunkSize).Error; err != nil {
+				return fmt.Errorf("upsert cdr calls: %w", err)
+			}
 		}
-		if err = upsertCallChunk(ctx, tx, records[start:end]); err != nil {
-			return err
+		if len(legs) > 0 {
+			if err := tx.Clauses(legUpsertClause()).CreateInBatches(legs, cdrChunkSize).Error; err != nil {
+				return fmt.Errorf("upsert cdr legs: %w", err)
+			}
 		}
-	}
-
-	legs := make([]cdr.LegRecord, 0, len(records))
-	for _, record := range records {
-		legs = append(legs, record.Legs...)
-	}
-	for start := 0; start < len(legs); start += cdrChunkSize {
-		end := start + cdrChunkSize
-		if end > len(legs) {
-			end = len(legs)
-		}
-		if err = upsertLegChunk(ctx, tx, legs[start:end]); err != nil {
-			return err
-		}
-	}
-
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit cdr transaction: %w", err)
-	}
-	return nil
+		return nil
+	})
 }
 
-func upsertCallChunk(ctx context.Context, tx *sql.Tx, records []cdr.Record) error {
-	query := upsertCDRCallSQL + placeholders(len(records), cdrCallColumns) + upsertCDRCallUpdate
-	args := make([]any, 0, len(records)*cdrCallColumns)
+func callUpsertClause() clause.OnConflict {
+	return clause.OnConflict{
+		Columns: []clause.Column{{Name: "node"}, {Name: "call_uuid"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"domain", "direction", "caller", "callee", "device", "status",
+			"start_epoch", "answer_epoch", "hangup_epoch", "bill_seconds",
+			"hangup_cause", "interrupted", "updated_at",
+		}),
+	}
+}
+
+func legUpsertClause() clause.OnConflict {
+	return clause.OnConflict{
+		Columns: []clause.Column{{Name: "node"}, {Name: "leg_uuid"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"call_uuid", "domain", "device", "direction", "status",
+			"start_epoch", "answer_epoch", "hangup_epoch", "hangup_cause", "updated_at",
+		}),
+	}
+}
+
+func dedupeCalls(records []cdr.Record) []model.CDRCall {
+	index := make(map[string]int, len(records))
+	result := make([]model.CDRCall, 0, len(records))
 	for _, record := range records {
 		call := record.Call
-		interrupted := 0
-		if call.Status == "interrupted" {
-			interrupted = 1
+		key := call.Node + "\x00" + call.CallUUID
+		row := model.CDRCall{
+			Node:        call.Node,
+			CallUUID:    call.CallUUID,
+			Domain:      call.Domain,
+			Direction:   call.Direction,
+			Caller:      call.Caller,
+			Callee:      call.Callee,
+			Device:      call.Device,
+			Status:      call.Status,
+			StartEpoch:  call.StartEpoch,
+			AnswerEpoch: call.AnswerEpoch,
+			HangupEpoch: call.HangupEpoch,
+			BillSeconds: call.BillSeconds,
+			HangupCause: call.HangupCause,
+			Interrupted: call.Status == "interrupted",
 		}
-		args = append(args,
-			call.Node, call.CallUUID, call.Domain, call.Direction, call.Caller, call.Callee,
-			call.Device, call.Status, call.StartEpoch, call.AnswerEpoch, call.HangupEpoch,
-			call.BillSeconds, call.HangupCause, interrupted,
-		)
+		if pos, ok := index[key]; ok {
+			result[pos] = row
+			continue
+		}
+		index[key] = len(result)
+		result = append(result, row)
 	}
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-		return fmt.Errorf("upsert cdr calls: %w", err)
-	}
-	return nil
+	return result
 }
 
-func upsertLegChunk(ctx context.Context, tx *sql.Tx, legs []cdr.LegRecord) error {
-	query := upsertCDRLegSQL + placeholders(len(legs), cdrLegColumns) + upsertCDRLegUpdate
-	args := make([]any, 0, len(legs)*cdrLegColumns)
-	for _, leg := range legs {
-		args = append(args,
-			leg.Node, leg.CallUUID, leg.LegUUID, leg.Domain, leg.Device, leg.Direction, leg.Status,
-			leg.StartEpoch, leg.AnswerEpoch, leg.HangupEpoch, leg.HangupCause,
-		)
-	}
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-		return fmt.Errorf("upsert cdr legs: %w", err)
-	}
-	return nil
-}
-
-func placeholders(rows, columns int) string {
-	var builder strings.Builder
-	builder.Grow(rows * (columns*2 + 3))
-	for row := 0; row < rows; row++ {
-		if row > 0 {
-			builder.WriteByte(',')
-		}
-		builder.WriteByte('(')
-		for column := 0; column < columns; column++ {
-			if column > 0 {
-				builder.WriteByte(',')
+func dedupeLegs(records []cdr.Record) []model.CDRLeg {
+	index := make(map[string]int)
+	result := make([]model.CDRLeg, 0)
+	for _, record := range records {
+		for _, leg := range record.Legs {
+			key := leg.Node + "\x00" + leg.LegUUID
+			row := model.CDRLeg{
+				Node:        leg.Node,
+				CallUUID:    leg.CallUUID,
+				LegUUID:     leg.LegUUID,
+				Domain:      leg.Domain,
+				Device:      leg.Device,
+				Direction:   leg.Direction,
+				Status:      leg.Status,
+				StartEpoch:  leg.StartEpoch,
+				AnswerEpoch: leg.AnswerEpoch,
+				HangupEpoch: leg.HangupEpoch,
+				HangupCause: leg.HangupCause,
 			}
-			builder.WriteByte('?')
+			if pos, ok := index[key]; ok {
+				result[pos] = row
+				continue
+			}
+			index[key] = len(result)
+			result = append(result, row)
 		}
-		builder.WriteByte(')')
 	}
-	return builder.String()
+	return result
 }

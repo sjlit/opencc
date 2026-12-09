@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 var (
@@ -38,7 +41,7 @@ type OutboundRoute struct {
 }
 
 type OutboundRouteRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) OutboundRoutes() *OutboundRouteRepository {
@@ -94,41 +97,30 @@ func (r *OutboundRouteRepository) GetOutboundRoute(ctx context.Context, domain, 
 	if name == "" {
 		return nil, ErrOutboundRouteNotFound
 	}
-	route, err := scanOutboundRoute(r.db.QueryRowContext(ctx, outboundSelect+`
-WHERE domain = ? AND name = ?
-LIMIT 1`, domain, name))
+	var row model.OutboundRoute
+	err := r.db.WithContext(ctx).
+		Where("domain = ? AND name = ?", domain, name).
+		First(&row).Error
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrOutboundRouteNotFound
 		}
 		return nil, fmt.Errorf("get outbound route %s/%s: %w", domain, name, err)
 	}
-	return route, nil
+	route := outboundRouteFromModel(row)
+	return &route, nil
 }
-
-const outboundSelect = `
-SELECT domain, name, priority, match_prefix, strip_digits, prepend, trunk_name,
-       caller_id_mode, caller_id_number, enabled, version, created_at, updated_at
-FROM outbound_routes`
 
 func (r *OutboundRouteRepository) ListOutboundRoutes(ctx context.Context, domain string) ([]OutboundRoute, error) {
 	domain = normalizeFlowDomain(domain)
-	rows, err := r.db.QueryContext(ctx, outboundSelect+`
-WHERE domain = ?
-ORDER BY priority, name`, domain)
-	if err != nil {
+	var rows []model.OutboundRoute
+	if err := r.db.WithContext(ctx).
+		Where("domain = ?", domain).
+		Order("priority, name").
+		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list outbound routes %s: %w", domain, err)
 	}
-	defer rows.Close()
-	result := make([]OutboundRoute, 0)
-	for rows.Next() {
-		route, err := scanOutboundRoute(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan outbound route %s: %w", domain, err)
-		}
-		result = append(result, *route)
-	}
-	return result, rows.Err()
+	return outboundRoutesFromModels(rows), nil
 }
 
 // LookupOutbound returns the best enabled route and its trunk for a dialed
@@ -180,15 +172,8 @@ func (r *OutboundRouteRepository) CreateOutboundRoute(ctx context.Context, route
 	if err := r.ensureTrunk(ctx, route); err != nil {
 		return err
 	}
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO outbound_routes
-(domain, name, priority, match_prefix, strip_digits, prepend, trunk_name,
- caller_id_mode, caller_id_number, enabled)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		route.Domain, route.Name, route.Priority, route.MatchPrefix, route.StripDigits,
-		route.Prepend, route.TrunkName, route.CallerIDMode, route.CallerIDNumber,
-		boolInt(route.Enabled))
-	if err != nil {
+	row := newOutboundRouteModel(route)
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		if isDuplicateKey(err) {
 			return ErrOutboundRouteExists
 		}
@@ -204,36 +189,33 @@ func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route
 	if err := r.ensureTrunk(ctx, route); err != nil {
 		return err
 	}
-	query := `
-UPDATE outbound_routes
-SET priority = ?, match_prefix = ?, strip_digits = ?, prepend = ?, trunk_name = ?,
-    caller_id_mode = ?, caller_id_number = ?, enabled = ?, version = version + 1
-WHERE domain = ? AND name = ?`
-	args := []any{
-		route.Priority, route.MatchPrefix, route.StripDigits, route.Prepend, route.TrunkName,
-		route.CallerIDMode, route.CallerIDNumber, boolInt(route.Enabled),
-		route.Domain, route.Name,
-	}
+	query := r.db.WithContext(ctx).Model(&model.OutboundRoute{}).
+		Where("domain = ? AND name = ?", route.Domain, route.Name)
 	if route.Version > 0 {
-		query += " AND version = ?"
-		args = append(args, route.Version)
+		query = query.Where("version = ?", route.Version)
 	}
-	result, err := r.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("update outbound route %s/%s: %w", route.Domain, route.Name, err)
+	result := query.Updates(map[string]any{
+		"priority":         route.Priority,
+		"match_prefix":     route.MatchPrefix,
+		"strip_digits":     route.StripDigits,
+		"prepend":          route.Prepend,
+		"trunk_name":       route.TrunkName,
+		"caller_id_mode":   route.CallerIDMode,
+		"caller_id_number": route.CallerIDNumber,
+		"enabled":          route.Enabled,
+		"version":          gorm.Expr("version + 1"),
+	})
+	if result.Error != nil {
+		return fmt.Errorf("update outbound route %s/%s: %w", route.Domain, route.Name, result.Error)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows > 0 {
+	if result.RowsAffected > 0 {
 		return nil
 	}
-	var current uint64
-	if err := r.db.QueryRowContext(ctx, `
-SELECT version FROM outbound_routes WHERE domain = ? AND name = ? LIMIT 1`,
-		route.Domain, route.Name).Scan(&current); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	var row model.OutboundRoute
+	if err := r.db.WithContext(ctx).Select("version").
+		Where("domain = ? AND name = ?", route.Domain, route.Name).
+		First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrOutboundRouteNotFound
 		}
 		return fmt.Errorf("check outbound route %s/%s: %w", route.Domain, route.Name, err)
@@ -247,16 +229,13 @@ SELECT version FROM outbound_routes WHERE domain = ? AND name = ? LIMIT 1`,
 func (r *OutboundRouteRepository) DeleteOutboundRoute(ctx context.Context, domain, name string) error {
 	domain = normalizeFlowDomain(domain)
 	name = strings.TrimSpace(name)
-	result, err := r.db.ExecContext(ctx, `
-DELETE FROM outbound_routes WHERE domain = ? AND name = ?`, domain, name)
-	if err != nil {
-		return fmt.Errorf("delete outbound route %s/%s: %w", domain, name, err)
+	result := r.db.WithContext(ctx).
+		Where("domain = ? AND name = ?", domain, name).
+		Delete(&model.OutboundRoute{})
+	if result.Error != nil {
+		return fmt.Errorf("delete outbound route %s/%s: %w", domain, name, result.Error)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
+	if result.RowsAffected == 0 {
 		return ErrOutboundRouteNotFound
 	}
 	return nil
@@ -273,36 +252,52 @@ func (r *OutboundRouteRepository) ensureTrunk(ctx context.Context, route Outboun
 	return nil
 }
 
-func scanOutboundRoute(row rowScanner) (*OutboundRoute, error) {
-	var (
-		route   OutboundRoute
-		enabled int
-	)
-	if err := row.Scan(
-		&route.Domain, &route.Name, &route.Priority, &route.MatchPrefix,
-		&route.StripDigits, &route.Prepend, &route.TrunkName, &route.CallerIDMode,
-		&route.CallerIDNumber, &enabled, &route.Version, &route.CreatedAt, &route.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	route.Enabled = enabled != 0
-	return &route, nil
-}
-
 func (r *OutboundRouteRepository) ListAllOutboundRoutes(ctx context.Context) ([]OutboundRoute, error) {
-	rows, err := r.db.QueryContext(ctx, outboundSelect+`
-ORDER BY domain, priority, name`)
-	if err != nil {
+	var rows []model.OutboundRoute
+	if err := r.db.WithContext(ctx).Order("domain, priority, name").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list all outbound routes: %w", err)
 	}
-	defer rows.Close()
-	result := make([]OutboundRoute, 0)
-	for rows.Next() {
-		route, err := scanOutboundRoute(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan all outbound routes: %w", err)
-		}
-		result = append(result, *route)
+	return outboundRoutesFromModels(rows), nil
+}
+
+func outboundRouteFromModel(row model.OutboundRoute) OutboundRoute {
+	return OutboundRoute{
+		Domain:         row.Domain,
+		Name:           row.Name,
+		Priority:       row.Priority,
+		MatchPrefix:    row.MatchPrefix,
+		StripDigits:    row.StripDigits,
+		Prepend:        row.Prepend,
+		TrunkName:      row.TrunkName,
+		CallerIDMode:   row.CallerIDMode,
+		CallerIDNumber: row.CallerIDNumber,
+		Enabled:        row.Enabled,
+		Version:        row.Version,
+		CreatedAt:      row.CreatedAt,
+		UpdatedAt:      row.UpdatedAt,
 	}
-	return result, rows.Err()
+}
+
+func outboundRoutesFromModels(rows []model.OutboundRoute) []OutboundRoute {
+	result := make([]OutboundRoute, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, outboundRouteFromModel(row))
+	}
+	return result
+}
+
+func newOutboundRouteModel(route OutboundRoute) model.OutboundRoute {
+	return model.OutboundRoute{
+		Domain:         route.Domain,
+		Name:           route.Name,
+		Priority:       route.Priority,
+		MatchPrefix:    route.MatchPrefix,
+		StripDigits:    route.StripDigits,
+		Prepend:        route.Prepend,
+		TrunkName:      route.TrunkName,
+		CallerIDMode:   route.CallerIDMode,
+		CallerIDNumber: route.CallerIDNumber,
+		Enabled:        route.Enabled,
+		Version:        1,
+	}
 }

@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 // AuditLog is one mutating API request. Request bodies are deliberately not
@@ -37,7 +40,7 @@ type AuditLogFilter struct {
 }
 
 type AuditRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) AuditLogs() *AuditRepository {
@@ -45,45 +48,27 @@ func (s *Store) AuditLogs() *AuditRepository {
 }
 
 func (r *AuditRepository) Write(ctx context.Context, entry AuditLog) error {
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO audit_logs
-(request_id, user_id, username, domain, method, path, status, remote_addr, user_agent, duration_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.RequestID, entry.UserID, entry.Username, normalizeFlowDomain(entry.Domain),
-		entry.Method, entry.Path, entry.Status, entry.RemoteAddr, entry.UserAgent, entry.DurationMS)
-	if err != nil {
+	row := model.AuditLog{
+		RequestID:  entry.RequestID,
+		UserID:     entry.UserID,
+		Username:   entry.Username,
+		Domain:     normalizeFlowDomain(entry.Domain),
+		Method:     entry.Method,
+		Path:       entry.Path,
+		Status:     entry.Status,
+		RemoteAddr: entry.RemoteAddr,
+		UserAgent:  entry.UserAgent,
+		DurationMS: entry.DurationMS,
+	}
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		return fmt.Errorf("write audit log: %w", err)
 	}
 	return nil
 }
 
 func (r *AuditRepository) List(ctx context.Context, filter AuditLogFilter) ([]AuditLog, int64, error) {
-	where := []string{"domain = ?"}
-	args := []any{normalizeFlowDomain(filter.Domain)}
-	if filter.Username != "" {
-		where = append(where, "username = ?")
-		args = append(args, strings.TrimSpace(filter.Username))
-	}
-	if filter.Method != "" {
-		where = append(where, "method = ?")
-		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Method)))
-	}
-	if filter.Path != "" {
-		where = append(where, "path = ?")
-		args = append(args, strings.TrimSpace(filter.Path))
-	}
-	if !filter.From.IsZero() {
-		where = append(where, "created_at >= ?")
-		args = append(args, filter.From)
-	}
-	if !filter.To.IsZero() {
-		where = append(where, "created_at <= ?")
-		args = append(args, filter.To)
-	}
-	clause := " WHERE " + strings.Join(where, " AND ")
-
 	var total int64
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs`+clause, args...).Scan(&total); err != nil {
+	if err := auditLogQuery(r.db.WithContext(ctx), filter).Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count audit logs: %w", err)
 	}
 	limit := filter.Limit
@@ -97,31 +82,51 @@ func (r *AuditRepository) List(ctx context.Context, filter AuditLogFilter) ([]Au
 	if offset < 0 {
 		offset = 0
 	}
-	queryArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := r.db.QueryContext(ctx, `
-SELECT id, request_id, user_id, username, domain, method, path, status,
-       remote_addr, user_agent, duration_ms, created_at
-FROM audit_logs`+clause+`
-ORDER BY id DESC
-LIMIT ? OFFSET ?`, queryArgs...)
-	if err != nil {
+	var rows []model.AuditLog
+	if err := auditLogQuery(r.db.WithContext(ctx), filter).
+		Order("id DESC").
+		Limit(limit).
+		Offset(offset).
+		Find(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list audit logs: %w", err)
 	}
-	defer rows.Close()
-	result := make([]AuditLog, 0, limit)
-	for rows.Next() {
-		var entry AuditLog
-		if err := rows.Scan(
-			&entry.ID, &entry.RequestID, &entry.UserID, &entry.Username, &entry.Domain,
-			&entry.Method, &entry.Path, &entry.Status, &entry.RemoteAddr,
-			&entry.UserAgent, &entry.DurationMS, &entry.CreatedAt,
-		); err != nil {
-			return nil, 0, fmt.Errorf("scan audit log: %w", err)
-		}
-		result = append(result, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
+	result := make([]AuditLog, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, AuditLog{
+			ID:         row.ID,
+			RequestID:  row.RequestID,
+			UserID:     row.UserID,
+			Username:   row.Username,
+			Domain:     row.Domain,
+			Method:     row.Method,
+			Path:       row.Path,
+			Status:     row.Status,
+			RemoteAddr: row.RemoteAddr,
+			UserAgent:  row.UserAgent,
+			DurationMS: row.DurationMS,
+			CreatedAt:  row.CreatedAt,
+		})
 	}
 	return result, total, nil
+}
+
+func auditLogQuery(db *gorm.DB, filter AuditLogFilter) *gorm.DB {
+	query := db.Model(&model.AuditLog{}).
+		Where("domain = ?", normalizeFlowDomain(filter.Domain))
+	if filter.Username != "" {
+		query = query.Where("username = ?", strings.TrimSpace(filter.Username))
+	}
+	if filter.Method != "" {
+		query = query.Where("method = ?", strings.ToUpper(strings.TrimSpace(filter.Method)))
+	}
+	if filter.Path != "" {
+		query = query.Where("path = ?", strings.TrimSpace(filter.Path))
+	}
+	if !filter.From.IsZero() {
+		query = query.Where("created_at >= ?", filter.From)
+	}
+	if !filter.To.IsZero() {
+		query = query.Where("created_at <= ?", filter.To)
+	}
+	return query
 }

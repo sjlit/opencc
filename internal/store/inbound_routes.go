@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 var (
@@ -26,7 +29,7 @@ type InboundRoute struct {
 }
 
 type InboundRouteRepository struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 func (s *Store) InboundRoutes() *InboundRouteRepository {
@@ -42,47 +45,29 @@ func (r *InboundRouteRepository) LookupInbound(ctx context.Context, domain, dest
 	if destination == "" {
 		return "", 0, false, nil
 	}
-	var (
-		flowID      string
-		flowVersion int
-	)
-	err := r.db.QueryRowContext(ctx, `
-SELECT flow_id, flow_version
-FROM inbound_routes
-WHERE domain = ? AND destination = ? AND enabled = 1
-LIMIT 1`, domain, destination).Scan(&flowID, &flowVersion)
+	var row model.InboundRoute
+	err := r.db.WithContext(ctx).
+		Where("domain = ? AND destination = ? AND enabled = ?", domain, destination, true).
+		First(&row).Error
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", 0, false, nil
 		}
 		return "", 0, false, fmt.Errorf("lookup inbound route %s/%s: %w", domain, destination, err)
 	}
-	return flowID, flowVersion, true, nil
+	return row.FlowID, row.FlowVersion, true, nil
 }
 
 func (r *InboundRouteRepository) ListInboundRoutes(ctx context.Context, domain string) ([]InboundRoute, error) {
 	domain = normalizeFlowDomain(domain)
-	rows, err := r.db.QueryContext(ctx, `
-SELECT domain, destination, flow_id, flow_version, enabled, version, created_at, updated_at
-FROM inbound_routes
-WHERE domain = ?
-ORDER BY destination`, domain)
-	if err != nil {
+	var rows []model.InboundRoute
+	if err := r.db.WithContext(ctx).
+		Where("domain = ?", domain).
+		Order("destination").
+		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list inbound routes %s: %w", domain, err)
 	}
-	defer rows.Close()
-	result := make([]InboundRoute, 0)
-	for rows.Next() {
-		route, err := scanInboundRoute(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan inbound route %s: %w", domain, err)
-		}
-		result = append(result, *route)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return result, nil
+	return inboundRoutesFromModels(rows), nil
 }
 
 func (r *InboundRouteRepository) GetInboundRoute(ctx context.Context, domain, destination string) (*InboundRoute, error) {
@@ -91,29 +76,26 @@ func (r *InboundRouteRepository) GetInboundRoute(ctx context.Context, domain, de
 	if destination == "" {
 		return nil, ErrInboundRouteNotFound
 	}
-	route, err := scanInboundRoute(r.db.QueryRowContext(ctx, `
-SELECT domain, destination, flow_id, flow_version, enabled, version, created_at, updated_at
-FROM inbound_routes
-WHERE domain = ? AND destination = ?
-LIMIT 1`, domain, destination))
+	var row model.InboundRoute
+	err := r.db.WithContext(ctx).
+		Where("domain = ? AND destination = ?", domain, destination).
+		First(&row).Error
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInboundRouteNotFound
 		}
 		return nil, fmt.Errorf("get inbound route %s/%s: %w", domain, destination, err)
 	}
-	return route, nil
+	route := inboundRouteFromModel(row)
+	return &route, nil
 }
 
 func (r *InboundRouteRepository) CreateInboundRoute(ctx context.Context, route InboundRoute) error {
 	route.Domain = normalizeFlowDomain(route.Domain)
 	route.Destination = strings.TrimSpace(route.Destination)
 	route.FlowID = strings.TrimSpace(route.FlowID)
-	_, err := r.db.ExecContext(ctx, `
-INSERT INTO inbound_routes (domain, destination, flow_id, flow_version, enabled)
-VALUES (?, ?, ?, ?, ?)`,
-		route.Domain, route.Destination, route.FlowID, route.FlowVersion, boolInt(route.Enabled))
-	if err != nil {
+	row := newInboundRouteModel(route)
+	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		if isDuplicateKey(err) {
 			return ErrInboundRouteExists
 		}
@@ -126,31 +108,28 @@ func (r *InboundRouteRepository) UpdateInboundRoute(ctx context.Context, route I
 	route.Domain = normalizeFlowDomain(route.Domain)
 	route.Destination = strings.TrimSpace(route.Destination)
 	route.FlowID = strings.TrimSpace(route.FlowID)
-	query := `
-UPDATE inbound_routes
-SET flow_id = ?, flow_version = ?, enabled = ?, version = version + 1
-WHERE domain = ? AND destination = ?`
-	args := []any{route.FlowID, route.FlowVersion, boolInt(route.Enabled), route.Domain, route.Destination}
+	query := r.db.WithContext(ctx).Model(&model.InboundRoute{}).
+		Where("domain = ? AND destination = ?", route.Domain, route.Destination)
 	if route.Version > 0 {
-		query += " AND version = ?"
-		args = append(args, route.Version)
+		query = query.Where("version = ?", route.Version)
 	}
-	result, err := r.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("update inbound route %s/%s: %w", route.Domain, route.Destination, err)
+	result := query.Updates(map[string]any{
+		"flow_id":      route.FlowID,
+		"flow_version": route.FlowVersion,
+		"enabled":      route.Enabled,
+		"version":      gorm.Expr("version + 1"),
+	})
+	if result.Error != nil {
+		return fmt.Errorf("update inbound route %s/%s: %w", route.Domain, route.Destination, result.Error)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows > 0 {
+	if result.RowsAffected > 0 {
 		return nil
 	}
-	var current uint64
-	if err := r.db.QueryRowContext(ctx, `
-SELECT version FROM inbound_routes WHERE domain = ? AND destination = ? LIMIT 1`,
-		route.Domain, route.Destination).Scan(&current); err != nil {
-		if err == sql.ErrNoRows {
+	var row model.InboundRoute
+	if err := r.db.WithContext(ctx).Select("version").
+		Where("domain = ? AND destination = ?", route.Domain, route.Destination).
+		First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrInboundRouteNotFound
 		}
 		return fmt.Errorf("check inbound route %s/%s: %w", route.Domain, route.Destination, err)
@@ -164,52 +143,54 @@ SELECT version FROM inbound_routes WHERE domain = ? AND destination = ? LIMIT 1`
 func (r *InboundRouteRepository) DeleteInboundRoute(ctx context.Context, domain, destination string) error {
 	domain = normalizeFlowDomain(domain)
 	destination = strings.TrimSpace(destination)
-	result, err := r.db.ExecContext(ctx, `
-DELETE FROM inbound_routes WHERE domain = ? AND destination = ?`, domain, destination)
-	if err != nil {
-		return fmt.Errorf("delete inbound route %s/%s: %w", domain, destination, err)
+	result := r.db.WithContext(ctx).
+		Where("domain = ? AND destination = ?", domain, destination).
+		Delete(&model.InboundRoute{})
+	if result.Error != nil {
+		return fmt.Errorf("delete inbound route %s/%s: %w", domain, destination, result.Error)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
+	if result.RowsAffected == 0 {
 		return ErrInboundRouteNotFound
 	}
 	return nil
 }
 
-func scanInboundRoute(row rowScanner) (*InboundRoute, error) {
-	var (
-		route   InboundRoute
-		enabled int
-	)
-	if err := row.Scan(
-		&route.Domain, &route.Destination, &route.FlowID, &route.FlowVersion,
-		&enabled, &route.Version, &route.CreatedAt, &route.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	route.Enabled = enabled != 0
-	return &route, nil
-}
-
 func (r *InboundRouteRepository) ListAllInboundRoutes(ctx context.Context) ([]InboundRoute, error) {
-	rows, err := r.db.QueryContext(ctx, `
-SELECT domain, destination, flow_id, flow_version, enabled, version, created_at, updated_at
-FROM inbound_routes
-ORDER BY domain, destination`)
-	if err != nil {
+	var rows []model.InboundRoute
+	if err := r.db.WithContext(ctx).Order("domain, destination").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list all inbound routes: %w", err)
 	}
-	defer rows.Close()
-	result := make([]InboundRoute, 0)
-	for rows.Next() {
-		route, err := scanInboundRoute(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan all inbound routes: %w", err)
-		}
-		result = append(result, *route)
+	return inboundRoutesFromModels(rows), nil
+}
+
+func inboundRouteFromModel(row model.InboundRoute) InboundRoute {
+	return InboundRoute{
+		Domain:      row.Domain,
+		Destination: row.Destination,
+		FlowID:      row.FlowID,
+		FlowVersion: row.FlowVersion,
+		Enabled:     row.Enabled,
+		Version:     row.Version,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
 	}
-	return result, rows.Err()
+}
+
+func inboundRoutesFromModels(rows []model.InboundRoute) []InboundRoute {
+	result := make([]InboundRoute, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, inboundRouteFromModel(row))
+	}
+	return result
+}
+
+func newInboundRouteModel(route InboundRoute) model.InboundRoute {
+	return model.InboundRoute{
+		Domain:      route.Domain,
+		Destination: route.Destination,
+		FlowID:      route.FlowID,
+		FlowVersion: route.FlowVersion,
+		Enabled:     route.Enabled,
+		Version:     1,
+	}
 }

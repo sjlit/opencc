@@ -71,6 +71,26 @@ unknown_section:
 	}
 }
 
+func TestValidateDatabaseDriver(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.JWT.Secret = testJWTSecret
+	cfg.FreeSWITCH.AllowNoNodes = true
+	if cfg.Database.AutoMigrate {
+		t.Fatal("auto_migrate should default to false")
+	}
+	for _, driver := range []string{"mysql", "postgres", "postgresql"} {
+		cfg.Database.Driver = driver
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("driver %q rejected: %v", driver, err)
+		}
+	}
+	cfg.Database.Driver = "sqlite"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("unsupported driver accepted")
+	}
+}
+
 func TestValidateRequiresJWTSecret(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"

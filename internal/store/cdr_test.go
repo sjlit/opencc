@@ -24,9 +24,7 @@ func cleanupCDRTest(t *testing.T, st *Store, node string) {
 		"DELETE FROM cdr_legs WHERE node = ?",
 		"DELETE FROM cdr_calls WHERE node = ?",
 	} {
-		if _, err := st.DB().ExecContext(ctx, statement, node); err != nil {
-			t.Logf("cleanup %q: %v", statement, err)
-		}
+		testExec(t, st, ctx, statement, node)
 	}
 }
 
@@ -114,6 +112,48 @@ func TestCDRCallUpsertAndQuery(t *testing.T) {
 	}
 	if _, err = repo.GetCall(ctx, domain, node, "missing"); !errors.Is(err, ErrCDRNotFound) {
 		t.Fatalf("expected not found, got %v", err)
+	}
+}
+
+func TestCDRCallUpsertBatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	records := []cdr.Record{
+		{
+			Call: cdr.CallRecord{Node: node, CallUUID: "batch-1", Domain: domain, Status: "ringing", StartEpoch: 1700000000},
+			Legs: []cdr.LegRecord{{Node: node, CallUUID: "batch-1", LegUUID: "batch-leg-1", Domain: domain, Status: "ringing", StartEpoch: 1700000000}},
+		},
+		{
+			Call: cdr.CallRecord{Node: node, CallUUID: "batch-2", Domain: domain, Status: "ringing", StartEpoch: 1700000001},
+			Legs: []cdr.LegRecord{{Node: node, CallUUID: "batch-2", LegUUID: "batch-leg-2", Domain: domain, Status: "ringing", StartEpoch: 1700000001}},
+		},
+		// Duplicate conflict key: the last snapshot wins and must not make
+		// PostgreSQL reject the statement.
+		{
+			Call: cdr.CallRecord{Node: node, CallUUID: "batch-1", Domain: domain, Status: "completed", StartEpoch: 1700000000},
+			Legs: []cdr.LegRecord{{Node: node, CallUUID: "batch-1", LegUUID: "batch-leg-1", Domain: domain, Status: "ended", StartEpoch: 1700000000}},
+		},
+	}
+	if err := repo.UpsertCalls(ctx, records); err != nil {
+		t.Fatal(err)
+	}
+	calls, total, err := repo.ListCalls(ctx, CDRCallFilter{Domain: domain, Node: node})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(calls) != 2 {
+		t.Fatalf("calls = %d total = %d, want 2", len(calls), total)
+	}
+	for _, call := range calls {
+		if call.CallUUID == "batch-1" && call.Status != "completed" {
+			t.Fatalf("batch-1 status = %q, want completed", call.Status)
+		}
 	}
 }
 
