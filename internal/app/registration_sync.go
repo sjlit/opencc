@@ -25,7 +25,44 @@ func (a *App) registrationSyncLoop(ctx context.Context) {
 				continue
 			}
 			a.logger.Info("esl reconnected, reconciling registrations", "node", node)
-			a.syncNodeRegistrations(ctx, node, true)
+			a.reconcileNodeRegistrations(ctx, node)
+		}
+	}
+}
+
+const (
+	reconnectSyncMaxAttempts = 5
+	reconnectSyncMaxDelay    = 30 * time.Second
+)
+
+var reconnectSyncRetryDelay = time.Second
+
+// reconcileNodeRegistrations retries a transient reconciliation query failure
+// with exponential backoff. A node that disconnects again is left to its next
+// reconnect event instead of retrying forever.
+func (a *App) reconcileNodeRegistrations(ctx context.Context, nodeName string) {
+	delay := reconnectSyncRetryDelay
+	attempt := 0
+	for {
+		attempt++
+		if _, err := a.syncNodeRegistrations(ctx, nodeName, true); err == nil {
+			return
+		}
+		if attempt >= reconnectSyncMaxAttempts {
+			a.logger.Warn("registration reconciliation retries exhausted",
+				"node", nodeName, "attempts", attempt)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if delay < reconnectSyncMaxDelay {
+			delay *= 2
+			if delay > reconnectSyncMaxDelay {
+				delay = reconnectSyncMaxDelay
+			}
 		}
 	}
 }
@@ -38,7 +75,11 @@ func (a *App) syncRegistrations(ctx context.Context) {
 			if !stats.Connected {
 				continue
 			}
-			synced += a.syncNodeRegistrations(ctx, stats.Name, false)
+			syncedCount, err := a.syncNodeRegistrations(ctx, stats.Name, false)
+			if err != nil {
+				continue
+			}
+			synced += syncedCount
 		}
 		if synced > 0 || time.Now().After(deadline) {
 			if synced > 0 {
@@ -59,10 +100,10 @@ func (a *App) syncRegistrations(ctx context.Context) {
 // no longer reported are removed, unless a live event refreshed them while the
 // query was in flight. Upserts use SetRegistrationFromSync so a concurrent
 // unregister is not resurrected by stale query data.
-func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune bool) int {
+func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune bool) (int, error) {
 	client, ok := a.nodes.Get(nodeName)
 	if !ok || !client.Connected() {
-		return 0
+		return 0, nil
 	}
 	startedAt := time.Now()
 	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -70,7 +111,7 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 	cancel()
 	if err != nil {
 		a.logger.Warn("registration sync failed", "node", nodeName, "error", err)
-		return 0
+		return 0, err
 	}
 
 	seen := make(map[telephony.ExtensionKey]struct{}, len(registrations))
@@ -102,5 +143,5 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 			a.logger.Info("stale registrations removed", "node", nodeName, "count", removed)
 		}
 	}
-	return len(seen)
+	return len(seen), nil
 }

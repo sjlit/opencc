@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +45,11 @@ func TestSyncNodeRegistrationsPrunesStaleEntries(t *testing.T) {
 	calls.Devices().SetRegistration("example.com", "1002", telephony.Registration{Node: "fs1"})
 
 	app := &App{calls: calls, nodes: nodes, logger: logger}
-	if synced := app.syncNodeRegistrations(ctx, "fs1", true); synced != 1 {
+	synced, err := app.syncNodeRegistrations(ctx, "fs1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if synced != 1 {
 		t.Fatalf("synced = %d, want 1", synced)
 	}
 	if _, ok := calls.Devices().Registration("example.com", "1001"); !ok {
@@ -52,6 +57,54 @@ func TestSyncNodeRegistrationsPrunesStaleEntries(t *testing.T) {
 	}
 	if _, ok := calls.Devices().Registration("example.com", "1002"); ok {
 		t.Fatal("stale registration 1002 should be removed")
+	}
+}
+
+func TestReconcileNodeRegistrationsRetriesTransientFailure(t *testing.T) {
+	server, err := fake.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	expires := time.Now().Add(time.Hour).Unix()
+	var attempts atomic.Int32
+	server.APIHandler = func(command string) (string, error) {
+		if command != "show registrations as json" {
+			return "+OK", nil
+		}
+		if attempts.Add(1) == 1 {
+			return "", fmt.Errorf("temporary esl failure")
+		}
+		return fmt.Sprintf(`[{"reg_user":"1001","realm":"example.com","url":"sofia/default/sip:1001@192.0.2.1:5060","network_ip":"192.0.2.1","network_port":"5060","expires":"%d"}]`, expires), nil
+	}
+
+	ctx := t.Context()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := esl.NewClient(esl.Options{
+		Name: "fs1", Addr: server.Addr(), Password: "test",
+		EventBuffer: 16, WriterPool: 1, CommandTimeout: time.Second, Logger: logger,
+	})
+	nodes := esl.NewNodeManager(16, client)
+	if err = nodes.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer nodes.Close()
+
+	calls := telephony.NewManager(ctx, logger)
+	defer calls.Close()
+	app := &App{calls: calls, nodes: nodes, logger: logger}
+
+	previousDelay := reconnectSyncRetryDelay
+	reconnectSyncRetryDelay = time.Millisecond
+	t.Cleanup(func() { reconnectSyncRetryDelay = previousDelay })
+
+	app.reconcileNodeRegistrations(ctx, "fs1")
+	if attempts.Load() < 2 {
+		t.Fatalf("attempts = %d, want at least 2", attempts.Load())
+	}
+	if _, ok := calls.Devices().Registration("example.com", "1001"); !ok {
+		t.Fatal("registration was not applied after retry")
 	}
 }
 
@@ -85,7 +138,11 @@ func TestSyncNodeRegistrationsKeepsStateOnQueryFailure(t *testing.T) {
 	calls.Devices().SetRegistration("example.com", "1001", telephony.Registration{Node: "fs1"})
 
 	app := &App{calls: calls, nodes: nodes, logger: logger}
-	if synced := app.syncNodeRegistrations(ctx, "fs1", true); synced != 0 {
+	synced, err := app.syncNodeRegistrations(ctx, "fs1", true)
+	if err == nil {
+		t.Fatal("expected query error")
+	}
+	if synced != 0 {
 		t.Fatalf("synced = %d, want 0", synced)
 	}
 	if _, ok := calls.Devices().Registration("example.com", "1001"); !ok {

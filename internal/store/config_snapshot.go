@@ -217,6 +217,7 @@ func (m *SnapshotManager) runRecovery() {
 		fn := m.onRecover
 		base := m.recoveryBase
 		m.recoveryBase = nil
+		m.lastRecoveryError = ""
 		current := m.current.Load()
 		m.statusMu.Unlock()
 
