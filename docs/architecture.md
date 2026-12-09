@@ -218,18 +218,22 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 
 ## telephony 包结构
 
-`internal/telephony` 仍是外部唯一依赖的 facade，根包通过 type/error/function
-别名保持现有调用方式。本轮先拆出四个无循环依赖的子包：
+`internal/telephony` 现在是稳定的 facade，根包只保留 type/error/function 别名，
+实际实现位于子包：
 
 - `internal/telephony/types`：`CallKey` / `CallInfo` / `LegInfo` / 状态、公共错误
   和 SIP 校验规则；
 - `internal/telephony/domain`：`DomainRouter`、domain 归一化和事件 domain 解析；
 - `internal/telephony/registry`：`ExtensionRegistry` / `DeviceRegistry`、分机占用、
   预留、坐席状态和 SIP 注册；
+- `internal/telephony/call`：Call actor、`Manager`、事件路由和 CDR 快照；
+- `internal/telephony/control`：`Service`、`ExtensionService`、`ConnectManager`；
+- `internal/telephony/monitor`：监控会话、DTMF 模式和 supervisor 生命周期；
 - `internal/telephony/media`：队列 MOH/TTS 的 ESL 命令封装。
 
-Call actor/Manager、Service/ExtensionService/Connect、Monitor 仍在根包，后续可在
-测试依赖拆分完成后继续迁移；外部包不需要跟随子包调整 import。
+依赖方向固定为 `facade -> call/control/monitor -> types/registry/domain -> esl`，
+子包之间没有反向依赖。外部包（`acd`、`ivr`、`httpapi`、`app`）仍然只导入
+`internal/telephony`，不需要跟随内部拆分调整 import。
 
 ## ACD
 

@@ -1,8 +1,15 @@
 package telephony
 
 import (
+	"context"
+	"log/slog"
+
+	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/telephony/call"
+	"github.com/sjlit/opencc/internal/telephony/control"
 	"github.com/sjlit/opencc/internal/telephony/domain"
 	"github.com/sjlit/opencc/internal/telephony/media"
+	"github.com/sjlit/opencc/internal/telephony/monitor"
 	"github.com/sjlit/opencc/internal/telephony/registry"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
@@ -39,6 +46,28 @@ type (
 	AcquireRequest      = registry.AcquireRequest
 
 	QueueMedia = media.QueueMedia
+
+	Manager        = call.Manager
+	ManagerOptions = call.ManagerOptions
+	Call           = call.Call
+
+	Service          = control.Service
+	ServiceOptions   = control.ServiceOptions
+	ConnectManager   = control.ConnectManager
+	ConnectRequest   = control.ConnectRequest
+	ConnectResult    = control.ConnectResult
+	OriginateRequest = control.OriginateRequest
+	OriginateResult  = control.OriginateResult
+	ExtensionResult  = control.ExtensionResult
+	TransferRequest  = control.TransferRequest
+	CallService      = control.CallService
+	ExtensionService = control.ExtensionService
+
+	MonitorManager = monitor.MonitorManager
+	MonitorRequest = monitor.MonitorRequest
+	MonitorState   = monitor.MonitorState
+	MonitorMode    = monitor.MonitorMode
+	WhisperTarget  = monitor.WhisperTarget
 )
 
 const (
@@ -68,7 +97,12 @@ const (
 	AgentPaused    = registry.AgentPaused
 	AgentWrapUp    = registry.AgentWrapUp
 
-	extensionReservationTTL = registry.ExtensionReservationTTL
+	MonitorListen  = monitor.MonitorListen
+	MonitorWhisper = monitor.MonitorWhisper
+	MonitorBarge   = monitor.MonitorBarge
+
+	WhisperTargetTarget = monitor.WhisperTargetTarget
+	WhisperTargetPeer   = monitor.WhisperTargetPeer
 )
 
 var (
@@ -77,15 +111,11 @@ var (
 	ErrCallNotActive   = types.ErrCallNotActive
 	ErrNodeUnavailable = types.ErrNodeUnavailable
 	ErrNoActiveCall    = types.ErrNoActiveCall
+	ErrInboxFull       = call.ErrInboxFull
 
 	ErrCrossNodeTransfer   = domain.ErrCrossNodeTransfer
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
 	ErrNodeAmbiguous       = domain.ErrNodeAmbiguous
-
-	NormalizeDomain     = domain.NormalizeDomain
-	DomainFromEvent     = domain.DomainFromEvent
-	BaseDomainFromEvent = domain.BaseDomainFromEvent
-	NewDomainRouter     = domain.NewDomainRouter
 
 	ErrExtensionBusy    = registry.ErrExtensionBusy
 	ErrAgentNotFound    = registry.ErrAgentNotFound
@@ -95,8 +125,71 @@ var (
 	ErrAgentCooldown    = registry.ErrAgentCooldown
 	ErrAgentWrapUp      = registry.ErrAgentWrapUp
 
-	NewExtensionRegistry = registry.NewExtensionRegistry
-	NewDeviceRegistry    = registry.NewDeviceRegistry
-	NewExtensionKey      = registry.NewExtensionKey
-	NewQueueMedia        = media.NewQueueMedia
+	ErrConnectUnavailable = control.ErrConnectUnavailable
+	ErrConnectBusy        = control.ErrConnectBusy
+	ErrConnectTimeout     = control.ErrConnectTimeout
+	ErrConnectFailed      = control.ErrConnectFailed
+	ErrConnectCanceled    = control.ErrConnectCanceled
+
+	ErrMonitorUnavailable      = monitor.ErrMonitorUnavailable
+	ErrMonitorNotFound         = monitor.ErrMonitorNotFound
+	ErrMonitorNotActive        = monitor.ErrMonitorNotActive
+	ErrMonitorAlreadyActive    = monitor.ErrMonitorAlreadyActive
+	ErrMonitorTargetNotFound   = monitor.ErrMonitorTargetNotFound
+	ErrMonitorTargetAmbiguous  = monitor.ErrMonitorTargetAmbiguous
+	ErrMonitorTargetNotActive  = monitor.ErrMonitorTargetNotActive
+	ErrMonitorTargetNotBridged = monitor.ErrMonitorTargetNotBridged
+	ErrMonitorTargetHeld       = monitor.ErrMonitorTargetHeld
+	ErrMonitorSupervisorBusy   = monitor.ErrMonitorSupervisorBusy
+	ErrMonitorSupervisorTarget = monitor.ErrMonitorSupervisorTarget
+	ErrMonitorCrossNode        = monitor.ErrMonitorCrossNode
+	ErrMonitorDTMFDisabled     = monitor.ErrMonitorDTMFDisabled
 )
+
+func NormalizeDomain(raw string) string {
+	return domain.NormalizeDomain(raw)
+}
+
+func DomainFromEvent(event *esl.Event, fallback string) string {
+	return domain.DomainFromEvent(event, fallback)
+}
+
+func BaseDomainFromEvent(event *esl.Event, fallback string) string {
+	return domain.BaseDomainFromEvent(event, fallback)
+}
+
+func NewDomainRouter(defaultDomain string, routes []DomainRoute, allNodes []string) *DomainRouter {
+	return domain.NewDomainRouter(defaultDomain, routes, allNodes)
+}
+
+func NewExtensionRegistry() *ExtensionRegistry {
+	return registry.NewExtensionRegistry()
+}
+
+func NewDeviceRegistry() *DeviceRegistry {
+	return registry.NewDeviceRegistry()
+}
+
+func NewExtensionKey(domain, extension string) ExtensionKey {
+	return registry.NewExtensionKey(domain, extension)
+}
+
+func NewQueueMedia(nodes *esl.NodeManager, logger *slog.Logger) *QueueMedia {
+	return media.NewQueueMedia(nodes, logger)
+}
+
+func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions) *Manager {
+	return call.NewManager(ctx, logger, opts...)
+}
+
+func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...ServiceOptions) *Service {
+	return control.NewService(calls, nodes, logger, opts...)
+}
+
+func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *ConnectManager {
+	return control.NewConnectManager(ctx, calls, nodes, domains, logger)
+}
+
+func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *MonitorManager {
+	return monitor.NewMonitorManager(calls, nodes, domains, logger)
+}
