@@ -153,6 +153,25 @@ func (c *Call) LockCommands() func() {
 	return c.commandMu.Unlock
 }
 
+// Command acquires the per-call command lock, re-reads the latest snapshot,
+// and runs fn only if the call is still active. It centralizes the locking and
+// snapshot refresh that control commands need.
+func (c *Call) Command(ctx context.Context, fn func(context.Context, CallInfo) error) error {
+	if c == nil {
+		return ErrCallNotFound
+	}
+	if fn == nil {
+		return ErrInvalidArgument
+	}
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	info := c.Snapshot()
+	if info.State == StateEnded.String() {
+		return ErrCallNotFound
+	}
+	return fn(ctx, info)
+}
+
 // SetHeld applies a hold state change through the actor mailbox. It uses a
 // private event name so it cannot be confused with FreeSWITCH CHANNEL_HOLD
 // events, which are not reliable for distinguishing hold from unhold.

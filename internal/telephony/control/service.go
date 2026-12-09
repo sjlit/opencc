@@ -272,28 +272,24 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 }
 
 func (s *Service) Hangup(ctx context.Context, key CallKey, cause string) error {
-	info, node, call, err := s.callAndNode(key)
+	call, node, err := s.callAndNode(key)
 	if err != nil {
 		return err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ErrCallNotFound
-	}
-	cause = strings.TrimSpace(cause)
-	if cause == "" {
-		cause = "NORMAL_CLEARING"
-	}
-	if !hangupCauseRegex.MatchString(cause) {
-		return fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
-	}
-	if err := hangupAll(ctx, node, info, cause); err != nil {
-		return err
-	}
-	s.logger.Info("hangup requested", "call_id", key.ID, "node", key.Node, "cause", cause)
-	return nil
+	return call.Command(ctx, func(ctx context.Context, info CallInfo) error {
+		cause = strings.TrimSpace(cause)
+		if cause == "" {
+			cause = "NORMAL_CLEARING"
+		}
+		if !hangupCauseRegex.MatchString(cause) {
+			return fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
+		}
+		if err := hangupAll(ctx, node, info, cause); err != nil {
+			return err
+		}
+		s.logger.Info("hangup requested", "call_id", key.ID, "node", key.Node, "cause", cause)
+		return nil
+	})
 }
 
 func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest) error {
@@ -320,88 +316,84 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 		return fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
 	}
 
-	info, node, call, err := s.callAndNode(key)
+	call, node, err := s.callAndNode(key)
 	if err != nil {
 		return err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ErrCallNotFound
-	}
-	targetDomain := NormalizeDomain(req.TargetDomain)
-	if targetDomain == "" {
-		targetDomain = NormalizeDomain(info.Domain)
-	}
-	if targetDomain == "" {
-		targetDomain = s.defaultDomain()
-	}
-	if !domainPattern.MatchString(targetDomain) {
-		return fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
-	}
-	if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
-		return err
-	}
-	leg, err := activeLeg(info, legPreference)
-	if err != nil {
-		return err
-	}
-	if mode == "extension" {
-		if s.connect == nil {
-			return ErrConnectUnavailable
+	return call.Command(ctx, func(ctx context.Context, info CallInfo) error {
+		targetDomain := NormalizeDomain(req.TargetDomain)
+		if targetDomain == "" {
+			targetDomain = NormalizeDomain(info.Domain)
 		}
-		if !extensionPattern.MatchString(target) {
-			return fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+		if targetDomain == "" {
+			targetDomain = s.defaultDomain()
 		}
-		callerID := strings.TrimSpace(info.Caller)
-		if !callerIDPattern.MatchString(callerID) {
-			callerID = ""
+		if !domainPattern.MatchString(targetDomain) {
+			return fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
 		}
-		result, err := s.connect.Connect(ctx, ConnectRequest{
-			CallKey:         key,
-			SourceLeg:       leg.ID,
-			TargetDomain:    targetDomain,
-			TargetExtension: target,
-			CallerID:        callerID,
-			Role:            "callee",
-		})
+		if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
+			return err
+		}
+		leg, err := activeLeg(info, legPreference)
 		if err != nil {
 			return err
 		}
-		s.logger.Info("transfer connect requested",
-			"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
-			"target_domain", targetDomain, "connect_id", result.ConnectID)
-		return nil
-	}
-
-	currentDomain := NormalizeDomain(leg.Domain)
-	if currentDomain == "" {
-		currentDomain = NormalizeDomain(info.Domain)
-	}
-	if targetDomain != currentDomain {
-		if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
-			return fmt.Errorf("set transfer domain: %w", err)
+		if mode == "extension" {
+			if s.connect == nil {
+				return ErrConnectUnavailable
+			}
+			if !extensionPattern.MatchString(target) {
+				return fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+			}
+			callerID := strings.TrimSpace(info.Caller)
+			if !callerIDPattern.MatchString(callerID) {
+				callerID = ""
+			}
+			result, err := s.connect.Connect(ctx, ConnectRequest{
+				CallKey:         key,
+				SourceLeg:       leg.ID,
+				TargetDomain:    targetDomain,
+				TargetExtension: target,
+				CallerID:        callerID,
+				Role:            "callee",
+			})
+			if err != nil {
+				return err
+			}
+			s.logger.Info("transfer connect requested",
+				"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
+				"target_domain", targetDomain, "connect_id", result.ConnectID)
+			return nil
 		}
-	}
-	args := []string{"uuid_transfer", leg.ID}
-	switch legPreference {
-	case "b":
-		args = append(args, "-bleg")
-	case "both":
-		args = append(args, "-both")
-	}
-	args = append(args, target)
-	if contextName != "" {
-		args = append(args, "XML", contextName)
-	}
-	if _, err := node.API(ctx, strings.Join(args, " ")); err != nil {
-		return fmt.Errorf("transfer: %w", err)
-	}
-	s.logger.Info("transfer requested",
-		"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
-		"target_domain", targetDomain, "context", contextName)
-	return nil
+
+		currentDomain := NormalizeDomain(leg.Domain)
+		if currentDomain == "" {
+			currentDomain = NormalizeDomain(info.Domain)
+		}
+		if targetDomain != currentDomain {
+			if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
+				return fmt.Errorf("set transfer domain: %w", err)
+			}
+		}
+		args := []string{"uuid_transfer", leg.ID}
+		switch legPreference {
+		case "b":
+			args = append(args, "-bleg")
+		case "both":
+			args = append(args, "-both")
+		}
+		args = append(args, target)
+		if contextName != "" {
+			args = append(args, "XML", contextName)
+		}
+		if _, err := node.API(ctx, strings.Join(args, " ")); err != nil {
+			return fmt.Errorf("transfer: %w", err)
+		}
+		s.logger.Info("transfer requested",
+			"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
+			"target_domain", targetDomain, "context", contextName)
+		return nil
+	})
 }
 
 func (s *Service) Hold(ctx context.Context, key CallKey) error {
@@ -429,50 +421,46 @@ func (s *Service) Unmute(ctx context.Context, key CallKey) error {
 }
 
 func (s *Service) simpleControl(ctx context.Context, key CallKey, action string, command func(*LegInfo) string) error {
-	info, node, call, err := s.callAndNode(key)
+	call, node, err := s.callAndNode(key)
 	if err != nil {
 		return err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ErrCallNotFound
-	}
-	leg, err := activeLeg(info, "")
-	if err != nil {
-		return err
-	}
-	if _, err := node.API(ctx, command(leg)); err != nil {
-		return fmt.Errorf("%s: %w", action, err)
-	}
-	switch action {
-	case "hold":
-		s.setHeld(key, leg.ID, true)
-	case "unhold":
-		s.setHeld(key, leg.ID, false)
-	}
-	s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg", leg.ID)
-	return nil
+	return call.Command(ctx, func(ctx context.Context, info CallInfo) error {
+		leg, err := activeLeg(info, "")
+		if err != nil {
+			return err
+		}
+		if _, err := node.API(ctx, command(leg)); err != nil {
+			return fmt.Errorf("%s: %w", action, err)
+		}
+		switch action {
+		case "hold":
+			s.setHeld(key, leg.ID, true)
+		case "unhold":
+			s.setHeld(key, leg.ID, false)
+		}
+		s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg", leg.ID)
+		return nil
+	})
 }
 
-func (s *Service) callAndNode(key CallKey) (CallInfo, *esl.Client, *Call, error) {
+func (s *Service) callAndNode(key CallKey) (*Call, *esl.Client, error) {
 	if s.calls == nil || s.nodes == nil {
-		return CallInfo{}, nil, nil, ErrNodeUnavailable
+		return nil, nil, ErrNodeUnavailable
 	}
 	call, ok := s.calls.Get(key)
 	if !ok {
-		return CallInfo{}, nil, nil, ErrCallNotFound
+		return nil, nil, ErrCallNotFound
 	}
 	info := call.Snapshot()
 	if info.State == StateEnded.String() {
-		return CallInfo{}, nil, nil, ErrCallNotFound
+		return nil, nil, ErrCallNotFound
 	}
 	node, err := s.node(info.Domain, key.Node)
 	if err != nil {
-		return CallInfo{}, nil, nil, err
+		return nil, nil, err
 	}
-	return info, node, call, nil
+	return call, node, nil
 }
 
 // checkTransferDomain rejects a transfer whose target domain is not served by

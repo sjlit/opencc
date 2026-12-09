@@ -183,8 +183,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   映射使用 `{node, leg_uuid}`，避免不同节点的同名 UUID 冲突；
 - `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
 - 控制命令先按 `{domain, extension}` 解析到 `{call_key, leg_id}`，再复用底层 ESL 命令；
-- 同一个 Call 的 API 控制命令通过 `Call.LockCommands` 串行化；命令持有锁后重新
-  读取 snapshot 再选 leg，避免并发 transfer/hangup 交错；事件驱动的
+- 同一个 Call 的 API 控制命令统一通过 `Call.Command` 串行化；入口内部获取命令锁、
+  重新读取 snapshot 后才执行回调，避免并发 transfer/hangup 交错；事件驱动的
   `uuid_bridge` 和监控命令不持有该锁，避免阻塞 Call actor，失败由事件/快照
   状态兜底；
 - `hangup` 默认挂断整个 Call；`hold` 操作对端 leg，`mute` 操作分机自己的 leg；

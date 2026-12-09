@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -99,6 +100,16 @@ func (s *Service) AgentResume(_ context.Context, domain, extension string) (Agen
 	return s.calls.Devices().Resume(domain, extension)
 }
 
+// extensionCommand maps a call that disappeared between resolve and the
+// command lock to the extension-facing idle error.
+func (s *Service) extensionCommand(ctx context.Context, call *Call, fn func(context.Context, CallInfo) error) error {
+	err := call.Command(ctx, fn)
+	if errors.Is(err, ErrCallNotFound) {
+		return ErrNoActiveCall
+	}
+	return err
+}
+
 func (s *Service) normalizeAgent(domain, extension string) (string, string, error) {
 	domain, err := s.normalizeDomain(domain)
 	if err != nil {
@@ -112,58 +123,58 @@ func (s *Service) normalizeAgent(domain, extension string) (string, string, erro
 }
 
 func (s *Service) AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
-	binding, info, node, call, err := s.resolveExtension(domain, extension)
+	binding, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ExtensionResult{}, ErrNoActiveCall
+	err = s.extensionCommand(ctx, call, func(ctx context.Context, info CallInfo) error {
+		leg := legByID(info, binding.LegID)
+		if leg == nil || leg.State == string(LegEnded) {
+			return ErrCallNotActive
+		}
+		if leg.State != string(LegNew) && leg.State != string(LegRinging) {
+			return fmt.Errorf("%w: extension is not ringing", ErrCallNotActive)
+		}
+		if _, err := node.API(ctx, "uuid_answer "+leg.ID); err != nil {
+			return fmt.Errorf("answer: %w", err)
+		}
+		s.logger.Info("answer requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
+		return nil
+	})
+	if err != nil {
+		return ExtensionResult{}, err
 	}
-	leg := legByID(info, binding.LegID)
-	if leg == nil || leg.State == string(LegEnded) {
-		return ExtensionResult{}, ErrCallNotActive
-	}
-	if leg.State != string(LegNew) && leg.State != string(LegRinging) {
-		return ExtensionResult{}, fmt.Errorf("%w: extension is not ringing", ErrCallNotActive)
-	}
-	if _, err := node.API(ctx, "uuid_answer "+leg.ID); err != nil {
-		return ExtensionResult{}, fmt.Errorf("answer: %w", err)
-	}
-	s.logger.Info("answer requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
 
 func (s *Service) HangupExtension(ctx context.Context, domain, extension, cause string) (ExtensionResult, error) {
-	binding, info, node, call, err := s.resolveExtension(domain, extension)
+	binding, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ExtensionResult{}, ErrNoActiveCall
-	}
-	cause = strings.TrimSpace(cause)
-	if cause == "" {
-		cause = "NORMAL_CLEARING"
-	}
-	if !hangupCauseRegex.MatchString(cause) {
-		return ExtensionResult{}, fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
-	}
-	if err := hangupAll(ctx, node, info, cause); err != nil {
+	err = s.extensionCommand(ctx, call, func(ctx context.Context, info CallInfo) error {
+		cause = strings.TrimSpace(cause)
+		if cause == "" {
+			cause = "NORMAL_CLEARING"
+		}
+		if !hangupCauseRegex.MatchString(cause) {
+			return fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
+		}
+		if err := hangupAll(ctx, node, info, cause); err != nil {
+			return err
+		}
+		s.logger.Info("extension hangup requested",
+			"extension", binding.Extension,
+			"domain", binding.Domain,
+			"call_id", binding.CallKey.ID,
+			"node", binding.CallKey.Node,
+			"cause", cause,
+		)
+		return nil
+	})
+	if err != nil {
 		return ExtensionResult{}, err
 	}
-	s.logger.Info("extension hangup requested",
-		"extension", binding.Extension,
-		"domain", binding.Domain,
-		"call_id", binding.CallKey.ID,
-		"node", binding.CallKey.Node,
-		"cause", cause,
-	)
 	return resultFromBinding(binding), nil
 }
 
@@ -189,169 +200,171 @@ func (s *Service) TransferExtension(ctx context.Context, domain, extension strin
 		return ExtensionResult{}, fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
 	}
 
-	binding, info, node, call, err := s.resolveExtension(domain, extension)
+	binding, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ExtensionResult{}, ErrNoActiveCall
-	}
-	targetDomain := NormalizeDomain(req.TargetDomain)
-	if targetDomain == "" {
-		targetDomain = NormalizeDomain(binding.Domain)
-	}
-	if targetDomain == "" {
-		targetDomain = s.defaultDomain()
-	}
-	if !domainPattern.MatchString(targetDomain) {
-		return ExtensionResult{}, fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
-	}
-	if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
-		return ExtensionResult{}, err
-	}
+	var response ExtensionResult
+	err = s.extensionCommand(ctx, call, func(ctx context.Context, info CallInfo) error {
+		targetDomain := NormalizeDomain(req.TargetDomain)
+		if targetDomain == "" {
+			targetDomain = NormalizeDomain(binding.Domain)
+		}
+		if targetDomain == "" {
+			targetDomain = s.defaultDomain()
+		}
+		if !domainPattern.MatchString(targetDomain) {
+			return fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
+		}
+		if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
+			return err
+		}
 
-	if mode == "extension" {
-		if s.connect == nil {
-			return ExtensionResult{}, ErrConnectUnavailable
+		if mode == "extension" {
+			if s.connect == nil {
+				return ErrConnectUnavailable
+			}
+			if !extensionPattern.MatchString(target) {
+				return fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+			}
+			bindingLeg := legByID(info, binding.LegID)
+			peer := otherLeg(info, binding.LegID)
+			sourceLeg := ""
+			releaseLeg := ""
+			switch {
+			case bindingLeg != nil && bindingLeg.State != string(LegEnded) && peer != nil:
+				sourceLeg = peer.ID
+				releaseLeg = bindingLeg.ID
+			case bindingLeg != nil && bindingLeg.State != string(LegEnded):
+				sourceLeg = bindingLeg.ID
+			case peer != nil:
+				sourceLeg = peer.ID
+			default:
+				return ErrCallNotActive
+			}
+			callerID := strings.TrimSpace(info.Caller)
+			if !callerIDPattern.MatchString(callerID) {
+				callerID = ""
+			}
+			result, err := s.connect.Connect(ctx, ConnectRequest{
+				CallKey:         binding.CallKey,
+				SourceLeg:       sourceLeg,
+				ReleaseLeg:      releaseLeg,
+				TargetDomain:    targetDomain,
+				TargetExtension: target,
+				CallerID:        callerID,
+				Role:            "callee",
+			})
+			if err != nil {
+				return err
+			}
+			s.logger.Info("extension connect requested",
+				"extension", binding.Extension,
+				"domain", binding.Domain,
+				"call_id", binding.CallKey.ID,
+				"node", binding.CallKey.Node,
+				"source_leg", sourceLeg,
+				"release_leg", releaseLeg,
+				"target", target,
+				"target_domain", targetDomain,
+				"connect_id", result.ConnectID,
+			)
+			response = resultFromBinding(binding)
+			response.ConnectID = result.ConnectID
+			return nil
 		}
-		if !extensionPattern.MatchString(target) {
-			return ExtensionResult{}, fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+
+		leg := otherLeg(info, binding.LegID)
+		if leg == nil {
+			leg = legByID(info, binding.LegID)
 		}
-		bindingLeg := legByID(info, binding.LegID)
-		peer := otherLeg(info, binding.LegID)
-		sourceLeg := ""
-		releaseLeg := ""
-		switch {
-		case bindingLeg != nil && bindingLeg.State != string(LegEnded) && peer != nil:
-			sourceLeg = peer.ID
-			releaseLeg = bindingLeg.ID
-		case bindingLeg != nil && bindingLeg.State != string(LegEnded):
-			sourceLeg = bindingLeg.ID
-		case peer != nil:
-			sourceLeg = peer.ID
-		default:
-			return ExtensionResult{}, ErrCallNotActive
+		if leg == nil || leg.State == string(LegEnded) {
+			return ErrCallNotActive
 		}
-		callerID := strings.TrimSpace(info.Caller)
-		if !callerIDPattern.MatchString(callerID) {
-			callerID = ""
+		currentDomain := NormalizeDomain(leg.Domain)
+		if currentDomain == "" {
+			currentDomain = NormalizeDomain(info.Domain)
 		}
-		result, err := s.connect.Connect(ctx, ConnectRequest{
-			CallKey:         binding.CallKey,
-			SourceLeg:       sourceLeg,
-			ReleaseLeg:      releaseLeg,
-			TargetDomain:    targetDomain,
-			TargetExtension: target,
-			CallerID:        callerID,
-			Role:            "callee",
-		})
-		if err != nil {
-			return ExtensionResult{}, err
+		if targetDomain != currentDomain {
+			if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
+				return fmt.Errorf("set transfer domain: %w", err)
+			}
 		}
-		s.logger.Info("extension connect requested",
+		args := []string{"uuid_transfer", leg.ID, target}
+		if contextName != "" {
+			args = append(args, "XML", contextName)
+		}
+		if _, err := node.API(ctx, strings.Join(args, " ")); err != nil {
+			return fmt.Errorf("transfer: %w", err)
+		}
+		s.logger.Info("extension transfer requested",
 			"extension", binding.Extension,
 			"domain", binding.Domain,
 			"call_id", binding.CallKey.ID,
 			"node", binding.CallKey.Node,
-			"source_leg", sourceLeg,
-			"release_leg", releaseLeg,
+			"leg", leg.ID,
 			"target", target,
 			"target_domain", targetDomain,
-			"connect_id", result.ConnectID,
+			"context", contextName,
 		)
-		response := resultFromBinding(binding)
-		response.ConnectID = result.ConnectID
-		return response, nil
-	}
-
-	leg := otherLeg(info, binding.LegID)
-	if leg == nil {
-		leg = legByID(info, binding.LegID)
-	}
-	if leg == nil || leg.State == string(LegEnded) {
-		return ExtensionResult{}, ErrCallNotActive
-	}
-	currentDomain := NormalizeDomain(leg.Domain)
-	if currentDomain == "" {
-		currentDomain = NormalizeDomain(info.Domain)
-	}
-	if targetDomain != currentDomain {
-		if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
-			return ExtensionResult{}, fmt.Errorf("set transfer domain: %w", err)
-		}
-	}
-	args := []string{"uuid_transfer", leg.ID, target}
-	if contextName != "" {
-		args = append(args, "XML", contextName)
-	}
-	if _, err := node.API(ctx, strings.Join(args, " ")); err != nil {
-		return ExtensionResult{}, fmt.Errorf("transfer: %w", err)
-	}
-	s.logger.Info("extension transfer requested",
-		"extension", binding.Extension,
-		"domain", binding.Domain,
-		"call_id", binding.CallKey.ID,
-		"node", binding.CallKey.Node,
-		"leg", leg.ID,
-		"target", target,
-		"target_domain", targetDomain,
-		"context", contextName,
-	)
-	return resultFromBinding(binding), nil
-}
-
-func (s *Service) HoldExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
-	binding, info, node, call, err := s.resolveExtension(domain, extension)
+		response = resultFromBinding(binding)
+		return nil
+	})
 	if err != nil {
 		return ExtensionResult{}, err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ExtensionResult{}, ErrNoActiveCall
+	return response, nil
+}
+
+func (s *Service) HoldExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
+	binding, node, call, err := s.resolveExtension(domain, extension)
+	if err != nil {
+		return ExtensionResult{}, err
 	}
-	leg := otherLeg(info, binding.LegID)
-	if leg == nil {
-		leg = legByID(info, binding.LegID)
+	err = s.extensionCommand(ctx, call, func(ctx context.Context, info CallInfo) error {
+		leg := otherLeg(info, binding.LegID)
+		if leg == nil {
+			leg = legByID(info, binding.LegID)
+		}
+		if leg == nil || leg.State == string(LegEnded) {
+			return ErrCallNotActive
+		}
+		if _, err := node.API(ctx, "uuid_hold "+leg.ID); err != nil {
+			return fmt.Errorf("hold: %w", err)
+		}
+		s.setHeld(binding.CallKey, leg.ID, true)
+		s.logger.Info("extension hold requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
+		return nil
+	})
+	if err != nil {
+		return ExtensionResult{}, err
 	}
-	if leg == nil || leg.State == string(LegEnded) {
-		return ExtensionResult{}, ErrCallNotActive
-	}
-	if _, err := node.API(ctx, "uuid_hold "+leg.ID); err != nil {
-		return ExtensionResult{}, fmt.Errorf("hold: %w", err)
-	}
-	s.setHeld(binding.CallKey, leg.ID, true)
-	s.logger.Info("extension hold requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
 
 func (s *Service) UnholdExtension(ctx context.Context, domain, extension string) (ExtensionResult, error) {
-	binding, info, node, call, err := s.resolveExtension(domain, extension)
+	binding, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ExtensionResult{}, ErrNoActiveCall
+	err = s.extensionCommand(ctx, call, func(ctx context.Context, info CallInfo) error {
+		leg := otherLeg(info, binding.LegID)
+		if leg == nil {
+			leg = legByID(info, binding.LegID)
+		}
+		if leg == nil || leg.State == string(LegEnded) {
+			return ErrCallNotActive
+		}
+		if _, err := node.API(ctx, "uuid_hold "+leg.ID+" off"); err != nil {
+			return fmt.Errorf("unhold: %w", err)
+		}
+		s.setHeld(binding.CallKey, leg.ID, false)
+		s.logger.Info("extension unhold requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
+		return nil
+	})
+	if err != nil {
+		return ExtensionResult{}, err
 	}
-	leg := otherLeg(info, binding.LegID)
-	if leg == nil {
-		leg = legByID(info, binding.LegID)
-	}
-	if leg == nil || leg.State == string(LegEnded) {
-		return ExtensionResult{}, ErrCallNotActive
-	}
-	if _, err := node.API(ctx, "uuid_hold "+leg.ID+" off"); err != nil {
-		return ExtensionResult{}, fmt.Errorf("unhold: %w", err)
-	}
-	s.setHeld(binding.CallKey, leg.ID, false)
-	s.logger.Info("extension unhold requested", "extension", binding.Extension, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg", leg.ID)
 	return resultFromBinding(binding), nil
 }
 
@@ -368,30 +381,30 @@ func (s *Service) UnmuteExtension(ctx context.Context, domain, extension string)
 }
 
 func (s *Service) extensionSimpleControl(ctx context.Context, domain, extension, action string, command func(*LegInfo) string) (ExtensionResult, error) {
-	binding, info, node, call, err := s.resolveExtension(domain, extension)
+	binding, node, call, err := s.resolveExtension(domain, extension)
 	if err != nil {
 		return ExtensionResult{}, err
 	}
-	unlock := call.LockCommands()
-	defer unlock()
-	info = call.Snapshot()
-	if info.State == StateEnded.String() {
-		return ExtensionResult{}, ErrNoActiveCall
+	err = s.extensionCommand(ctx, call, func(ctx context.Context, info CallInfo) error {
+		leg := legByID(info, binding.LegID)
+		if leg == nil || leg.State == string(LegEnded) {
+			return ErrCallNotActive
+		}
+		if _, err := node.API(ctx, command(leg)); err != nil {
+			return fmt.Errorf("%s: %w", action, err)
+		}
+		s.logger.Info("extension "+action+" requested",
+			"extension", binding.Extension,
+			"domain", binding.Domain,
+			"call_id", binding.CallKey.ID,
+			"node", binding.CallKey.Node,
+			"leg", leg.ID,
+		)
+		return nil
+	})
+	if err != nil {
+		return ExtensionResult{}, err
 	}
-	leg := legByID(info, binding.LegID)
-	if leg == nil || leg.State == string(LegEnded) {
-		return ExtensionResult{}, ErrCallNotActive
-	}
-	if _, err := node.API(ctx, command(leg)); err != nil {
-		return ExtensionResult{}, fmt.Errorf("%s: %w", action, err)
-	}
-	s.logger.Info("extension "+action+" requested",
-		"extension", binding.Extension,
-		"domain", binding.Domain,
-		"call_id", binding.CallKey.ID,
-		"node", binding.CallKey.Node,
-		"leg", leg.ID,
-	)
 	return resultFromBinding(binding), nil
 }
 
@@ -406,43 +419,43 @@ func (s *Service) setHeld(key CallKey, legID string, held bool) {
 	}
 }
 
-func (s *Service) resolveExtension(domain, extension string) (ExtensionBinding, CallInfo, *esl.Client, *Call, error) {
+func (s *Service) resolveExtension(domain, extension string) (ExtensionBinding, *esl.Client, *Call, error) {
 	domain, err := s.normalizeDomain(domain)
 	if err != nil {
-		return ExtensionBinding{}, CallInfo{}, nil, nil, err
+		return ExtensionBinding{}, nil, nil, err
 	}
 	extension = strings.TrimSpace(extension)
 	if !extensionPattern.MatchString(extension) {
-		return ExtensionBinding{}, CallInfo{}, nil, nil, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
+		return ExtensionBinding{}, nil, nil, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
 	}
 	if s.calls == nil || s.nodes == nil {
-		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNodeUnavailable
+		return ExtensionBinding{}, nil, nil, ErrNodeUnavailable
 	}
 	binding, ok := s.calls.ExtensionBinding(domain, extension)
 	if !ok {
-		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNoActiveCall
+		return ExtensionBinding{}, nil, nil, ErrNoActiveCall
 	}
 	if binding.Reserved {
 		// A reservation belongs to an originate that has not created a call
 		// yet. Do not release it from a control request; that would allow a
 		// second allocation for the same extension.
-		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrExtensionBusy
+		return ExtensionBinding{}, nil, nil, ErrExtensionBusy
 	}
 	call, ok := s.calls.Get(binding.CallKey)
 	if !ok {
 		s.calls.ReleaseExtensionCall(binding.CallKey)
-		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNoActiveCall
+		return ExtensionBinding{}, nil, nil, ErrNoActiveCall
 	}
 	info := call.Snapshot()
 	if info.State == StateEnded.String() {
 		s.calls.ReleaseExtensionCall(binding.CallKey)
-		return ExtensionBinding{}, CallInfo{}, nil, nil, ErrNoActiveCall
+		return ExtensionBinding{}, nil, nil, ErrNoActiveCall
 	}
 	node, err := s.node(binding.Domain, binding.CallKey.Node)
 	if err != nil {
-		return ExtensionBinding{}, CallInfo{}, nil, nil, err
+		return ExtensionBinding{}, nil, nil, err
 	}
-	return binding, info, node, call, nil
+	return binding, node, call, nil
 }
 
 func extensionInfoFromBinding(binding ExtensionBinding, info CallInfo) ExtensionInfo {
