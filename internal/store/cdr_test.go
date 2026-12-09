@@ -220,6 +220,46 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestCDRFlowEmptyExecIDIsNullable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	if err := repo.UpsertCall(ctx, cdr.CallRecord{
+		Node:       node,
+		CallUUID:   "call-legacy",
+		Domain:     domain,
+		Status:     "completed",
+		StartEpoch: 1700000000,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Older writers do not know exec_id. They must not collide with each
+	// other through the unique key during a rolling upgrade.
+	for _, nodeID := range []string{"legacy-1", "legacy-2"} {
+		if err := repo.InsertFlow(ctx, cdr.FlowRecord{
+			Domain:     domain,
+			FSNode:     node,
+			CallUUID:   "call-legacy",
+			NodeID:     nodeID,
+			StartEpoch: 1700000000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := repo.GetCall(ctx, domain, node, "call-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Flows) != 2 {
+		t.Fatalf("flows = %d, want 2", len(detail.Flows))
+	}
+}
+
 func TestCDRStaleListAndMark(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

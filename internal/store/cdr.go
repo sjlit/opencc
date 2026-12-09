@@ -63,6 +63,10 @@ const (
 )
 
 func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
+	var execID any
+	if record.ExecID != "" {
+		execID = record.ExecID
+	}
 	_, err := r.db.ExecContext(ctx, `
 INSERT INTO cdr_flows (
 	domain, fs_node, call_uuid, exec_id, node_id, name, type, arguments, result, error, start_epoch, end_epoch
@@ -76,7 +80,7 @@ ON DUPLICATE KEY UPDATE
 	error = VALUES(error),
 	start_epoch = VALUES(start_epoch),
 	end_epoch = VALUES(end_epoch)`,
-		record.Domain, record.FSNode, record.CallUUID, record.ExecID, record.NodeID, record.Name, record.Type,
+		record.Domain, record.FSNode, record.CallUUID, execID, record.NodeID, record.Name, record.Type,
 		record.Arguments, record.Result, record.Error, record.StartEpoch, record.EndEpoch,
 	)
 	if err != nil {

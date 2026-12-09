@@ -204,6 +204,7 @@ func TestCDRDetailAPIErrors(t *testing.T) {
 	}{
 		{"not found", store.ErrCDRNotFound, http.StatusNotFound, "CDR_NOT_FOUND"},
 		{"ambiguous", store.ErrCDRAmbiguous, http.StatusConflict, "CDR_AMBIGUOUS"},
+		{"timeout", context.DeadlineExceeded, http.StatusGatewayTimeout, "CDR_STORE_TIMEOUT"},
 		{"store", errors.New("db down"), http.StatusInternalServerError, "CDR_STORE_ERROR"},
 	}
 	for _, tc := range cases {

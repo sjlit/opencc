@@ -28,7 +28,10 @@ user=15626585645
 
 - `user` 非空：返回该分机；
 - `user` 为空：返回该 domain 下所有 enabled 分机；
-- 设备不存在或 disabled：返回
+- 该 domain 在 `devices` 中**一条记录都没有**：返回空
+  `<document type="freeswitch/xml"></document>`，由 FreeSWITCH 回退到本地静态
+  directory，避免首次切换 xml_curl 时因未导入分机导致全部无法注册；
+- 该 domain 已有设备记录，但请求的分机不存在或 disabled：返回
 
 ```xml
 <document type="freeswitch/xml">
@@ -37,6 +40,9 @@ user=15626585645
   </section>
 </document>
 ```
+
+> 一个 domain 只要在 `devices` 里存在任意记录（包括 disabled），就视为已接管：
+> 未导入的分机不会被静态 XML 兜底。切换前应把该 domain 的所有分机导入。
 
 生成的目录示例：
 

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 )
@@ -150,5 +152,47 @@ func TestCDRUpsert(t *testing.T) {
 	}
 	if legStatus != "ended" {
 		t.Fatalf("unexpected leg status %q", legStatus)
+	}
+}
+
+func TestNormalizeDSN(t *testing.T) {
+	normalized, err := normalizeDSN("opencc:pw@tcp(127.0.0.1:3306)/opencc?parseTime=true&loc=Local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := mysql.ParseDSN(normalized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dsn.Loc != time.Local {
+		t.Fatalf("loc = %v, want %v", dsn.Loc, time.Local)
+	}
+	_, offset := time.Now().In(time.Local).Zone()
+	want := "'" + formatZoneOffset(offset) + "'"
+	if dsn.Params["time_zone"] != want {
+		t.Fatalf("time_zone = %q, want %q", dsn.Params["time_zone"], want)
+	}
+}
+
+func TestSessionTimeZoneMatchesLocal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+
+	var zone string
+	if err := st.DB().QueryRowContext(ctx, "SELECT @@session.time_zone").Scan(&zone); err != nil {
+		t.Fatal(err)
+	}
+	_, offset := time.Now().In(time.Local).Zone()
+	if want := formatZoneOffset(offset); zone != want {
+		t.Fatalf("session time_zone = %q, want %q", zone, want)
+	}
+
+	var now time.Time
+	if err := st.DB().QueryRowContext(ctx, "SELECT NOW()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if delta := now.Sub(time.Now()); delta > 5*time.Second || delta < -5*time.Second {
+		t.Fatalf("database NOW() differs from local time by %s", delta)
 	}
 }

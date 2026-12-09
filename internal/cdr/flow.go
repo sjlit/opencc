@@ -87,32 +87,15 @@ func (w *FlowWriter) run() {
 	pending := make([]FlowRecord, 0, 64)
 	ticker := time.NewTicker(flowFlushInterval)
 	defer ticker.Stop()
-	flush := func() bool {
-		for len(pending) > 0 {
-			ctx, cancel := context.WithTimeout(context.Background(), flowWriteTimeout)
-			err := w.repo.InsertFlow(ctx, pending[0])
-			cancel()
-			if err != nil {
-				w.logger.Warn("flow cdr write failed",
-					"call_id", pending[0].CallUUID,
-					"node_id", pending[0].NodeID,
-					"error", err,
-				)
-				return false
-			}
-			pending = pending[1:]
-		}
-		return true
-	}
 	for {
 		select {
 		case record := <-w.queue:
 			pending = append(pending, record)
 			if len(pending) >= 64 {
-				flush()
+				pending, _ = w.flush(pending)
 			}
 		case <-ticker.C:
-			flush()
+			pending, _ = w.flush(pending)
 		case <-w.stop:
 			for {
 				select {
@@ -121,7 +104,9 @@ func (w *FlowWriter) run() {
 				default:
 					deadline := time.Now().Add(shutdownFlowFlushWindow)
 					for {
-						if flush() {
+						var ok bool
+						pending, ok = w.flush(pending)
+						if ok {
 							return
 						}
 						if time.Now().After(deadline) {
@@ -135,6 +120,32 @@ func (w *FlowWriter) run() {
 			}
 		}
 	}
+}
+
+// flush writes records from the front of pending until the queue is empty or
+// one write fails. A failed record is rotated to the back so one poison row
+// cannot block every later flow CDR write; it is retried on the next tick.
+func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
+	total := len(pending)
+	for processed := 0; processed < total && len(pending) > 0; processed++ {
+		record := pending[0]
+		ctx, cancel := context.WithTimeout(context.Background(), flowWriteTimeout)
+		err := w.repo.InsertFlow(ctx, record)
+		cancel()
+		if err != nil {
+			if len(pending) > 1 {
+				pending = append(pending[1:], record)
+			}
+			w.logger.Warn("flow cdr write failed",
+				"call_id", record.CallUUID,
+				"node_id", record.NodeID,
+				"error", err,
+			)
+			return pending, false
+		}
+		pending = pending[1:]
+	}
+	return pending, true
 }
 
 func (w *FlowWriter) Close(ctx context.Context) error {

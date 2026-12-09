@@ -279,6 +279,9 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 失败时整轮跳过，不把失败的查询当成空通道列表。确认不存在后才标记
 `interrupted` / `stale_cleanup`，不删除记录。
 
+`store.Open` 会把 MySQL session `time_zone` 对齐到 Go 的本地时区，避免
+`CURRENT_TIMESTAMP`/`DATETIME` 与 DSN `loc=Local` 不一致导致 API 时间偏差。
+
 ## FreeSWITCH 入口
 
 `/fs/xml` 提供 `opencc` context 的 entry dialplan 和 MySQL-backed directory，

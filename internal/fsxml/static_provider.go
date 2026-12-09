@@ -27,6 +27,7 @@ type InboundRouteProvider interface {
 type DeviceProvider interface {
 	GetDevice(ctx context.Context, domain, extension string) (*store.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
+	CountDevices(ctx context.Context, domain string) (int64, error)
 }
 
 // StaticProvider serves the minimal opencc entry dialplan and, when a device
@@ -67,6 +68,17 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 		device, err := p.devices.GetDevice(ctx, domain, user)
 		if err != nil {
 			if errors.Is(err, store.ErrDeviceNotFound) {
+				// An entirely unconfigured domain is treated as "not migrated
+				// yet" so FreeSWITCH can fall back to static XML during the
+				// initial xml_curl rollout. Once any device exists, missing or
+				// disabled users are denied.
+				count, countErr := p.devices.CountDevices(ctx, domain)
+				if countErr != nil {
+					return nil, countErr
+				}
+				if count == 0 {
+					return []byte(emptyXML), nil
+				}
 				return []byte(directoryNotFoundXML), nil
 			}
 			return nil, err
@@ -80,6 +92,11 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 	devices, err := p.devices.ListDevices(ctx, domain)
 	if err != nil {
 		return nil, err
+	}
+	if len(devices) == 0 {
+		// Same rollout rule as the single-user path: an empty table falls back
+		// to the local static directory instead of serving an empty domain.
+		return []byte(emptyXML), nil
 	}
 	enabled := devices[:0]
 	for _, device := range devices {

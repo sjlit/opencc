@@ -11,10 +11,11 @@ import (
 )
 
 type fakeFlowRepo struct {
-	mutex    sync.Mutex
-	records  []FlowRecord
-	failures int
-	attempts int
+	mutex      sync.Mutex
+	records    []FlowRecord
+	failures   int
+	attempts   int
+	failNodeID string
 }
 
 func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
@@ -24,6 +25,9 @@ func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
 	if r.failures > 0 {
 		r.failures--
 		return errors.New("write failed")
+	}
+	if record.NodeID == r.failNodeID {
+		return errors.New("poison record")
 	}
 	r.records = append(r.records, record)
 	return nil
@@ -69,5 +73,33 @@ func TestFlowWriterRetriesDuringClose(t *testing.T) {
 	}
 	if repo.attempts < 2 {
 		t.Fatalf("attempts = %d, want retry during close", repo.attempts)
+	}
+}
+
+func TestFlowWriterPoisonRecordDoesNotBlockOthers(t *testing.T) {
+	repo := &fakeFlowRepo{failNodeID: "bad"}
+	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	pending := []FlowRecord{
+		{CallUUID: "call-1", NodeID: "good-1"},
+		{CallUUID: "call-1", NodeID: "bad"},
+		{CallUUID: "call-1", NodeID: "good-2"},
+	}
+
+	pending, ok := writer.flush(pending)
+	if ok {
+		t.Fatal("first flush should stop at the poison record")
+	}
+	pending, ok = writer.flush(pending)
+	if ok {
+		t.Fatal("second flush should still fail on the poison record")
+	}
+	if len(pending) != 1 || pending[0].NodeID != "bad" {
+		t.Fatalf("pending = %+v, want only the poison record", pending)
+	}
+
+	repo.mutex.Lock()
+	defer repo.mutex.Unlock()
+	if len(repo.records) != 2 || repo.records[0].NodeID != "good-1" || repo.records[1].NodeID != "good-2" {
+		t.Fatalf("good records were blocked: %+v", repo.records)
 	}
 }

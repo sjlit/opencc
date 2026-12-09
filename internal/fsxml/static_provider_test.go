@@ -130,6 +130,24 @@ func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]store.Device
 	return f.list, nil
 }
 
+func (f fakeDeviceProvider) CountDevices(_ context.Context, domain string) (int64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	var count int64
+	for key := range f.devices {
+		if strings.HasPrefix(key, domain+"/") {
+			count++
+		}
+	}
+	for _, device := range f.list {
+		if device.Domain == domain {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func TestStaticProviderDynamicDirectory(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
@@ -168,8 +186,12 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 }
 
 func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
-	provider := NewProvider(nil, fakeDeviceProvider{})
-	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "missing")
+	configured := NewProvider(nil, fakeDeviceProvider{
+		devices: map[string]store.Device{
+			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Extension: "1001", Password: "x", Enabled: true},
+		},
+	})
+	body, err := configured.Directory(context.Background(), "ssa.dialme.cn", "missing")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +211,22 @@ func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `status="user not found"`) {
 		t.Fatalf("disabled device should be not found: %s", body)
+	}
+}
+
+func TestStaticProviderDynamicDirectoryEmptyFallsBack(t *testing.T) {
+	provider := NewProvider(nil, fakeDeviceProvider{})
+	for _, user := range []string{"missing", ""} {
+		body, err := provider.Directory(context.Background(), "ssa.dialme.cn", user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), `section name="directory"`) {
+			t.Fatalf("empty devices must fall back to static directory: %s", body)
+		}
+		if !strings.Contains(string(body), `document type="freeswitch/xml"`) {
+			t.Fatalf("fallback document missing root: %s", body)
+		}
 	}
 }
 

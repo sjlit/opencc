@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,7 +112,7 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		Offset:    offset,
 	})
 	if err != nil {
-		writeCDRError(w, r, err)
+		s.writeCDRError(w, r, err)
 		return
 	}
 	items := make([]cdrCallResponse, 0, len(calls))
@@ -139,7 +140,7 @@ func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, err := s.cdr.GetCall(r.Context(), domain, strings.TrimSpace(r.URL.Query().Get("node")), callUUID)
 	if err != nil {
-		writeCDRError(w, r, err)
+		s.writeCDRError(w, r, err)
 		return
 	}
 	legs := make([]cdrLegResponse, 0, len(detail.Legs))
@@ -275,13 +276,19 @@ func writeCDRUnavailable(w http.ResponseWriter, r *http.Request) {
 		"cdr store is not configured", requestID(r.Context()))
 }
 
-func writeCDRError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) writeCDRError(w http.ResponseWriter, r *http.Request, err error) {
+	s.logger.Error("cdr query failed",
+		"request_id", requestID(r.Context()),
+		"error", err,
+	)
 	switch {
 	case errors.Is(err, store.ErrCDRNotFound):
 		writeError(w, http.StatusNotFound, "CDR_NOT_FOUND", "cdr call not found", requestID(r.Context()))
 	case errors.Is(err, store.ErrCDRAmbiguous):
 		writeError(w, http.StatusConflict, "CDR_AMBIGUOUS",
 			"call uuid exists on multiple nodes; specify the node query parameter", requestID(r.Context()))
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusGatewayTimeout, "CDR_STORE_TIMEOUT", "cdr query timed out", requestID(r.Context()))
 	default:
 		writeError(w, http.StatusInternalServerError, "CDR_STORE_ERROR", "cdr query failed", requestID(r.Context()))
 	}

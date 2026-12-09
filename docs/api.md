@@ -727,6 +727,7 @@ GET /api/v1/domains/{domain}/cdr/calls/{call_uuid}
 - `404 CDR_NOT_FOUND`：CDR 不存在；
 - `409 CDR_AMBIGUOUS`：同一 call_uuid 存在于多个节点，需指定 `node`；
 - `503 CDR_STORE_UNAVAILABLE`：CDR 存储未配置；
+- `504 CDR_STORE_TIMEOUT`：数据库查询超时；
 - `500 CDR_STORE_ERROR`：数据库或内部错误。
 
 `cdr.stale_after`（默认 `2h`）和 `cdr.janitor_interval`（默认 `5m`）控制
@@ -746,7 +747,8 @@ Content-Type: application/x-www-form-urlencoded
 
 `/fs/xml` 提供 directory 和 dialplan 两类 section：
 
-- `section=directory`：从 MySQL `devices` 生成分机 XML，设备不存在或禁用返回
+- `section=directory`：从 MySQL `devices` 生成分机 XML；domain 没有任何设备记录时
+  返回空文档回退静态 directory，已有设备记录但分机不存在/禁用时返回
   `user not found`；
 - `Hunt-Context=opencc`：返回 `opencc` entry dialplan；
 - 其他 context：返回空 `<document type="freeswitch/xml"></document>`，

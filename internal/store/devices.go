@@ -83,6 +83,20 @@ ORDER BY extension`, domain)
 	return result, rows.Err()
 }
 
+// CountDevices reports how many device rows exist for a domain, including
+// disabled rows. It lets the directory provider distinguish "domain not
+// migrated yet" from "user disabled/removed".
+func (r *DeviceRepository) CountDevices(ctx context.Context, domain string) (int64, error) {
+	domain = normalizeFlowDomain(domain)
+	var count int64
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM devices WHERE domain = ?`, domain,
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count devices %s: %w", domain, err)
+	}
+	return count, nil
+}
+
 func (r *DeviceRepository) CreateDevice(ctx context.Context, device Device) error {
 	device.Domain = normalizeFlowDomain(device.Domain)
 	device.Extension = strings.TrimSpace(device.Extension)
