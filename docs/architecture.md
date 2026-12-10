@@ -1,5 +1,12 @@
 # Architecture
 
+> **v2 note:** the runtime model now uses User + Device. Read `extension` as
+> `device.number`, `agent` as the read-only ACD view of a user, and
+> `cc_call_id`/`cc_device_number` as the old ESL names (`cc_call_id` and
+> `cc_device_number` are current). See `docs/glossary.md` and
+> `docs/migration-user-device.md`. Some historical sections below are retained
+> for the Call/CDR design; field names may lag.
+
 ## 目标
 
 opencc 是一个单进程、模块化单体的 CTI 核心服务：
@@ -54,7 +61,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 Call 的身份是 `{node, call_uuid}`。`cc_call_id` 是业务字段；内部 CallUUID
 由 opencc 生成或取入口 A-leg UUID，不再直接使用业务 ID 作为主键。
 
-`cc_call_uuid` 在入口 dialplan / originate 中注入，并导出给 B-leg。如果
+`cc_call_id` 在入口 dialplan / originate 中注入，并导出给 B-leg。如果
 `CHANNEL_CREATE` 早于 dialplan，Manager 会先以 A-leg Unique-ID 建立 Call，
 后续事件仍通过 leg mapping 归入同一个 Call。
 
@@ -95,7 +102,7 @@ call: 取所有 leg 的最高状态；primary leg 结束后进入 ending
 - 任意 leg 的 `CHANNEL_DESTROY` 只结束该 leg，不直接关闭整个 Call；
 - 已结束的 leg 不会从 Call 中删除，会保留到 Call 关闭，供 CDR 读取完整明细；
 - primary leg 默认取第一个出现的 leg，也支持 dialplan/originate 设置
-  `variable_cc_primary=true` 显式指定；
+  `variable_cc_primary_leg_leg=true` 显式指定；
 - primary leg 挂断后 Call 进入 `ending`，等所有 leg 结束或 30 秒兜底关闭；
   兜底关闭会把残留 leg 标记为 `ended`/`force_close`，并异步挂断远端 channel；
 - Call 进入 `ended` 后保留 2 分钟的 tombstone，迟到事件不会重建 Call；
@@ -134,12 +141,12 @@ Call Actor mailbox
 
 阶段 1 的验证结果（FreeSWITCH 1.10.10）：
 
-- `variable_cc_call_uuid` 是 opencc 内部 Call 主键，入口 dialplan / originate
+- `variable_cc_call_id` 是 opencc 内部 Call 主键，入口 dialplan / originate
   设置并导出；业务上的 `cc_call_id` 不再作为主键；
 - B-leg 的 `Channel-Call-UUID` 是它**自己的** UUID，不是父 Call 的 UUID；
   不能只依赖 `Channel-Call-UUID` 合并 A/B leg；
-- 入呼 dialplan 应在最早的 dialplan 位置设置 `cc_call_uuid=${call_uuid}`；
-  需要传给 B-leg 时使用 `export_vars=cc_call_uuid,cc_domain` 或显式赋值导出；
+- 入呼 dialplan 应在最早的 dialplan 位置设置 `cc_call_id=${call_uuid}`；
+  需要传给 B-leg 时使用 `export_vars=cc_call_id,cc_domain` 或显式赋值导出；
   如果 CHANNEL_CREATE 事件早于 dialplan，Manager 会先以 A-leg Unique-ID 建立 Call，
   后续事件仍通过 leg mapping 归入同一个 Call。
 - `variable_cc_domain` 记录业务 domain，入口和 originate 都必须设置，并导出给 B-leg。
@@ -147,7 +154,7 @@ Call Actor mailbox
 事件路由优先级：
 
 1. 已建立的 leg → Call 映射（保证 B-leg / bridge 事件归入已有 Call）
-2. `variable_cc_call_uuid`
+2. `variable_cc_call_id`
 3. `variable_cc_call_id`
 4. `Channel-Call-UUID` / `variable_call_uuid`（注意 B-leg 是独立 UUID）
 5. `Unique-ID`
@@ -159,7 +166,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 事件 header 查找是大小写不敏感的，兼容 `Bridge-A-Unique-ID` 这类 FreeSWITCH
 原始 header。
 
-`CHANNEL_BRIDGE` 事件只把触发 leg 的 `cc_extension` / `cc_role` /
+`CHANNEL_BRIDGE` 事件只把触发 leg 的 `cc_device_number` / `cc_leg_role` /
 `cc_domain` 应用到该 leg；对端 leg 必须等自己的事件再填充元数据，避免把主叫
 分机信息复制到被叫 leg。
 
@@ -177,8 +184,13 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   1s→30s 退避重试，查询期间新到的注册/注销事件也不会被旧查询数据覆盖；
   重连通知按节点合并，避免抖动节点挤掉其他节点的对账事件；
 - `LegInfo.Extension` / `LegInfo.Role` / `LegInfo.Domain` 来自
-  `variable_cc_extension` / `variable_cc_role` / `variable_cc_domain`；
-- `ExtensionRegistry` 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
+  `variable_cc_device_number` / `variable_cc_leg_role` / `variable_cc_domain`；
+- Call 级 `direction` 优先取 `variable_cc_direction`（opencc 入口 dialplan 设
+  `inbound`、外呼 dialplan 设 `outbound`），缺省才回退 FreeSWITCH 的
+  `Call-Direction`；leg 级方向仍保留 FreeSWITCH 原始方向；
+- 动态 directory 为 devices 注入 `cc_device_number`，remote-register trunk
+  不注入，避免把网关当成受管分机；
+- `DeviceRegistry` 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
   由 Manager 在 `CHANNEL_CREATE/ANSWER/BRIDGE/HANGUP/DESTROY` 时更新；leg
   映射使用 `{node, leg_uuid}`，避免不同节点的同名 UUID 冲突；
 - `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
@@ -213,7 +225,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
        └─ 超时/挂断释放 reservation 并挂断目标 leg
 ```
 
-目标 leg 注入 `cc_call_uuid`、`cc_call_id`、`cc_domain`、`cc_extension`、
+目标 leg 注入 `cc_call_id`、`cc_call_id`、`cc_domain`、`cc_device_number`、
 `cc_connect_id`。`ConnectManager`、`ivr.Manager` 和 ACD Manager 都作为
 `CallEventSink` 挂在 `telephony.Manager` 上；事件按注册顺序分发，sink 内部
 必须非阻塞。
@@ -226,7 +238,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - `internal/telephony/types`：`CallKey` / `CallInfo` / `LegInfo` / 状态、公共错误
   和 SIP 校验规则；
 - `internal/telephony/domain`：`DomainRouter`、domain 归一化和事件 domain 解析；
-- `internal/telephony/registry`：`ExtensionRegistry` / `DeviceRegistry`、分机占用、
+- `internal/telephony/registry`：`DeviceRegistry` / `DeviceRegistry`、分机占用、
   预留、坐席状态和 SIP 注册；
 - `internal/telephony/call`：Call actor、`Manager`、事件路由和 CDR 快照；
 - `internal/telephony/control`：`Service`、`ExtensionService`、`ConnectManager`；
@@ -242,7 +254,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 ## ACD
 
 设备运行时状态只有一个 owner：`telephony.DeviceRegistry`（由
-`ExtensionRegistry` 扩展而来）。ACD 不再保存第二份坐席状态：
+`DeviceRegistry` 扩展而来）。ACD 不再保存第二份坐席状态：
 
 - `DeviceRegistry` 同时维护呼叫占用/预留、坐席登录/暂停、当前队列分配、
   话后处理截止时间和坐席统计；
@@ -311,7 +323,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - supervisor 分机通过 `TryReserveExtension` 预留，避免和 ACD/外呼/其他监控并发；
 - 目标从 `target_call_id` 或 `target_extension` 解析，默认选择 bridged 的
   agent leg（否则选非 primary leg）；
-- originate 使用 `origination_uuid = monitor_id`，并设置 `cc_role=supervisor`、
+- originate 使用 `origination_uuid = monitor_id`，并设置 `cc_leg_role=supervisor`、
   `cc_monitor_call/leg/mode`，因此监控呼叫在 `/calls` 和 ESL 中可识别；
 - FreeSWITCH `eavesdrop` 的模式由 channel variables 控制：
   `eavesdrop_whisper_aleg/bleg`、`eavesdrop_bridge_aleg/bleg`、
@@ -402,14 +414,14 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
   ├─ section=directory
   │    └─ devices 表 -> 分机 XML
   └─ Hunt-Context=opencc
-       set cc_call_uuid=${call_uuid}
+       set cc_call_id=${call_uuid}
        set cc_call_id=${call_uuid}
        set cc_domain=<业务 domain>
-       set cc_primary=true
-       set cc_role=caller
+       set cc_primary_leg=true
+       set cc_leg_role=caller
        set cc_flow_id=<inbound route flow_id，fallback default>
        set cc_flow_version=<inbound route version，fallback 0>
-       export cc_call_uuid=${call_uuid}
+       export cc_call_id=${call_uuid}
        export cc_domain=<业务 domain>
        answer
        park
@@ -418,7 +430,7 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 - directory 从数据库 `devices` 生成 XML；`/api/v1/devices` 管理
   配置，设备不存在/禁用返回 `user not found`；
 - 其他 dialplan context 返回空文档，由 FreeSWITCH 回退到本地静态 dialplan；
-- `cc_call_uuid` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸
+- `cc_call_id` 是内部主键，`cc_call_id` 保留业务字段；不要在 XML 里裸
   `export cc_call_id`；实测 FreeSWITCH 会把裸 export 解释为导出变量并置为
   `UNDEF`，显式赋值 export 才安全；
 - `/fs/xml` 按 `domain + Caller-Destination-Number` 查询 `inbound_routes`；

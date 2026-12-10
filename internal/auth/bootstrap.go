@@ -30,13 +30,13 @@ func Bootstrap(ctx context.Context, users UserRepository, cfg config.Bootstrap, 
 		return fmt.Errorf("bootstrap password: %w", err)
 	}
 	if err := users.CreateUser(ctx, store.User{
-		Domain:       cfg.Domain,
-		Username:     cfg.Username,
-		DisplayName:  cfg.DisplayName,
-		PasswordHash: hash,
-		Role:         store.UserRoleAdmin,
-		Extension:    cfg.Extension,
-		Enabled:      true,
+		Domain:              cfg.Domain,
+		Username:            cfg.Username,
+		DisplayName:         cfg.DisplayName,
+		PasswordHash:        hash,
+		Role:                store.UserRoleAdmin,
+		PrimaryDeviceNumber: cfg.PrimaryDeviceNumber,
+		Enabled:             true,
 	}); err != nil {
 		// Another instance may have won the empty-table bootstrap race.
 		if errors.Is(err, store.ErrUserExists) {

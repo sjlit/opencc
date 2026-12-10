@@ -16,19 +16,19 @@ const (
 )
 
 type monitorCreateBody struct {
-	Supervisor      string `json:"supervisor"`
-	TargetCallID    string `json:"target_call_id"`
-	TargetExtension string `json:"target_extension"`
-	Node            string `json:"node"`
-	Mode            string `json:"mode"`
-	WhisperTo       string `json:"whisper_to"`
-	DTMFControl     *bool  `json:"dtmf_control"`
-	Timeout         int    `json:"timeout"`
+	SupervisorDeviceNumber string `json:"supervisor_device_number"`
+	TargetCallID           string `json:"target_call_id"`
+	TargetDeviceNumber     string `json:"target_device_number"`
+	Node                   string `json:"node"`
+	Mode                   string `json:"mode"`
+	WhisperSide            string `json:"whisper_side"`
+	DTMFControl            *bool  `json:"dtmf_control"`
+	TimeoutSeconds         int    `json:"timeout_seconds"`
 }
 
 type monitorModeBody struct {
-	Mode      string `json:"mode"`
-	WhisperTo string `json:"whisper_to"`
+	Mode        string `json:"mode"`
+	WhisperSide string `json:"whisper_side"`
 }
 
 func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +68,7 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := s.requestPrincipal(w, r)
-	req, err := monitorRequestFromBody(domain, principal.Extension, body)
+	req, err := monitorRequestFromBody(domain, principal.PrimaryDeviceNumber, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
@@ -77,17 +77,17 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "device store is not configured", requestID(r.Context()))
 		return
 	}
-	device, err := s.devices.GetDevice(r.Context(), domain, req.Supervisor)
+	device, err := s.devices.GetDevice(r.Context(), domain, req.SupervisorDeviceNumber)
 	if err != nil {
 		if errors.Is(err, store.ErrDeviceNotFound) {
-			writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor extension not found", requestID(r.Context()))
+			writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor device not found", requestID(r.Context()))
 			return
 		}
 		s.writeDeviceError(w, r, err)
 		return
 	}
 	if !device.Enabled {
-		writeError(w, http.StatusConflict, "SUPERVISOR_DISABLED", "supervisor extension is disabled", requestID(r.Context()))
+		writeError(w, http.StatusConflict, "SUPERVISOR_DISABLED", "supervisor device is disabled", requestID(r.Context()))
 		return
 	}
 	state, err := s.monitors.Start(r.Context(), req)
@@ -100,14 +100,14 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 		"monitor_id", state.ID,
 		"domain", state.Domain,
 		"node", state.Node,
-		"supervisor", state.Supervisor,
+		"supervisor", state.SupervisorDeviceNumber,
 		"target_call_id", state.TargetCallID,
-		"target_leg", state.TargetLeg,
+		"target_leg", state.TargetLegID,
 		"mode", state.Mode,
 		"remote_addr", r.RemoteAddr,
 	)
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":  "monitor_requested",
+		"result":  "monitor_requested",
 		"monitor": state,
 	})
 }
@@ -150,7 +150,7 @@ func (s *Server) handleMonitorStop(w http.ResponseWriter, r *http.Request) {
 		"remote_addr", r.RemoteAddr,
 	)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":     "monitor_stopped",
+		"result":     "monitor_stopped",
 		"monitor_id": id,
 	})
 }
@@ -173,7 +173,7 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "mode is required", requestID(r.Context()))
 		return
 	}
-	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperTo)
+	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperSide)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
@@ -184,51 +184,51 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":     "mode_changed",
-		"monitor_id": state.ID,
-		"mode":       state.Mode,
-		"whisper_to": state.WhisperTo,
-		"monitor":    state,
+		"result":       "mode_changed",
+		"monitor_id":   state.ID,
+		"mode":         state.Mode,
+		"whisper_side": state.WhisperTo,
+		"monitor":      state,
 	})
 }
 
 func monitorRequestFromBody(domain, defaultSupervisor string, body monitorCreateBody) (telephony.MonitorRequest, error) {
-	supervisor := strings.TrimSpace(body.Supervisor)
+	supervisor := strings.TrimSpace(body.SupervisorDeviceNumber)
 	if supervisor == "" {
 		supervisor = strings.TrimSpace(defaultSupervisor)
 	}
 	req := telephony.MonitorRequest{
-		Domain:          domain,
-		Supervisor:      supervisor,
-		TargetCallID:    strings.TrimSpace(body.TargetCallID),
-		TargetExtension: strings.TrimSpace(body.TargetExtension),
-		Node:            strings.TrimSpace(body.Node),
-		DTMFControl:     true,
+		Domain:                 domain,
+		SupervisorDeviceNumber: supervisor,
+		TargetCallID:           strings.TrimSpace(body.TargetCallID),
+		TargetDeviceNumber:     strings.TrimSpace(body.TargetDeviceNumber),
+		Node:                   strings.TrimSpace(body.Node),
+		DTMFControl:            true,
 	}
-	if req.Supervisor == "" {
-		return req, errors.New("supervisor is required")
+	if req.SupervisorDeviceNumber == "" {
+		return req, errors.New("supervisor_device_number is required")
 	}
-	if strings.ContainsAny(req.Supervisor, " \t\r\n") {
-		return req, errors.New("invalid supervisor")
+	if strings.ContainsAny(req.SupervisorDeviceNumber, " \t\r\n") {
+		return req, errors.New("invalid supervisor_device_number")
 	}
-	if (req.TargetCallID == "") == (req.TargetExtension == "") {
-		return req, errors.New("exactly one of target_call_id or target_extension is required")
+	if (req.TargetCallID == "") == (req.TargetDeviceNumber == "") {
+		return req, errors.New("exactly one of target_call_id or target_device_number is required")
 	}
-	if req.Node != "" && req.TargetExtension != "" {
+	if req.Node != "" && req.TargetDeviceNumber != "" {
 		return req, errors.New("node is only valid with target_call_id")
 	}
 	if body.DTMFControl != nil {
 		req.DTMFControl = *body.DTMFControl
 	}
-	timeout := body.Timeout
+	timeout := body.TimeoutSeconds
 	if timeout == 0 {
 		timeout = defaultMonitorTimeout
 	}
 	if timeout < 5 || timeout > maxMonitorTimeout {
-		return req, errors.New("timeout must be between 5 and 120 seconds")
+		return req, errors.New("timeout_seconds must be between 5 and 120 seconds")
 	}
 	req.Timeout = time.Duration(timeout) * time.Second
-	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperTo)
+	mode, whisperTo, err := parseMonitorMode(body.Mode, body.WhisperSide)
 	if err != nil {
 		return req, err
 	}
@@ -254,12 +254,12 @@ func parseMonitorMode(rawMode, rawWhisper string) (telephony.MonitorMode, teleph
 		switch whisperTo {
 		case telephony.WhisperTargetTarget, telephony.WhisperTargetPeer:
 		default:
-			return "", "", errors.New("whisper_to must be target or peer")
+			return "", "", errors.New("whisper_side must be target or peer")
 		}
 		return mode, whisperTo, nil
 	}
 	if whisperTo != "" && whisperTo != telephony.WhisperTargetTarget {
-		return "", "", errors.New("whisper_to requires whisper mode")
+		return "", "", errors.New("whisper_side requires whisper mode")
 	}
 	return mode, "", nil
 }

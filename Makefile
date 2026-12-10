@@ -47,6 +47,34 @@ loadtest:
 cdr-loadtest:
 	go test -tags load -count=1 -run P316 -v ./test/load
 
+.PHONY: sipp
+sipp:
+	./scripts/run-sipp.sh
+
+.PHONY: sipp-gateway
+sipp-gateway:
+	./scripts/run-sipp-gateway.sh
+
+.PHONY: sipp-gateway-reject
+sipp-gateway-reject:
+	./scripts/run-sipp-gateway-reject.sh
+
+.PHONY: sipp-fleet
+sipp-fleet:
+	./scripts/run-sipp-device-fleet.sh
+
+.PHONY: sipp-agent-register
+sipp-agent-register:
+	./scripts/run-sipp-agent-register-fleet.sh
+
+.PHONY: sipp-agent-uas
+sipp-agent-uas:
+	./scripts/run-sipp-agent-uas-fleet.sh
+
+.PHONY: sipp-caller
+sipp-caller:
+	./scripts/run-sipp-caller-queue.sh
+
 .PHONY: ci
 ci: fmt-check vet test race build
 

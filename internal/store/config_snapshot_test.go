@@ -21,19 +21,19 @@ func TestConfigSnapshotManager(t *testing.T) {
 	t.Cleanup(func() { cleanupTrunkTest(t, st, domain) })
 
 	if err := st.Devices().CreateDevice(ctx, Device{
-		Domain: domain, Extension: "1001", Password: "pwd",
+		Domain: domain, Number: "1001", Password: "pwd",
 		CallTimeout: 30, UserContext: "default", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Trunks().CreateTrunk(ctx, Trunk{
-		Domain: domain, Name: "peer", Mode: TrunkModePeer,
+		Domain: domain, Name: "peer", TrunkMode: TrunkModePeer,
 		Proxy: "192.0.2.10:5060", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Trunks().CreateTrunk(ctx, Trunk{
-		Domain: domain, Name: "remote", Mode: TrunkModeRemoteRegister,
+		Domain: domain, Name: "remote", TrunkMode: TrunkModeRemoteRegister,
 		RegisterUser: "gw1", RegisterPassword: "pwd", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestConfigSnapshotManager(t *testing.T) {
 	if snapshot == nil {
 		t.Fatal("snapshot is nil")
 	}
-	if got := snapshot.ListDevices(domain); len(got) != 1 || got[0].Extension != "1001" {
+	if got := snapshot.ListDevices(domain); len(got) != 1 || got[0].Number != "1001" {
 		t.Fatalf("devices = %+v", got)
 	}
 	if got, err := snapshot.GetRemoteRegister(domain, "gw1"); err != nil || got.Name != "remote" {

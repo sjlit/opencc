@@ -33,7 +33,7 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	peer := Trunk{
 		Domain:    domain,
 		Name:      "peer-a",
-		Mode:      TrunkModePeer,
+		TrunkMode: TrunkModePeer,
 		Proxy:     "192.0.2.10:5060",
 		Transport: "udp",
 		Enabled:   true,
@@ -45,12 +45,12 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Version != 1 || loaded.GatewayName != "cc_trunk-test.example.com_peer-a" {
+	if loaded.Revision != 1 || loaded.GatewayName != "cc_trunk-test.example.com_peer-a" {
 		t.Fatalf("unexpected trunk: %+v", loaded)
 	}
 
 	loaded.Proxy = "192.0.2.11:5060"
-	loaded.Version = 1
+	loaded.Revision = 1
 	if err := trunks.UpdateTrunk(ctx, *loaded); err != nil {
 		t.Fatal(err)
 	}
@@ -58,18 +58,18 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Proxy != "192.0.2.11:5060" || updated.Version != 2 {
+	if updated.Proxy != "192.0.2.11:5060" || updated.Revision != 2 {
 		t.Fatalf("unexpected updated trunk: %+v", updated)
 	}
-	updated.Version = 1
-	if err := trunks.UpdateTrunk(ctx, *updated); !errors.Is(err, ErrVersionConflict) {
+	updated.Revision = 1
+	if err := trunks.UpdateTrunk(ctx, *updated); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("expected version conflict, got %v", err)
 	}
 
 	register := Trunk{
 		Domain:        domain,
 		Name:          "register-a",
-		Mode:          TrunkModeRegister,
+		TrunkMode:     TrunkModeRegister,
 		Proxy:         "sip.example.com:5060",
 		Username:      "user",
 		Password:      "pass",
@@ -85,14 +85,14 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if registerLoaded.Mode != TrunkModeRegister || registerLoaded.GatewayName == "" {
+	if registerLoaded.TrunkMode != TrunkModeRegister || registerLoaded.GatewayName == "" {
 		t.Fatalf("unexpected register trunk: %+v", registerLoaded)
 	}
 
 	remote := Trunk{
 		Domain:           domain,
 		Name:             "remote-a",
-		Mode:             TrunkModeRemoteRegister,
+		TrunkMode:        TrunkModeRemoteRegister,
 		RegisterUser:     "gw100",
 		RegisterPassword: "pwd100",
 		Enabled:          true,
@@ -107,9 +107,22 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	if remoteLoaded.Name != "remote-a" {
 		t.Fatalf("unexpected remote trunk: %+v", remoteLoaded)
 	}
+	gateways, err := trunks.ListGateways(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotGateways := map[string]bool{}
+	for _, gateway := range gateways {
+		if gateway.Domain == domain {
+			gotGateways[gateway.Name] = true
+		}
+	}
+	if !gotGateways["peer-a"] || !gotGateways["register-a"] || gotGateways["remote-a"] {
+		t.Fatalf("unexpected gateways for %s: %+v", domain, gotGateways)
+	}
 	if err := st.Devices().CreateDevice(ctx, Device{
 		Domain:      domain,
-		Extension:   "gw100",
+		Number:      "gw100",
 		Password:    "pwd",
 		CallTimeout: 30,
 		UserContext: "default",
@@ -139,8 +152,8 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	if loadedRoute.Name != "nine" || loadedTrunk.Name != "peer-a" {
 		t.Fatalf("unexpected lookup: %+v %+v", loadedRoute, loadedTrunk)
 	}
-	if loadedRoute.Version != 1 {
-		t.Fatalf("route version = %d, want 1", loadedRoute.Version)
+	if loadedRoute.Revision != 1 {
+		t.Fatalf("route version = %d, want 1", loadedRoute.Revision)
 	}
 	if err := routes.UpdateOutboundRoute(ctx, OutboundRoute{
 		Domain:       domain,
@@ -151,8 +164,8 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 		TrunkName:    "peer-a",
 		CallerIDMode: "trunk",
 		Enabled:      true,
-		Version:      999,
-	}); !errors.Is(err, ErrVersionConflict) {
+		Revision:     999,
+	}); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("expected route version conflict, got %v", err)
 	}
 

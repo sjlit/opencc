@@ -66,16 +66,16 @@ func TestJanitorIntegration(t *testing.T) {
 
 	now := time.Now()
 	for _, call := range []cdr.CallRecord{
-		{Node: node, CallUUID: "stale-call", Domain: domain, Status: "answered", StartEpoch: now.Add(-3 * time.Hour).Unix()},
-		{Node: node, CallUUID: "live-call", Domain: domain, Status: "bridged", StartEpoch: now.Add(-3 * time.Hour).Unix()},
+		{Node: node, CallID: "stale-call", Domain: domain, State: "answered", StartedEpoch: now.Add(-3 * time.Hour).Unix()},
+		{Node: node, CallID: "live-call", Domain: domain, State: "bridged", StartedEpoch: now.Add(-3 * time.Hour).Unix()},
 	} {
 		if err := repo.UpsertCall(ctx, call, []cdr.LegRecord{{
-			Node:       node,
-			CallUUID:   call.CallUUID,
-			LegUUID:    call.CallUUID + "-leg",
-			Domain:     domain,
-			Status:     "answered",
-			StartEpoch: call.StartEpoch,
+			Node:         node,
+			CallID:       call.CallID,
+			LegID:        call.CallID + "-leg",
+			Domain:       domain,
+			State:        "answered",
+			StartedEpoch: call.StartedEpoch,
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -100,10 +100,10 @@ func TestJanitorIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stale.Call.Status != "interrupted" || stale.Call.HangupCause != "stale_cleanup" {
+	if stale.Call.State != "ended" || stale.Call.EndReason != "interrupted" || stale.Call.HangupCause != "stale_cleanup" {
 		t.Fatalf("unexpected stale call: %+v", stale.Call)
 	}
-	if len(stale.Legs) != 1 || stale.Legs[0].Status != "ended" {
+	if len(stale.Legs) != 1 || stale.Legs[0].State != "ended" {
 		t.Fatalf("unexpected stale legs: %+v", stale.Legs)
 	}
 
@@ -111,7 +111,7 @@ func TestJanitorIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if live.Call.Status != "bridged" {
+	if live.Call.State != "bridged" {
 		t.Fatalf("live call was modified: %+v", live.Call)
 	}
 }

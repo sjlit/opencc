@@ -17,9 +17,9 @@ func TestUserEndpointGateway(t *testing.T) {
 	cfg := Config{
 		Gateway: "edge",
 		Headers: HeaderNames{
-			Domain:    "X-Tenant",
-			CallUUID:  "X-Call",
-			Extension: "X-Ext",
+			Domain:       "X-Tenant",
+			CallID:       "X-Call",
+			DeviceNumber: "X-Ext",
 		},
 	}
 	endpoint, vars := cfg.UserEndpoint("example.com", "1001")
@@ -32,9 +32,9 @@ func TestUserEndpointGateway(t *testing.T) {
 	if vars["sip_h_X-Tenant"] != "example.com" || vars["sip_h_X-Ext"] != "1001" {
 		t.Fatalf("headers = %v", vars)
 	}
-	cfg.ApplyCallUUID(vars, "call-1")
+	cfg.ApplyCallID(vars, "call-1")
 	if vars["sip_h_X-Call"] != "call-1" {
-		t.Fatalf("call uuid header = %q", vars["sip_h_X-Call"])
+		t.Fatalf("call id header = %q", vars["sip_h_X-Call"])
 	}
 }
 
@@ -44,7 +44,7 @@ func TestUserEndpointAddress(t *testing.T) {
 	if endpoint != "sofia/internal/sip:1001@kamailio.example.com:5060" {
 		t.Fatalf("endpoint = %q", endpoint)
 	}
-	if vars["sip_h_X-CC-Domain"] != "example.com" || vars["sip_h_X-CC-Extension"] != "1001" {
+	if vars["sip_h_X-CC-Domain"] != "example.com" || vars["sip_h_X-CC-Device-Number"] != "1001" {
 		t.Fatalf("headers = %v", vars)
 	}
 }

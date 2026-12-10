@@ -23,6 +23,7 @@ const (
 	defaultTTSEngine     = "tts_commandline"
 	defaultAnnounceText  = "您当前排在第{position}位，请稍候。"
 	maxAnnounceTextBytes = 255
+	maxQueueWaitingCalls = 10000
 )
 
 // NormalizeQueueDefinition applies defaults, validates values and normalizes
@@ -73,11 +74,14 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	if def.WrapUp > maxWrapUp {
 		def.WrapUp = maxWrapUp
 	}
-	if def.MaxWaiting < 0 {
-		def.MaxWaiting = 0
+	if def.MaxWaitingCalls < -1 {
+		def.MaxWaitingCalls = -1
 	}
-	if def.ServiceLevel <= 0 {
-		def.ServiceLevel = 20 * time.Second
+	if def.MaxWaitingCalls > maxQueueWaitingCalls {
+		def.MaxWaitingCalls = maxQueueWaitingCalls
+	}
+	if def.ServiceLevelTarget <= 0 {
+		def.ServiceLevelTarget = 20 * time.Second
 	}
 	if def.AnnounceInterval < 0 {
 		def.AnnounceInterval = 0
@@ -129,24 +133,22 @@ func queueMediaSound(moh string) string {
 }
 
 func normalizeQueueMembers(members []QueueMember) ([]QueueMember, error) {
-	seen := make(map[string]struct{}, len(members))
+	seen := make(map[uint64]struct{}, len(members))
 	out := make([]QueueMember, 0, len(members))
 	for _, member := range members {
-		extension := strings.TrimSpace(member.Extension)
-		if !agentPattern.MatchString(extension) {
-			return nil, fmt.Errorf("%w: invalid queue member %q", telephony.ErrInvalidArgument, member.Extension)
+		if member.UserID == 0 {
+			return nil, fmt.Errorf("%w: invalid queue member user_id", telephony.ErrInvalidArgument)
 		}
-		if _, ok := seen[extension]; ok {
+		if _, ok := seen[member.UserID]; ok {
 			continue
 		}
-		seen[extension] = struct{}{}
+		seen[member.UserID] = struct{}{}
 		if member.Penalty < 0 {
 			member.Penalty = 0
 		}
 		if member.Penalty > 10000 {
 			member.Penalty = 10000
 		}
-		member.Extension = extension
 		out = append(out, member)
 	}
 	return out, nil

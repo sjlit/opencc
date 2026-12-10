@@ -17,15 +17,15 @@ var (
 	ErrTokenInvalid = errors.New("invalid access token")
 )
 
-// Claims is the access token payload. Domain/username/role/extension are
+// Claims is the access token payload. Domain/username/role/device number are
 // informational for clients; the server always reloads the authoritative
 // values from the users table.
 type Claims struct {
-	Domain    string `json:"domain"`
-	Username  string `json:"username"`
-	Role      string `json:"role,omitempty"`
-	Extension string `json:"ext,omitempty"`
-	SessionID string `json:"sid"`
+	Domain              string `json:"domain"`
+	Username            string `json:"username"`
+	Role                string `json:"role,omitempty"`
+	PrimaryDeviceNumber string `json:"device_number,omitempty"`
+	SessionID           string `json:"sid"`
 	jwt.RegisteredClaims
 }
 
@@ -49,18 +49,18 @@ func (t *Tokens) Issue(user store.User, sessionID string) (string, time.Time, er
 	now := time.Now()
 	expiresAt := now.Add(t.accessTTL)
 	claims := Claims{
-		Domain:    user.Domain,
-		Username:  user.Username,
-		Role:      user.Role,
-		Extension: user.Extension,
-		SessionID: sessionID,
-		Issuer:    t.issuer,
-		Audience:  jwt.ClaimStrings{t.audience},
-		Subject:   strconv.FormatUint(user.ID, 10),
-		ID:        uuid.NewString(),
-		IssuedAt:  jwt.NewNumericDate(now),
-		NotBefore: jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(expiresAt),
+		Domain:              user.Domain,
+		Username:            user.Username,
+		Role:                user.Role,
+		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
+		SessionID:           sessionID,
+		Issuer:              t.issuer,
+		Audience:            jwt.ClaimStrings{t.audience},
+		Subject:             strconv.FormatUint(user.ID, 10),
+		ID:                  uuid.NewString(),
+		IssuedAt:            jwt.NewNumericDate(now),
+		NotBefore:           jwt.NewNumericDate(now),
+		ExpiresAt:           jwt.NewNumericDate(expiresAt),
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(t.secret)
 	if err != nil {

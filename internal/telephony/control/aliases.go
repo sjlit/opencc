@@ -15,14 +15,15 @@ type (
 	CallInfo = types.CallInfo
 	LegInfo  = types.LegInfo
 
-	ExtensionBinding  = registry.ExtensionBinding
-	ExtensionRegistry = registry.ExtensionRegistry
-	DeviceRegistry    = registry.DeviceRegistry
-	ExtensionInfo     = registry.ExtensionInfo
-	ExtensionCall     = registry.ExtensionCall
-	ExtensionKey      = registry.ExtensionKey
-	Registration      = registry.Registration
-	AgentInfo         = registry.AgentInfo
+	DeviceBinding  = registry.DeviceBinding
+	DeviceRegistry = registry.DeviceRegistry
+	DeviceInfo     = registry.DeviceInfo
+	DeviceCall     = registry.DeviceCall
+	DeviceKey      = registry.DeviceKey
+	DeviceUser     = registry.DeviceUser
+	Registration   = registry.Registration
+	AgentView      = registry.AgentView
+	AcdState       = registry.AcdState
 
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
@@ -44,16 +45,16 @@ const (
 	LegBridged  = types.LegBridged
 	LegEnded    = types.LegEnded
 
-	ExtensionIdle     = registry.ExtensionIdle
-	ExtensionReserved = registry.ExtensionReserved
-	ExtensionRinging  = registry.ExtensionRinging
-	ExtensionTalking  = registry.ExtensionTalking
-	ExtensionHeld     = registry.ExtensionHeld
+	DeviceIdle     = registry.DeviceIdle
+	DeviceReserved = registry.DeviceReserved
+	DeviceRinging  = registry.DeviceRinging
+	DeviceTalking  = registry.DeviceTalking
+	DeviceHeld     = registry.DeviceHeld
 
-	AgentLoggedOut = registry.AgentLoggedOut
-	AgentAvailable = registry.AgentAvailable
-	AgentPaused    = registry.AgentPaused
-	AgentWrapUp    = registry.AgentWrapUp
+	AcdLoggedOut = registry.AcdStateLoggedOut
+	AcdAvailable = registry.AcdStateAvailable
+	AcdPaused    = registry.AcdStatePaused
+	AcdWrapUp    = registry.AcdStateWrapUp
 )
 
 var (
@@ -63,7 +64,9 @@ var (
 	ErrNodeUnavailable = types.ErrNodeUnavailable
 	ErrNoActiveCall    = types.ErrNoActiveCall
 
-	ErrExtensionBusy = registry.ErrExtensionBusy
+	ErrDeviceBusy    = registry.ErrDeviceBusy
+	ErrDeviceInUse   = registry.ErrDeviceInUse
+	ErrUserBusy      = registry.ErrUserBusy
 	ErrAgentNotFound = registry.ErrAgentNotFound
 
 	ErrCrossNodeTransfer   = domain.ErrCrossNodeTransfer
@@ -74,7 +77,7 @@ var (
 	DomainFromEvent     = domain.DomainFromEvent
 	BaseDomainFromEvent = domain.BaseDomainFromEvent
 	NewDomainRouter     = domain.NewDomainRouter
-	NewExtensionKey     = registry.NewExtensionKey
+	NewDeviceKey        = registry.NewDeviceKey
 
 	ErrInboxFull = call.ErrInboxFull
 )

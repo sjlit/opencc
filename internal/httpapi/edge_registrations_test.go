@@ -25,13 +25,13 @@ func TestEdgeRegistrationPush(t *testing.T) {
 	register := `{
 		"event":"register",
 		"domain":"Example.COM",
-		"extension":"1001",
+		"device_number":"1001",
 		"contact":"sip:1001@203.0.113.10:5060",
-		"received":"203.0.113.10:5060",
+		"received_from":"203.0.113.10:5060",
 		"user_agent":"MicroSIP/3.21.3",
 		"profile":"edge",
 		"registrar":"kamailio-1",
-		"expires":60
+		"expires_in_seconds":60
 	}`
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/sip/registrations", strings.NewReader(register))
@@ -49,12 +49,12 @@ func TestEdgeRegistrationPush(t *testing.T) {
 		t.Fatalf("register status = %d: %s", rec.Code, rec.Body.String())
 	}
 	reg, ok := mgr.Devices().Registration("example.com", "1001")
-	if !ok || !reg.Registered || reg.Node != "kamailio-1" || reg.NetworkPort != 5060 {
+	if !ok || !reg.Registered || reg.Registrar != "kamailio-1" || reg.NetworkPort != 5060 {
 		t.Fatalf("unexpected registration: %+v ok=%v", reg, ok)
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/internal/sip/registrations",
-		strings.NewReader(`{"event":"unregister","domain":"example.com","extension":"1001"}`))
+		strings.NewReader(`{"event":"unregister","domain":"example.com","device_number":"1001"}`))
 	req.Header.Set("X-OpenCC-Edge-Token", "edge-secret")
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -75,7 +75,7 @@ func TestEdgeRegistrationPushCIDR(t *testing.T) {
 	cfg.Telephony.Edge.AllowedCIDRs = []string{"10.0.0.0/8"}
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr})
 
-	body := `{"event":"register","domain":"example.com","extension":"1001","expires":60}`
+	body := `{"event":"register","domain":"example.com","device_number":"1001","expires_in_seconds":60}`
 	req := httptest.NewRequest(http.MethodPost, "/internal/sip/registrations", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -101,7 +101,7 @@ func TestEdgeRegistrationRejectsInvalidPayload(t *testing.T) {
 	cfg.Telephony.Edge.PushToken = "edge-secret"
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr})
 
-	body := `{"event":"register","domain":"bad domain","extension":"1001","expires":60}`
+	body := `{"event":"register","domain":"bad domain","device_number":"1001","expires_in_seconds":60}`
 	req := httptest.NewRequest(http.MethodPost, "/internal/sip/registrations", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer edge-secret")
 	rec := httptest.NewRecorder()

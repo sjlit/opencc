@@ -1,3 +1,4 @@
+> **Historical document.** It predates the v2 user/device model; API paths and ESL names are retained for design history only. See `docs/glossary.md`.
 # Stage 2 Design
 
 本文档定义阶段 2（IVR / ACD / 呼叫控制）在现有模块化单体中的边界。原则是：

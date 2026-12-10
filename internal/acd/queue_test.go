@@ -51,3 +51,25 @@ func TestNormalizeQueueMOH(t *testing.T) {
 		t.Fatalf("expected invalid tts voice, got %v", err)
 	}
 }
+
+func TestNormalizeQueueWaitingCalls(t *testing.T) {
+	tests := []struct {
+		in   int
+		want int
+	}{
+		{in: -2, want: -1},
+		{in: -1, want: -1},
+		{in: 0, want: 0},
+		{in: 500, want: 500},
+		{in: maxQueueWaitingCalls + 1, want: maxQueueWaitingCalls},
+	}
+	for _, tt := range tests {
+		def := QueueDefinition{Domain: "example.com", Name: "support", Enabled: true, MaxWaitingCalls: tt.in}
+		if err := NormalizeQueueDefinition(&def); err != nil {
+			t.Fatal(err)
+		}
+		if def.MaxWaitingCalls != tt.want {
+			t.Fatalf("MaxWaitingCalls(%d) = %d, want %d", tt.in, def.MaxWaitingCalls, tt.want)
+		}
+	}
+}

@@ -76,24 +76,24 @@ func (f *Flow) Validate() error {
 	}
 	for i := range f.Nodes {
 		node := &f.Nodes[i]
-		if node.Runable == "" {
-			return fmt.Errorf("flow node %q has no runable", node.ID)
+		if node.Runnable == "" {
+			return fmt.Errorf("flow node %q has no runnable", node.ID)
 		}
-		if _, ok := knownRunables[node.Runable]; !ok {
-			return fmt.Errorf("flow node %q has unknown runable %q", node.ID, node.Runable)
+		if _, ok := knownRunables[node.Runnable]; !ok {
+			return fmt.Errorf("flow node %q has unknown runnable %q", node.ID, node.Runnable)
 		}
-		if node.Runable == "queue" {
-			value, ok := node.Args["queue"]
+		if node.Runnable == "queue" {
+			value, ok := node.Arguments["queue_name"]
 			if !ok || strings.TrimSpace(fmt.Sprint(value)) == "" {
 				return fmt.Errorf("flow node %q queue is required", node.ID)
 			}
 		}
-		for _, next := range node.Nexts {
+		for _, next := range node.Transitions {
 			if strings.TrimSpace(next.Result) == "" {
 				return fmt.Errorf("flow node %q has empty next result", node.ID)
 			}
-			if f.Node(next.Target) == nil {
-				return fmt.Errorf("flow node %q references missing target %q", node.ID, next.Target)
+			if f.Node(next.Next) == nil {
+				return fmt.Errorf("flow node %q references missing target %q", node.ID, next.Next)
 			}
 		}
 	}
@@ -104,9 +104,9 @@ func (f *Flow) Next(current *Node, result string) (*Node, bool) {
 	if current == nil {
 		return nil, false
 	}
-	for _, next := range current.Nexts {
+	for _, next := range current.Transitions {
 		if next.Result == result {
-			node := f.Node(next.Target)
+			node := f.Node(next.Next)
 			if node != nil {
 				return node, true
 			}
@@ -115,9 +115,9 @@ func (f *Flow) Next(current *Node, result string) (*Node, bool) {
 	// A node with an explicit error edge should also catch timeout/overflow
 	// unless it defines a dedicated edge.
 	if result == ResultTimeout || result == ResultOverflow {
-		for _, next := range current.Nexts {
+		for _, next := range current.Transitions {
 			if next.Result == ResultError {
-				if node := f.Node(next.Target); node != nil {
+				if node := f.Node(next.Next); node != nil {
 					return node, true
 				}
 			}

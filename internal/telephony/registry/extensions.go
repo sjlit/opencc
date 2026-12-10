@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	domainPattern    = types.DomainPattern
-	extensionPattern = types.ExtensionPattern
+	domainPattern       = types.DomainPattern
+	deviceNumberPattern = types.DeviceNumberPattern
 )
 
 type (
@@ -22,42 +22,55 @@ type (
 
 func normalizeDomain(raw string) string { return domain.NormalizeDomain(raw) }
 
-var ErrExtensionBusy = errors.New("extension is busy")
-
-var ErrInvalidArgument = types.ErrInvalidArgument
-
-type ExtensionState string
-
-const (
-	ExtensionIdle     ExtensionState = "idle"
-	ExtensionReserved ExtensionState = "reserved"
-	ExtensionRinging  ExtensionState = "ringing"
-	ExtensionTalking  ExtensionState = "talking"
-	ExtensionHeld     ExtensionState = "held"
+var (
+	ErrDeviceBusy      = errors.New("device is busy")
+	ErrDeviceInUse     = errors.New("device is already in use by another user")
+	ErrUserBusy        = errors.New("user is busy")
+	ErrInvalidArgument = types.ErrInvalidArgument
 )
 
-const extensionReservationTTL = 60 * time.Second
+type DeviceState string
 
-// ExtensionReservationTTL is the maximum time a reservation may exist before
-// call control treats the extension as free.
-const ExtensionReservationTTL = extensionReservationTTL
+const (
+	DeviceIdle     DeviceState = "idle"
+	DeviceReserved DeviceState = "reserved"
+	DeviceRinging  DeviceState = "ringing"
+	DeviceTalking  DeviceState = "talking"
+	DeviceHeld     DeviceState = "held"
+)
 
-// ExtensionKey scopes an extension to a domain. The same extension number may
-// exist in different domains, including on the same FreeSWITCH node.
-type ExtensionKey struct {
-	Domain    string
-	Extension string
+const deviceReservationTTL = 60 * time.Second
+
+// DeviceReservationTTL is the maximum time a reservation may exist before
+// call control treats the device as free.
+const DeviceReservationTTL = deviceReservationTTL
+
+// DeviceKey scopes a device number to a domain. The same number may exist in
+// different domains, including on the same FreeSWITCH node.
+type DeviceKey struct {
+	Domain string
+	Number string
 }
 
-func NewExtensionKey(domain, extension string) ExtensionKey {
-	return ExtensionKey{
-		Domain:    normalizeDomain(domain),
-		Extension: strings.TrimSpace(extension),
+func NewDeviceKey(domain, number string) DeviceKey {
+	return DeviceKey{
+		Domain: normalizeDomain(domain),
+		Number: strings.TrimSpace(number),
 	}
 }
 
-// ExtensionCall is the active call currently associated with an extension.
-type ExtensionCall struct {
+// UserKey identifies one API user inside one domain.
+type UserKey struct {
+	Domain string
+	UserID uint64
+}
+
+func NewUserKey(domain string, userID uint64) UserKey {
+	return UserKey{Domain: normalizeDomain(domain), UserID: userID}
+}
+
+// DeviceCall is the active call currently associated with a device.
+type DeviceCall struct {
 	CallID    string    `json:"call_id"`
 	Node      string    `json:"node"`
 	Domain    string    `json:"domain,omitempty"`
@@ -65,92 +78,95 @@ type ExtensionCall struct {
 	Direction string    `json:"direction,omitempty"`
 	Peer      string    `json:"peer,omitempty"`
 	LegID     string    `json:"leg_id"`
-	Role      string    `json:"role,omitempty"`
+	LegRole   string    `json:"leg_role,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 }
 
+// DeviceUser is the user currently logged into a device for ACD.
+type DeviceUser struct {
+	UserID   uint64   `json:"user_id"`
+	ACDState AcdState `json:"acd_state"`
+}
+
 // Registration is the last SIP registration state reported by FreeSWITCH for
-// one extension. It is runtime state: it is not persisted and is rebuilt from
+// one device. It is runtime state: it is not persisted and is rebuilt from
 // sofia::register / sofia::unregister events after a restart.
 type Registration struct {
 	Registered   bool       `json:"registered"`
 	Contact      string     `json:"contact,omitempty"`
 	UserAgent    string     `json:"user_agent,omitempty"`
 	Profile      string     `json:"profile,omitempty"`
-	Node         string     `json:"node,omitempty"`
+	Registrar    string     `json:"registrar,omitempty"`
 	NetworkIP    string     `json:"network_ip,omitempty"`
 	NetworkPort  int        `json:"network_port,omitempty"`
 	RegisteredAt *time.Time `json:"registered_at,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 
-	// lastSeen is updated on every event or reconciliation upsert. It is used
-	// to avoid deleting a registration that a live event refreshed while a
-	// reconnect reconciliation query was in flight.
 	lastSeen time.Time
 }
 
-// ExtensionInfo is the public extension state. An extension can have at most
-// one active call; Call is nil while the extension is idle.
-type ExtensionInfo struct {
-	Extension    string         `json:"extension"`
-	Domain       string         `json:"domain,omitempty"`
-	State        string         `json:"state"`
-	Registration Registration   `json:"registration"`
-	Agent        *AgentInfo     `json:"agent,omitempty"`
-	Call         *ExtensionCall `json:"call,omitempty"`
+// DeviceInfo is the public device state. A device has at most one active call.
+type DeviceInfo struct {
+	Domain       string       `json:"domain,omitempty"`
+	Number       string       `json:"number"`
+	State        string       `json:"state"`
+	Registration Registration `json:"registration"`
+	CurrentUser  *DeviceUser  `json:"current_user,omitempty"`
+	Call         *DeviceCall  `json:"call,omitempty"`
 }
 
-// ExtensionBinding links one extension in one domain to one leg of a call.
-// The leg belongs to the extension; the peer leg is the other party.
-type ExtensionBinding struct {
-	Extension string
-	Domain    string
-	CallKey   CallKey
-	LegID     string
-	LegIDs    map[LegKey]struct{}
-	Role      string
-	Direction string
-	Peer      string
-	StartedAt time.Time
-	Reserved  bool
+// DeviceBinding links one device in one domain to one leg of a call.
+type DeviceBinding struct {
+	DeviceNumber string
+	Domain       string
+	CallKey      CallKey
+	LegID        string
+	LegIDs       map[LegKey]struct{}
+	LegRole      string
+	Direction    string
+	Peer         string
+	StartedAt    time.Time
+	Reserved     bool
 }
 
-// ExtensionRegistry is the single owner of per-device runtime state: the
-// extension -> active call map, reservations, ACD agent availability, the
-// current queue assignment and SIP registration state. It is intentionally
-// separate from the Call Actor:
-// the registry answers "is this device free for this purpose?" atomically
-// before a call is originated or queued. ACD must never keep a second copy of
-// these fields.
-type ExtensionRegistry struct {
+// DeviceRegistry is the single owner of per-device runtime state: the
+// device -> active call map, reservations, SIP registration, the device
+// currently used by each ACD user, and the user's ACD availability.
+type DeviceRegistry struct {
 	mutex         sync.RWMutex
-	byExtension   map[ExtensionKey]ExtensionBinding
-	byLeg         map[LegKey]ExtensionKey
-	agents        map[ExtensionKey]*agentRuntime
-	registrations map[ExtensionKey]Registration
+	byDevice      map[DeviceKey]DeviceBinding
+	byLeg         map[LegKey]DeviceKey
+	users         map[UserKey]*userRuntime
+	registrations map[DeviceKey]Registration
+	// deviceSessions and userSessions are kept in sync: a user is logged into
+	// at most one device and a device hosts at most one user.
+	deviceSessions map[DeviceKey]UserKey
+	userSessions   map[UserKey]DeviceKey
 	// registrationCleared keeps short-lived tombstones so a reconnect
 	// reconciliation query that started before an unregister cannot resurrect
 	// the registration with stale query data.
-	registrationCleared map[ExtensionKey]time.Time
+	registrationCleared map[DeviceKey]time.Time
 	requireRegistration bool
 }
 
 const registrationTombstoneTTL = 10 * time.Minute
 
-func NewExtensionRegistry() *ExtensionRegistry {
-	return &ExtensionRegistry{
-		byExtension:         make(map[ExtensionKey]ExtensionBinding),
-		byLeg:               make(map[LegKey]ExtensionKey),
-		agents:              make(map[ExtensionKey]*agentRuntime),
-		registrations:       make(map[ExtensionKey]Registration),
-		registrationCleared: make(map[ExtensionKey]time.Time),
+func NewDeviceRegistry() *DeviceRegistry {
+	return &DeviceRegistry{
+		byDevice:            make(map[DeviceKey]DeviceBinding),
+		byLeg:               make(map[LegKey]DeviceKey),
+		users:               make(map[UserKey]*userRuntime),
+		registrations:       make(map[DeviceKey]Registration),
+		deviceSessions:      make(map[DeviceKey]UserKey),
+		userSessions:        make(map[UserKey]DeviceKey),
+		registrationCleared: make(map[DeviceKey]time.Time),
 	}
 }
 
 // SetRequireRegistration makes ACD availability depend on a live SIP
 // registration. It is enabled by the application when an external registrar
-// or edge is configured; the zero value keeps the legacy behavior for tests.
-func (r *ExtensionRegistry) SetRequireRegistration(required bool) {
+// or edge is configured, or when a domain is served by multiple nodes.
+func (r *DeviceRegistry) SetRequireRegistration(required bool) {
 	if r == nil {
 		return
 	}
@@ -159,9 +175,7 @@ func (r *ExtensionRegistry) SetRequireRegistration(required bool) {
 	r.mutex.Unlock()
 }
 
-// RegistrationRequired reports whether ACD availability requires a live SIP
-// registration.
-func (r *ExtensionRegistry) RegistrationRequired() bool {
+func (r *DeviceRegistry) RegistrationRequired() bool {
 	if r == nil {
 		return false
 	}
@@ -170,13 +184,13 @@ func (r *ExtensionRegistry) RegistrationRequired() bool {
 	return r.requireRegistration
 }
 
-// Bind associates an extension with a leg. Re-binding the same call and leg is
-// idempotent. A second active call for the same domain/extension is rejected.
-func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
-	binding.Extension = strings.TrimSpace(binding.Extension)
+// Bind associates a device with a leg. Re-binding the same call and leg is
+// idempotent. A second active call for the same domain/device is rejected.
+func (r *DeviceRegistry) Bind(binding DeviceBinding) error {
+	binding.DeviceNumber = strings.TrimSpace(binding.DeviceNumber)
 	binding.Domain = normalizeDomain(binding.Domain)
 	binding.LegID = strings.TrimSpace(binding.LegID)
-	if binding.Extension == "" || binding.Domain == "" || binding.LegID == "" || binding.CallKey.ID == "" {
+	if binding.DeviceNumber == "" || binding.Domain == "" || binding.LegID == "" || binding.CallKey.ID == "" {
 		return ErrInvalidArgument
 	}
 	legKey := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
@@ -184,42 +198,37 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 		binding.LegIDs = make(map[LegKey]struct{}, 1)
 	}
 	binding.LegIDs[legKey] = struct{}{}
-	key := NewExtensionKey(binding.Domain, binding.Extension)
+	key := NewDeviceKey(binding.Domain, binding.DeviceNumber)
 
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
-	existing, ok := r.byExtension[key]
-	if ok && existing.Reserved && now.Sub(existing.StartedAt) >= extensionReservationTTL {
+	existing, ok := r.byDevice[key]
+	if ok && existing.Reserved && now.Sub(existing.StartedAt) >= deviceReservationTTL {
 		r.dropExpiredReservationLocked(key, existing, now)
 		ok = false
 	}
 	if ok {
 		if existing.Reserved {
 			if existing.CallKey.ID != binding.CallKey.ID {
-				return ErrExtensionBusy
+				return ErrDeviceBusy
 			}
 			if existing.CallKey.Node != "" && binding.CallKey.Node != "" && existing.CallKey.Node != binding.CallKey.Node {
-				return ErrExtensionBusy
+				return ErrDeviceBusy
 			}
-			// Keep the reservation timestamp as the start of the allocation.
 			binding.StartedAt = existing.StartedAt
 		} else if existing.CallKey == binding.CallKey {
-			// Some endpoints expose the same extension on more than one leg
-			// of one call. Track every leg, but keep the first as the anchor.
 			if existing.LegIDs == nil {
 				existing.LegIDs = make(map[LegKey]struct{}, 1)
 				existing.LegIDs[LegKey{Node: existing.CallKey.Node, ID: existing.LegID}] = struct{}{}
 			}
 			existing.LegIDs[legKey] = struct{}{}
 			if existing.LegID != binding.LegID {
-				r.byExtension[key] = existing
+				r.byDevice[key] = existing
 				r.byLeg[legKey] = key
 				return nil
 			}
-			// The binding is refreshed by every call event; keep the original
-			// start time and any metadata that a later event omitted.
 			binding.StartedAt = existing.StartedAt
 			for id := range existing.LegIDs {
 				binding.LegIDs[id] = struct{}{}
@@ -230,49 +239,46 @@ func (r *ExtensionRegistry) Bind(binding ExtensionBinding) error {
 			if binding.Peer == "" {
 				binding.Peer = existing.Peer
 			}
-			if binding.Role == "" {
-				binding.Role = existing.Role
+			if binding.LegRole == "" {
+				binding.LegRole = existing.LegRole
 			}
 			if binding.Direction == "" {
 				binding.Direction = existing.Direction
 			}
 		} else {
-			return ErrExtensionBusy
+			return ErrDeviceBusy
 		}
 	}
-	r.byExtension[key] = binding
+	r.byDevice[key] = binding
 	for id := range binding.LegIDs {
 		r.byLeg[id] = key
 	}
 	return nil
 }
 
-func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, bool) {
-	key := NewExtensionKey(domain, extension)
-	if key.Extension == "" || key.Domain == "" {
-		return ExtensionBinding{}, false
+func (r *DeviceRegistry) Get(domain, number string) (DeviceBinding, bool) {
+	key := NewDeviceKey(domain, number)
+	if key.Number == "" || key.Domain == "" {
+		return DeviceBinding{}, false
 	}
 	now := time.Now()
 	r.mutex.RLock()
-	binding, ok := r.byExtension[key]
+	binding, ok := r.byDevice[key]
 	r.mutex.RUnlock()
 	if !ok {
-		return ExtensionBinding{}, false
+		return DeviceBinding{}, false
 	}
-	if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
-		// Expired reservations are treated as free. Re-check under the write
-		// lock: another goroutine may have rebound the extension between the
-		// read lock and this point.
+	if binding.Reserved && now.Sub(binding.StartedAt) >= deviceReservationTTL {
 		r.mutex.Lock()
-		current, found := r.byExtension[key]
+		current, found := r.byDevice[key]
 		if !found {
 			r.mutex.Unlock()
-			return ExtensionBinding{}, false
+			return DeviceBinding{}, false
 		}
-		if current.Reserved && now.Sub(current.StartedAt) >= extensionReservationTTL {
+		if current.Reserved && now.Sub(current.StartedAt) >= deviceReservationTTL {
 			r.dropExpiredReservationLocked(key, current, now)
 			r.mutex.Unlock()
-			return ExtensionBinding{}, false
+			return DeviceBinding{}, false
 		}
 		result := cloneBinding(current)
 		r.mutex.Unlock()
@@ -281,8 +287,7 @@ func (r *ExtensionRegistry) Get(domain, extension string) (ExtensionBinding, boo
 	return cloneBinding(binding), true
 }
 
-// cloneBinding copies the leg set so callers cannot mutate registry state.
-func cloneBinding(binding ExtensionBinding) ExtensionBinding {
+func cloneBinding(binding DeviceBinding) DeviceBinding {
 	if binding.LegIDs == nil {
 		return binding
 	}
@@ -294,11 +299,10 @@ func cloneBinding(binding ExtensionBinding) ExtensionBinding {
 	return binding
 }
 
-// SetRegistration records the latest SIP registration for an extension. The
-// caller is responsible for filtering unregister/expire events first.
-func (r *ExtensionRegistry) SetRegistration(domain, extension string, reg Registration) {
-	key := NewExtensionKey(domain, extension)
-	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+// SetRegistration records the latest SIP registration for a device.
+func (r *DeviceRegistry) SetRegistration(domain, number string, reg Registration) {
+	key := NewDeviceKey(domain, number)
+	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
 		return
 	}
 	now := time.Now()
@@ -314,12 +318,10 @@ func (r *ExtensionRegistry) SetRegistration(domain, extension string, reg Regist
 }
 
 // SetRegistrationFromSync applies one registration read from
-// `show registrations as json`. It refuses to overwrite state that changed
-// after the query started, so a concurrent unregister cannot be resurrected
-// and a concurrent live registration keeps its fresher contact data.
-func (r *ExtensionRegistry) SetRegistrationFromSync(domain, extension string, reg Registration, queryStarted time.Time) bool {
-	key := NewExtensionKey(domain, extension)
-	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+// `show registrations as json`.
+func (r *DeviceRegistry) SetRegistrationFromSync(domain, number string, reg Registration, queryStarted time.Time) bool {
+	key := NewDeviceKey(domain, number)
+	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
 		return false
 	}
 	now := time.Now()
@@ -343,13 +345,11 @@ func (r *ExtensionRegistry) SetRegistrationFromSync(domain, extension string, re
 	return true
 }
 
-// ReconcileNodeRegistrations removes registrations for node that are absent
-// from seen. Entries refreshed after startedAt are left alone so a live
-// registration event that races with the reconciliation query is not lost.
-// It returns the number of removed entries.
-func (r *ExtensionRegistry) ReconcileNodeRegistrations(node string, seen map[ExtensionKey]struct{}, startedAt time.Time) int {
-	node = strings.TrimSpace(node)
-	if node == "" {
+// ReconcileNodeRegistrations removes registrations for registrar that are
+// absent from seen.
+func (r *DeviceRegistry) ReconcileNodeRegistrations(registrar string, seen map[DeviceKey]struct{}, startedAt time.Time) int {
+	registrar = strings.TrimSpace(registrar)
+	if registrar == "" {
 		return 0
 	}
 	now := time.Now()
@@ -357,7 +357,7 @@ func (r *ExtensionRegistry) ReconcileNodeRegistrations(node string, seen map[Ext
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	for key, reg := range r.registrations {
-		if reg.Node != node {
+		if reg.Registrar != registrar {
 			continue
 		}
 		if _, ok := seen[key]; ok {
@@ -377,27 +377,23 @@ func (r *ExtensionRegistry) ReconcileNodeRegistrations(node string, seen map[Ext
 	return removed
 }
 
-// ClearRegistration removes the SIP registration state for an extension.
-func (r *ExtensionRegistry) ClearRegistration(domain, extension string) {
-	key := NewExtensionKey(domain, extension)
-	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+func (r *DeviceRegistry) ClearRegistration(domain, number string) {
+	key := NewDeviceKey(domain, number)
+	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
 		return
 	}
 	now := time.Now()
 	r.mutex.Lock()
 	delete(r.registrations, key)
 	if r.registrationCleared == nil {
-		r.registrationCleared = make(map[ExtensionKey]time.Time)
+		r.registrationCleared = make(map[DeviceKey]time.Time)
 	}
 	r.registrationCleared[key] = now
 	r.pruneRegistrationClearedLocked(now)
 	r.mutex.Unlock()
 }
 
-// SweepExpiredRegistrations removes registrations whose expiry has passed.
-// Agent availability already checks expiry lazily; the sweep keeps the
-// registry from retaining dead entries indefinitely.
-func (r *ExtensionRegistry) SweepExpiredRegistrations(now time.Time) int {
+func (r *DeviceRegistry) SweepExpiredRegistrations(now time.Time) int {
 	if r == nil {
 		return 0
 	}
@@ -413,7 +409,7 @@ func (r *ExtensionRegistry) SweepExpiredRegistrations(now time.Time) int {
 	return removed
 }
 
-func (r *ExtensionRegistry) pruneRegistrationClearedLocked(now time.Time) {
+func (r *DeviceRegistry) pruneRegistrationClearedLocked(now time.Time) {
 	for key, clearedAt := range r.registrationCleared {
 		if now.Sub(clearedAt) > registrationTombstoneTTL {
 			delete(r.registrationCleared, key)
@@ -421,12 +417,9 @@ func (r *ExtensionRegistry) pruneRegistrationClearedLocked(now time.Time) {
 	}
 }
 
-// Registration returns the current registration. Expired registrations are
-// removed lazily on read, so a missed sofia::expire event cannot leave an
-// extension permanently "registered".
-func (r *ExtensionRegistry) Registration(domain, extension string) (Registration, bool) {
-	key := NewExtensionKey(domain, extension)
-	if !domainPattern.MatchString(key.Domain) || !extensionPattern.MatchString(key.Extension) {
+func (r *DeviceRegistry) Registration(domain, number string) (Registration, bool) {
+	key := NewDeviceKey(domain, number)
+	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
 		return Registration{}, false
 	}
 	now := time.Now()
@@ -443,102 +436,85 @@ func (r *ExtensionRegistry) Registration(domain, extension string) (Registration
 	return reg, true
 }
 
-func (r *ExtensionRegistry) Busy(domain, extension string) bool {
-	_, ok := r.Get(domain, extension)
+func (r *DeviceRegistry) Busy(domain, number string) bool {
+	_, ok := r.Get(domain, number)
 	return ok
 }
 
-// TryReserve marks an extension busy before the corresponding call exists.
-// This closes the check-then-originate race for ACD and outbound originate.
-// node is the intended FreeSWITCH node; a later CHANNEL_CREATE on another
-// node must not consume the reservation.
-func (r *ExtensionRegistry) TryReserve(domain, extension, callID, node string) error {
+// TryReserve marks a device busy before the corresponding call exists.
+func (r *DeviceRegistry) TryReserve(domain, number, callID, node string) error {
 	domain = normalizeDomain(domain)
-	extension = strings.TrimSpace(extension)
+	number = strings.TrimSpace(number)
 	callID = strings.TrimSpace(callID)
 	node = strings.TrimSpace(node)
-	if domain == "" || extension == "" || callID == "" || node == "" {
+	if domain == "" || number == "" || callID == "" || node == "" {
 		return ErrInvalidArgument
 	}
-	key := NewExtensionKey(domain, extension)
+	key := NewDeviceKey(domain, number)
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	if binding, ok := r.byExtension[key]; ok {
-		if binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
+	if binding, ok := r.byDevice[key]; ok {
+		if binding.Reserved && now.Sub(binding.StartedAt) >= deviceReservationTTL {
 			r.dropExpiredReservationLocked(key, binding, now)
 		} else {
-			return ErrExtensionBusy
+			return ErrDeviceBusy
 		}
 	}
-	r.byExtension[key] = ExtensionBinding{
-		Extension: extension,
-		Domain:    domain,
-		CallKey:   CallKey{Node: node, ID: callID},
-		StartedAt: now,
-		Reserved:  true,
+	r.byDevice[key] = DeviceBinding{
+		DeviceNumber: number,
+		Domain:       domain,
+		CallKey:      CallKey{Node: node, ID: callID},
+		StartedAt:    now,
+		Reserved:     true,
 	}
 	return nil
 }
 
-func (r *ExtensionRegistry) ReleaseReservation(domain, extension, callID string) {
-	key := NewExtensionKey(domain, extension)
+func (r *DeviceRegistry) ReleaseReservation(domain, number, callID string) {
+	key := NewDeviceKey(domain, number)
 	callID = strings.TrimSpace(callID)
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	binding, ok := r.byExtension[key]
+	binding, ok := r.byDevice[key]
 	if ok && binding.Reserved && binding.CallKey.ID == callID {
-		delete(r.byExtension, key)
+		delete(r.byDevice, key)
 	}
 }
 
-func (r *ExtensionRegistry) pruneReservationsLockedAt(now time.Time) {
-	for key, binding := range r.byExtension {
-		if !binding.Reserved || now.Sub(binding.StartedAt) < extensionReservationTTL {
+func (r *DeviceRegistry) pruneReservationsLockedAt(now time.Time) {
+	for key, binding := range r.byDevice {
+		if !binding.Reserved || now.Sub(binding.StartedAt) < deviceReservationTTL {
 			continue
 		}
 		r.dropExpiredReservationLocked(key, binding, now)
 	}
 }
 
-// dropExpiredReservationLocked removes one expired reservation and finishes a
-// matching ACD assignment. Callers must hold the write lock.
-func (r *ExtensionRegistry) dropExpiredReservationLocked(key ExtensionKey, binding ExtensionBinding, now time.Time) {
-	current, ok := r.byExtension[key]
+func (r *DeviceRegistry) dropExpiredReservationLocked(key DeviceKey, binding DeviceBinding, now time.Time) {
+	current, ok := r.byDevice[key]
 	if !ok || !current.Reserved || current.CallKey != binding.CallKey {
 		return
 	}
-	delete(r.byExtension, key)
+	delete(r.byDevice, key)
 	for leg := range binding.LegIDs {
 		if r.byLeg[leg] == key {
 			delete(r.byLeg, leg)
 		}
 	}
-	agent := r.agents[key]
-	if agent == nil || agent.assignment == nil || agent.assignment.CallKey.ID != binding.CallKey.ID {
-		return
-	}
-	if agent.assignment.ConnectedAt.IsZero() {
-		agent.assignment = nil
-		agent.stats.Missed++
-		agent.nextEligibleAt = now.Add(defaultAgentRetryDelay)
-	}
+	r.finishAssignmentForDeviceLocked(key, now, binding.CallKey, false)
 }
 
-// SweepExpiredReservations removes every expired reservation. It runs from a
-// background loop so the event path never has to scan the whole registry.
-func (r *ExtensionRegistry) SweepExpiredReservations() int {
+func (r *DeviceRegistry) SweepExpiredReservations() int {
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	before := len(r.byExtension)
+	before := len(r.byDevice)
 	r.pruneReservationsLockedAt(now)
-	return before - len(r.byExtension)
+	return before - len(r.byDevice)
 }
 
-// ReleaseLeg removes the binding for a leg. It is safe to call for legs that
-// are not associated with an extension.
-func (r *ExtensionRegistry) ReleaseLeg(leg LegKey) {
+func (r *DeviceRegistry) ReleaseLeg(leg LegKey) {
 	leg.Node = strings.TrimSpace(leg.Node)
 	leg.ID = strings.TrimSpace(leg.ID)
 	if leg.ID == "" {
@@ -551,7 +527,7 @@ func (r *ExtensionRegistry) ReleaseLeg(leg LegKey) {
 		return
 	}
 	delete(r.byLeg, leg)
-	binding, ok := r.byExtension[key]
+	binding, ok := r.byDevice[key]
 	if !ok {
 		return
 	}
@@ -559,13 +535,13 @@ func (r *ExtensionRegistry) ReleaseLeg(leg LegKey) {
 	removed := false
 	if binding.LegIDs == nil {
 		if anchor == leg {
-			delete(r.byExtension, key)
+			delete(r.byDevice, key)
 			removed = true
 		}
 	} else {
 		delete(binding.LegIDs, leg)
 		if len(binding.LegIDs) == 0 {
-			delete(r.byExtension, key)
+			delete(r.byDevice, key)
 			removed = true
 		} else {
 			if anchor == leg {
@@ -574,48 +550,135 @@ func (r *ExtensionRegistry) ReleaseLeg(leg LegKey) {
 					break
 				}
 			}
-			r.byExtension[key] = binding
+			r.byDevice[key] = binding
 		}
 	}
 	if removed {
-		if agent := r.agents[key]; agent != nil {
-			r.finishAssignmentLocked(key, agent, time.Now(), binding.CallKey)
-		}
+		r.finishAssignmentForDeviceLocked(key, time.Now(), binding.CallKey, true)
 	}
 }
 
-// ReleaseCall removes every extension binding for a closed call. It is a
-// safety net for missed hangup/destroy events.
-func (r *ExtensionRegistry) ReleaseCall(key CallKey) {
+func (r *DeviceRegistry) ReleaseCall(key CallKey) {
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	for extKey, binding := range r.byExtension {
+	for deviceKey, binding := range r.byDevice {
 		if binding.CallKey != key {
 			continue
 		}
 		if binding.LegIDs == nil {
 			legKey := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
-			if r.byLeg[legKey] == extKey {
+			if r.byLeg[legKey] == deviceKey {
 				delete(r.byLeg, legKey)
 			}
 		} else {
 			for legKey := range binding.LegIDs {
-				if r.byLeg[legKey] == extKey {
+				if r.byLeg[legKey] == deviceKey {
 					delete(r.byLeg, legKey)
 				}
 			}
 		}
-		delete(r.byExtension, extKey)
-		if agent := r.agents[extKey]; agent != nil {
-			r.finishAssignmentLocked(extKey, agent, now, key)
-		}
+		delete(r.byDevice, deviceKey)
+		r.finishAssignmentForDeviceLocked(deviceKey, now, key, true)
 	}
-	// A reservation can disappear before the call is materialised; make sure
-	// no agent assignment is left behind for a closed call.
-	for extKey, agent := range r.agents {
+	for userKey, agent := range r.users {
 		if agent.assignment != nil && agent.assignment.CallKey == key {
-			r.finishAssignmentLocked(extKey, agent, now, key)
+			r.finishAssignmentLocked(userKey, agent, now, key, true)
 		}
 	}
+}
+
+func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, now time.Time, key CallKey, connected bool) {
+	userKey, ok := r.deviceSessions[deviceKey]
+	if !ok {
+		return
+	}
+	agent := r.users[userKey]
+	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != key {
+		return
+	}
+	r.finishAssignmentLocked(userKey, agent, now, key, connected)
+}
+
+// DeviceInfo returns a runtime snapshot for one device.
+func (r *DeviceRegistry) DeviceInfo(domain, number string) (DeviceInfo, bool) {
+	domain = normalizeDomain(domain)
+	number = strings.TrimSpace(number)
+	key := NewDeviceKey(domain, number)
+	now := time.Now()
+	r.mutex.RLock()
+	binding, bound := r.byDevice[key]
+	reg, registered := r.registrations[key]
+	userKey, hasUser := r.deviceSessions[key]
+	r.mutex.RUnlock()
+	if !bound && !registered && !hasUser {
+		return DeviceInfo{}, false
+	}
+	info := DeviceInfo{Domain: domain, Number: number, State: string(DeviceIdle), Registration: reg}
+	if hasUser {
+		state := AcdStateLoggedOut
+		r.mutex.RLock()
+		if agent := r.users[userKey]; agent != nil {
+			state = agent.state
+		}
+		r.mutex.RUnlock()
+		info.CurrentUser = &DeviceUser{UserID: userKey.UserID, ACDState: state}
+	}
+	if bound {
+		if binding.Reserved {
+			info.State = string(DeviceReserved)
+		} else {
+			info.State = string(DeviceTalking)
+			if r.bindingHeldLocked(binding) {
+				info.State = string(DeviceHeld)
+			}
+		}
+		call := &DeviceCall{
+			CallID:    binding.CallKey.ID,
+			Node:      binding.CallKey.Node,
+			Domain:    binding.Domain,
+			State:     info.State,
+			Direction: binding.Direction,
+			Peer:      binding.Peer,
+			LegID:     binding.LegID,
+			LegRole:   binding.LegRole,
+			StartedAt: binding.StartedAt,
+		}
+		if call.State == string(DeviceReserved) {
+			call.State = string(DeviceReserved)
+		}
+		info.Call = call
+	}
+	_ = now
+	return info, true
+}
+
+func (r *DeviceRegistry) bindingHeldLocked(binding DeviceBinding) bool {
+	return false
+}
+
+// DeviceByUser returns the device currently used by one user.
+func (r *DeviceRegistry) DeviceByUser(domain string, userID uint64) (string, bool) {
+	key := NewUserKey(domain, userID)
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	deviceKey, ok := r.userSessions[key]
+	return deviceKey.Number, ok
+}
+
+// UserByDevice returns the user currently logged into one device.
+func (r *DeviceRegistry) UserByDevice(domain, number string) (DeviceUser, bool) {
+	key := NewDeviceKey(domain, number)
+	r.mutex.RLock()
+	userKey, ok := r.deviceSessions[key]
+	if !ok {
+		r.mutex.RUnlock()
+		return DeviceUser{}, false
+	}
+	state := AcdStateLoggedOut
+	if agent := r.users[userKey]; agent != nil {
+		state = agent.state
+	}
+	r.mutex.RUnlock()
+	return DeviceUser{UserID: userKey.UserID, ACDState: state}, true
 }

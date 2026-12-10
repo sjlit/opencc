@@ -63,7 +63,7 @@ func (f *fakeQueueStore) CreateQueue(_ context.Context, def acd.QueueDefinition)
 	if _, ok := f.defs[key]; ok {
 		return acd.ErrQueueExists
 	}
-	def.Version = 1
+	def.Revision = 1
 	f.defs[key] = def
 	f.lastWrite = def
 	return nil
@@ -78,10 +78,10 @@ func (f *fakeQueueStore) UpdateQueue(_ context.Context, def acd.QueueDefinition)
 	if !ok {
 		return acd.ErrQueueNotFound
 	}
-	if def.Version > 0 && def.Version != existing.Version {
-		return store.ErrVersionConflict
+	if def.Revision > 0 && def.Revision != existing.Revision {
+		return store.ErrRevisionConflict
 	}
-	def.Version = existing.Version + 1
+	def.Revision = existing.Revision + 1
 	f.defs[key] = def
 	f.lastWrite = def
 	return nil
@@ -96,11 +96,11 @@ func (f *fakeQueueStore) ReplaceMembers(_ context.Context, domain, name string, 
 	if !ok {
 		return acd.ErrQueueNotFound
 	}
-	if expectedVersion > 0 && expectedVersion != def.Version {
-		return store.ErrVersionConflict
+	if expectedVersion > 0 && expectedVersion != def.Revision {
+		return store.ErrRevisionConflict
 	}
 	def.Members = members
-	def.Version++
+	def.Revision++
 	f.defs[key] = def
 	return nil
 }
@@ -169,22 +169,22 @@ func TestQueueCRUD(t *testing.T) {
 
 	body := `{
 		"name":"support",
-		"strategy":"round-robin",
-		"max_wait":60,
-		"ring_timeout":20,
-		"retry_delay":5,
-		"wrap_up":10,
-		"max_waiting":50,
-		"service_level":20,
+		"strategy":"round_robin",
+		"max_wait_seconds":60,
+		"ring_timeout_seconds":20,
+		"retry_delay_seconds":5,
+		"wrap_up_seconds":10,
+		"max_waiting_calls":50,
+		"service_level_target_seconds":20,
 		"moh":"local_stream://default",
 		"tts_engine":"tts_commandline",
 		"tts_voice":"zh",
 		"announce_template":"您当前排在第{position}位",
-		"announce_interval":30,
+		"announce_interval_seconds":30,
 		"enabled":true,
 		"members":[
-			{"extension":"1001","penalty":0,"enabled":true},
-			{"extension":"1002","penalty":1,"enabled":true}
+			{"user_id":1001,"penalty":0,"enabled":true},
+			{"user_id":1002,"penalty":1,"enabled":true}
 		]
 	}`
 	rec := httptest.NewRecorder()
@@ -192,10 +192,10 @@ func TestQueueCRUD(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"name":"support"`) || !strings.Contains(rec.Body.String(), `"max_wait":60`) {
+	if !strings.Contains(rec.Body.String(), `"name":"support"`) || !strings.Contains(rec.Body.String(), `"max_wait_seconds":60`) {
 		t.Fatalf("unexpected create body %s", rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"tts_voice":"zh"`) || !strings.Contains(rec.Body.String(), `"announce_interval":30`) {
+	if !strings.Contains(rec.Body.String(), `"tts_voice":"zh"`) || !strings.Contains(rec.Body.String(), `"announce_interval_seconds":30`) {
 		t.Fatalf("tts fields missing from response: %s", rec.Body.String())
 	}
 	if len(reloader.reloads) != 1 || reloader.reloads[0] != "example.com/support" {
@@ -213,11 +213,11 @@ func TestQueueCRUD(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/support", ""))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"strategy":"round-robin"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"strategy":"round_robin"`) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	update := `{"strategy":"longest-idle-agent","max_wait":90,"ring_timeout":25,"enabled":true,"version":1}`
+	update := `{"strategy":"longest_idle_agent","max_wait_seconds":90,"ring_timeout_seconds":25,"enabled":true,"revision":1}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support", update))
 	if rec.Code != http.StatusOK {
@@ -233,7 +233,7 @@ func TestQueueCRUD(t *testing.T) {
 		t.Fatalf("PUT should reset omitted fields: %+v", got)
 	}
 
-	members := `{"members":[{"extension":"1002","penalty":0,"enabled":true}],"version":2}`
+	members := `{"members":[{"user_id":1002,"penalty":0,"enabled":true}],"revision":2}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support/members", members))
 	if rec.Code != http.StatusOK {
@@ -259,13 +259,13 @@ func TestQueueStateAPI(t *testing.T) {
 	states := &fakeQueueStateProvider{state: acd.QueueState{
 		Enabled:            true,
 		Strategy:           acd.StrategyRoundRobin,
-		Waiting:            2,
+		WaitingCalls:       2,
 		LongestWaitSeconds: 42,
-		Assigned:           1,
+		AssignedAgents:     1,
 		Agents: acd.QueueAgentCounts{
 			Total: 3, Available: 1, Paused: 1, Busy: 1,
 		},
-		Stats: acd.QueueStats{Offered: 9, Answered: 5, Timeout: 2, Abandoned: 1, Overflow: 1},
+		Stats: acd.QueueStats{Enqueued: 9, Answered: 5, Timeout: 2, Abandoned: 1, Overflow: 1},
 	}}
 	s := newQueueTestServer(store, reloader, states)
 
@@ -275,7 +275,7 @@ func TestQueueStateAPI(t *testing.T) {
 		t.Fatalf("state status %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`"waiting":2`, `"longest_wait_seconds":42`, `"answered":5`, `"available":1`} {
+	for _, want := range []string{`"waiting_calls":2`, `"longest_wait_seconds":42`, `"answered":5`, `"available":1`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("state body missing %s: %s", want, body)
 		}
@@ -301,7 +301,7 @@ func TestQueueAPIErrors(t *testing.T) {
 	}
 
 	store.defs["example.com/support"] = acd.QueueDefinition{Domain: "example.com", Name: "support", Enabled: true}
-	body := `{"name":"support","strategy":"longest-idle-agent","enabled":true}`
+	body := `{"name":"support","strategy":"longest_idle_agent","enabled":true}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/queues", body))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "QUEUE_EXISTS") {

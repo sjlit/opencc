@@ -26,7 +26,7 @@ func TestDefaultFlow(t *testing.T) {
 
 func TestFlowNextTimeoutFallsBackToError(t *testing.T) {
 	flow := &Flow{Nodes: []Node{
-		{ID: "start", Nexts: []Next{{Result: ResultError, Target: "error"}}},
+		{ID: "start", Transitions: []Transition{{Result: ResultError, Next: "error"}}},
 		{ID: "error"},
 	}}
 	node, ok := flow.Next(flow.Node("start"), ResultTimeout)

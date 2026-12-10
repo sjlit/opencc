@@ -61,9 +61,9 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {
 		activeCalls = s.calls.Count()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":      version.String(),
-		"uptime":       time.Since(s.startAt).String(),
-		"nodes":        nodes,
-		"active_calls": activeCalls,
+		"version":           version.String(),
+		"uptime_seconds":    int64(time.Since(s.startAt) / time.Second),
+		"nodes":             nodes,
+		"active_call_count": activeCalls,
 	})
 }

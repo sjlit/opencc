@@ -22,6 +22,7 @@ type Store struct {
 	db          *gorm.DB
 	sqlDB       *sql.DB
 	autoMigrate bool
+	cdrLocks    *cdrCallLocks
 }
 
 // normalizeDSN aligns the MySQL session time zone with Go's local zone so
@@ -98,6 +99,7 @@ func OpenWithLogger(ctx context.Context, cfg config.Database, logger *slog.Logge
 		db:          db,
 		sqlDB:       sqlDB,
 		autoMigrate: cfg.AutoMigrate,
+		cdrLocks:    newCDRCallLocks(),
 	}, nil
 }
 

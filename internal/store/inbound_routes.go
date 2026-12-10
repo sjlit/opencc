@@ -23,7 +23,7 @@ type InboundRoute struct {
 	FlowID      string
 	FlowVersion int
 	Enabled     bool
-	Version     uint64
+	Revision    uint64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -110,14 +110,14 @@ func (r *InboundRouteRepository) UpdateInboundRoute(ctx context.Context, route I
 	route.FlowID = strings.TrimSpace(route.FlowID)
 	query := r.db.WithContext(ctx).Model(&model.InboundRoute{}).
 		Where("domain = ? AND destination = ?", route.Domain, route.Destination)
-	if route.Version > 0 {
-		query = query.Where("version = ?", route.Version)
+	if route.Revision > 0 {
+		query = query.Where("revision = ?", route.Revision)
 	}
 	result := query.Updates(map[string]any{
 		"flow_id":      route.FlowID,
 		"flow_version": route.FlowVersion,
 		"enabled":      route.Enabled,
-		"version":      gorm.Expr("version + 1"),
+		"revision":     gorm.Expr("revision + 1"),
 	})
 	if result.Error != nil {
 		return fmt.Errorf("update inbound route %s/%s: %w", route.Domain, route.Destination, result.Error)
@@ -126,7 +126,7 @@ func (r *InboundRouteRepository) UpdateInboundRoute(ctx context.Context, route I
 		return nil
 	}
 	var row model.InboundRoute
-	if err := r.db.WithContext(ctx).Select("version").
+	if err := r.db.WithContext(ctx).Select("revision").
 		Where("domain = ? AND destination = ?", route.Domain, route.Destination).
 		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -134,8 +134,8 @@ func (r *InboundRouteRepository) UpdateInboundRoute(ctx context.Context, route I
 		}
 		return fmt.Errorf("check inbound route %s/%s: %w", route.Domain, route.Destination, err)
 	}
-	if route.Version > 0 {
-		return ErrVersionConflict
+	if route.Revision > 0 {
+		return ErrRevisionConflict
 	}
 	return nil
 }
@@ -170,7 +170,7 @@ func inboundRouteFromModel(row model.InboundRoute) InboundRoute {
 		FlowID:      row.FlowID,
 		FlowVersion: row.FlowVersion,
 		Enabled:     row.Enabled,
-		Version:     row.Version,
+		Revision:    row.Revision,
 		CreatedAt:   row.CreatedAt,
 		UpdatedAt:   row.UpdatedAt,
 	}
@@ -191,6 +191,6 @@ func newInboundRouteModel(route InboundRoute) model.InboundRoute {
 		FlowID:      route.FlowID,
 		FlowVersion: route.FlowVersion,
 		Enabled:     route.Enabled,
-		Version:     1,
+		Revision:    1,
 	}
 }

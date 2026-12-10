@@ -23,7 +23,7 @@ func TestDeviceRepositoryCRUD(t *testing.T) {
 
 	device := Device{
 		Domain:         domain,
-		Extension:      extension,
+		Number:         extension,
 		DisplayName:    "Test 1001",
 		Password:       "Pwd#1001",
 		CallTimeout:    30,
@@ -46,8 +46,8 @@ func TestDeviceRepositoryCRUD(t *testing.T) {
 	if got.Password != device.Password || got.CallTimeout != 30 || !got.Enabled {
 		t.Fatalf("unexpected device: %+v", got)
 	}
-	if got.Version != 1 {
-		t.Fatalf("device version = %d, want 1", got.Version)
+	if got.Revision != 1 {
+		t.Fatalf("device version = %d, want 1", got.Revision)
 	}
 
 	device.DisplayName = "Updated"
@@ -67,7 +67,7 @@ func TestDeviceRepositoryCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].Extension != extension {
+	if len(list) != 1 || list[0].Number != extension {
 		t.Fatalf("unexpected device list: %+v", list)
 	}
 

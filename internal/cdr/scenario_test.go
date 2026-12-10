@@ -17,18 +17,23 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 	timeout := start.Add(60 * time.Second)
 
 	leg := func(id, direction, extension, role string, legAnswered, legHangup *time.Time, cause string) telephony.LegInfo {
-		return telephony.LegInfo{
-			ID:          id,
-			State:       string(telephony.LegEnded),
-			Direction:   direction,
-			Domain:      "ssa.dialme.cn",
-			Extension:   extension,
-			Role:        role,
-			StartedAt:   start,
-			AnsweredAt:  legAnswered,
-			HangupAt:    legHangup,
-			HangupCause: cause,
+		info := telephony.LegInfo{
+			LegID:        id,
+			State:        string(telephony.LegEnded),
+			Direction:    direction,
+			Domain:       "ssa.dialme.cn",
+			DeviceNumber: extension,
+			LegRole:      role,
+			StartedAt:    start,
+			AnsweredAt:   legAnswered,
+			HangupAt:     legHangup,
+			HangupCause:  cause,
 		}
+		if role == "agent" {
+			info.UserID = 7001
+			info.Username = "agent"
+		}
+		return info
 	}
 
 	cases := []struct {
@@ -42,17 +47,17 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "inbound ivr to queue agent answered",
 			info: telephony.CallInfo{
-				ID: "call-normal", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-normal", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				HangupCause: "NORMAL_CLEARING",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", &answered, &hangup, "NORMAL_CLEARING"),
 				},
 			},
-			wantStatus: "completed",
+			wantStatus: "ended",
 			wantDevice: "15625229038",
 			wantLegs:   2,
 			wantBill:   27,
@@ -60,34 +65,34 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "agent does not answer",
 			info: telephony.CallInfo{
-				ID: "call-no-answer", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-no-answer", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, HangupAt: &timeout, EndReason: "no_answer",
 				HangupCause: "NO_ANSWER",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", nil, &timeout, "NO_ANSWER"),
 				},
 			},
-			wantStatus: "no_answer",
-			wantDevice: "15625229038",
+			wantStatus: "ended",
+			wantDevice: "",
 			wantLegs:   2,
 			wantBill:   0,
 		},
 		{
 			name: "queue timeout without agent",
 			info: telephony.CallInfo{
-				ID: "call-queue-timeout", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-queue-timeout", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
 				EndReason: "timeout", HangupCause: "ALLOTTED_TIMEOUT",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "ALLOTTED_TIMEOUT"),
 				},
 			},
-			wantStatus: "timeout",
+			wantStatus: "ended",
 			wantDevice: "",
 			wantLegs:   1,
 			wantBill:   57,
@@ -95,16 +100,16 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "caller hangs up in ivr",
 			info: telephony.CallInfo{
-				ID: "call-ivr-hangup", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-ivr-hangup", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				EndReason: "normal", HangupCause: "NORMAL_CLEARING",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 				},
 			},
-			wantStatus: "completed",
+			wantStatus: "ended",
 			wantDevice: "",
 			wantLegs:   1,
 			wantBill:   27,
@@ -112,18 +117,18 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "agent transfer to second extension",
 			info: telephony.CallInfo{
-				ID: "call-transfer", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-transfer", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				HangupCause: "NORMAL_CLEARING",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-target", "outbound", "1001", "callee", &answered, &hangup, "NORMAL_CLEARING"),
 				},
 			},
-			wantStatus: "completed",
+			wantStatus: "ended",
 			wantDevice: "15625229038",
 			wantLegs:   3,
 			wantBill:   27,
@@ -131,16 +136,16 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "caller abandons while waiting",
 			info: telephony.CallInfo{
-				ID: "call-canceled", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-canceled", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
 				EndReason: "canceled", HangupCause: "ORIGINATOR_CANCEL",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "ORIGINATOR_CANCEL"),
 				},
 			},
-			wantStatus: "canceled",
+			wantStatus: "ended",
 			wantDevice: "",
 			wantLegs:   1,
 			wantBill:   57,
@@ -148,18 +153,18 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "agent rejects the call",
 			info: telephony.CallInfo{
-				ID: "call-agent-busy", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-agent-busy", Node: "fs1", Domain: "ssa.dialme.cn",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				EndReason: "busy", HangupCause: "CALL_REJECTED",
-				LegDetails: []telephony.LegInfo{
+				Legs: []telephony.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", nil, &hangup, "CALL_REJECTED"),
 				},
 			},
-			wantStatus: "busy",
-			wantDevice: "15625229038",
+			wantStatus: "ended",
+			wantDevice: "",
 			wantLegs:   2,
 			wantBill:   27,
 		},
@@ -168,11 +173,11 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			record := FromCallInfo(tc.info)
-			if record.Call.Status != tc.wantStatus {
-				t.Fatalf("status = %q, want %q", record.Call.Status, tc.wantStatus)
+			if record.Call.State != tc.wantStatus {
+				t.Fatalf("status = %q, want %q", record.Call.State, tc.wantStatus)
 			}
-			if record.Call.Device != tc.wantDevice {
-				t.Fatalf("device = %q, want %q", record.Call.Device, tc.wantDevice)
+			if record.Call.LastAgentDeviceNumber != tc.wantDevice {
+				t.Fatalf("device = %q, want %q", record.Call.LastAgentDeviceNumber, tc.wantDevice)
 			}
 			if len(record.Legs) != tc.wantLegs {
 				t.Fatalf("legs = %d, want %d", len(record.Legs), tc.wantLegs)
@@ -180,8 +185,8 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 			if record.Call.BillSeconds != tc.wantBill {
 				t.Fatalf("bill_seconds = %d, want %d", record.Call.BillSeconds, tc.wantBill)
 			}
-			if record.Call.StartEpoch != start.Unix() {
-				t.Fatalf("start_epoch = %d", record.Call.StartEpoch)
+			if record.Call.StartedEpoch != start.Unix() {
+				t.Fatalf("start_epoch = %d", record.Call.StartedEpoch)
 			}
 		})
 	}

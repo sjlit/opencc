@@ -8,15 +8,15 @@ import (
 
 // StaleCall identifies an in-progress CDR row older than the janitor threshold.
 type StaleCall struct {
-	Node       string
-	CallUUID   string
-	StartEpoch int64
+	Node         string
+	CallID       string
+	StartedEpoch int64
 }
 
 // MaintenanceRepository is the persistence surface used by the CDR janitor.
 type MaintenanceRepository interface {
 	ListStaleCalls(ctx context.Context, before int64, limit int) ([]StaleCall, error)
-	MarkCallInterrupted(ctx context.Context, node, callUUID string, at int64, cause string) (bool, error)
+	MarkCallInterrupted(ctx context.Context, node, callID string, at int64, cause string) (bool, error)
 }
 
 // ChannelLister returns live channel UUIDs for a FreeSWITCH node. ok is false
@@ -152,16 +152,16 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 			live[uuid] = struct{}{}
 		}
 		for _, call := range calls {
-			if _, exists := live[call.CallUUID]; exists {
+			if _, exists := live[call.CallID]; exists {
 				result.Live++
 				continue
 			}
-			marked, markErr := j.repo.MarkCallInterrupted(ctx, node, call.CallUUID, now.Unix(), "stale_cleanup")
+			marked, markErr := j.repo.MarkCallInterrupted(ctx, node, call.CallID, now.Unix(), "stale_cleanup")
 			if markErr != nil {
 				result.Errors++
 				j.logger.Warn("cdr janitor mark failed",
 					"node", node,
-					"call_id", call.CallUUID,
+					"call_id", call.CallID,
 					"error", markErr,
 				)
 				continue

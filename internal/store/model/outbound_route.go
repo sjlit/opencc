@@ -15,7 +15,7 @@ type OutboundRoute struct {
 	CallerIDMode   string    `gorm:"column:caller_id_mode;size:16;not null"`
 	CallerIDNumber string    `gorm:"column:caller_id_number;size:64;not null"`
 	Enabled        bool      `gorm:"column:enabled;not null;index:idx_outbound_routes_lookup,priority:2"`
-	Version        uint64    `gorm:"column:version;not null"`
+	Revision       uint64    `gorm:"column:revision;not null"`
 	CreatedAt      time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt      time.Time `gorm:"column:updated_at;not null"`
 }

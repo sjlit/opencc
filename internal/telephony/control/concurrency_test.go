@@ -17,11 +17,11 @@ func TestConnectConcurrentSameCall(t *testing.T) {
 	for range attempts {
 		wg.Go(func() {
 			_, err := h.connect.Connect(h.ctx, ConnectRequest{
-				CallKey:         CallKey{Node: "fs1", ID: "concurrent-connect-call"},
-				SourceLeg:       "leg-a",
-				TargetDomain:    "ssa.dialme.cn",
-				TargetExtension: "1002",
-				Timeout:         5 * time.Second,
+				CallKey:            CallKey{Node: "fs1", ID: "concurrent-connect-call"},
+				SourceLegID:        "leg-a",
+				TargetDomain:       "ssa.dialme.cn",
+				TargetDeviceNumber: "1002",
+				Timeout:            5 * time.Second,
 			})
 			results <- err
 		})
@@ -50,6 +50,6 @@ func TestConnectConcurrentSameCall(t *testing.T) {
 
 	h.connect.CancelCall(CallKey{Node: "fs1", ID: "concurrent-connect-call"})
 	waitFor(t, 2*time.Second, func() bool {
-		return h.pendingCount() == 0 && !h.calls.IsExtensionBusy("ssa.dialme.cn", "1002")
+		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("ssa.dialme.cn", "1002")
 	})
 }

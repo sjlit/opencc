@@ -12,21 +12,22 @@ import (
 )
 
 type originateRequestBody struct {
-	Node      string            `json:"node"`
-	Endpoint  string            `json:"endpoint"`
-	Extension string            `json:"extension"`
-	Role      string            `json:"role"`
-	CallerID  string            `json:"caller_id"`
-	Timeout   int               `json:"timeout"`
-	Vars      map[string]string `json:"vars"`
+	Node           string            `json:"node"`
+	Endpoint       string            `json:"endpoint"`
+	DeviceNumber   string            `json:"device_number"`
+	UserID         uint64            `json:"user_id"`
+	LegRole        string            `json:"leg_role"`
+	CallerIDNumber string            `json:"caller_id_number"`
+	TimeoutSeconds int               `json:"timeout_seconds"`
+	Vars           map[string]string `json:"vars"`
 }
 
 type transferRequestBody struct {
-	Target       string `json:"target"`
-	TargetDomain string `json:"target_domain"`
-	Context      string `json:"context"`
-	Mode         string `json:"mode"`
-	Leg          string `json:"leg"`
+	Target        string `json:"target"`
+	TargetDomain  string `json:"target_domain"`
+	Context       string `json:"context"`
+	TransferMode  string `json:"transfer_mode"`
+	LegPreference string `json:"leg_preference"`
 }
 
 const (
@@ -36,7 +37,7 @@ const (
 
 func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	if s.calls == nil {
-		writeJSON(w, http.StatusOK, []telephony.CallInfo{})
+		writeJSON(w, http.StatusOK, map[string]any{"items": []telephony.CallInfo{}, "total": 0, "limit": 0, "offset": 0})
 		return
 	}
 	limit, offset, err := parsePagination(r)
@@ -49,7 +50,31 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
-	calls := s.calls.Snapshots(domain, node)
+	all := s.calls.Snapshots(domain, node)
+	deviceFilter := strings.TrimSpace(r.URL.Query().Get("device_number"))
+	userFilter := parseQueryUint64(r.URL.Query().Get("user_id"))
+	if deviceFilter != "" || userFilter != 0 {
+		filtered := all[:0]
+		for _, call := range all {
+			matched := false
+			for _, leg := range call.Legs {
+				if deviceFilter != "" && leg.DeviceNumber != deviceFilter {
+					continue
+				}
+				if userFilter != 0 && leg.UserID != userFilter {
+					continue
+				}
+				matched = true
+				break
+			}
+			if matched {
+				filtered = append(filtered, call)
+			}
+		}
+		all = filtered
+	}
+	total := len(all)
+	calls := all
 	if offset >= len(calls) {
 		calls = []telephony.CallInfo{}
 	} else {
@@ -58,7 +83,12 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	if len(calls) > limit {
 		calls = calls[:limit]
 	}
-	writeJSON(w, http.StatusOK, calls)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":  calls,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
 }
 
 func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
@@ -89,26 +119,27 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := s.requestPrincipal(w, r)
-	extension := strings.TrimSpace(req.Extension)
-	if extension == "" {
-		extension = strings.TrimSpace(principal.Extension)
+	deviceNumber := strings.TrimSpace(req.DeviceNumber)
+	if deviceNumber == "" {
+		deviceNumber = strings.TrimSpace(principal.PrimaryDeviceNumber)
 	}
 	result, err := s.service.Originate(r.Context(), telephony.OriginateRequest{
-		Domain:    domain,
-		Node:      req.Node,
-		Endpoint:  req.Endpoint,
-		Extension: extension,
-		Role:      req.Role,
-		CallerID:  req.CallerID,
-		Timeout:   req.Timeout,
-		Vars:      req.Vars,
+		Domain:         domain,
+		Node:           req.Node,
+		Endpoint:       req.Endpoint,
+		DeviceNumber:   deviceNumber,
+		UserID:         req.UserID,
+		LegRole:        req.LegRole,
+		CallerIDNumber: req.CallerIDNumber,
+		Timeout:        req.TimeoutSeconds,
+		Vars:           req.Vars,
 	})
 	if err != nil {
 		writeControlError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":  "originate_submitted",
+		"result":  "originate_submitted",
 		"domain":  result.Domain,
 		"node":    result.Node,
 		"call_id": result.CallID,
@@ -155,8 +186,8 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		Target:       req.Target,
 		TargetDomain: targetDomain,
 		Context:      req.Context,
-		Mode:         req.Mode,
-		Leg:          req.Leg,
+		TransferMode: req.TransferMode,
+		Leg:          req.LegPreference,
 	}); err != nil {
 		writeControlError(w, r, err)
 		return
@@ -206,7 +237,7 @@ func (s *Server) handleSimpleControl(w http.ResponseWriter, r *http.Request, sta
 
 func writeControlResult(w http.ResponseWriter, key telephony.CallKey, status string) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  status,
+		"result":  status,
 		"call_id": key.ID,
 		"node":    key.Node,
 	})
@@ -220,8 +251,8 @@ func writeControlError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCallNotActive):
 		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrExtensionBusy):
-		writeError(w, http.StatusConflict, "EXTENSION_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDeviceBusy):
+		writeError(w, http.StatusConflict, "DEVICE_BUSY", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeAmbiguous):
@@ -244,7 +275,10 @@ func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephon
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
 		return telephony.CallKey{}, false
 	}
-	id := r.PathValue("id")
+	id := r.PathValue("call_id")
+	if id == "" {
+		id = r.PathValue("id")
+	}
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return telephony.CallKey{}, false

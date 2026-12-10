@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -56,7 +57,7 @@ func (f *fakeInboundRouteStore) CreateInboundRoute(_ context.Context, route stor
 		return store.ErrInboundRouteExists
 	}
 	now := time.Now()
-	route.Version = 1
+	route.Revision = 1
 	route.CreatedAt = now
 	route.UpdatedAt = now
 	f.routes[key] = route
@@ -71,10 +72,10 @@ func (f *fakeInboundRouteStore) UpdateInboundRoute(_ context.Context, route stor
 	if !ok {
 		return store.ErrInboundRouteNotFound
 	}
-	if route.Version > 0 && route.Version != existing.Version {
-		return store.ErrVersionConflict
+	if route.Revision > 0 && route.Revision != existing.Revision {
+		return store.ErrRevisionConflict
 	}
-	route.Version = existing.Version + 1
+	route.Revision = existing.Revision + 1
 	route.CreatedAt = existing.CreatedAt
 	route.UpdatedAt = time.Now()
 	f.routes[key] = route
@@ -132,7 +133,7 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 	}
 
 	rec = inboundRouteRequest(t, s, http.MethodPut, "/api/v1/inbound-routes/9999",
-		`{"flow_id":"support","flow_version":2,"enabled":false,"version":1}`)
+		`{"flow_id":"support","flow_version":2,"enabled":false,"revision":1}`)
 	if rec.Code != http.StatusOK ||
 		!strings.Contains(rec.Body.String(), `"flow_id":"support"`) ||
 		!strings.Contains(rec.Body.String(), `"enabled":false`) {
@@ -161,6 +162,25 @@ func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body %s -> status %d: %s", body, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestInboundRouteAcceptsSharedDefaultFlow(t *testing.T) {
+	routes := newFakeInboundRouteStore()
+	flowsStore := newFakeFlowStore()
+	if _, err := flowsStore.CreateFlow(context.Background(), "default", ivr.Flow{
+		ID: "default", Name: "shared default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(Deps{Config: cfg, Logger: logger, InboundRoutes: routes, Flows: flowsStore})
+
+	rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/inbound-routes",
+		`{"destination":"9999","flow_id":"default","flow_version":0}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

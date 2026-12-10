@@ -16,21 +16,21 @@ var (
 	ErrCallNotFound    = errors.New("call not found")
 	ErrCallNotActive   = errors.New("call has no active legs")
 	ErrNodeUnavailable = errors.New("esl node is not available")
-	ErrNoActiveCall    = errors.New("extension has no active call")
+	ErrNoActiveCall    = errors.New("device has no active call")
 )
 
 // Shared validation patterns. They are exported so the registry, control and
 // call packages validate the same SIP/domain shapes.
 var (
-	DomainPattern      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
-	ExtensionPattern   = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
-	LegIDPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	TargetPattern      = regexp.MustCompile(`^[A-Za-z0-9_+*#@.\-]+$`)
-	ContextPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	HangupCausePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	VarKeyPattern      = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-	CallerIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_+.\-]+$`)
-	EndpointPattern    = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
+	DomainPattern       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
+	DeviceNumberPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
+	LegIDPattern        = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	TargetPattern       = regexp.MustCompile(`^[A-Za-z0-9_+*#@.\-]+$`)
+	ContextPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	HangupCausePattern  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	VarKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	CallerIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_+.\-]+$`)
+	EndpointPattern     = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
 )
 
 type State int32
@@ -102,21 +102,25 @@ type CallEventSink interface {
 	CallClosed(key CallKey)
 }
 
+// LegInfo is the snapshot of one call leg. DeviceNumber and UserID are empty
+// for legs that do not belong to an internal device (trunks, IVR legs, etc.).
 type LegInfo struct {
-	ID             string     `json:"id"`
+	LegID          string     `json:"leg_id"`
 	State          string     `json:"state"`
 	Direction      string     `json:"direction,omitempty"`
 	Domain         string     `json:"domain,omitempty"`
-	Extension      string     `json:"extension,omitempty"`
-	Role           string     `json:"role,omitempty"`
-	Trunk          string     `json:"trunk,omitempty"`
-	Gateway        string     `json:"gateway,omitempty"`
+	DeviceNumber   string     `json:"device_number,omitempty"`
+	UserID         uint64     `json:"user_id,omitempty"`
+	Username       string     `json:"username,omitempty"`
+	LegRole        string     `json:"leg_role,omitempty"`
+	TrunkName      string     `json:"trunk_name,omitempty"`
+	GatewayName    string     `json:"gateway_name,omitempty"`
 	QueueAttemptID string     `json:"queue_attempt_id,omitempty"`
 	QueueName      string     `json:"queue_name,omitempty"`
 	RecordingID    string     `json:"recording_id,omitempty"`
 	Primary        bool       `json:"primary,omitempty"`
 	Held           bool       `json:"held,omitempty"`
-	ForceClose     bool       `json:"force_close,omitempty"`
+	ForceClosed    bool       `json:"force_closed,omitempty"`
 	StartedAt      time.Time  `json:"started_at"`
 	AnsweredAt     *time.Time `json:"answered_at,omitempty"`
 	BridgedAt      *time.Time `json:"bridged_at,omitempty"`
@@ -127,21 +131,21 @@ type LegInfo struct {
 
 // CallInfo is an immutable point-in-time snapshot of a Call.
 type CallInfo struct {
-	ID          string     `json:"id"`
-	Node        string     `json:"node"`
-	State       string     `json:"state"`
-	Caller      string     `json:"caller"`
-	Callee      string     `json:"callee"`
-	Domain      string     `json:"domain"`
-	Direction   string     `json:"direction"`
-	Legs        int32      `json:"legs"`
-	ActiveLegs  int32      `json:"active_legs"`
-	LegDetails  []LegInfo  `json:"leg_details,omitempty"`
-	StartedAt   time.Time  `json:"started_at"`
-	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
-	HangupAt    *time.Time `json:"hangup_at,omitempty"`
-	HangupCause string     `json:"hangup_cause,omitempty"`
-	EndReason   string     `json:"end_reason,omitempty"`
+	CallID         string     `json:"call_id"`
+	Node           string     `json:"node"`
+	State          string     `json:"state"`
+	Caller         string     `json:"caller"`
+	Callee         string     `json:"callee"`
+	Domain         string     `json:"domain"`
+	Direction      string     `json:"direction"`
+	LegCount       int32      `json:"leg_count"`
+	ActiveLegCount int32      `json:"active_leg_count"`
+	Legs           []LegInfo  `json:"legs,omitempty"`
+	StartedAt      time.Time  `json:"started_at"`
+	AnsweredAt     *time.Time `json:"answered_at,omitempty"`
+	HangupAt       *time.Time `json:"hangup_at,omitempty"`
+	HangupCause    string     `json:"hangup_cause,omitempty"`
+	EndReason      string     `json:"end_reason,omitempty"`
 }
 
 // HasBridgedLeg reports whether legID is in the bridged state in this
@@ -151,9 +155,9 @@ func (info CallInfo) HasBridgedLeg(legID string) bool {
 	if legID == "" {
 		return false
 	}
-	for i := range info.LegDetails {
-		if info.LegDetails[i].ID == legID {
-			return info.LegDetails[i].State == string(LegBridged)
+	for i := range info.Legs {
+		if info.Legs[i].LegID == legID {
+			return info.Legs[i].State == string(LegBridged)
 		}
 	}
 	return false

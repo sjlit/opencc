@@ -20,7 +20,7 @@ type inboundRouteBody struct {
 	FlowID      string  `json:"flow_id"`
 	FlowVersion int     `json:"flow_version"`
 	Enabled     *bool   `json:"enabled"`
-	Version     *uint64 `json:"version"`
+	Revision    *uint64 `json:"revision"`
 }
 
 type inboundRouteResponse struct {
@@ -29,7 +29,7 @@ type inboundRouteResponse struct {
 	FlowID      string    `json:"flow_id"`
 	FlowVersion int       `json:"flow_version"`
 	Enabled     bool      `json:"enabled"`
-	Version     uint64    `json:"version"`
+	Revision    uint64    `json:"revision"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -80,7 +80,17 @@ func (s *Server) validateInboundRouteFlow(ctx context.Context, route store.Inbou
 	if s.flows == nil || !route.Enabled {
 		return nil
 	}
-	if _, err := s.flows.LoadFlowVersion(ctx, route.Domain, route.FlowID, route.FlowVersion); err != nil {
+	load := func(domain string) error {
+		_, err := s.flows.LoadFlowVersion(ctx, domain, route.FlowID, route.FlowVersion)
+		return err
+	}
+	err := load(route.Domain)
+	// The shared default flow lives in the default domain and other domains
+	// fall back to it at runtime, so route validation must accept that too.
+	if errors.Is(err, ivr.ErrFlowNotFound) && route.FlowID == "default" && route.Domain != "default" {
+		err = load("default")
+	}
+	if err != nil {
 		if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
 			return fmt.Errorf("flow %s version %d not found", route.FlowID, route.FlowVersion)
 		}
@@ -154,8 +164,8 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "destination does not match path", requestID(r.Context()))
 		return
 	}
-	if body.Version == nil {
-		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
+	if body.Revision == nil {
+		writeError(w, http.StatusBadRequest, "REVISION_REQUIRED", "revision is required", requestID(r.Context()))
 		return
 	}
 	route, err := inboundRouteFromBody(domain, body, false, *existing)
@@ -236,8 +246,8 @@ func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, e
 		enabled = existing.Enabled
 	}
 	var routeVersion uint64
-	if body.Version != nil {
-		routeVersion = *body.Version
+	if body.Revision != nil {
+		routeVersion = *body.Revision
 	}
 	return store.InboundRoute{
 		Domain:      domain,
@@ -245,7 +255,7 @@ func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, e
 		FlowID:      flowID,
 		FlowVersion: version,
 		Enabled:     enabled,
-		Version:     routeVersion,
+		Revision:    routeVersion,
 	}, nil
 }
 
@@ -265,7 +275,7 @@ func inboundRouteResponseFrom(route store.InboundRoute) inboundRouteResponse {
 		FlowID:      route.FlowID,
 		FlowVersion: route.FlowVersion,
 		Enabled:     route.Enabled,
-		Version:     route.Version,
+		Revision:    route.Revision,
 		CreatedAt:   route.CreatedAt,
 		UpdatedAt:   route.UpdatedAt,
 	}
@@ -294,8 +304,8 @@ func (s *Server) writeInboundRouteError(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusNotFound, "INBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrInboundRouteExists):
 		writeError(w, http.StatusConflict, "INBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrVersionConflict):
-		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrRevisionConflict):
+		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("inbound route store timeout", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusGatewayTimeout, "INBOUND_ROUTE_TIMEOUT", "inbound route store timed out", requestID(r.Context()))

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -258,7 +259,7 @@ func truncate(data []byte) string {
 }
 
 type systemStatus struct {
-	ActiveCalls int `json:"active_calls"`
+	ActiveCalls int `json:"active_call_count"`
 }
 
 func (c *apiClient) status(ctx context.Context) (systemStatus, error) {
@@ -353,15 +354,15 @@ func (c *apiClient) waitChannelsZero(ctx context.Context, t *testing.T, node str
 
 type flowNext struct {
 	Result string `json:"result"`
-	Target string `json:"target"`
+	Target string `json:"next"`
 }
 
 type flowNode struct {
 	ID      string         `json:"id"`
 	Title   string         `json:"title,omitempty"`
-	Runable string         `json:"runable"`
-	Args    map[string]any `json:"args,omitempty"`
-	Nexts   []flowNext     `json:"nexts,omitempty"`
+	Runable string         `json:"runnable"`
+	Args    map[string]any `json:"arguments,omitempty"`
+	Nexts   []flowNext     `json:"transitions,omitempty"`
 }
 
 type flowDefinition struct {
@@ -410,7 +411,7 @@ type inboundRoute struct {
 	FlowID      string `json:"flow_id"`
 	FlowVersion int    `json:"flow_version"`
 	Enabled     bool   `json:"enabled"`
-	Version     uint64 `json:"version"`
+	Revision    uint64 `json:"revision,omitempty"`
 }
 
 func (c *apiClient) getRoute(ctx context.Context, domain, destination string) (*inboundRoute, error) {
@@ -442,9 +443,9 @@ func (c *apiClient) setRouteVersion(ctx context.Context, domain string, route in
 	if route.Destination == "" {
 		return fmt.Errorf("route destination is required")
 	}
-	if route.Version == 0 {
+	if route.Revision == 0 {
 		if existing, err := c.getRoute(ctx, domain, route.Destination); err == nil && existing != nil {
-			route.Version = existing.Version
+			route.Revision = existing.Revision
 		}
 	}
 	status, data, err := c.do(ctx, http.MethodPut, "/api/v1/inbound-routes/"+route.Destination, route)
@@ -479,42 +480,115 @@ func (c *apiClient) deleteRoute(ctx context.Context, domain, destination string)
 }
 
 type queueMemberBody struct {
-	Extension string `json:"extension"`
-	Penalty   int    `json:"penalty"`
-	Enabled   bool   `json:"enabled"`
+	UserID  uint64 `json:"user_id"`
+	Penalty int    `json:"penalty"`
+	Enabled bool   `json:"enabled"`
 }
 
 type queueBody struct {
-	Version          uint64            `json:"version,omitempty"`
-	Name             string            `json:"name"`
-	Strategy         string            `json:"strategy"`
-	MaxWait          int               `json:"max_wait"`
-	RingTimeout      int               `json:"ring_timeout"`
-	RetryDelay       int               `json:"retry_delay"`
-	WrapUp           int               `json:"wrap_up"`
-	MaxWaiting       int               `json:"max_waiting"`
-	ServiceLevel     int               `json:"service_level"`
-	MOH              string            `json:"moh"`
-	AnnounceInterval int               `json:"announce_interval"`
-	Enabled          bool              `json:"enabled"`
-	Members          []queueMemberBody `json:"members"`
+	Revision                  uint64            `json:"revision,omitempty"`
+	Name                      string            `json:"name"`
+	Strategy                  string            `json:"strategy"`
+	MaxWaitSeconds            int               `json:"max_wait_seconds"`
+	RingTimeoutSeconds        int               `json:"ring_timeout_seconds"`
+	RetryDelaySeconds         int               `json:"retry_delay_seconds"`
+	WrapUpSeconds             int               `json:"wrap_up_seconds"`
+	MaxWaitingCalls           int               `json:"max_waiting_calls"`
+	ServiceLevelTargetSeconds int               `json:"service_level_target_seconds"`
+	MOH                       string            `json:"moh"`
+	AnnounceIntervalSeconds   int               `json:"announce_interval_seconds"`
+	Enabled                   bool              `json:"enabled"`
+	Members                   []queueMemberBody `json:"members"`
+}
+
+type loadUser struct {
+	ID                  uint64 `json:"id"`
+	Username            string `json:"username"`
+	Role                string `json:"role"`
+	PrimaryDeviceNumber string `json:"primary_device_number"`
+	ACDEnabled          bool   `json:"acd_enabled"`
+}
+
+func (c *apiClient) listUsers(ctx context.Context) ([]loadUser, error) {
+	var body struct {
+		Users []loadUser `json:"users"`
+	}
+	status, err := c.getJSON(ctx, "/api/v1/users", &body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("list users: HTTP %d", status)
+	}
+	return body.Users, nil
+}
+
+func (c *apiClient) ensureAgentUser(ctx context.Context, domain, deviceNumber string) (uint64, error) {
+	users, err := c.listUsers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, user := range users {
+		if user.PrimaryDeviceNumber == deviceNumber && user.Role == "agent" && user.ACDEnabled {
+			return user.ID, nil
+		}
+	}
+	username := "load-" + strings.NewReplacer(".", "-", "@", "-", ":", "-").Replace(domain) + "-" + deviceNumber
+	body := map[string]any{
+		"username":              username,
+		"password":              "Pwd#" + deviceNumber,
+		"display_name":          "load " + deviceNumber,
+		"role":                  "agent",
+		"primary_device_number": deviceNumber,
+		"acd_enabled":           true,
+		"enabled":               true,
+	}
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/users", body)
+	if err != nil {
+		return 0, err
+	}
+	switch status {
+	case http.StatusCreated:
+		var user loadUser
+		if err := json.Unmarshal(data, &user); err != nil {
+			return 0, fmt.Errorf("decode created user: %w", err)
+		}
+		return user.ID, nil
+	case http.StatusConflict:
+		users, err := c.listUsers(ctx)
+		if err != nil {
+			return 0, err
+		}
+		for _, user := range users {
+			if user.PrimaryDeviceNumber == deviceNumber && user.Role == "agent" {
+				return user.ID, nil
+			}
+		}
+		return 0, fmt.Errorf("agent user for %s exists but was not found", deviceNumber)
+	default:
+		return 0, fmt.Errorf("create agent user %s: HTTP %d %s", deviceNumber, status, truncate(data))
+	}
 }
 
 func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, members []string) error {
 	body := queueBody{
-		Name:             name,
-		Strategy:         "longest-idle-agent",
-		MaxWait:          15,
-		RingTimeout:      10,
-		RetryDelay:       2,
-		MaxWaiting:       0,
-		ServiceLevel:     20,
-		MOH:              "local_stream://default",
-		AnnounceInterval: 0,
-		Enabled:          true,
+		Name:                      name,
+		Strategy:                  "longest_idle_agent",
+		MaxWaitSeconds:            15,
+		RingTimeoutSeconds:        10,
+		RetryDelaySeconds:         2,
+		MaxWaitingCalls:           0,
+		ServiceLevelTargetSeconds: 20,
+		MOH:                       "local_stream://default",
+		AnnounceIntervalSeconds:   0,
+		Enabled:                   true,
 	}
 	for _, extension := range members {
-		body.Members = append(body.Members, queueMemberBody{Extension: extension, Penalty: 0, Enabled: true})
+		userID, err := c.ensureAgentUser(ctx, domain, extension)
+		if err != nil {
+			return err
+		}
+		body.Members = append(body.Members, queueMemberBody{UserID: userID, Penalty: 0, Enabled: true})
 	}
 	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/queues", body)
 	if err != nil {
@@ -532,7 +606,7 @@ func (c *apiClient) ensureQueue(ctx context.Context, domain, name string, member
 	} else if status != http.StatusOK {
 		return fmt.Errorf("get queue %s: HTTP %d", name, status)
 	}
-	body.Version = existing.Version
+	body.Revision = existing.Revision
 	status, data, err = c.do(ctx, http.MethodPut, "/api/v1/queues/"+name, body)
 	if err != nil {
 		return err
@@ -554,10 +628,19 @@ func (c *apiClient) deleteQueue(ctx context.Context, domain, name string) error 
 	return nil
 }
 
+var errAgentNotRegistered = errors.New("agent device is not registered")
+
 func (c *apiClient) agentLogin(ctx context.Context, domain, extension string) error {
-	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/extensions/"+extension+"/agent/login", nil)
+	userID, err := c.ensureAgentUser(ctx, domain, extension)
 	if err != nil {
 		return err
+	}
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/users/"+strconv.FormatUint(userID, 10)+"/agent/login", map[string]string{"device_number": extension})
+	if err != nil {
+		return err
+	}
+	if status == http.StatusConflict && strings.Contains(string(data), "AGENT_NOT_REGISTERED") {
+		return errAgentNotRegistered
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("agent login %s: HTTP %d %s", extension, status, truncate(data))
@@ -566,7 +649,21 @@ func (c *apiClient) agentLogin(ctx context.Context, domain, extension string) er
 }
 
 func (c *apiClient) agentLogout(ctx context.Context, domain, extension string) error {
-	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/extensions/"+extension+"/agent/logout", nil)
+	users, err := c.listUsers(ctx)
+	if err != nil {
+		return err
+	}
+	var userID uint64
+	for _, user := range users {
+		if user.PrimaryDeviceNumber == extension && user.Role == "agent" {
+			userID = user.ID
+			break
+		}
+	}
+	if userID == 0 {
+		return nil
+	}
+	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/users/"+strconv.FormatUint(userID, 10)+"/agent/logout", nil)
 	if err != nil {
 		return err
 	}
@@ -588,21 +685,21 @@ func (c *apiClient) hangupAll(ctx context.Context, node string) error {
 }
 
 type originateBody struct {
-	Node     string            `json:"node"`
-	Endpoint string            `json:"endpoint"`
-	CallerID string            `json:"caller_id"`
-	Timeout  int               `json:"timeout"`
-	Vars     map[string]string `json:"vars,omitempty"`
+	Node           string            `json:"node"`
+	Endpoint       string            `json:"endpoint"`
+	CallerIDNumber string            `json:"caller_id_number"`
+	TimeoutSeconds int               `json:"timeout_seconds"`
+	Vars           map[string]string `json:"vars,omitempty"`
 }
 
 func (c *apiClient) originate(ctx context.Context, domain, node, caller string) (int, time.Duration, error) {
 	start := time.Now()
 	status, data, err := c.do(ctx, http.MethodPost, "/api/v1/calls", originateBody{
-		Node:     node,
-		Endpoint: "loopback/9999",
-		CallerID: caller,
-		Timeout:  30,
-		Vars:     map[string]string{"cc_loadtest": caller},
+		Node:           node,
+		Endpoint:       "loopback/9999",
+		CallerIDNumber: caller,
+		TimeoutSeconds: 30,
+		Vars:           map[string]string{"cc_loadtest": caller},
 	})
 	if err != nil {
 		return 0, time.Since(start), err
@@ -614,9 +711,9 @@ func (c *apiClient) originate(ctx context.Context, domain, node, caller string) 
 }
 
 type queueState struct {
-	Waiting  int `json:"waiting"`
-	Assigned int `json:"assigned"`
-	Agents   struct {
+	WaitingCalls   int `json:"waiting_calls"`
+	AssignedAgents int `json:"assigned_agents"`
+	Agents         struct {
 		Total     int `json:"total"`
 		Available int `json:"available"`
 		Paused    int `json:"paused"`
@@ -625,7 +722,7 @@ type queueState struct {
 		LoggedOut int `json:"logged_out"`
 	} `json:"agents"`
 	Stats struct {
-		Offered   uint64 `json:"offered"`
+		Enqueued  uint64 `json:"enqueued"`
 		Answered  uint64 `json:"answered"`
 		Abandoned uint64 `json:"abandoned"`
 		Timeout   uint64 `json:"timeout"`
@@ -643,25 +740,6 @@ func (c *apiClient) queueState(ctx context.Context, domain, name string) (queueS
 		return state, fmt.Errorf("queue state %s: HTTP %d", name, status)
 	}
 	return state, nil
-}
-
-type extensionInfo struct {
-	Extension    string `json:"extension"`
-	Registration struct {
-		Registered bool `json:"registered"`
-	} `json:"registration"`
-}
-
-func (c *apiClient) extension(ctx context.Context, domain, extension string) (extensionInfo, error) {
-	var info extensionInfo
-	status, err := c.getJSON(ctx, "/api/v1/extensions/"+extension, &info)
-	if err != nil {
-		return info, err
-	}
-	if status != http.StatusOK {
-		return info, fmt.Errorf("extension %s: HTTP %d", extension, status)
-	}
-	return info, nil
 }
 
 func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, caller string, since time.Time, expected int) {
@@ -684,9 +762,9 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		query := `SELECT
-			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status IN ('initiated','ringing','answered','bridged','ending','in_progress') THEN 1 ELSE 0 END), 0)
-			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND start_epoch >= ?`
+			COALESCE(SUM(CASE WHEN state = 'ended' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN state IN ('initiated','ringing','answered','bridged','ending') THEN 1 ELSE 0 END), 0)
+			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND started_epoch >= ?`
 		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since.Unix()).Row().Scan(&completed, &active); err != nil {
 			t.Fatalf("query CDR: %v", err)
 		}
@@ -726,10 +804,10 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 	var completed, active, withDevice int
 	for time.Now().Before(deadline) {
 		query := `SELECT
-			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status IN ('initiated','ringing','answered','bridged','ending','in_progress') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN device <> '' THEN 1 ELSE 0 END), 0)
-			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND start_epoch >= ?`
+			COALESCE(SUM(CASE WHEN state = 'ended' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN state IN ('initiated','ringing','answered','bridged','ending') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN last_agent_device_number <> '' THEN 1 ELSE 0 END), 0)
+			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND started_epoch >= ?`
 		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since.Unix()).Row().Scan(&completed, &active, &withDevice); err != nil {
 			t.Fatalf("query queue CDR: %v", err)
 		}

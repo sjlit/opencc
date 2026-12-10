@@ -22,20 +22,22 @@ func (s *queueAttemptSink) EnqueueQueueAttempt(attempt acd.QueueAttempt) {
 		return
 	}
 	record := cdr.QueueAttemptRecord{
-		ID:                  attempt.ID,
-		Domain:              attempt.Domain,
-		Node:                attempt.Node,
-		CallUUID:            attempt.CallUUID,
-		Queue:               attempt.Queue,
-		EnqueueEpoch:        epoch(attempt.EnqueuedAt),
-		DequeueEpoch:        epoch(attempt.DequeuedAt),
-		MaxWaitSeconds:      seconds(attempt.MaxWait),
-		ServiceLevelSeconds: seconds(attempt.ServiceLevel),
-		Result:              string(attempt.Result),
-		AnsweredLegUUID:     attempt.AnsweredLeg,
-		Final:               attempt.Final,
+		ID:                        attempt.ID,
+		Domain:                    attempt.Domain,
+		Node:                      attempt.Node,
+		CallID:                    attempt.CallID,
+		QueueName:                 attempt.QueueName,
+		EnqueuedEpoch:             epoch(attempt.EnqueuedAt),
+		DequeuedEpoch:             epoch(attempt.DequeuedAt),
+		MaxWaitSeconds:            seconds(attempt.MaxWait),
+		ServiceLevelTargetSeconds: seconds(attempt.ServiceLevel),
+		Result:                    string(attempt.Result),
+		AnsweredLegID:             attempt.AnsweredLegID,
+		AnsweredDeviceNumber:      attempt.DeviceNumber,
+		AnsweredUserID:            attempt.UserID,
+		Finished:                  attempt.Finished,
 	}
-	if !attempt.Final {
+	if !attempt.Finished {
 		record.WaitSeconds = 0
 	} else {
 		record.WaitSeconds = seconds(attempt.Wait)

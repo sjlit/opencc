@@ -16,21 +16,21 @@ const maxEdgeRegistrationTTL = 24 * time.Hour
 
 // edgeRegistrationBody is the payload sent by the SIP edge (for example
 // Kamailio) after a successful REGISTER or unregister. Everything except the
-// event, domain and extension is informational.
+// event, domain and deviceNumber is informational.
 type edgeRegistrationBody struct {
-	Event        string     `json:"event"`
-	Domain       string     `json:"domain"`
-	Extension    string     `json:"extension"`
-	Contact      string     `json:"contact"`
-	Received     string     `json:"received"`
-	UserAgent    string     `json:"user_agent"`
-	Profile      string     `json:"profile"`
-	Registrar    string     `json:"registrar"`
-	ContactID    string     `json:"contact_id"`
-	Expires      int        `json:"expires"`
-	RegisteredAt *time.Time `json:"registered_at"`
-	CallID       string     `json:"call_id"`
-	CSeq         int        `json:"cseq"`
+	Event            string     `json:"event"`
+	Domain           string     `json:"domain"`
+	DeviceNumber     string     `json:"device_number"`
+	Contact          string     `json:"contact"`
+	ReceivedFrom     string     `json:"received_from"`
+	UserAgent        string     `json:"user_agent"`
+	Profile          string     `json:"profile"`
+	Registrar        string     `json:"registrar"`
+	ContactID        string     `json:"sip_contact_id"`
+	ExpiresInSeconds int        `json:"expires_in_seconds"`
+	RegisteredAt     *time.Time `json:"registered_at"`
+	SIPCallID        string     `json:"sip_call_id"`
+	CSeq             int        `json:"sip_cseq"`
 }
 
 func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) {
@@ -61,9 +61,9 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid domain", requestID(r.Context()))
 		return
 	}
-	extension := strings.TrimSpace(body.Extension)
-	if !telephony.ExtensionPattern.MatchString(extension) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid extension", requestID(r.Context()))
+	deviceNumber := strings.TrimSpace(body.DeviceNumber)
+	if !telephony.DeviceNumberPattern.MatchString(deviceNumber) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid device_number", requestID(r.Context()))
 		return
 	}
 	if len(body.Contact) > 512 || strings.ContainsAny(body.Contact, "\r\n") {
@@ -80,20 +80,20 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	}
 
 	now := time.Now()
-	remove := event == "unregister" || event == "expire" || body.Expires <= 0
+	remove := event == "unregister" || event == "expire" || body.ExpiresInSeconds <= 0
 	if remove {
-		s.calls.Devices().ClearRegistration(domain, extension)
+		s.calls.Devices().ClearRegistration(domain, deviceNumber)
 		metrics.Counter("edge_registration_events_total", map[string]string{
 			"event":  event,
 			"result": "accepted",
 		}).Add(1)
 		s.logger.Debug("edge registration removed",
-			"domain", domain, "extension", extension, "registrar", body.Registrar)
+			"domain", domain, "deviceNumber", deviceNumber, "registrar", body.Registrar)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
-	if body.Expires > int(maxEdgeRegistrationTTL/time.Second) {
+	if body.ExpiresInSeconds > int(maxEdgeRegistrationTTL/time.Second) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "expires is too large", requestID(r.Context()))
 		return
 	}
@@ -106,17 +106,17 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	networkIP, networkPort := parseEdgeReceived(body.Received)
+	networkIP, networkPort := parseEdgeReceived(body.ReceivedFrom)
 	registeredAt := now
 	if body.RegisteredAt != nil && !body.RegisteredAt.IsZero() {
 		registeredAt = *body.RegisteredAt
 	}
-	expiresAt := now.Add(time.Duration(body.Expires) * time.Second)
-	s.calls.Devices().SetRegistration(domain, extension, telephony.Registration{
+	expiresAt := now.Add(time.Duration(body.ExpiresInSeconds) * time.Second)
+	s.calls.Devices().SetRegistration(domain, deviceNumber, telephony.Registration{
 		Contact:      strings.TrimSpace(body.Contact),
 		UserAgent:    strings.TrimSpace(body.UserAgent),
 		Profile:      strings.TrimSpace(body.Profile),
-		Node:         registrar,
+		Registrar:    registrar,
 		NetworkIP:    networkIP,
 		NetworkPort:  networkPort,
 		RegisteredAt: &registeredAt,
@@ -128,7 +128,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	}).Add(1)
 	s.logger.Debug("edge registration accepted",
 		"domain", domain,
-		"extension", extension,
+		"deviceNumber", deviceNumber,
 		"registrar", registrar,
 		"expires_at", expiresAt,
 	)

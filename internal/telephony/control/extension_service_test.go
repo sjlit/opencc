@@ -14,9 +14,9 @@ import (
 
 func extensionEvent(name, leg, callID, extension, role, direction string) *esl.Event {
 	e := eventOnNode(name, leg, callID, "fs1")
-	e.Set("variable_cc_extension", extension)
+	e.Set("variable_cc_device_number", extension)
 	e.Set("variable_cc_domain", "example.com")
-	e.Set("variable_cc_role", role)
+	e.Set("variable_cc_leg_role", role)
 	e.Set("Call-Direction", direction)
 	if direction == "outbound" {
 		e.Set("Caller-Caller-ID-Number", extension)
@@ -36,9 +36,9 @@ func TestExtensionRegistrationInfo(t *testing.T) {
 	mgr.Devices().SetRegistration("example.com", "1001", Registration{
 		Contact:   "sip:1001@192.168.6.76:5062",
 		UserAgent: "pjsua",
-		Node:      "fs1",
+		Registrar: "fs1",
 	})
-	info, err := svc.Extension(context.Background(), "example.com", "1001")
+	info, err := svc.Device(context.Background(), "example.com", "1001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,50 +96,50 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 	mgr.HandleEvent(extensionEvent("CHANNEL_CREATE", "leg-b", "call-1", "1002", "callee", "inbound"))
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-1"})
-		return ok && call.Snapshot().ActiveLegs == 2
+		return ok && call.Snapshot().ActiveLegCount == 2
 	})
 
-	info, err := svc.Extension(ctx, "example.com", "1001")
+	info, err := svc.Device(ctx, "example.com", "1001")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.State != string(ExtensionRinging) || info.Call == nil || info.Call.LegID != "leg-a" {
+	if info.State != string(DeviceRinging) || info.Call == nil || info.Call.LegID != "leg-a" {
 		t.Fatalf("unexpected extension info: %+v", info)
 	}
 
-	if _, err := svc.AnswerExtension(ctx, "example.com", "1001"); err != nil {
+	if _, err := svc.AnswerDevice(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	mgr.HandleEvent(extensionEvent("CHANNEL_ANSWER", "leg-a", "call-1", "1001", "caller", "outbound"))
 	mgr.HandleEvent(extensionEvent("CHANNEL_ANSWER", "leg-b", "call-1", "1002", "callee", "inbound"))
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "example.com", "1001")
-		return err == nil && info.State == string(ExtensionTalking)
+		info, err := svc.Device(ctx, "example.com", "1001")
+		return err == nil && info.State == string(DeviceTalking)
 	})
 
-	if _, err := svc.HoldExtension(ctx, "example.com", "1001"); err != nil {
+	if _, err := svc.HoldDevice(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "example.com", "1001")
-		return err == nil && info.State == string(ExtensionHeld)
+		info, err := svc.Device(ctx, "example.com", "1001")
+		return err == nil && info.State == string(DeviceHeld)
 	})
 	call, _ := mgr.Get(CallKey{Node: "fs1", ID: "call-1"})
 	waitFor(t, time.Second, func() bool {
-		for _, leg := range call.Snapshot().LegDetails {
-			if leg.ID == "leg-b" {
+		for _, leg := range call.Snapshot().Legs {
+			if leg.LegID == "leg-b" {
 				return leg.Held
 			}
 		}
 		return false
 	})
 
-	if _, err := svc.UnholdExtension(ctx, "example.com", "1001"); err != nil {
+	if _, err := svc.UnholdDevice(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		for _, leg := range call.Snapshot().LegDetails {
-			if leg.ID == "leg-b" {
+		for _, leg := range call.Snapshot().Legs {
+			if leg.LegID == "leg-b" {
 				return !leg.Held
 			}
 		}
@@ -151,27 +151,27 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "example.com", "1001")
-		return err == nil && info.State == string(ExtensionHeld)
+		info, err := svc.Device(ctx, "example.com", "1001")
+		return err == nil && info.State == string(DeviceHeld)
 	})
 	if err := svc.Unhold(ctx, CallKey{Node: "fs1", ID: "call-1"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, err := svc.Extension(ctx, "example.com", "1001")
-		return err == nil && info.State == string(ExtensionTalking)
+		info, err := svc.Device(ctx, "example.com", "1001")
+		return err == nil && info.State == string(DeviceTalking)
 	})
 
-	if _, err := svc.MuteExtension(ctx, "example.com", "1001"); err != nil {
+	if _, err := svc.MuteDevice(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UnmuteExtension(ctx, "example.com", "1001"); err != nil {
+	if _, err := svc.UnmuteDevice(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.TransferExtension(ctx, "example.com", "1001", TransferRequest{Target: "2000", Context: "default", Mode: "dialplan"}); err != nil {
+	if _, err := svc.TransferDevice(ctx, "example.com", "1001", TransferRequest{Target: "2000", Context: "default", TransferMode: "dialplan"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.HangupExtension(ctx, "example.com", "1001", "USER_BUSY"); err != nil {
+	if _, err := svc.HangupDevice(ctx, "example.com", "1001", "USER_BUSY"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -200,22 +200,22 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 	}
 }
 
-func TestExtensionIdleAndInvalid(t *testing.T) {
+func TestDeviceIdleAndInvalid(t *testing.T) {
 	mgr := NewManager(context.Background(), testLogger())
 	defer mgr.Close()
 	svc := NewService(mgr, esl.NewNodeManager(16), testLogger())
 
-	info, err := svc.Extension(context.Background(), "example.com", "9999")
+	info, err := svc.Device(context.Background(), "example.com", "9999")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.State != string(ExtensionIdle) || info.Call != nil {
+	if info.State != string(DeviceIdle) || info.Call != nil {
 		t.Fatalf("unexpected idle info: %+v", info)
 	}
-	if _, err := svc.HangupExtension(context.Background(), "example.com", "9999", ""); !errors.Is(err, ErrNoActiveCall) {
+	if _, err := svc.HangupDevice(context.Background(), "example.com", "9999", ""); !errors.Is(err, ErrNoActiveCall) {
 		t.Fatalf("expected no active call, got %v", err)
 	}
-	if _, err := svc.Extension(context.Background(), "example.com", "bad extension"); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := svc.Device(context.Background(), "example.com", "bad extension"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid argument, got %v", err)
 	}
 }
@@ -225,13 +225,13 @@ func TestExtensionControlDoesNotReleaseReservation(t *testing.T) {
 	mgr := NewManager(ctx, testLogger())
 	defer mgr.Close()
 	svc := NewService(mgr, esl.NewNodeManager(16), testLogger())
-	if err := mgr.TryReserveExtension("example.com", "1000", "call-reserved", "fs1"); err != nil {
+	if err := mgr.TryReserveDevice("example.com", "1000", "call-reserved", "fs1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.HangupExtension(ctx, "example.com", "1000", ""); !errors.Is(err, ErrExtensionBusy) {
+	if _, err := svc.HangupDevice(ctx, "example.com", "1000", ""); !errors.Is(err, ErrDeviceBusy) {
 		t.Fatalf("expected extension busy, got %v", err)
 	}
-	if !mgr.IsExtensionBusy("example.com", "1000") {
+	if !mgr.IsDeviceBusy("example.com", "1000") {
 		t.Fatal("control request must not release reservation")
 	}
 }
@@ -273,7 +273,7 @@ func TestOriginateExtensionBusyAndExportVars(t *testing.T) {
 	svc := NewService(mgr, nodes, testLogger())
 	mgr.HandleEvent(extensionEvent("CHANNEL_CREATE", "leg-1", "call-1", "1000", "callee", "inbound"))
 
-	if _, err := svc.Originate(ctx, OriginateRequest{Domain: "example.com", Endpoint: "user/1000@example.com"}); !errors.Is(err, ErrExtensionBusy) {
+	if _, err := svc.Originate(ctx, OriginateRequest{Domain: "example.com", Endpoint: "user/1000@example.com"}); !errors.Is(err, ErrDeviceBusy) {
 		t.Fatalf("expected extension busy, got %v", err)
 	}
 
@@ -284,7 +284,7 @@ func TestOriginateExtensionBusyAndExportVars(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid vars, got %v", err)
 	}
-	if mgr.IsExtensionBusy("example.com", "1002") {
+	if mgr.IsDeviceBusy("example.com", "1002") {
 		t.Fatal("invalid originate must not leave an extension reservation")
 	}
 
@@ -299,7 +299,7 @@ func TestOriginateExtensionBusyAndExportVars(t *testing.T) {
 	if !strings.HasPrefix(commands[0], "originate ") {
 		t.Fatalf("command %q must start with 'originate '", commands[0])
 	}
-	for _, fragment := range []string{"cc_extension=1001", "cc_role=callee", "export_vars=cc_call_id"} {
+	for _, fragment := range []string{"cc_device_number=1001", "cc_leg_role=callee", "export_vars=cc_call_id"} {
 		if !strings.Contains(commands[0], fragment) {
 			t.Fatalf("command %q missing %q", commands[0], fragment)
 		}

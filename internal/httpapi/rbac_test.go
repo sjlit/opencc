@@ -8,18 +8,21 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/store"
 )
 
 func TestRoleRestrictions(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	devices := newFakeDeviceStore()
+	devices.devices[deviceKey(testDomain, "1001")] = store.Device{Domain: testDomain, Number: "1001", Enabled: true}
 	s := New(Deps{
-		Config:     cfg,
-		Logger:     logger,
-		Devices:    newFakeDeviceStore(),
-		Extensions: &fakeExtensionService{},
-		Monitors:   &fakeMonitorService{},
-		Queues:     newFakeQueueStore(),
+		Config:        cfg,
+		Logger:        logger,
+		Devices:       devices,
+		DeviceControl: &fakeDeviceService{},
+		Monitors:      &fakeMonitorService{},
+		Queues:        newFakeQueueStore(),
 	})
 
 	do := func(method, path, role, extension string) *httptest.ResponseRecorder {
@@ -40,11 +43,11 @@ func TestRoleRestrictions(t *testing.T) {
 	}{
 		{"agent cannot list devices", http.MethodGet, "/api/v1/devices", "agent", "1001", http.StatusForbidden},
 		{"supervisor cannot create devices", http.MethodPost, "/api/v1/devices", "supervisor", "1001", http.StatusForbidden},
-		{"supervisor can read explicit extension", http.MethodGet, "/api/v1/extensions/1001", "supervisor", "1001", http.StatusOK},
+		{"supervisor can read explicit extension", http.MethodGet, "/api/v1/devices/1001", "supervisor", "1001", http.StatusOK},
 		{"agent cannot list monitors", http.MethodGet, "/api/v1/monitors", "agent", "1001", http.StatusForbidden},
 		{"supervisor can list monitors", http.MethodGet, "/api/v1/monitors", "supervisor", "1001", http.StatusOK},
-		{"agent can read own extension", http.MethodGet, "/api/v1/extension", "agent", "1001", http.StatusOK},
-		{"agent can login own agent", http.MethodPost, "/api/v1/agent/login", "agent", "1001", http.StatusOK},
+		{"agent can read own extension", http.MethodGet, "/api/v1/me/device", "agent", "1001", http.StatusOK},
+		{"agent can login own agent", http.MethodPost, "/api/v1/me/agent/login", "agent", "1001", http.StatusOK},
 		{"agent cannot list queues", http.MethodGet, "/api/v1/queues", "agent", "1001", http.StatusForbidden},
 		{"agent cannot list calls", http.MethodGet, "/api/v1/calls", "agent", "1001", http.StatusForbidden},
 		{"agent cannot reload config", http.MethodPost, "/api/v1/system/config/reload", "agent", "1001", http.StatusForbidden},

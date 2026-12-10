@@ -26,7 +26,7 @@ type TrunkMode string
 const (
 	TrunkModePeer           TrunkMode = "peer"
 	TrunkModeRegister       TrunkMode = "register"
-	TrunkModeRemoteRegister TrunkMode = "remote-register"
+	TrunkModeRemoteRegister TrunkMode = "remote_register"
 )
 
 var (
@@ -43,7 +43,7 @@ var (
 type Trunk struct {
 	Domain           string
 	Name             string
-	Mode             TrunkMode
+	TrunkMode        TrunkMode
 	Profile          string
 	GatewayName      string
 	Proxy            string
@@ -60,7 +60,7 @@ type Trunk struct {
 	RetrySeconds     int
 	CodecPrefs       string
 	Enabled          bool
-	Version          uint64
+	Revision         uint64
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
@@ -79,7 +79,7 @@ func NormalizeTrunk(trunk *Trunk) error {
 	}
 	trunk.Domain = normalizeFlowDomain(trunk.Domain)
 	trunk.Name = strings.TrimSpace(trunk.Name)
-	trunk.Mode = TrunkMode(strings.ToLower(strings.TrimSpace(string(trunk.Mode))))
+	trunk.TrunkMode = TrunkMode(strings.ToLower(strings.TrimSpace(string(trunk.TrunkMode))))
 	trunk.Profile = strings.TrimSpace(trunk.Profile)
 	if trunk.Profile == "" {
 		trunk.Profile = "default"
@@ -116,7 +116,7 @@ func NormalizeTrunk(trunk *Trunk) error {
 	if trunk.RetrySeconds < 0 || trunk.RetrySeconds > 3600 {
 		return fmt.Errorf("%w: retry_seconds out of range", ErrTrunkInvalid)
 	}
-	switch trunk.Mode {
+	switch trunk.TrunkMode {
 	case TrunkModePeer:
 		if err := normalizeGatewayFields(trunk); err != nil {
 			return err
@@ -223,7 +223,7 @@ func (r *TrunkRepository) ListRemoteRegisters(ctx context.Context, domain string
 	domain = normalizeFlowDomain(domain)
 	var rows []model.Trunk
 	if err := r.db.WithContext(ctx).
-		Where("domain = ? AND mode = ? AND enabled = ?", domain, string(TrunkModeRemoteRegister), true).
+		Where("domain = ? AND trunk_mode = ? AND enabled = ?", domain, string(TrunkModeRemoteRegister), true).
 		Order("register_user").
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list remote-register trunks %s: %w", domain, err)
@@ -239,7 +239,7 @@ func (r *TrunkRepository) GetRemoteRegister(ctx context.Context, domain, user st
 	}
 	var row model.Trunk
 	err := r.db.WithContext(ctx).
-		Where("domain = ? AND mode = ? AND register_user = ? AND enabled = ?",
+		Where("domain = ? AND trunk_mode = ? AND register_user = ? AND enabled = ?",
 			domain, string(TrunkModeRemoteRegister), user, true).
 		First(&row).Error
 	if err != nil {
@@ -256,7 +256,7 @@ func (r *TrunkRepository) CountRemoteRegisters(ctx context.Context, domain strin
 	domain = normalizeFlowDomain(domain)
 	var count int64
 	if err := r.db.WithContext(ctx).Model(&model.Trunk{}).
-		Where("domain = ? AND mode = ? AND enabled = ?", domain, string(TrunkModeRemoteRegister), true).
+		Where("domain = ? AND trunk_mode = ? AND enabled = ?", domain, string(TrunkModeRemoteRegister), true).
 		Count(&count).Error; err != nil {
 		return 0, fmt.Errorf("count remote-register trunks %s: %w", domain, err)
 	}
@@ -290,7 +290,7 @@ func (r *TrunkRepository) UpdateTrunk(ctx context.Context, trunk Trunk) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row model.Trunk
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "version").
+			Select("id", "revision").
 			Where("domain = ? AND name = ?", trunk.Domain, trunk.Name).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -298,8 +298,8 @@ func (r *TrunkRepository) UpdateTrunk(ctx context.Context, trunk Trunk) error {
 			}
 			return err
 		}
-		if trunk.Version > 0 && trunk.Version != row.Version {
-			return ErrVersionConflict
+		if trunk.Revision > 0 && trunk.Revision != row.Revision {
+			return ErrRevisionConflict
 		}
 		if err := r.ensureDirectoryAvailableTx(ctx, tx, trunk, trunk.Name); err != nil {
 			return err
@@ -309,7 +309,7 @@ func (r *TrunkRepository) UpdateTrunk(ctx context.Context, trunk Trunk) error {
 		}
 		result := tx.Model(&model.Trunk{}).Where("id = ?", row.ID).
 			Updates(map[string]any{
-				"mode":              string(trunk.Mode),
+				"trunk_mode":        string(trunk.TrunkMode),
 				"profile":           trunk.Profile,
 				"gateway_name":      trunk.GatewayName,
 				"proxy":             trunk.Proxy,
@@ -326,7 +326,7 @@ func (r *TrunkRepository) UpdateTrunk(ctx context.Context, trunk Trunk) error {
 				"retry_seconds":     trunk.RetrySeconds,
 				"codec_prefs":       trunk.CodecPrefs,
 				"enabled":           trunk.Enabled,
-				"version":           gorm.Expr("version + 1"),
+				"revision":          gorm.Expr("revision + 1"),
 			})
 		if result.Error != nil {
 			return fmt.Errorf("update trunk %s/%s: %w", trunk.Domain, trunk.Name, result.Error)
@@ -360,7 +360,7 @@ func (r *TrunkRepository) DeleteTrunk(ctx context.Context, domain, name string) 
 }
 
 func (r *TrunkRepository) ensureGatewayAvailable(ctx context.Context, db *gorm.DB, trunk Trunk, selfName string) error {
-	if trunk.Mode != TrunkModePeer && trunk.Mode != TrunkModeRegister {
+	if trunk.TrunkMode != TrunkModePeer && trunk.TrunkMode != TrunkModeRegister {
 		return nil
 	}
 	var count int64
@@ -380,12 +380,12 @@ func (r *TrunkRepository) ensureDirectoryAvailable(ctx context.Context, trunk Tr
 }
 
 func (r *TrunkRepository) ensureDirectoryAvailableTx(ctx context.Context, db *gorm.DB, trunk Trunk, selfName string) error {
-	if trunk.Mode != TrunkModeRemoteRegister {
+	if trunk.TrunkMode != TrunkModeRemoteRegister {
 		return nil
 	}
 	var count int64
 	if err := db.WithContext(ctx).Model(&model.Device{}).
-		Where("domain = ? AND extension = ?", trunk.Domain, trunk.RegisterUser).
+		Where("domain = ? AND number = ?", trunk.Domain, trunk.RegisterUser).
 		Count(&count).Error; err != nil {
 		return fmt.Errorf("check device conflict %s/%s: %w", trunk.Domain, trunk.RegisterUser, err)
 	}
@@ -393,7 +393,7 @@ func (r *TrunkRepository) ensureDirectoryAvailableTx(ctx context.Context, db *go
 		return ErrDirectoryUserExists
 	}
 	if err := db.WithContext(ctx).Model(&model.Trunk{}).
-		Where("domain = ? AND mode = ? AND register_user = ? AND name <> ?",
+		Where("domain = ? AND trunk_mode = ? AND register_user = ? AND name <> ?",
 			trunk.Domain, string(TrunkModeRemoteRegister), trunk.RegisterUser, selfName).
 		Count(&count).Error; err != nil {
 		return fmt.Errorf("check trunk user conflict %s/%s: %w", trunk.Domain, trunk.RegisterUser, err)
@@ -408,7 +408,7 @@ func (r *TrunkRepository) ensureDirectoryAvailableTx(ctx context.Context, db *go
 func (r *TrunkRepository) ListGateways(ctx context.Context) ([]Trunk, error) {
 	var rows []model.Trunk
 	if err := r.db.WithContext(ctx).
-		Where("mode IN ? AND enabled = ?", []string{string(TrunkModePeer), string(TrunkModeRegister)}, true).
+		Where("trunk_mode IN ? AND enabled = ?", []string{string(TrunkModePeer), string(TrunkModeRegister)}, true).
 		Order("profile, gateway_name").
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list trunk gateways: %w", err)
@@ -428,7 +428,7 @@ func trunkFromModel(row model.Trunk) Trunk {
 	return Trunk{
 		Domain:           row.Domain,
 		Name:             row.Name,
-		Mode:             TrunkMode(row.Mode),
+		TrunkMode:        TrunkMode(row.TrunkMode),
 		Profile:          row.Profile,
 		GatewayName:      row.GatewayName,
 		Proxy:            row.Proxy,
@@ -445,7 +445,7 @@ func trunkFromModel(row model.Trunk) Trunk {
 		RetrySeconds:     row.RetrySeconds,
 		CodecPrefs:       row.CodecPrefs,
 		Enabled:          row.Enabled,
-		Version:          row.Version,
+		Revision:         row.Revision,
 		CreatedAt:        row.CreatedAt,
 		UpdatedAt:        row.UpdatedAt,
 	}
@@ -463,7 +463,7 @@ func newTrunkModel(trunk Trunk) model.Trunk {
 	return model.Trunk{
 		Domain:           trunk.Domain,
 		Name:             trunk.Name,
-		Mode:             string(trunk.Mode),
+		TrunkMode:        string(trunk.TrunkMode),
 		Profile:          trunk.Profile,
 		GatewayName:      trunk.GatewayName,
 		Proxy:            trunk.Proxy,
@@ -480,6 +480,6 @@ func newTrunkModel(trunk Trunk) model.Trunk {
 		RetrySeconds:     trunk.RetrySeconds,
 		CodecPrefs:       trunk.CodecPrefs,
 		Enabled:          trunk.Enabled,
-		Version:          1,
+		Revision:         1,
 	}
 }

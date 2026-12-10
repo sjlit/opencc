@@ -3,16 +3,16 @@ package auth
 import "context"
 
 // Principal is the authenticated caller for one API request. Domain and
-// Extension are the tenant and SIP extension bound to the login account.
+// PrimaryDeviceNumber are the tenant and default device bound to the account.
 type Principal struct {
-	UserID      uint64
-	Username    string
-	DisplayName string
-	Domain      string
-	Role        string
-	Extension   string
-	Enabled     bool
-	SessionID   string
+	UserID              uint64
+	Username            string
+	DisplayName         string
+	Domain              string
+	Role                string
+	PrimaryDeviceNumber string
+	Enabled             bool
+	SessionID           string
 }
 
 type contextKey string

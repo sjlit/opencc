@@ -51,7 +51,7 @@ type Manager struct {
 	sink               CallSink
 	eventSinks         []CallEventSink
 	forceHangup        func(CallInfo)
-	extensions         *ExtensionRegistry
+	devices            *DeviceRegistry
 
 	mutex       sync.RWMutex
 	calls       map[CallKey]*Call
@@ -101,7 +101,7 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		defaultDomain:      cfg.DefaultDomain,
 		sink:               cfg.Sink,
 		forceHangup:        cfg.ForceHangup,
-		extensions:         NewExtensionRegistry(),
+		devices:            NewDeviceRegistry(),
 		calls:              make(map[CallKey]*Call),
 		legToCall:          make(map[LegKey]CallKey),
 		callLegs:           make(map[CallKey]map[LegKey]struct{}),
@@ -131,11 +131,11 @@ func (m *Manager) Run(ctx context.Context, events <-chan *esl.Event) {
 	}
 }
 
-// sweepReservations removes expired extension reservations outside the event
+// sweepReservations removes expired device reservations outside the event
 // path. Bind/Get/TryReserve only inspect the key they touch, so the event loop
 // never iterates the whole registry.
 func (m *Manager) sweepReservations(ctx context.Context) {
-	interval := extensionReservationTTL / 4
+	interval := deviceReservationTTL / 4
 	if interval <= 0 {
 		interval = time.Second
 	}
@@ -146,10 +146,10 @@ func (m *Manager) sweepReservations(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if removed := m.extensions.SweepExpiredReservations(); removed > 0 {
-				m.logger.Debug("expired extension reservations removed", "count", removed)
+			if removed := m.devices.SweepExpiredReservations(); removed > 0 {
+				m.logger.Debug("expired device reservations removed", "count", removed)
 			}
-			if removed := m.extensions.SweepExpiredRegistrations(time.Now()); removed > 0 {
+			if removed := m.devices.SweepExpiredRegistrations(time.Now()); removed > 0 {
 				m.logger.Debug("expired registrations removed", "count", removed)
 			}
 		}
@@ -196,7 +196,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 	}
 	key, ok := m.resolveCallKey(event)
 	if !ok {
-		m.logger.Debug("event without call id", "event", event.Name(), "leg", event.UniqueID(), "node", event.Node)
+		m.logger.Debug("event without call id", "event", event.Name(), "leg_id", event.UniqueID(), "node", event.Node)
 		return
 	}
 
@@ -213,7 +213,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		if event.Name() != "CHANNEL_CREATE" {
 			m.mutex.Unlock()
 			m.logger.Debug("event dropped: call not found",
-				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg", event.UniqueID())
+				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg_id", event.UniqueID())
 			return
 		}
 		if closedAt, ok := m.closedCalls[key]; ok {
@@ -241,7 +241,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		if errors.Is(err, ErrInboxFull) {
 			m.inboxDropped.Add(1)
 			m.logger.Warn("call inbox full, event dropped",
-				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg", event.UniqueID())
+				"call_id", key.ID, "node", key.Node, "event", event.Name(), "leg_id", event.UniqueID())
 			if event.Name() == "CHANNEL_HANGUP_COMPLETE" || event.Name() == "CHANNEL_DESTROY" {
 				// Losing a terminal event leaves the call in a live state until
 				// reconciliation. Close it immediately instead.
@@ -252,7 +252,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 				"call_id", key.ID, "node", key.Node, "event", event.Name(), "error", err)
 		}
 		if event.Name() == "CHANNEL_HANGUP_COMPLETE" || event.Name() == "CHANNEL_DESTROY" {
-			m.extensions.ReleaseLeg(LegKey{Node: event.Node, ID: event.UniqueID()})
+			m.devices.ReleaseLeg(LegKey{Node: event.Node, ID: event.UniqueID()})
 		}
 		return
 	}
@@ -267,7 +267,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 		}
 		m.mutex.Unlock()
 	}
-	m.updateExtension(event, key)
+	m.updateDevice(event, key)
 	m.notifyCallEvent(key, event)
 }
 
@@ -283,7 +283,7 @@ func (m *Manager) SetEventSink(sink CallEventSink) {
 }
 
 // AddEventSink appends a non-blocking event consumer. Sinks are invoked in
-// registration order after the Call actor and extension registry have seen the
+// registration order after the Call actor and device registry have seen the
 // event.
 func (m *Manager) AddEventSink(sink CallEventSink) {
 	if sink == nil {
@@ -324,10 +324,10 @@ func (m *Manager) invokeSink(sink CallEventSink, fn func()) {
 	fn()
 }
 
-// updateExtension keeps the extension -> call registry in sync with the event
+// updateDevice keeps the device -> call registry in sync with the event
 // stream. It is deliberately outside the Call Actor: allocation and busy checks
 // must be atomic even before a call is fully materialised.
-func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
+func (m *Manager) updateDevice(event *esl.Event, key CallKey) {
 	legID := event.UniqueID()
 	if legID == "" {
 		return
@@ -336,44 +336,44 @@ func (m *Manager) updateExtension(event *esl.Event, key CallKey) {
 
 	switch event.Name() {
 	case "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
-		m.extensions.ReleaseLeg(legKey)
+		m.devices.ReleaseLeg(legKey)
 		return
 	}
 
-	extension := strings.TrimSpace(event.Get("variable_cc_extension"))
-	if extension == "" {
+	deviceNumber := strings.TrimSpace(event.Get("variable_cc_device_number"))
+	if deviceNumber == "" {
 		return
 	}
 	domain := DomainFromEvent(event, m.defaultDomain)
-	role := strings.TrimSpace(event.Get("variable_cc_role"))
+	legRole := strings.TrimSpace(event.Get("variable_cc_leg_role"))
 	direction := event.Get("Call-Direction")
 	peer := event.Get("Caller-Caller-ID-Number")
 	if direction == "outbound" {
 		peer = event.Get("Caller-Destination-Number")
 	}
-	if err := m.extensions.Bind(ExtensionBinding{
-		Extension: extension,
-		Domain:    domain,
-		CallKey:   key,
-		LegID:     legID,
-		Role:      role,
-		Direction: direction,
-		Peer:      peer,
-		StartedAt: event.Timestamp(),
+	if err := m.devices.Bind(DeviceBinding{
+		DeviceNumber: deviceNumber,
+		Domain:       domain,
+		CallKey:      key,
+		LegID:        legID,
+		LegRole:      legRole,
+		Direction:    direction,
+		Peer:         peer,
+		StartedAt:    event.Timestamp(),
 	}); err != nil {
-		m.logger.Warn("extension binding rejected",
-			"extension", extension,
+		m.logger.Warn("device binding rejected",
+			"device_number", deviceNumber,
 			"domain", domain,
 			"call_id", key.ID,
 			"node", key.Node,
-			"leg", legID,
+			"leg_id", legID,
 			"error", err,
 		)
 	}
 }
 
-func (m *Manager) ExtensionBinding(domain, extension string) (ExtensionBinding, bool) {
-	return m.extensions.Get(domain, extension)
+func (m *Manager) DeviceBinding(domain, deviceNumber string) (DeviceBinding, bool) {
+	return m.devices.Get(domain, deviceNumber)
 }
 
 // Devices returns the single device-state registry shared by call control,
@@ -383,23 +383,23 @@ func (m *Manager) Devices() *DeviceRegistry {
 	if m == nil {
 		return nil
 	}
-	return m.extensions
+	return m.devices
 }
 
-func (m *Manager) IsExtensionBusy(domain, extension string) bool {
-	return m.extensions.Busy(domain, extension)
+func (m *Manager) IsDeviceBusy(domain, deviceNumber string) bool {
+	return m.devices.Busy(domain, deviceNumber)
 }
 
-func (m *Manager) TryReserveExtension(domain, extension, callID, node string) error {
-	return m.extensions.TryReserve(domain, extension, callID, node)
+func (m *Manager) TryReserveDevice(domain, deviceNumber, callID, node string) error {
+	return m.devices.TryReserve(domain, deviceNumber, callID, node)
 }
 
-func (m *Manager) ReleaseExtensionReservation(domain, extension, callID string) {
-	m.extensions.ReleaseReservation(domain, extension, callID)
+func (m *Manager) ReleaseDeviceReservation(domain, deviceNumber, callID string) {
+	m.devices.ReleaseReservation(domain, deviceNumber, callID)
 }
 
-func (m *Manager) ReleaseExtensionCall(key CallKey) {
-	m.extensions.ReleaseCall(key)
+func (m *Manager) ReleaseDeviceCall(key CallKey) {
+	m.devices.ReleaseCall(key)
 }
 
 func registrationEventKind(event *esl.Event) (string, bool) {
@@ -418,27 +418,27 @@ func registrationEventKind(event *esl.Event) (string, bool) {
 }
 
 func (m *Manager) handleRegistrationEvent(event *esl.Event, kind string) {
-	extension := registrationExtension(event)
+	deviceNumber := registrationDeviceNumber(event)
 	domain := registrationDomain(event)
 	if domain == "" {
 		domain = m.defaultDomain
 	}
-	if extension == "" || !extensionPattern.MatchString(extension) {
-		m.logger.Debug("registration event without valid extension",
+	if deviceNumber == "" || !deviceNumberPattern.MatchString(deviceNumber) {
+		m.logger.Debug("registration event without valid device number",
 			"event", event.Name(),
 			"subclass", event.Subclass(),
 			"node", event.Node,
-			"extension", extension,
+			"device_number", deviceNumber,
 			"domain", domain,
 		)
 		return
 	}
 	if kind == "unregister" || kind == "expire" {
-		m.extensions.ClearRegistration(domain, extension)
+		m.devices.ClearRegistration(domain, deviceNumber)
 		m.logger.Info("device unregistered",
 			"node", event.Node,
 			"domain", domain,
-			"extension", extension,
+			"device_number", deviceNumber,
 			"event", kind,
 		)
 		return
@@ -446,11 +446,11 @@ func (m *Manager) handleRegistrationEvent(event *esl.Event, kind string) {
 
 	expires, hasExpires := registrationExpires(event)
 	if hasExpires && expires <= 0 {
-		m.extensions.ClearRegistration(domain, extension)
+		m.devices.ClearRegistration(domain, deviceNumber)
 		m.logger.Info("device unregistered",
 			"node", event.Node,
 			"domain", domain,
-			"extension", extension,
+			"device_number", deviceNumber,
 			"event", "expires=0",
 		)
 		return
@@ -460,7 +460,7 @@ func (m *Manager) handleRegistrationEvent(event *esl.Event, kind string) {
 		Contact:      strings.TrimSpace(event.Get("contact")),
 		UserAgent:    strings.TrimSpace(event.Getter("user-agent", "user_agent")),
 		Profile:      strings.TrimSpace(event.Getter("profile-name", "profile_name")),
-		Node:         event.Node,
+		Registrar:    event.Node,
 		NetworkIP:    strings.TrimSpace(event.Getter("network-ip", "network_ip")),
 		NetworkPort:  registrationNetworkPort(event),
 		RegisteredAt: &registeredAt,
@@ -469,17 +469,17 @@ func (m *Manager) handleRegistrationEvent(event *esl.Event, kind string) {
 		expiresAt := registeredAt.Add(time.Duration(expires) * time.Second)
 		reg.ExpiresAt = &expiresAt
 	}
-	m.extensions.SetRegistration(domain, extension, reg)
+	m.devices.SetRegistration(domain, deviceNumber, reg)
 	m.logger.Info("device registered",
 		"node", event.Node,
 		"domain", domain,
-		"extension", extension,
+		"device_number", deviceNumber,
 		"contact", reg.Contact,
 		"expires", expires,
 	)
 }
 
-func registrationExtension(event *esl.Event) string {
+func registrationDeviceNumber(event *esl.Event) string {
 	raw := strings.TrimSpace(event.Getter("from-user", "sip-user", "username", "user"))
 	if raw == "" {
 		raw = sipURIUser(event.Get("contact"))
@@ -597,7 +597,7 @@ func (m *Manager) resolveCallKey(event *esl.Event) (CallKey, bool) {
 	}
 	m.mutex.RUnlock()
 
-	id := event.Getter("variable_cc_call_uuid", "variable_cc_call_id", "Channel-Call-UUID", "variable_call_uuid")
+	id := event.Getter("variable_cc_call_id", "Channel-Call-UUID", "variable_call_uuid")
 	if id == "" {
 		id = event.UniqueID()
 	}
@@ -657,30 +657,30 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 	reconciled := 0
 	for _, item := range targets {
 		sent := false
-		for _, leg := range item.info.LegDetails {
+		for _, leg := range item.info.Legs {
 			if leg.State == string(LegEnded) {
 				continue
 			}
 			if !leg.StartedAt.IsZero() && time.Since(leg.StartedAt) < m.reconcileGrace {
 				continue
 			}
-			if _, ok := liveLegs[leg.ID]; ok {
+			if _, ok := liveLegs[leg.LegID]; ok {
 				continue
 			}
 			event := esl.NewEvent()
 			event.Node = node
 			event.Set("Event-Name", "CHANNEL_DESTROY")
-			event.Set("Unique-ID", leg.ID)
+			event.Set("Unique-ID", leg.LegID)
 			event.Set("Hangup-Cause", "RECONCILE")
 			if err := item.call.Send(event); err != nil {
 				m.logger.Warn("reconcile event send failed",
-					"call_id", item.call.ID(), "node", node, "leg", leg.ID, "error", err)
+					"call_id", item.call.ID(), "node", node, "leg_id", leg.LegID, "error", err)
 				continue
 			}
-			m.extensions.ReleaseLeg(LegKey{Node: node, ID: leg.ID})
+			m.devices.ReleaseLeg(LegKey{Node: node, ID: leg.LegID})
 			m.notifyCallEvent(item.call.Key(), event)
 			m.logger.Info("reconcile: closing missing leg",
-				"call_id", item.call.ID(), "node", node, "leg", leg.ID)
+				"call_id", item.call.ID(), "node", node, "leg_id", leg.LegID)
 			sent = true
 		}
 		if sent {
@@ -705,7 +705,7 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.closedCalls[key] = time.Now()
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
-	m.extensions.ReleaseCall(key)
+	m.devices.ReleaseCall(key)
 	m.notifyCallClosed(key)
 	if m.forceHangup != nil {
 		m.forceWG.Add(1)
@@ -714,7 +714,7 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 			m.forceHangup(info)
 		}()
 	}
-	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.LegDetails))
+	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.Legs))
 	m.wg.Done()
 }
 
@@ -791,7 +791,7 @@ func (m *Manager) Snapshots(domain, node string) []CallInfo {
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].StartedAt.Equal(result[j].StartedAt) {
 			if result[i].Node == result[j].Node {
-				return result[i].ID < result[j].ID
+				return result[i].CallID < result[j].CallID
 			}
 			return result[i].Node < result[j].Node
 		}

@@ -11,9 +11,9 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-// activeCDRStatuses are the call lifecycle states written by cdr.Sink for a
+// activeCDRStates are the call lifecycle states written by cdr.Sink for a
 // call that has not finished. "in_progress" is kept for legacy/manual rows.
-var activeCDRStatuses = []string{"initiated", "ringing", "answered", "bridged", "ending", "in_progress"}
+var activeCDRStates = []string{"initiated", "ringing", "answered", "bridged", "ending", "in_progress"}
 
 // ListStaleCalls returns unfinished calls started before the given epoch.
 func (r *CDRRepository) ListStaleCalls(ctx context.Context, before int64, limit int) ([]cdr.StaleCall, error) {
@@ -22,10 +22,10 @@ func (r *CDRRepository) ListStaleCalls(ctx context.Context, before int64, limit 
 	}
 	var rows []model.CDRCall
 	if err := r.db.WithContext(ctx).
-		Select("node", "call_uuid", "start_epoch").
-		Where("status IN ?", activeCDRStatuses).
-		Where("start_epoch > 0 AND start_epoch < ?", before).
-		Order("start_epoch").
+		Select("node", "call_id", "started_epoch").
+		Where("state IN ?", activeCDRStates).
+		Where("started_epoch > 0 AND started_epoch < ?", before).
+		Order("started_epoch").
 		Limit(limit).
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list stale cdr calls: %w", err)
@@ -33,9 +33,9 @@ func (r *CDRRepository) ListStaleCalls(ctx context.Context, before int64, limit 
 	result := make([]cdr.StaleCall, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, cdr.StaleCall{
-			Node:       row.Node,
-			CallUUID:   row.CallUUID,
-			StartEpoch: row.StartEpoch,
+			Node:         row.Node,
+			CallID:       row.CallID,
+			StartedEpoch: row.StartedEpoch,
 		})
 	}
 	return result, nil
@@ -52,13 +52,13 @@ func (r *CDRRepository) MarkStaleQueueAttempts(
 ) (int64, error) {
 	result := r.db.WithContext(ctx).
 		Model(&model.CDRQueueAttempt{}).
-		Where("final = ? AND enqueue_epoch < ?", false, before).
+		Where("finished = ? AND enqueued_epoch < ?", false, before).
 		Updates(map[string]any{
-			"result":        "interrupted",
-			"final":         true,
-			"dequeue_epoch": at,
-			"wait_seconds":  gorm.Expr("? - enqueue_epoch", at),
-			"updated_at":    time.Now(),
+			"result":         "interrupted",
+			"finished":       true,
+			"dequeued_epoch": at,
+			"wait_seconds":   gorm.Expr("? - enqueued_epoch", at),
+			"updated_at":     time.Now(),
 		})
 	if result.Error != nil {
 		return 0, fmt.Errorf("mark stale cdr queue attempts: %w", result.Error)
@@ -66,32 +66,34 @@ func (r *CDRRepository) MarkStaleQueueAttempts(
 	return result.RowsAffected, nil
 }
 
-func (r *CDRRepository) MarkCallInterrupted(ctx context.Context, node, callUUID string, at int64, cause string) (bool, error) {
+func (r *CDRRepository) MarkCallInterrupted(ctx context.Context, node, callID string, at int64, cause string) (bool, error) {
+	unlock := r.locks.lock([]string{node + "\x00" + callID})
+	defer unlock()
 	marked := false
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.CDRCall{}).
-			Where("node = ? AND call_uuid = ? AND status IN ?", node, callUUID, activeCDRStatuses).
+			Where("node = ? AND call_id = ? AND state IN ?", node, callID, activeCDRStates).
 			Updates(map[string]any{
-				"status":       "interrupted",
+				"state":        "ended",
 				"hangup_epoch": at,
 				"hangup_cause": cause,
-				"interrupted":  true,
+				"end_reason":   "interrupted",
 			})
 		if result.Error != nil {
-			return fmt.Errorf("mark stale cdr call %s: %w", callUUID, result.Error)
+			return fmt.Errorf("mark stale cdr call %s: %w", callID, result.Error)
 		}
 		if result.RowsAffected == 0 {
 			return nil
 		}
 		if err := tx.Model(&model.CDRLeg{}).
-			Where("node = ? AND call_uuid = ? AND hangup_epoch = 0", node, callUUID).
+			Where("node = ? AND call_id = ? AND hangup_epoch = 0", node, callID).
 			Updates(map[string]any{
-				"status":       "ended",
+				"state":        "ended",
 				"hangup_epoch": at,
 				"hangup_cause": cause,
 				"updated_at":   time.Unix(at, 0),
 			}).Error; err != nil {
-			return fmt.Errorf("mark stale cdr legs %s: %w", callUUID, err)
+			return fmt.Errorf("mark stale cdr legs %s: %w", callID, err)
 		}
 		marked = true
 		return nil

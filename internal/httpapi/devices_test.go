@@ -61,12 +61,12 @@ func (f *fakeDeviceStore) CreateDevice(_ context.Context, device store.Device) e
 	if f.err != nil {
 		return f.err
 	}
-	key := deviceKey(device.Domain, device.Extension)
+	key := deviceKey(device.Domain, device.Number)
 	if _, ok := f.devices[key]; ok {
 		return store.ErrDeviceExists
 	}
 	now := time.Now()
-	device.Version = 1
+	device.Revision = 1
 	device.CreatedAt = now
 	device.UpdatedAt = now
 	f.devices[key] = device
@@ -79,15 +79,15 @@ func (f *fakeDeviceStore) UpdateDevice(_ context.Context, device store.Device) e
 	if f.err != nil {
 		return f.err
 	}
-	key := deviceKey(device.Domain, device.Extension)
+	key := deviceKey(device.Domain, device.Number)
 	existing, ok := f.devices[key]
 	if !ok {
 		return store.ErrDeviceNotFound
 	}
-	if device.Version > 0 && device.Version != existing.Version {
-		return store.ErrVersionConflict
+	if device.Revision > 0 && device.Revision != existing.Revision {
+		return store.ErrRevisionConflict
 	}
-	device.Version = existing.Version + 1
+	device.Revision = existing.Revision + 1
 	device.CreatedAt = existing.CreatedAt
 	device.UpdatedAt = time.Now()
 	f.devices[key] = device
@@ -126,7 +126,7 @@ func TestDeviceCRUD(t *testing.T) {
 	s := newDeviceTestServer(devices)
 
 	body := `{
-		"extension":"15626585645",
+		"number":"15626585645",
 		"display_name":"pjsua A",
 		"password":"Pwd#15626585645",
 		"call_timeout":45,
@@ -144,7 +144,7 @@ func TestDeviceCRUD(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodGet, "/api/v1/devices", ""))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"extension":"15626585645"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"number":"15626585645"`) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -154,7 +154,7 @@ func TestDeviceCRUD(t *testing.T) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	update := `{"display_name":"pjsua A2","call_timeout":60,"enabled":true,"version":1}`
+	update := `{"display_name":"pjsua A2","call_timeout":60,"enabled":true,"revision":1}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPut, "/api/v1/devices/15626585645", update))
 	if rec.Code != http.StatusOK {
@@ -192,13 +192,13 @@ func TestDeviceAPIErrors(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", `{"extension":"bad name","password":"x"}`))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", `{"number":"bad name","password":"x"}`))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_ARGUMENT") {
 		t.Fatalf("unexpected invalid device response %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", `{"extension":"1001"}`))
+	s.Handler().ServeHTTP(rec, deviceRequest(http.MethodPost, "/api/v1/devices", `{"number":"1001"}`))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing password status %d: %s", rec.Code, rec.Body.String())
 	}

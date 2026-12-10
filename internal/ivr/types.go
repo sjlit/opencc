@@ -2,17 +2,17 @@ package ivr
 
 import "context"
 
-type Next struct {
+type Transition struct {
 	Result string `json:"result"`
-	Target string `json:"target"`
+	Next   string `json:"next"`
 }
 
 type Node struct {
-	ID      string         `json:"id"`
-	Title   string         `json:"title"`
-	Runable string         `json:"runable"`
-	Args    map[string]any `json:"args"`
-	Nexts   []Next         `json:"nexts"`
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Runnable    string         `json:"runnable"`
+	Arguments   map[string]any `json:"arguments"`
+	Transitions []Transition   `json:"transitions"`
 }
 
 type Flow struct {

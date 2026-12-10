@@ -36,11 +36,11 @@ func TestIsAgentLeg(t *testing.T) {
 		leg  LegInfo
 		want bool
 	}{
-		{LegInfo{Role: "agent", Extension: "1001"}, true},
-		{LegInfo{Role: "callee", Extension: "1001"}, true},
-		{LegInfo{Role: "caller", Extension: "1001"}, false},
-		{LegInfo{Role: "supervisor", Extension: "1001"}, false},
-		{LegInfo{Role: "agent"}, false},
+		{LegInfo{LegRole: "agent", DeviceNumber: "1001"}, true},
+		{LegInfo{LegRole: "callee", DeviceNumber: "1001"}, false},
+		{LegInfo{LegRole: "caller", DeviceNumber: "1001"}, false},
+		{LegInfo{LegRole: "supervisor", DeviceNumber: "1001"}, false},
+		{LegInfo{LegRole: "agent"}, false},
 	}
 	for _, item := range cases {
 		if got := isAgentLeg(item.leg); got != item.want {

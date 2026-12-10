@@ -10,7 +10,7 @@ type InboundRoute struct {
 	FlowID      string    `gorm:"column:flow_id;size:64;not null"`
 	FlowVersion int       `gorm:"column:flow_version;not null"`
 	Enabled     bool      `gorm:"column:enabled;not null;index:idx_inbound_routes_domain_enabled,priority:2"`
-	Version     uint64    `gorm:"column:version;not null"`
+	Revision    uint64    `gorm:"column:revision;not null"`
 	CreatedAt   time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt   time.Time `gorm:"column:updated_at;not null"`
 }

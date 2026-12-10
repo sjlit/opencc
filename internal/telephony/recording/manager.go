@@ -163,14 +163,14 @@ func (m *Manager) handleBridge(key CallKey, event *esl.Event) {
 		return
 	}
 	selfID := event.UniqueID()
-	selfRole := strings.TrimSpace(event.Get("variable_cc_role"))
-	selfExtension := strings.TrimSpace(event.Get("variable_cc_extension"))
+	selfRole := strings.TrimSpace(event.Get("variable_cc_leg_role"))
+	selfDeviceNumber := strings.TrimSpace(event.Get("variable_cc_device_number"))
 	agentLeg := ""
 	callerLeg := ""
 	switch {
 	case selfRole == "supervisor":
 		return
-	case isAgentRole(selfRole, selfExtension) && selfID != "":
+	case isAgentRole(selfRole, selfDeviceNumber) && selfID != "":
 		agentLeg = selfID
 		for _, id := range legs {
 			if id != selfID {
@@ -189,19 +189,19 @@ func (m *Manager) handleBridge(key CallKey, event *esl.Event) {
 				continue
 			}
 			seen[id] = struct{}{}
-			leg := findLeg(info.LegDetails, id)
+			leg := findLeg(info.Legs, id)
 			if leg == nil {
 				continue
 			}
-			if leg.Role == "supervisor" {
+			if leg.LegRole == "supervisor" {
 				return
 			}
 			if isAgentLeg(*leg) && agentLeg == "" {
-				agentLeg = leg.ID
+				agentLeg = leg.LegID
 				continue
 			}
-			if leg.ID != agentLeg && callerLeg == "" {
-				callerLeg = leg.ID
+			if leg.LegID != agentLeg && callerLeg == "" {
+				callerLeg = leg.LegID
 			}
 		}
 	}
@@ -422,7 +422,7 @@ func (m *Manager) recordingPath(domain string, key CallKey, recordingID string) 
 
 func findLeg(legs []LegInfo, id string) *LegInfo {
 	for i := range legs {
-		if legs[i].ID == id {
+		if legs[i].LegID == id {
 			return &legs[i]
 		}
 	}
@@ -430,14 +430,14 @@ func findLeg(legs []LegInfo, id string) *LegInfo {
 }
 
 func isAgentLeg(leg LegInfo) bool {
-	return isAgentRole(leg.Role, leg.Extension)
+	return isAgentRole(leg.LegRole, leg.DeviceNumber)
 }
 
-func isAgentRole(role, extension string) bool {
-	if extension == "" || role == "supervisor" {
+func isAgentRole(role, deviceNumber string) bool {
+	if deviceNumber == "" || role == "supervisor" {
 		return false
 	}
-	return role == "agent" || role == "callee"
+	return role == "agent"
 }
 
 func bridgeLegIDs(event *esl.Event) []string {

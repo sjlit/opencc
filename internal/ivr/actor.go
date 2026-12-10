@@ -92,7 +92,7 @@ func (a *Actor) Send(event *esl.Event) {
 	select {
 	case a.inbox <- actorMessage{event: event}:
 	default:
-		a.logger.Warn("flow inbox full", "call_id", a.key.ID, "node", a.key.Node, "event", event.Name(), "leg", event.UniqueID())
+		a.logger.Warn("flow inbox full", "call_id", a.key.ID, "node", a.key.Node, "event", event.Name(), "leg_id", event.UniqueID())
 		a.failAndHangup("FLOW_INBOX_FULL")
 	}
 }
@@ -103,7 +103,7 @@ func (a *Actor) failAndHangup(cause string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := a.client.Hangup(ctx, a.legID, cause); err != nil {
-			a.logger.Warn("flow overflow hangup failed", "call_id", a.key.ID, "leg", a.legID, "error", err)
+			a.logger.Warn("flow overflow hangup failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
 		}
 	}()
 }
@@ -137,7 +137,7 @@ func (a *Actor) run() {
 			"call_id", a.key.ID,
 			"flow_id", a.flow.ID,
 			"node", node.ID,
-			"runable", node.Runable,
+			"runnable", node.Runnable,
 			"result", result,
 		)
 		if !ok {
@@ -154,24 +154,24 @@ func (a *Actor) recordNode(node *Node, result string, start time.Time) {
 	if a.sink == nil || node == nil {
 		return
 	}
-	arguments, _ := json.Marshal(node.Args)
+	arguments, _ := json.Marshal(node.Arguments)
 	a.sink.Enqueue(cdr.FlowRecord{
-		Domain:     a.domain,
-		FSNode:     a.key.Node,
-		CallUUID:   a.key.ID,
-		ExecID:     uuid.NewString(),
-		NodeID:     node.ID,
-		Name:       node.Title,
-		Type:       node.Runable,
-		Arguments:  string(arguments),
-		Result:     result,
-		StartEpoch: start.Unix(),
-		EndEpoch:   time.Now().Unix(),
+		Domain:       a.domain,
+		Node:         a.key.Node,
+		CallID:       a.key.ID,
+		ExecID:       uuid.NewString(),
+		FlowNodeID:   node.ID,
+		Title:        node.Title,
+		Runnable:     node.Runnable,
+		Arguments:    string(arguments),
+		Result:       result,
+		StartedEpoch: start.Unix(),
+		EndedEpoch:   time.Now().Unix(),
 	})
 }
 
 func (a *Actor) executeNode(node *Node) (string, bool) {
-	switch node.Runable {
+	switch node.Runnable {
 	case "start":
 		return ResultSuccess, false
 	case "playback":
@@ -189,17 +189,17 @@ func (a *Actor) executeNode(node *Node) (string, bool) {
 	case "transfer":
 		return a.transfer(node)
 	case "hangup":
-		cause := argString(node.Args, "cause", "NORMAL_CLEARING")
+		cause := argString(node.Arguments, "cause", "NORMAL_CLEARING")
 		a.hangup(cause)
 		return ResultHangup, true
 	default:
-		a.logger.Warn("unknown flow runable", "call_id", a.key.ID, "node", node.ID, "runable", node.Runable)
+		a.logger.Warn("unknown flow runnable", "call_id", a.key.ID, "node", node.ID, "runnable", node.Runnable)
 		return ResultError, false
 	}
 }
 
 func (a *Actor) playback(node *Node) (string, bool) {
-	sound := a.expand(argString(node.Args, "sound", ""))
+	sound := a.expand(argString(node.Arguments, "sound", ""))
 	if sound == "" {
 		a.logger.Warn("playback node missing sound", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
@@ -212,7 +212,7 @@ func (a *Actor) playback(node *Node) (string, bool) {
 		a.logger.Warn("playback command failed", "call_id", a.key.ID, "node", node.ID, "error", err)
 		return ResultError, false
 	}
-	timeout := durationArg(node.Args, "timeout", defaultPlaybackTimeout)
+	timeout := durationArg(node.Arguments, "timeout_seconds", defaultPlaybackTimeout)
 	status := ""
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -252,24 +252,24 @@ func (a *Actor) playback(node *Node) (string, bool) {
 }
 
 func (a *Actor) getDigits(node *Node) (string, bool) {
-	sound := a.expand(argString(node.Args, "sound", ""))
+	sound := a.expand(argString(node.Arguments, "sound", ""))
 	if sound == "" {
 		a.logger.Warn("digit node missing sound", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
 	}
-	storeVar := argString(node.Args, "store_variable", "result")
+	storeVar := argString(node.Arguments, "store_variable", "result")
 	args := fmt.Sprintf("%d %d %d %d %s %s %s %s %s %d %s",
-		argInt(node.Args, "min", 1),
-		argInt(node.Args, "max", 1),
-		argInt(node.Args, "tries", 1),
-		argInt(node.Args, "timeout", 5000),
-		argString(node.Args, "terminator", "#"),
+		argInt(node.Arguments, "min", 1),
+		argInt(node.Arguments, "max", 1),
+		argInt(node.Arguments, "tries", 1),
+		argInt(node.Arguments, "timeout_ms", 5000),
+		argString(node.Arguments, "terminator", "#"),
 		sound,
-		a.expand(argString(node.Args, "invalid_sound", "silence_stream://250")),
+		a.expand(argString(node.Arguments, "invalid_sound", "silence_stream://250")),
 		storeVar,
-		argString(node.Args, "regexp", `\d+`),
-		argInt(node.Args, "digit_timeout", 5000),
-		argString(node.Args, "transfer_on_failure", ""),
+		argString(node.Arguments, "regexp", `\d+`),
+		argInt(node.Arguments, "digit_timeout_ms", 5000),
+		argString(node.Arguments, "transfer_on_failure", ""),
 	)
 	token, ok := a.setToken()
 	if !ok {
@@ -279,7 +279,7 @@ func (a *Actor) getDigits(node *Node) (string, bool) {
 		a.logger.Warn("play_and_get_digits command failed", "call_id", a.key.ID, "node", node.ID, "error", err)
 		return ResultError, false
 	}
-	timeout := durationArg(node.Args, "node_timeout", defaultDigitTimeout)
+	timeout := durationArg(node.Arguments, "node_timeout_seconds", defaultDigitTimeout)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
@@ -315,15 +315,9 @@ func (a *Actor) getDigits(node *Node) (string, bool) {
 }
 
 func (a *Actor) condition(node *Node) (string, bool) {
-	variable := argString(node.Args, "variable", "")
+	variable := argString(node.Arguments, "variable", "")
 	value := a.vars[variable]
-	if expected, ok := node.Args["equals"]; ok {
-		if value == fmt.Sprint(expected) {
-			return ResultSuccess, false
-		}
-		return ResultError, false
-	}
-	if expected, ok := node.Args["value"]; ok {
+	if expected, ok := node.Arguments["equals"]; ok {
 		if value == fmt.Sprint(expected) {
 			return ResultSuccess, false
 		}
@@ -333,16 +327,16 @@ func (a *Actor) condition(node *Node) (string, bool) {
 }
 
 func (a *Actor) assignment(node *Node) (string, bool) {
-	variable := argString(node.Args, "variable", "")
+	variable := argString(node.Arguments, "variable", "")
 	if variable == "" {
 		return ResultError, false
 	}
-	a.vars[variable] = a.expand(argString(node.Args, "value", ""))
+	a.vars[variable] = a.expand(argString(node.Arguments, "value", ""))
 	return ResultSuccess, false
 }
 
 func (a *Actor) sleep(node *Node) (string, bool) {
-	duration := durationArg(node.Args, "seconds", time.Duration(0))
+	duration := durationArg(node.Arguments, "seconds", time.Duration(0))
 	if duration <= 0 {
 		return ResultSuccess, false
 	}
@@ -363,7 +357,7 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 		a.logger.Warn("queue node service unavailable", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
 	}
-	queueName := strings.TrimSpace(argString(node.Args, "queue", ""))
+	queueName := strings.TrimSpace(argString(node.Arguments, "queue_name", ""))
 	if queueName == "" {
 		a.logger.Warn("queue node missing queue", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
@@ -371,14 +365,14 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 	// Queue configuration (members, strategy, ring/retry timeouts) comes from
 	// the domain-scoped repository. max_wait is only an optional per-flow
 	// override for special cases.
-	maxWait := durationArg(node.Args, "max_wait", 0)
+	maxWait := durationArg(node.Arguments, "max_wait_seconds", 0)
 	done := make(chan error, 1)
 	handle, err := a.queue.Enqueue(a.ctx, acd.Request{
-		CallKey:   a.key,
-		CallerLeg: a.legID,
-		Domain:    a.domain,
-		Queue:     queueName,
-		MaxWait:   maxWait,
+		CallKey:     a.key,
+		CallerLegID: a.legID,
+		Domain:      a.domain,
+		QueueName:   queueName,
+		MaxWait:     maxWait,
 		OnDone: func(err error) {
 			select {
 			case done <- err:
@@ -388,7 +382,7 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 	})
 	if err != nil {
 		a.logger.Warn("queue enqueue failed", "call_id", a.key.ID, "node", node.ID,
-			"queue", queueName, "error", err)
+			"queue_name", queueName, "error", err)
 		switch {
 		case errors.Is(err, acd.ErrQueueNotFound),
 			errors.Is(err, acd.ErrQueueUnavailable),
@@ -413,59 +407,59 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 		return ResultHangup, true
 	case <-timer.C:
 		handle.Cancel()
-		a.logger.Warn("queue node timeout", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+		a.logger.Warn("queue node timeout", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
 		return ResultTimeout, false
 	case err := <-done:
 		switch {
 		case err == nil:
-			a.logger.Info("queue connected", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+			a.logger.Info("queue connected", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
 			return ResultSuccess, true
 		case errors.Is(err, acd.ErrQueueTimeout):
-			a.logger.Info("queue timed out", "call_id", a.key.ID, "node", node.ID, "queue", queueName)
+			a.logger.Info("queue timed out", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
 			return ResultTimeout, false
 		case errors.Is(err, acd.ErrQueueFull),
 			errors.Is(err, acd.ErrQueueUnavailable),
 			errors.Is(err, acd.ErrQueueNotFound):
 			a.logger.Warn("queue overflow", "call_id", a.key.ID, "node", node.ID,
-				"queue", queueName, "error", err)
+				"queue_name", queueName, "error", err)
 			return ResultOverflow, false
 		case errors.Is(err, acd.ErrQueueCanceled):
 			return ResultHangup, true
 		default:
 			a.logger.Warn("queue failed", "call_id", a.key.ID, "node", node.ID,
-				"queue", queueName, "error", err)
+				"queue_name", queueName, "error", err)
 			return ResultError, false
 		}
 	}
 }
 
 func (a *Actor) transfer(node *Node) (string, bool) {
-	target := strings.TrimSpace(argString(node.Args, "target", ""))
+	target := strings.TrimSpace(argString(node.Arguments, "target", ""))
 	if target == "" {
 		a.logger.Warn("transfer node missing target", "call_id", a.key.ID, "node", node.ID)
 		return ResultError, false
 	}
-	mode := strings.ToLower(strings.TrimSpace(argString(node.Args, "mode", "")))
+	mode := strings.ToLower(strings.TrimSpace(argString(node.Arguments, "transfer_mode", "")))
 	if mode == "" {
-		if extensionTargetPattern.MatchString(target) {
-			mode = "extension"
+		if deviceTargetPattern.MatchString(target) {
+			mode = "device"
 		} else {
 			mode = "dialplan"
 		}
 	}
 	switch mode {
-	case "extension":
+	case "device":
 		if a.connect == nil {
 			a.logger.Warn("transfer node connect service unavailable", "call_id", a.key.ID, "node", node.ID)
 			return ResultError, false
 		}
-		targetDomain := strings.TrimSpace(argString(node.Args, "target_domain", a.domain))
+		targetDomain := strings.TrimSpace(argString(node.Arguments, "target_domain", a.domain))
 		result, err := a.connect.Connect(a.ctx, telephony.ConnectRequest{
-			CallKey:         a.key,
-			SourceLeg:       a.legID,
-			TargetDomain:    targetDomain,
-			TargetExtension: target,
-			Role:            "callee",
+			CallKey:            a.key,
+			SourceLegID:        a.legID,
+			TargetDomain:       targetDomain,
+			TargetDeviceNumber: target,
+			LegRole:            "callee",
 		})
 		if err != nil {
 			a.logger.Warn("transfer connect failed", "call_id", a.key.ID, "node", node.ID,
@@ -476,7 +470,7 @@ func (a *Actor) transfer(node *Node) (string, bool) {
 			"target", target, "target_domain", targetDomain, "connect_id", result.ConnectID)
 		return ResultSuccess, true
 	case "dialplan":
-		contextName := strings.TrimSpace(argString(node.Args, "context", "default"))
+		contextName := strings.TrimSpace(argString(node.Arguments, "context", "default"))
 		command := "uuid_transfer " + a.legID + " " + target
 		if contextName != "" {
 			command += " XML " + contextName
@@ -497,7 +491,7 @@ func (a *Actor) transfer(node *Node) (string, bool) {
 func (a *Actor) setToken() (string, bool) {
 	token := uuid.NewString()
 	if _, err := a.client.API(a.ctx, "uuid_setvar "+a.legID+" cc_flow_exec "+token); err != nil {
-		a.logger.Warn("set flow token failed", "call_id", a.key.ID, "leg", a.legID, "error", err)
+		a.logger.Warn("set flow token failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
 		return "", false
 	}
 	return token, true
@@ -508,13 +502,13 @@ func (a *Actor) hangup(cause string) {
 		cause = "NORMAL_CLEARING"
 	}
 	if err := a.client.Hangup(a.ctx, a.legID, cause); err != nil {
-		a.logger.Warn("flow hangup failed", "call_id", a.key.ID, "leg", a.legID, "error", err)
+		a.logger.Warn("flow hangup failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
 	}
 }
 
 var (
-	variablePattern        = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
-	extensionTargetPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
+	variablePattern     = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
+	deviceTargetPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
 )
 
 func (a *Actor) expand(value string) string {

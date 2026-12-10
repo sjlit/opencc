@@ -23,7 +23,7 @@ func TestCallCommandUsesLatestSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != "command-test" || got.State != StateInitiated.String() {
+	if got.CallID != "command-test" || got.State != StateInitiated.String() {
 		t.Fatalf("snapshot = %+v", got)
 	}
 }

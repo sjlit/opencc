@@ -33,40 +33,35 @@ func (s *Sink) CallClosed(info telephony.CallInfo) {
 }
 
 func FromCallInfo(info telephony.CallInfo) Record {
-	status := info.State
+	state := info.State
 	if info.State == telephony.StateEnded.String() {
-		switch info.EndReason {
-		case "", "normal":
-			status = "completed"
-		case "shutdown", "max_duration":
-			status = "interrupted"
-		default:
-			status = info.EndReason
-		}
+		state = "ended"
 	}
 	now := time.Now()
-	firstAgentAnswer := firstAgentAnswerAt(info.LegDetails)
-	lastAgent, lastQueue := lastAgentAndQueue(info.LegDetails)
+	firstAgentAnswer := firstAgentAnswerAt(info.Legs)
+	lastAgentUserID, lastAgentUsername, lastAgentDevice, lastQueue := lastAgentAndQueue(info.Legs)
 	record := Record{
 		Call: CallRecord{
-			Node:                  info.Node,
-			CallUUID:              info.ID,
-			Domain:                info.Domain,
-			Direction:             info.Direction,
-			Caller:                info.Caller,
-			Callee:                info.Callee,
-			Device:                callDevice(info.LegDetails),
-			LastAgent:             lastAgent,
-			LastQueue:             lastQueue,
-			Status:                status,
-			EndReason:             info.EndReason,
-			StartEpoch:            epoch(info.StartedAt),
-			AnswerEpoch:           epochPtr(info.AnsweredAt),
-			FirstAgentAnswerEpoch: epochPtr(firstAgentAnswer),
-			HangupEpoch:           epochPtr(info.HangupAt),
-			AgentTalkSeconds:      agentTalkSeconds(info.LegDetails, now),
-			TransferCount:         transferCount(info.LegDetails),
-			HangupCause:           info.HangupCause,
+			Node:                    info.Node,
+			CallID:                  info.CallID,
+			Domain:                  info.Domain,
+			Direction:               info.Direction,
+			Caller:                  info.Caller,
+			Callee:                  info.Callee,
+			CallerDeviceNumber:      callerDeviceNumber(info.Legs),
+			LastAgentUserID:         lastAgentUserID,
+			LastAgentUsername:       lastAgentUsername,
+			LastAgentDeviceNumber:   lastAgentDevice,
+			LastQueueName:           lastQueue,
+			State:                   state,
+			EndReason:               info.EndReason,
+			StartedEpoch:            epoch(info.StartedAt),
+			AnsweredEpoch:           epochPtr(info.AnsweredAt),
+			FirstAgentAnsweredEpoch: epochPtr(firstAgentAnswer),
+			HangupEpoch:             epochPtr(info.HangupAt),
+			AgentTalkSeconds:        agentTalkSeconds(info.Legs, now),
+			TransferCount:           transferCount(info.Legs),
+			HangupCause:             info.HangupCause,
 		},
 	}
 	if info.AnsweredAt != nil && info.HangupAt != nil {
@@ -74,25 +69,26 @@ func FromCallInfo(info telephony.CallInfo) Record {
 			record.Call.BillSeconds = int64(duration / time.Second)
 		}
 	}
-	record.Legs = make([]LegRecord, 0, len(info.LegDetails))
-	for _, leg := range info.LegDetails {
+	record.Legs = make([]LegRecord, 0, len(info.Legs))
+	for _, leg := range info.Legs {
 		record.Legs = append(record.Legs, LegRecord{
 			Node:           info.Node,
-			CallUUID:       info.ID,
-			LegUUID:        leg.ID,
+			CallID:         info.CallID,
+			LegID:          leg.LegID,
 			Domain:         leg.Domain,
-			Device:         leg.Extension,
-			Role:           leg.Role,
-			Trunk:          leg.Trunk,
-			Gateway:        leg.Gateway,
+			DeviceNumber:   leg.DeviceNumber,
+			UserID:         leg.UserID,
+			LegRole:        leg.LegRole,
+			TrunkName:      leg.TrunkName,
+			GatewayName:    leg.GatewayName,
 			Direction:      leg.Direction,
-			Status:         leg.State,
+			State:          leg.State,
 			QueueAttemptID: leg.QueueAttemptID,
-			Queue:          leg.QueueName,
+			QueueName:      leg.QueueName,
 			RecordingID:    leg.RecordingID,
 			Primary:        leg.Primary,
-			StartEpoch:     epoch(leg.StartedAt),
-			AnswerEpoch:    epochPtr(leg.AnsweredAt),
+			StartedEpoch:   epoch(leg.StartedAt),
+			AnsweredEpoch:  epochPtr(leg.AnsweredAt),
 			BridgedEpoch:   epochPtr(leg.BridgedAt),
 			HangupEpoch:    epochPtr(leg.HangupAt),
 			BillSeconds:    legBillSeconds(leg),
@@ -103,10 +99,7 @@ func FromCallInfo(info telephony.CallInfo) Record {
 }
 
 func isAgentLeg(leg telephony.LegInfo) bool {
-	if leg.Extension == "" {
-		return false
-	}
-	return leg.Role == "agent" || leg.Role == "callee"
+	return leg.LegRole == "agent"
 }
 
 func firstAgentAnswerAt(legs []telephony.LegInfo) *time.Time {
@@ -123,27 +116,31 @@ func firstAgentAnswerAt(legs []telephony.LegInfo) *time.Time {
 	return first
 }
 
-func lastAgentAndQueue(legs []telephony.LegInfo) (string, string) {
+func lastAgentAndQueue(legs []telephony.LegInfo) (uint64, string, string, string) {
 	var (
-		lastAgent string
-		lastQueue string
-		lastAt    time.Time
+		lastUserID uint64
+		lastName   string
+		lastDevice string
+		lastQueue  string
+		lastAt     time.Time
 	)
 	for _, leg := range legs {
-		if !isAgentLeg(leg) {
+		if !isAgentLeg(leg) || leg.UserID == 0 {
 			continue
 		}
 		at := legStartedForAgent(leg)
 		if at.IsZero() {
 			continue
 		}
-		if lastAt.IsZero() || at.After(lastAt) || (at.Equal(lastAt) && leg.Extension > lastAgent) {
+		if lastAt.IsZero() || at.After(lastAt) || (at.Equal(lastAt) && leg.UserID > lastUserID) {
 			lastAt = at
-			lastAgent = leg.Extension
+			lastUserID = leg.UserID
+			lastName = leg.Username
+			lastDevice = leg.DeviceNumber
 			lastQueue = leg.QueueName
 		}
 	}
-	return lastAgent, lastQueue
+	return lastUserID, lastName, lastDevice, lastQueue
 }
 
 func agentTalkSeconds(legs []telephony.LegInfo, now time.Time) int64 {
@@ -196,23 +193,12 @@ func legBillSeconds(leg telephony.LegInfo) int64 {
 	return 0
 }
 
-// callDevice picks the extension that identifies the call in CDR queries.
-// ACD/agent legs win over the caller leg; the primary leg is the next best
-// candidate for outbound calls originated from an extension.
-func callDevice(legs []telephony.LegInfo) string {
+// callerDeviceNumber is the device of the primary leg when the caller is an
+// internal device. Inbound external callers leave it empty.
+func callerDeviceNumber(legs []telephony.LegInfo) string {
 	for _, leg := range legs {
-		if leg.Role == "agent" && leg.Extension != "" {
-			return leg.Extension
-		}
-	}
-	for _, leg := range legs {
-		if leg.Primary && leg.Extension != "" {
-			return leg.Extension
-		}
-	}
-	for _, leg := range legs {
-		if leg.Extension != "" {
-			return leg.Extension
+		if leg.Primary && leg.DeviceNumber != "" {
+			return leg.DeviceNumber
 		}
 	}
 	return ""

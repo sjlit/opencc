@@ -14,53 +14,53 @@ import (
 )
 
 type queueMemberBody struct {
-	Extension string `json:"extension"`
-	Penalty   int    `json:"penalty"`
-	Enabled   *bool  `json:"enabled"`
+	UserID  uint64 `json:"user_id"`
+	Penalty int    `json:"penalty"`
+	Enabled *bool  `json:"enabled"`
 }
 
 type queueBody struct {
-	Name             string            `json:"name"`
-	Strategy         string            `json:"strategy"`
-	MaxWait          int               `json:"max_wait"`
-	RingTimeout      int               `json:"ring_timeout"`
-	RetryDelay       int               `json:"retry_delay"`
-	WrapUp           int               `json:"wrap_up"`
-	MaxWaiting       int               `json:"max_waiting"`
-	ServiceLevel     int               `json:"service_level"`
-	MOH              string            `json:"moh"`
-	TTSEngine        string            `json:"tts_engine"`
-	TTSVoice         string            `json:"tts_voice"`
-	AnnounceTemplate string            `json:"announce_template"`
-	AnnounceInterval int               `json:"announce_interval"`
-	Enabled          *bool             `json:"enabled"`
-	Version          *uint64           `json:"version"`
-	Members          []queueMemberBody `json:"members"`
+	Name                      string            `json:"name"`
+	Strategy                  string            `json:"strategy"`
+	MaxWaitSeconds            int               `json:"max_wait_seconds"`
+	RingTimeoutSeconds        int               `json:"ring_timeout_seconds"`
+	RetryDelaySeconds         int               `json:"retry_delay_seconds"`
+	WrapUpSeconds             int               `json:"wrap_up_seconds"`
+	MaxWaitingCalls           int               `json:"max_waiting_calls"`
+	ServiceLevelTargetSeconds int               `json:"service_level_target_seconds"`
+	MOH                       string            `json:"moh"`
+	TTSEngine                 string            `json:"tts_engine"`
+	TTSVoice                  string            `json:"tts_voice"`
+	AnnounceTemplate          string            `json:"announce_template"`
+	AnnounceIntervalSeconds   int               `json:"announce_interval_seconds"`
+	Enabled                   *bool             `json:"enabled"`
+	Revision                  *uint64           `json:"revision"`
+	Members                   []queueMemberBody `json:"members"`
 }
 
 type queueResponse struct {
-	Domain           string            `json:"domain"`
-	Name             string            `json:"name"`
-	Strategy         string            `json:"strategy"`
-	MaxWait          int               `json:"max_wait"`
-	RingTimeout      int               `json:"ring_timeout"`
-	RetryDelay       int               `json:"retry_delay"`
-	WrapUp           int               `json:"wrap_up"`
-	MaxWaiting       int               `json:"max_waiting"`
-	ServiceLevel     int               `json:"service_level"`
-	MOH              string            `json:"moh"`
-	TTSEngine        string            `json:"tts_engine"`
-	TTSVoice         string            `json:"tts_voice"`
-	AnnounceTemplate string            `json:"announce_template"`
-	AnnounceInterval int               `json:"announce_interval"`
-	Enabled          bool              `json:"enabled"`
-	Version          uint64            `json:"version"`
-	Members          []acd.QueueMember `json:"members"`
+	Domain                    string            `json:"domain"`
+	Name                      string            `json:"name"`
+	Strategy                  string            `json:"strategy"`
+	MaxWaitSeconds            int               `json:"max_wait_seconds"`
+	RingTimeoutSeconds        int               `json:"ring_timeout_seconds"`
+	RetryDelaySeconds         int               `json:"retry_delay_seconds"`
+	WrapUpSeconds             int               `json:"wrap_up_seconds"`
+	MaxWaitingCalls           int               `json:"max_waiting_calls"`
+	ServiceLevelTargetSeconds int               `json:"service_level_target_seconds"`
+	MOH                       string            `json:"moh"`
+	TTSEngine                 string            `json:"tts_engine"`
+	TTSVoice                  string            `json:"tts_voice"`
+	AnnounceTemplate          string            `json:"announce_template"`
+	AnnounceIntervalSeconds   int               `json:"announce_interval_seconds"`
+	Enabled                   bool              `json:"enabled"`
+	Revision                  uint64            `json:"revision"`
+	Members                   []acd.QueueMember `json:"members"`
 }
 
 type membersBody struct {
-	Members []queueMemberBody `json:"members"`
-	Version *uint64           `json:"version"`
+	Members  []queueMemberBody `json:"members"`
+	Revision *uint64           `json:"revision"`
 }
 
 func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
@@ -120,18 +120,22 @@ func (s *Server) handleQueueState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) validateQueueMembers(ctx context.Context, domain string, members []acd.QueueMember) error {
-	if s.devices == nil {
+	if s.users == nil {
 		return nil
 	}
 	for _, member := range members {
 		if !member.Enabled {
 			continue
 		}
-		if _, err := s.devices.GetDevice(ctx, domain, member.Extension); err != nil {
-			if errors.Is(err, store.ErrDeviceNotFound) {
-				return fmt.Errorf("queue member %s not found", member.Extension)
+		user, err := s.users.GetUserByID(ctx, member.UserID)
+		if err != nil {
+			if errors.Is(err, store.ErrUserNotFound) {
+				return fmt.Errorf("queue member user %d not found", member.UserID)
 			}
 			return err
+		}
+		if user.Domain != domain || !user.Enabled || !user.ACDEnabled {
+			return fmt.Errorf("queue member user %d is not enabled for ACD", member.UserID)
 		}
 	}
 	return nil
@@ -198,7 +202,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Version == nil {
+	if body.Revision == nil {
 		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
 		return
 	}
@@ -257,7 +261,7 @@ func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeConfigReloadPending(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "queue_deleted", "domain": def.Domain, "name": def.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"result": "queue_deleted", "domain": def.Domain, "name": def.Name})
 }
 
 func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
@@ -288,11 +292,11 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Version == nil {
+	if body.Revision == nil {
 		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
 		return
 	}
-	if err := s.queues.ReplaceMembers(r.Context(), def.Domain, def.Name, members, *body.Version); err != nil {
+	if err := s.queues.ReplaceMembers(r.Context(), def.Domain, def.Name, members, *body.Revision); err != nil {
 		s.writeQueueError(w, r, err)
 		return
 	}
@@ -329,24 +333,24 @@ func queueDefinitionFromBody(domain string, body queueBody) (acd.QueueDefinition
 		enabled = *body.Enabled
 	}
 	def := acd.QueueDefinition{
-		Domain:           domain,
-		Name:             strings.TrimSpace(body.Name),
-		Strategy:         acd.Strategy(strings.TrimSpace(body.Strategy)),
-		MaxWait:          time.Duration(body.MaxWait) * time.Second,
-		RingTimeout:      time.Duration(body.RingTimeout) * time.Second,
-		RetryDelay:       time.Duration(body.RetryDelay) * time.Second,
-		WrapUp:           time.Duration(body.WrapUp) * time.Second,
-		MaxWaiting:       body.MaxWaiting,
-		ServiceLevel:     time.Duration(body.ServiceLevel) * time.Second,
-		MOH:              body.MOH,
-		TTSEngine:        body.TTSEngine,
-		TTSVoice:         body.TTSVoice,
-		AnnounceTemplate: body.AnnounceTemplate,
-		AnnounceInterval: time.Duration(body.AnnounceInterval) * time.Second,
-		Enabled:          enabled,
+		Domain:             domain,
+		Name:               strings.TrimSpace(body.Name),
+		Strategy:           acd.Strategy(strings.TrimSpace(body.Strategy)),
+		MaxWait:            time.Duration(body.MaxWaitSeconds) * time.Second,
+		RingTimeout:        time.Duration(body.RingTimeoutSeconds) * time.Second,
+		RetryDelay:         time.Duration(body.RetryDelaySeconds) * time.Second,
+		WrapUp:             time.Duration(body.WrapUpSeconds) * time.Second,
+		MaxWaitingCalls:    body.MaxWaitingCalls,
+		ServiceLevelTarget: time.Duration(body.ServiceLevelTargetSeconds) * time.Second,
+		MOH:                body.MOH,
+		TTSEngine:          body.TTSEngine,
+		TTSVoice:           body.TTSVoice,
+		AnnounceTemplate:   body.AnnounceTemplate,
+		AnnounceInterval:   time.Duration(body.AnnounceIntervalSeconds) * time.Second,
+		Enabled:            enabled,
 	}
-	if body.Version != nil {
-		def.Version = *body.Version
+	if body.Revision != nil {
+		def.Revision = *body.Revision
 	}
 	if body.Members != nil {
 		members, err := queueMembersFromBody(body.Members)
@@ -369,9 +373,9 @@ func queueMembersFromBody(items []queueMemberBody) ([]acd.QueueMember, error) {
 			enabled = *item.Enabled
 		}
 		members = append(members, acd.QueueMember{
-			Extension: item.Extension,
-			Penalty:   item.Penalty,
-			Enabled:   enabled,
+			UserID:  item.UserID,
+			Penalty: item.Penalty,
+			Enabled: enabled,
 		})
 	}
 	def := acd.QueueDefinition{Domain: "placeholder", Name: "placeholder", Members: members, Enabled: true}
@@ -387,23 +391,23 @@ func queueResponseFrom(def acd.QueueDefinition) queueResponse {
 		members = []acd.QueueMember{}
 	}
 	return queueResponse{
-		Domain:           def.Domain,
-		Name:             def.Name,
-		Strategy:         string(def.Strategy),
-		MaxWait:          int(def.MaxWait / time.Second),
-		RingTimeout:      int(def.RingTimeout / time.Second),
-		RetryDelay:       int(def.RetryDelay / time.Second),
-		WrapUp:           int(def.WrapUp / time.Second),
-		MaxWaiting:       def.MaxWaiting,
-		ServiceLevel:     int(def.ServiceLevel / time.Second),
-		MOH:              def.MOH,
-		TTSEngine:        def.TTSEngine,
-		TTSVoice:         def.TTSVoice,
-		AnnounceTemplate: def.AnnounceTemplate,
-		AnnounceInterval: int(def.AnnounceInterval / time.Second),
-		Enabled:          def.Enabled,
-		Version:          def.Version,
-		Members:          members,
+		Domain:                    def.Domain,
+		Name:                      def.Name,
+		Strategy:                  string(def.Strategy),
+		MaxWaitSeconds:            int(def.MaxWait / time.Second),
+		RingTimeoutSeconds:        int(def.RingTimeout / time.Second),
+		RetryDelaySeconds:         int(def.RetryDelay / time.Second),
+		WrapUpSeconds:             int(def.WrapUp / time.Second),
+		MaxWaitingCalls:           def.MaxWaitingCalls,
+		ServiceLevelTargetSeconds: int(def.ServiceLevelTarget / time.Second),
+		MOH:                       def.MOH,
+		TTSEngine:                 def.TTSEngine,
+		TTSVoice:                  def.TTSVoice,
+		AnnounceTemplate:          def.AnnounceTemplate,
+		AnnounceIntervalSeconds:   int(def.AnnounceInterval / time.Second),
+		Enabled:                   def.Enabled,
+		Revision:                  def.Revision,
+		Members:                   members,
 	}
 }
 
@@ -415,8 +419,8 @@ func (s *Server) writeQueueError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusConflict, "QUEUE_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, acd.ErrQueueUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrVersionConflict):
-		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrRevisionConflict):
+		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
 	case errors.Is(err, telephony.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	default:

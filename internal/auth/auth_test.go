@@ -213,13 +213,13 @@ func testService(t *testing.T) (*Service, *fakeUsers, *fakeSessions, *store.User
 		t.Fatal(err)
 	}
 	user := users.seed(store.User{
-		Domain:       "example.com",
-		Username:     "alice",
-		DisplayName:  "Alice",
-		PasswordHash: hash,
-		Role:         store.UserRoleAgent,
-		Extension:    "1001",
-		Enabled:      true,
+		Domain:              "example.com",
+		Username:            "alice",
+		DisplayName:         "Alice",
+		PasswordHash:        hash,
+		Role:                store.UserRoleAgent,
+		PrimaryDeviceNumber: "1001",
+		Enabled:             true,
 	})
 	tokens := NewTokens("test-secret-at-least-32-bytes-long!!", "opencc", "opencc-api", time.Minute)
 	service := NewService(tokens, users, sessions, time.Hour)
@@ -253,7 +253,7 @@ func TestPasswordHashAndVerify(t *testing.T) {
 
 func TestJWTIssueAndParse(t *testing.T) {
 	tokens := NewTokens("test-secret-at-least-32-bytes-long!!", "opencc", "opencc-api", time.Minute)
-	user := store.User{ID: 7, Domain: "example.com", Username: "alice", Role: "agent", Extension: "1001"}
+	user := store.User{ID: 7, Domain: "example.com", Username: "alice", Role: "agent", PrimaryDeviceNumber: "1001"}
 	raw, expiresAt, err := tokens.Issue(user, "session-1")
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +299,7 @@ func TestLoginRefreshLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if principal.Username != "alice" || principal.Domain != "example.com" || principal.Extension != "1001" {
+	if principal.Username != "alice" || principal.Domain != "example.com" || principal.PrimaryDeviceNumber != "1001" {
 		t.Fatalf("unexpected principal: %+v", principal)
 	}
 

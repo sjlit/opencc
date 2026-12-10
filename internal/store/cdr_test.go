@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ func cleanupCDRTest(t *testing.T, st *Store, node string) {
 	defer cancel()
 	for _, statement := range []string{
 		"DELETE FROM cdr_queue_attempts WHERE node = ?",
-		"DELETE FROM cdr_flows WHERE fs_node = ?",
+		"DELETE FROM cdr_flows WHERE node = ?",
 		"DELETE FROM cdr_legs WHERE node = ?",
 		"DELETE FROM cdr_calls WHERE node = ?",
 	} {
@@ -39,39 +40,40 @@ func TestCDRCallUpsertAndQuery(t *testing.T) {
 	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
 
 	call := cdr.CallRecord{
-		Node:        node,
-		CallUUID:    "call-1",
-		Domain:      domain,
-		Direction:   "inbound",
-		Caller:      "1000",
-		Callee:      "9999",
-		Device:      "2000",
-		Status:      "in_progress",
-		StartEpoch:  1700000000,
-		AnswerEpoch: 1700000005,
-		HangupCause: "",
+		Node:               node,
+		CallID:             "call-1",
+		Domain:             domain,
+		Direction:          "inbound",
+		Caller:             "1000",
+		Callee:             "9999",
+		CallerDeviceNumber: "2000",
+		State:              "in_progress",
+		StartedEpoch:       1700000000,
+		AnsweredEpoch:      1700000005,
+		HangupCause:        "",
 	}
 	legs := []cdr.LegRecord{{
-		Node:        node,
-		CallUUID:    "call-1",
-		LegUUID:     "leg-1",
-		Domain:      domain,
-		Device:      "2000",
-		Direction:   "outbound",
-		Status:      "answered",
-		StartEpoch:  1700000001,
-		AnswerEpoch: 1700000005,
+		Node:          node,
+		CallID:        "call-1",
+		LegID:         "leg-1",
+		Domain:        domain,
+		DeviceNumber:  "2000",
+		Direction:     "outbound",
+		State:         "answered",
+		StartedEpoch:  1700000001,
+		AnsweredEpoch: 1700000005,
 	}}
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
 	}
 
 	// Upserting the same call must not duplicate it.
-	call.Status = "completed"
+	call.State = "ended"
+	call.EndReason = "normal"
 	call.HangupEpoch = 1700000030
 	call.BillSeconds = 25
 	call.HangupCause = "NORMAL_CLEARING"
-	legs[0].Status = "ended"
+	legs[0].State = "ended"
 	legs[0].HangupEpoch = 1700000030
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
@@ -84,13 +86,13 @@ func TestCDRCallUpsertAndQuery(t *testing.T) {
 	if total != 1 || len(calls) != 1 {
 		t.Fatalf("calls = %d total = %d, want 1", len(calls), total)
 	}
-	if calls[0].Status != "completed" || calls[0].BillSeconds != 25 || calls[0].Device != "2000" {
+	if calls[0].State != "ended" || calls[0].BillSeconds != 25 || calls[0].CallerDeviceNumber != "2000" {
 		t.Fatalf("unexpected call: %+v", calls[0])
 	}
 
 	filtered, total, err := repo.ListCalls(ctx, CDRCallFilter{
 		Domain: domain,
-		Status: "completed",
+		State:  "ended",
 		From:   1699999999,
 		To:     1700000001,
 	})
@@ -105,10 +107,10 @@ func TestCDRCallUpsertAndQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.Call.CallUUID != "call-1" || len(detail.Legs) != 1 {
+	if detail.Call.CallID != "call-1" || len(detail.Legs) != 1 {
 		t.Fatalf("unexpected detail: %+v", detail)
 	}
-	if detail.Legs[0].Device != "2000" || detail.Legs[0].Status != "ended" {
+	if detail.Legs[0].DeviceNumber != "2000" || detail.Legs[0].State != "ended" {
 		t.Fatalf("unexpected leg: %+v", detail.Legs[0])
 	}
 	if _, err = repo.GetCall(ctx, domain, node, "missing"); !errors.Is(err, ErrCDRNotFound) {
@@ -126,41 +128,41 @@ func TestCDRQueueAttemptUpsertKeepsFinalState(t *testing.T) {
 	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
 
 	call := cdr.CallRecord{
-		Node:       node,
-		CallUUID:   "queue-call",
-		Domain:     domain,
-		Status:     "completed",
-		StartEpoch: 1700000000,
+		Node:         node,
+		CallID:       "queue-call",
+		Domain:       domain,
+		State:        "ended",
+		StartedEpoch: 1700000000,
 	}
 	if err := repo.UpsertCall(ctx, call, nil); err != nil {
 		t.Fatal(err)
 	}
 	attempt := cdr.QueueAttemptRecord{
-		ID:                  "attempt-1",
-		Domain:              domain,
-		Node:                node,
-		CallUUID:            "queue-call",
-		Queue:               "support",
-		EnqueueEpoch:        1700000001,
-		MaxWaitSeconds:      120,
-		ServiceLevelSeconds: 20,
-		Result:              "in_progress",
+		ID:                        "attempt-1",
+		Domain:                    domain,
+		Node:                      node,
+		CallID:                    "queue-call",
+		QueueName:                 "support",
+		EnqueuedEpoch:             1700000001,
+		MaxWaitSeconds:            120,
+		ServiceLevelTargetSeconds: 20,
+		Result:                    "in_progress",
 	}
 	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
 		t.Fatal(err)
 	}
-	attempt.DequeueEpoch = 1700000013
+	attempt.DequeuedEpoch = 1700000013
 	attempt.WaitSeconds = 12
 	attempt.Result = "answered"
-	attempt.AnsweredLegUUID = "leg-agent"
-	attempt.Final = true
+	attempt.AnsweredLegID = "leg-agent"
+	attempt.Finished = true
 	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
 		t.Fatal(err)
 	}
 
 	// A delayed in-progress update must not overwrite the final result.
 	attempt.Result = "in_progress"
-	attempt.Final = false
+	attempt.Finished = false
 	attempt.WaitSeconds = 0
 	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
 		t.Fatal(err)
@@ -174,17 +176,17 @@ func TestCDRQueueAttemptUpsertKeepsFinalState(t *testing.T) {
 		t.Fatalf("queue attempts = %d, want 1", len(detail.QueueAttempts))
 	}
 	got := detail.QueueAttempts[0]
-	if got.Result != "answered" || !got.Final || got.AnsweredLegUUID != "leg-agent" {
+	if got.Result != "answered" || !got.Finished || got.AnsweredLegID != "leg-agent" {
 		t.Fatalf("unexpected queue attempt: %+v", got)
 	}
 	if detail.Call.QueueWaitSeconds != 12 {
 		t.Fatalf("call queue wait = %d, want 12", detail.Call.QueueWaitSeconds)
 	}
 	attempts, total, err := repo.ListQueueAttempts(ctx, CDRQueueAttemptFilter{
-		Domain: domain,
-		Node:   node,
-		Queue:  "support",
-		Result: "answered",
+		Domain:    domain,
+		Node:      node,
+		QueueName: "support",
+		Result:    "answered",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -211,20 +213,20 @@ func TestCDRLegRecordingIDIsNotOverwrittenBySnapshots(t *testing.T) {
 	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
 
 	call := cdr.CallRecord{
-		Node:       node,
-		CallUUID:   "record-call",
-		Domain:     domain,
-		Status:     "in_progress",
-		StartEpoch: 1700000000,
+		Node:         node,
+		CallID:       "record-call",
+		Domain:       domain,
+		State:        "in_progress",
+		StartedEpoch: 1700000000,
 	}
 	legs := []cdr.LegRecord{{
 		Node:        node,
-		CallUUID:    "record-call",
-		LegUUID:     "record-leg",
+		CallID:      "record-call",
+		LegID:       "record-leg",
 		Domain:      domain,
-		Role:        "agent",
+		LegRole:     "agent",
 		RecordingID: "rec-1",
-		Status:      "bridged",
+		State:       "bridged",
 	}}
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
@@ -233,7 +235,7 @@ func TestCDRLegRecordingIDIsNotOverwrittenBySnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	legs[0].RecordingID = ""
-	legs[0].Status = "ended"
+	legs[0].State = "ended"
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
 	}
@@ -257,18 +259,18 @@ func TestCDRCallUpsertBatch(t *testing.T) {
 
 	records := []cdr.Record{
 		{
-			Call: cdr.CallRecord{Node: node, CallUUID: "batch-1", Domain: domain, Status: "ringing", StartEpoch: 1700000000},
-			Legs: []cdr.LegRecord{{Node: node, CallUUID: "batch-1", LegUUID: "batch-leg-1", Domain: domain, Status: "ringing", StartEpoch: 1700000000}},
+			Call: cdr.CallRecord{Node: node, CallID: "batch-1", Domain: domain, State: "ringing", StartedEpoch: 1700000000},
+			Legs: []cdr.LegRecord{{Node: node, CallID: "batch-1", LegID: "batch-leg-1", Domain: domain, State: "ringing", StartedEpoch: 1700000000}},
 		},
 		{
-			Call: cdr.CallRecord{Node: node, CallUUID: "batch-2", Domain: domain, Status: "ringing", StartEpoch: 1700000001},
-			Legs: []cdr.LegRecord{{Node: node, CallUUID: "batch-2", LegUUID: "batch-leg-2", Domain: domain, Status: "ringing", StartEpoch: 1700000001}},
+			Call: cdr.CallRecord{Node: node, CallID: "batch-2", Domain: domain, State: "ringing", StartedEpoch: 1700000001},
+			Legs: []cdr.LegRecord{{Node: node, CallID: "batch-2", LegID: "batch-leg-2", Domain: domain, State: "ringing", StartedEpoch: 1700000001}},
 		},
 		// Duplicate conflict key: the last snapshot wins and must not make
 		// PostgreSQL reject the statement.
 		{
-			Call: cdr.CallRecord{Node: node, CallUUID: "batch-1", Domain: domain, Status: "completed", StartEpoch: 1700000000},
-			Legs: []cdr.LegRecord{{Node: node, CallUUID: "batch-1", LegUUID: "batch-leg-1", Domain: domain, Status: "ended", StartEpoch: 1700000000}},
+			Call: cdr.CallRecord{Node: node, CallID: "batch-1", Domain: domain, State: "ended", StartedEpoch: 1700000000},
+			Legs: []cdr.LegRecord{{Node: node, CallID: "batch-1", LegID: "batch-leg-1", Domain: domain, State: "ended", StartedEpoch: 1700000000}},
 		},
 	}
 	if err := repo.UpsertCalls(ctx, records); err != nil {
@@ -282,8 +284,8 @@ func TestCDRCallUpsertBatch(t *testing.T) {
 		t.Fatalf("calls = %d total = %d, want 2", len(calls), total)
 	}
 	for _, call := range calls {
-		if call.CallUUID == "batch-1" && call.Status != "completed" {
-			t.Fatalf("batch-1 status = %q, want completed", call.Status)
+		if call.CallID == "batch-1" && call.State != "ended" {
+			t.Fatalf("batch-1 state = %q, want ended", call.State)
 		}
 	}
 }
@@ -303,11 +305,11 @@ func TestCDRCallQueryAmbiguousAcrossNodes(t *testing.T) {
 
 	for _, node := range []string{nodeA, nodeB} {
 		err := repo.UpsertCall(ctx, cdr.CallRecord{
-			Node:       node,
-			CallUUID:   "same-call",
-			Domain:     domain,
-			Status:     "completed",
-			StartEpoch: 1700000000,
+			Node:         node,
+			CallID:       "same-call",
+			Domain:       domain,
+			State:        "ended",
+			StartedEpoch: 1700000000,
 		}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -335,33 +337,33 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
 
 	if err := repo.UpsertCall(ctx, cdr.CallRecord{
-		Node:       node,
-		CallUUID:   "call-1",
-		Domain:     domain,
-		Status:     "completed",
-		StartEpoch: 1700000000,
+		Node:         node,
+		CallID:       "call-1",
+		Domain:       domain,
+		State:        "ended",
+		StartedEpoch: 1700000000,
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	record := cdr.FlowRecord{
-		Domain:     domain,
-		FSNode:     node,
-		CallUUID:   "call-1",
-		ExecID:     "exec-1",
-		NodeID:     "menu",
-		Name:       "menu",
-		Type:       "menu",
-		Arguments:  `{"prompt":"welcome"}`,
-		Result:     "1",
-		StartEpoch: 1700000000,
-		EndEpoch:   1700000001,
+		Domain:       domain,
+		Node:         node,
+		CallID:       "call-1",
+		ExecID:       "exec-1",
+		FlowNodeID:   "menu",
+		Title:        "menu",
+		Runnable:     "menu",
+		Arguments:    `{"prompt":"welcome"}`,
+		Result:       "1",
+		StartedEpoch: 1700000000,
+		EndedEpoch:   1700000001,
 	}
 	if err := repo.InsertFlow(ctx, record); err != nil {
 		t.Fatal(err)
 	}
 	record.Result = "2"
-	record.EndEpoch = 1700000002
+	record.EndedEpoch = 1700000002
 	if err := repo.InsertFlow(ctx, record); err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +375,7 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 	if len(detail.Flows) != 1 {
 		t.Fatalf("flows = %d, want 1", len(detail.Flows))
 	}
-	if detail.Flows[0].Result != "2" || detail.Flows[0].EndEpoch != 1700000002 {
+	if detail.Flows[0].Result != "2" || detail.Flows[0].EndedEpoch != 1700000002 {
 		t.Fatalf("unexpected flow: %+v", detail.Flows[0])
 	}
 
@@ -401,11 +403,11 @@ func TestCDRFlowEmptyExecIDIsNullable(t *testing.T) {
 	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
 
 	if err := repo.UpsertCall(ctx, cdr.CallRecord{
-		Node:       node,
-		CallUUID:   "call-legacy",
-		Domain:     domain,
-		Status:     "completed",
-		StartEpoch: 1700000000,
+		Node:         node,
+		CallID:       "call-legacy",
+		Domain:       domain,
+		State:        "ended",
+		StartedEpoch: 1700000000,
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -413,11 +415,11 @@ func TestCDRFlowEmptyExecIDIsNullable(t *testing.T) {
 	// other through the unique key during a rolling upgrade.
 	for _, nodeID := range []string{"legacy-1", "legacy-2"} {
 		if err := repo.InsertFlow(ctx, cdr.FlowRecord{
-			Domain:     domain,
-			FSNode:     node,
-			CallUUID:   "call-legacy",
-			NodeID:     nodeID,
-			StartEpoch: 1700000000,
+			Domain:       domain,
+			Node:         node,
+			CallID:       "call-legacy",
+			FlowNodeID:   nodeID,
+			StartedEpoch: 1700000000,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -442,28 +444,28 @@ func TestCDRStaleListAndMark(t *testing.T) {
 
 	now := time.Now().Unix()
 	err := repo.UpsertCall(ctx, cdr.CallRecord{
-		Node:       node,
-		CallUUID:   "stale-1",
-		Domain:     domain,
-		Status:     "answered",
-		StartEpoch: now - 7200,
+		Node:         node,
+		CallID:       "stale-1",
+		Domain:       domain,
+		State:        "answered",
+		StartedEpoch: now - 7200,
 	}, []cdr.LegRecord{{
-		Node:       node,
-		CallUUID:   "stale-1",
-		LegUUID:    "stale-leg-1",
-		Domain:     domain,
-		Status:     "answered",
-		StartEpoch: now - 7199,
+		Node:         node,
+		CallID:       "stale-1",
+		LegID:        "stale-leg-1",
+		Domain:       domain,
+		State:        "answered",
+		StartedEpoch: now - 7199,
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.UpsertCall(ctx, cdr.CallRecord{
-		Node:       node,
-		CallUUID:   "stale-completed",
-		Domain:     domain,
-		Status:     "completed",
-		StartEpoch: now - 7200,
+		Node:         node,
+		CallID:       "stale-completed",
+		Domain:       domain,
+		State:        "ended",
+		StartedEpoch: now - 7200,
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -474,10 +476,10 @@ func TestCDRStaleListAndMark(t *testing.T) {
 	}
 	found := false
 	for _, call := range stale {
-		if call.CallUUID == "stale-completed" {
+		if call.CallID == "stale-completed" {
 			t.Fatalf("completed call must not be listed as stale: %+v", call)
 		}
-		if call.CallUUID == "stale-1" && call.Node == node {
+		if call.CallID == "stale-1" && call.Node == node {
 			found = true
 		}
 	}
@@ -504,13 +506,146 @@ func TestCDRStaleListAndMark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.Call.Status != "interrupted" || !detail.Call.Interrupted {
+	if detail.Call.State != "ended" || detail.Call.EndReason != "interrupted" {
 		t.Fatalf("unexpected call: %+v", detail.Call)
 	}
 	if detail.Call.HangupCause != "stale_cleanup" {
 		t.Fatalf("unexpected cause %q", detail.Call.HangupCause)
 	}
-	if len(detail.Legs) != 1 || detail.Legs[0].Status != "ended" || detail.Legs[0].HangupCause != "stale_cleanup" {
+	if len(detail.Legs) != 1 || detail.Legs[0].State != "ended" || detail.Legs[0].HangupCause != "stale_cleanup" {
 		t.Fatalf("unexpected legs: %+v", detail.Legs)
+	}
+}
+
+func TestCDRConcurrentCallAndQueueAttemptWrites(t *testing.T) {
+	if testDriver() != "mysql" {
+		t.Skip("MariaDB/MySQL concurrency regression test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	callID := "call-concurrent"
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	base := cdr.CallRecord{
+		Node:         node,
+		CallID:       callID,
+		Domain:       domain,
+		Direction:    "inbound",
+		Caller:       "1000",
+		Callee:       "9999",
+		State:        "in_progress",
+		StartedEpoch: time.Now().Unix(),
+	}
+	if err := repo.UpsertCall(ctx, base, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 100)
+	for i := 0; i < 50; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			call := base
+			call.State = "bridged"
+			call.AnsweredEpoch = call.StartedEpoch + int64(i)
+			errs <- repo.UpsertCall(ctx, call, nil)
+		}(i)
+		go func(i int) {
+			defer wg.Done()
+			record := cdr.QueueAttemptRecord{
+				ID:            fmt.Sprintf("attempt-%d", i),
+				Domain:        domain,
+				Node:          node,
+				CallID:        callID,
+				QueueName:     "support",
+				EnqueuedEpoch: base.StartedEpoch - int64(i),
+				DequeuedEpoch: base.StartedEpoch,
+				WaitSeconds:   int64(i),
+				Result:        "answered",
+				Finished:      true,
+			}
+			errs <- repo.UpsertQueueAttempt(ctx, record)
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCDRCallUpsertKeepsQueueWaitSummary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	callID := "queue-wait-call"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	now := time.Now().Unix()
+	call := cdr.CallRecord{
+		Node:         node,
+		CallID:       callID,
+		Domain:       domain,
+		Direction:    "inbound",
+		Caller:       "1000",
+		Callee:       "9999",
+		State:        "in_progress",
+		StartedEpoch: now,
+	}
+	if err := repo.UpsertCall(ctx, call, nil); err != nil {
+		t.Fatal(err)
+	}
+	attempt := cdr.QueueAttemptRecord{
+		ID:            "attempt-queue-wait",
+		Domain:        domain,
+		Node:          node,
+		CallID:        callID,
+		QueueName:     "support",
+		EnqueuedEpoch: now - 12,
+		DequeuedEpoch: now,
+		WaitSeconds:   12,
+		Result:        "answered",
+		Finished:      true,
+	}
+	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+
+	// The final call snapshot never carries queue wait. It must not reset the
+	// summary written by the queue attempt writer.
+	call.State = "ended"
+	call.AnsweredEpoch = now
+	call.HangupEpoch = now + 30
+	call.BillSeconds = 30
+	call.AgentTalkSeconds = 30
+	if err := repo.UpsertCall(ctx, call, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var stored struct {
+		QueueWaitSeconds int64  `gorm:"column:queue_wait_seconds"`
+		LastQueueName    string `gorm:"column:last_queue_name"`
+	}
+	if err := st.db.Table("cdr_calls").
+		Select("queue_wait_seconds, last_queue_name").
+		Where("node = ? AND call_id = ?", node, callID).
+		Scan(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.QueueWaitSeconds != 12 {
+		t.Fatalf("stored queue_wait_seconds = %d, want 12", stored.QueueWaitSeconds)
+	}
+	if stored.LastQueueName != "support" {
+		t.Fatalf("stored last_queue_name = %q, want support", stored.LastQueueName)
 	}
 }

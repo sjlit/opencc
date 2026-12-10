@@ -19,13 +19,13 @@ func authorizeTestRequest(req *http.Request, domain string) *http.Request {
 
 func authorizeTestRequestWith(req *http.Request, domain, role, extension string) *http.Request {
 	return req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{
-		UserID:      1,
-		Username:    "tester",
-		DisplayName: "Test User",
-		Domain:      domain,
-		Role:        role,
-		Extension:   extension,
-		Enabled:     true,
-		SessionID:   "test-session",
+		UserID:              1,
+		Username:            "tester",
+		DisplayName:         "Test User",
+		Domain:              domain,
+		Role:                role,
+		PrimaryDeviceNumber: extension,
+		Enabled:             true,
+		SessionID:           "test-session",
 	}))
 }

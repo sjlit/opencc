@@ -146,7 +146,7 @@ func (w *Writer) Enqueue(record Record) {
 	if w.closed.Load() {
 		return
 	}
-	if record.Call.CallUUID == "" {
+	if record.Call.CallID == "" {
 		w.logger.Warn("cdr record without call uuid dropped", "node", record.Call.Node)
 		return
 	}
@@ -167,7 +167,7 @@ func (w *Writer) Enqueue(record Record) {
 		w.dropped.Add(1)
 		w.droppedMetric.Add(1)
 		w.logger.Warn("cdr queue full, record dropped",
-			"node", record.Call.Node, "call_id", record.Call.CallUUID, "final", record.Final)
+			"node", record.Call.Node, "call_id", record.Call.CallID, "finished", record.Final)
 	}
 }
 
@@ -263,7 +263,7 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 			w.dropped.Add(1)
 			w.droppedMetric.Add(1)
 			w.logger.Warn("cdr pending buffer full, record dropped",
-				"node", record.Call.Node, "call_id", record.Call.CallUUID, "pending", len(pending))
+				"node", record.Call.Node, "call_id", record.Call.CallID, "pending", len(pending))
 			return
 		}
 		evicted := false
@@ -279,7 +279,7 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 			w.dropped.Add(1)
 			w.droppedMetric.Add(1)
 			w.logger.Warn("cdr pending buffer full of final records, record dropped",
-				"node", record.Call.Node, "call_id", record.Call.CallUUID, "pending", len(pending))
+				"node", record.Call.Node, "call_id", record.Call.CallID, "pending", len(pending))
 			return
 		}
 		w.dropped.Add(1)
@@ -400,5 +400,5 @@ func (w *Writer) Close(ctx context.Context) error {
 }
 
 func recordKey(record Record) string {
-	return record.Call.Node + "\x00" + record.Call.CallUUID
+	return record.Call.Node + "\x00" + record.Call.CallID
 }

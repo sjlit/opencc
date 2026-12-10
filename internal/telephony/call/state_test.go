@@ -52,18 +52,18 @@ func TestCallGraceCloseForcesRemainingLegsEnded(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for grace close")
 	}
-	if info.State != StateEnded.String() || info.ActiveLegs != 0 {
-		t.Fatalf("unexpected final state: state=%q active=%d", info.State, info.ActiveLegs)
+	if info.State != StateEnded.String() || info.ActiveLegCount != 0 {
+		t.Fatalf("unexpected final state: state=%q active=%d", info.State, info.ActiveLegCount)
 	}
 	if info.EndReason != "timeout" {
 		t.Fatalf("unexpected end reason %q", info.EndReason)
 	}
-	for _, leg := range info.LegDetails {
+	for _, leg := range info.Legs {
 		if leg.State != string(LegEnded) {
-			t.Fatalf("leg %s state %q, want ended", leg.ID, leg.State)
+			t.Fatalf("leg %s state %q, want ended", leg.LegID, leg.State)
 		}
-		if leg.ID == "leg-b" {
-			if !leg.ForceClose || leg.HangupCause != "FORCED_CLOSE" || leg.DestroyedAt == nil {
+		if leg.LegID == "leg-b" {
+			if !leg.ForceClosed || leg.HangupCause != "FORCED_CLOSE" || leg.DestroyedAt == nil {
 				t.Fatalf("leg-b was not force-closed: %+v", leg)
 			}
 		}
@@ -110,13 +110,13 @@ func TestCallRecordingEventUpdatesLeg(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		return len(call.Snapshot().LegDetails) == 1
+		return len(call.Snapshot().Legs) == 1
 	})
 	if err := call.SetRecording("leg-a", "rec-1"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		return call.Snapshot().LegDetails[0].RecordingID == "rec-1"
+		return call.Snapshot().Legs[0].RecordingID == "rec-1"
 	})
 }
 
@@ -130,20 +130,20 @@ func TestCallHeldEventsUpdateLeg(t *testing.T) {
 	}
 	waitFor(t, time.Second, func() bool {
 		info := call.Snapshot()
-		return len(info.LegDetails) == 1 && !info.LegDetails[0].Held
+		return len(info.Legs) == 1 && !info.Legs[0].Held
 	})
 
 	if err := call.SetHeld("leg-a", true); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		return call.Snapshot().LegDetails[0].Held
+		return call.Snapshot().Legs[0].Held
 	})
 
 	if err := call.SetHeld("leg-a", false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		return !call.Snapshot().LegDetails[0].Held
+		return !call.Snapshot().Legs[0].Held
 	})
 }

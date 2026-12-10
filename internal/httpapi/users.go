@@ -16,35 +16,38 @@ import (
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_.@+-]{1,64}$`)
 
 type userCreateBody struct {
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	DisplayName string `json:"display_name"`
-	Role        string `json:"role"`
-	Extension   string `json:"extension"`
-	Enabled     *bool  `json:"enabled"`
+	Username            string `json:"username"`
+	Password            string `json:"password"`
+	DisplayName         string `json:"display_name"`
+	Role                string `json:"role"`
+	PrimaryDeviceNumber string `json:"primary_device_number"`
+	ACDEnabled          *bool  `json:"acd_enabled"`
+	Enabled             *bool  `json:"enabled"`
 }
 
 type userUpdateBody struct {
-	DisplayName *string `json:"display_name"`
-	Password    *string `json:"password"`
-	Role        *string `json:"role"`
-	Extension   *string `json:"extension"`
-	Enabled     *bool   `json:"enabled"`
-	Version     *uint64 `json:"version"`
+	DisplayName         *string `json:"display_name"`
+	Password            *string `json:"password"`
+	Role                *string `json:"role"`
+	PrimaryDeviceNumber *string `json:"primary_device_number"`
+	ACDEnabled          *bool   `json:"acd_enabled"`
+	Enabled             *bool   `json:"enabled"`
+	Revision            *uint64 `json:"revision"`
 }
 
 type userResponse struct {
-	ID          uint64     `json:"id"`
-	Domain      string     `json:"domain"`
-	Username    string     `json:"username"`
-	DisplayName string     `json:"display_name,omitempty"`
-	Role        string     `json:"role"`
-	Extension   string     `json:"extension,omitempty"`
-	Enabled     bool       `json:"enabled"`
-	Version     uint64     `json:"version"`
-	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID                  uint64     `json:"id"`
+	Domain              string     `json:"domain"`
+	Username            string     `json:"username"`
+	DisplayName         string     `json:"display_name,omitempty"`
+	Role                string     `json:"role"`
+	PrimaryDeviceNumber string     `json:"primary_device_number,omitempty"`
+	ACDEnabled          bool       `json:"acd_enabled"`
+	Enabled             bool       `json:"enabled"`
+	Revision            uint64     `json:"revision"`
+	LastLoginAt         *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
@@ -117,12 +120,12 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	extension := strings.TrimSpace(body.Extension)
-	if extension != "" && !deviceExtensionPattern.MatchString(extension) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid extension", requestID(r.Context()))
+	primaryDeviceNumber := strings.TrimSpace(body.PrimaryDeviceNumber)
+	if primaryDeviceNumber != "" && !deviceNumberPattern.MatchString(primaryDeviceNumber) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid primary_device_number", requestID(r.Context()))
 		return
 	}
-	if !s.validateUserExtension(w, r, domain, extension) {
+	if !s.validatePrimaryDevice(w, r, domain, primaryDeviceNumber) {
 		return
 	}
 	displayName := strings.TrimSpace(body.DisplayName)
@@ -139,14 +142,21 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
+	acdEnabled := false
+	if body.ACDEnabled != nil {
+		acdEnabled = *body.ACDEnabled
+	} else {
+		acdEnabled = role == store.UserRoleAgent
+	}
 	user := store.User{
-		Domain:       domain,
-		Username:     username,
-		DisplayName:  displayName,
-		PasswordHash: hash,
-		Role:         role,
-		Extension:    extension,
-		Enabled:      enabled,
+		Domain:              domain,
+		Username:            username,
+		DisplayName:         displayName,
+		PasswordHash:        hash,
+		Role:                role,
+		PrimaryDeviceNumber: primaryDeviceNumber,
+		ACDEnabled:          acdEnabled,
+		Enabled:             enabled,
 	}
 	if err := s.users.CreateUser(r.Context(), user); err != nil {
 		s.writeUserError(w, r, err)
@@ -182,8 +192,8 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Version == nil || *body.Version == 0 {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "version is required", requestID(r.Context()))
+	if body.Revision == nil || *body.Revision == 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision is required", requestID(r.Context()))
 		return
 	}
 	passwordChanged := false
@@ -202,16 +212,19 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		user.Role = role
 	}
-	if body.Extension != nil {
-		extension := strings.TrimSpace(*body.Extension)
-		if extension != "" && !deviceExtensionPattern.MatchString(extension) {
-			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid extension", requestID(r.Context()))
+	if body.PrimaryDeviceNumber != nil {
+		number := strings.TrimSpace(*body.PrimaryDeviceNumber)
+		if number != "" && !deviceNumberPattern.MatchString(number) {
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid primary_device_number", requestID(r.Context()))
 			return
 		}
-		if !s.validateUserExtension(w, r, domain, extension) {
+		if !s.validatePrimaryDevice(w, r, domain, number) {
 			return
 		}
-		user.Extension = extension
+		user.PrimaryDeviceNumber = number
+	}
+	if body.ACDEnabled != nil {
+		user.ACDEnabled = *body.ACDEnabled
 	}
 	if body.Password != nil {
 		hash, err := auth.HashPassword(*body.Password)
@@ -221,6 +234,18 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		user.PasswordHash = hash
 		passwordChanged = true
+	}
+	if body.Enabled != nil && !*body.Enabled && s.calls != nil {
+		if info, ok := s.calls.Devices().AgentInfo(domain, user.ID); ok && info.CurrentDeviceNumber != "" && s.deviceControl != nil {
+			if info.Assignment != nil {
+				writeError(w, http.StatusConflict, "USER_BUSY", "user has an active ACD assignment", requestID(r.Context()))
+				return
+			}
+			if _, err := s.deviceControl.AgentLogout(r.Context(), domain, user.ID); err != nil {
+				s.writeDeviceControlError(w, r, err)
+				return
+			}
+		}
 	}
 	disabled := false
 	if body.Enabled != nil {
@@ -248,7 +273,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	user.Version = *body.Version
+	user.Revision = *body.Revision
 	if err := s.users.UpdateUser(r.Context(), *user); err != nil {
 		s.writeUserError(w, r, err)
 		return
@@ -287,6 +312,12 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "cannot delete your own account", requestID(r.Context()))
 		return
 	}
+	if s.calls != nil {
+		if info, ok := s.calls.Devices().AgentInfo(domain, user.ID); ok && (info.Assignment != nil || info.CurrentDeviceNumber != "") {
+			writeError(w, http.StatusConflict, "USER_BUSY", "user is logged in or assigned", requestID(r.Context()))
+			return
+		}
+	}
 	if err := s.users.DeleteUser(r.Context(), user.ID); err != nil {
 		s.writeUserError(w, r, err)
 		return
@@ -322,33 +353,33 @@ func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 	case errors.Is(err, store.ErrUserExists):
 		writeError(w, http.StatusConflict, "USER_EXISTS", "username already exists", requestID(r.Context()))
-	case errors.Is(err, store.ErrVersionConflict):
-		writeError(w, http.StatusConflict, "USER_VERSION_CONFLICT", "user was modified by another request", requestID(r.Context()))
+	case errors.Is(err, store.ErrRevisionConflict):
+		writeError(w, http.StatusConflict, "USER_REVISION_CONFLICT", "user was modified by another request", requestID(r.Context()))
 	case errors.Is(err, store.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "LAST_ADMIN", "at least one enabled administrator is required", requestID(r.Context()))
-	case errors.Is(err, store.ErrUserExtensionTaken):
-		writeError(w, http.StatusConflict, "EXTENSION_IN_USE", "extension is already bound to another user", requestID(r.Context()))
+	case errors.Is(err, store.ErrUserPrimaryDeviceTaken):
+		writeError(w, http.StatusConflict, "PRIMARY_DEVICE_IN_USE", "primary device is already bound to another user", requestID(r.Context()))
 	default:
 		s.logger.Error("user operation failed", "error", err, "request_id", requestID(r.Context()))
 		writeError(w, http.StatusInternalServerError, "USER_STORE_ERROR", "user operation failed", requestID(r.Context()))
 	}
 }
 
-func (s *Server) validateUserExtension(w http.ResponseWriter, r *http.Request, domain, extension string) bool {
-	if extension == "" || s.devices == nil {
+func (s *Server) validatePrimaryDevice(w http.ResponseWriter, r *http.Request, domain, number string) bool {
+	if number == "" || s.devices == nil {
 		return true
 	}
-	device, err := s.devices.GetDevice(r.Context(), domain, extension)
+	device, err := s.devices.GetDevice(r.Context(), domain, number)
 	if err != nil {
 		if errors.Is(err, store.ErrDeviceNotFound) {
-			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "extension not found", requestID(r.Context()))
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device not found", requestID(r.Context()))
 			return false
 		}
 		s.writeDeviceError(w, r, err)
 		return false
 	}
 	if !device.Enabled {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "extension is disabled", requestID(r.Context()))
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device is disabled", requestID(r.Context()))
 		return false
 	}
 	return true
@@ -369,16 +400,17 @@ func normalizeUserRole(raw, fallback string) (string, error) {
 
 func userResponseFrom(user store.User) userResponse {
 	return userResponse{
-		ID:          user.ID,
-		Domain:      user.Domain,
-		Username:    user.Username,
-		DisplayName: user.DisplayName,
-		Role:        user.Role,
-		Extension:   user.Extension,
-		Enabled:     user.Enabled,
-		Version:     user.Version,
-		LastLoginAt: user.LastLoginAt,
-		CreatedAt:   user.CreatedAt,
-		UpdatedAt:   user.UpdatedAt,
+		ID:                  user.ID,
+		Domain:              user.Domain,
+		Username:            user.Username,
+		DisplayName:         user.DisplayName,
+		Role:                user.Role,
+		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
+		ACDEnabled:          user.ACDEnabled,
+		Enabled:             user.Enabled,
+		Revision:            user.Revision,
+		LastLoginAt:         user.LastLoginAt,
+		CreatedAt:           user.CreatedAt,
+		UpdatedAt:           user.UpdatedAt,
 	}
 }

@@ -368,7 +368,7 @@ func buildConfigSnapshot(
 		if snapshot.devices[domain] == nil {
 			snapshot.devices[domain] = make(map[string]Device)
 		}
-		snapshot.devices[domain][device.Extension] = device
+		snapshot.devices[domain][device.Number] = device
 	}
 	for _, trunk := range trunks {
 		domain := normalizeFlowDomain(trunk.Domain)
@@ -376,13 +376,13 @@ func buildConfigSnapshot(
 			snapshot.trunks[domain] = make(map[string]Trunk)
 		}
 		snapshot.trunks[domain][trunk.Name] = trunk
-		if trunk.Enabled && trunk.Mode == TrunkModeRemoteRegister && trunk.RegisterUser != "" {
+		if trunk.Enabled && trunk.TrunkMode == TrunkModeRemoteRegister && trunk.RegisterUser != "" {
 			if snapshot.remote[domain] == nil {
 				snapshot.remote[domain] = make(map[string]Trunk)
 			}
 			snapshot.remote[domain][trunk.RegisterUser] = trunk
 		}
-		if trunk.Enabled && (trunk.Mode == TrunkModePeer || trunk.Mode == TrunkModeRegister) {
+		if trunk.Enabled && (trunk.TrunkMode == TrunkModePeer || trunk.TrunkMode == TrunkModeRegister) {
 			snapshot.gateways = append(snapshot.gateways, trunk)
 		}
 	}
@@ -471,8 +471,8 @@ func (m *SnapshotManager) Status() SnapshotStatus {
 // The manager itself implements the fsxml provider interfaces by delegating to
 // the current snapshot. A config write only has to call Reload once.
 
-func (m *SnapshotManager) GetDevice(_ context.Context, domain, extension string) (*Device, error) {
-	return m.Current().GetDevice(domain, extension)
+func (m *SnapshotManager) GetDevice(_ context.Context, domain, number string) (*Device, error) {
+	return m.Current().GetDevice(domain, number)
 }
 
 func (m *SnapshotManager) ListDevices(_ context.Context, domain string) ([]Device, error) {
@@ -550,12 +550,12 @@ func (m *SnapshotManager) LookupOutbound(_ context.Context, domain, destination 
 	return m.Current().LookupOutbound(domain, destination)
 }
 
-func (s *ConfigSnapshot) GetDevice(domain, extension string) (*Device, error) {
+func (s *ConfigSnapshot) GetDevice(domain, number string) (*Device, error) {
 	if s == nil {
 		return nil, ErrDeviceNotFound
 	}
 	domain = normalizeFlowDomain(domain)
-	device, ok := s.devices[domain][strings.TrimSpace(extension)]
+	device, ok := s.devices[domain][strings.TrimSpace(number)]
 	if !ok {
 		return nil, ErrDeviceNotFound
 	}
@@ -572,7 +572,7 @@ func (s *ConfigSnapshot) ListDevices(domain string) []Device {
 	for _, device := range items {
 		result = append(result, device)
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Extension < result[j].Extension })
+	sort.Slice(result, func(i, j int) bool { return result[i].Number < result[j].Number })
 	return result
 }
 

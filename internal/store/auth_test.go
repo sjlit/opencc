@@ -25,13 +25,14 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	})
 
 	user := User{
-		Domain:       domain,
-		Username:     username,
-		DisplayName:  "Auth Test",
-		PasswordHash: "hash",
-		Role:         UserRoleAgent,
-		Extension:    "1001",
-		Enabled:      true,
+		Domain:              domain,
+		Username:            username,
+		DisplayName:         "Auth Test",
+		PasswordHash:        "hash",
+		Role:                UserRoleAgent,
+		PrimaryDeviceNumber: "1001",
+		ACDEnabled:          true,
+		Enabled:             true,
 	}
 	if err := repo.CreateUser(ctx, user); err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Role != UserRoleAgent || !stored.Enabled || stored.Extension != "1001" {
+	if stored.Role != UserRoleAgent || !stored.Enabled || !stored.ACDEnabled || stored.PrimaryDeviceNumber != "1001" {
 		t.Fatalf("unexpected user: %+v", stored)
 	}
 	if _, err := repo.GetUserByID(ctx, stored.ID); err != nil {
@@ -65,12 +66,12 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	}
 
 	stored.DisplayName = "Updated"
-	stored.Version = 1
+	stored.Revision = 1
 	if err := repo.UpdateUser(ctx, *stored); err != nil {
 		t.Fatal(err)
 	}
-	stored.Version = 1
-	if err := repo.UpdateUser(ctx, *stored); !errors.Is(err, ErrVersionConflict) {
+	stored.Revision = 1
+	if err := repo.UpdateUser(ctx, *stored); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("version conflict error = %v", err)
 	}
 
@@ -146,12 +147,12 @@ func TestUserRepositoryExtensionUnique(t *testing.T) {
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
 	})
 
-	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", Role: UserRoleAgent, Extension: "1001", Enabled: true}
-	second := User{Domain: domain, Username: "ext-b", PasswordHash: "hash", Role: UserRoleAgent, Extension: "1001", Enabled: true}
+	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true}
+	second := User{Domain: domain, Username: "ext-b", PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true}
 	if err := repo.CreateUser(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CreateUser(ctx, second); !errors.Is(err, ErrUserExtensionTaken) {
+	if err := repo.CreateUser(ctx, second); !errors.Is(err, ErrUserPrimaryDeviceTaken) {
 		t.Fatalf("duplicate extension error = %v", err)
 	}
 	// Empty extensions are allowed for multiple accounts.

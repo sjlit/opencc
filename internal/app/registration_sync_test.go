@@ -42,7 +42,7 @@ func TestSyncNodeRegistrationsPrunesStaleEntries(t *testing.T) {
 
 	calls := telephony.NewManager(ctx, logger)
 	defer calls.Close()
-	calls.Devices().SetRegistration("example.com", "1002", telephony.Registration{Node: "fs1"})
+	calls.Devices().SetRegistration("example.com", "1002", telephony.Registration{Registrar: "fs1"})
 
 	app := &App{calls: calls, nodes: nodes, logger: logger}
 	synced, err := app.syncNodeRegistrations(ctx, "fs1", true)
@@ -135,7 +135,7 @@ func TestSyncNodeRegistrationsKeepsStateOnQueryFailure(t *testing.T) {
 
 	calls := telephony.NewManager(ctx, logger)
 	defer calls.Close()
-	calls.Devices().SetRegistration("example.com", "1001", telephony.Registration{Node: "fs1"})
+	calls.Devices().SetRegistration("example.com", "1001", telephony.Registration{Registrar: "fs1"})
 
 	app := &App{calls: calls, nodes: nodes, logger: logger}
 	synced, err := app.syncNodeRegistrations(ctx, "fs1", true)

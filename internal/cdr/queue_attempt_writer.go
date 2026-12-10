@@ -119,12 +119,12 @@ func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
 	if w == nil || w.repo == nil || w.closed.Load() {
 		return
 	}
-	if record.ID == "" || record.CallUUID == "" {
+	if record.ID == "" || record.CallID == "" {
 		w.logger.Warn("cdr queue attempt without id or call uuid dropped",
-			"queue", record.Queue, "call_id", record.CallUUID)
+			"queue_name", record.QueueName, "call_id", record.CallID)
 		return
 	}
-	if record.Final {
+	if record.Finished {
 		select {
 		case w.finalQueue <- record:
 			w.enqueued.Add(1)
@@ -141,7 +141,7 @@ func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
 		w.dropped.Add(1)
 		w.droppedMetric.Add(1)
 		w.logger.Error("cdr queue attempt queue full, record dropped",
-			"attempt_id", record.ID, "call_id", record.CallUUID, "final", record.Final)
+			"attempt_id", record.ID, "call_id", record.CallID, "finished", record.Finished)
 	}
 }
 
@@ -208,7 +208,7 @@ func (w *QueueAttemptWriter) storePending(
 	record QueueAttemptRecord,
 ) {
 	existing, exists := pending[record.ID]
-	if exists && existing.Final && !record.Final {
+	if exists && existing.Finished && !record.Finished {
 		return
 	}
 	maxPending := w.maxPending
@@ -216,16 +216,16 @@ func (w *QueueAttemptWriter) storePending(
 		maxPending = maxQueueAttemptPending
 	}
 	if !exists && len(pending) >= maxPending {
-		if !record.Final {
+		if !record.Finished {
 			w.dropped.Add(1)
 			w.droppedMetric.Add(1)
 			w.logger.Warn("cdr queue attempt pending full, record dropped",
-				"attempt_id", record.ID, "call_id", record.CallUUID)
+				"attempt_id", record.ID, "call_id", record.CallID)
 			return
 		}
 		evicted := false
 		for key, item := range pending {
-			if item.Final {
+			if item.Finished {
 				continue
 			}
 			delete(pending, key)
@@ -236,7 +236,7 @@ func (w *QueueAttemptWriter) storePending(
 			w.dropped.Add(1)
 			w.droppedMetric.Add(1)
 			w.logger.Error("cdr queue attempt pending full of final records, record dropped",
-				"attempt_id", record.ID, "call_id", record.CallUUID)
+				"attempt_id", record.ID, "call_id", record.CallID)
 			return
 		}
 	}
@@ -286,9 +286,23 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 		records = append(records, record)
 	}
 	if err := w.repo.UpsertQueueAttempts(ctx, records); err != nil {
-		w.failed.Add(uint64(len(records)))
-		w.failedMetric.Add(uint64(len(records)))
-		return err
+		// Fall back to per-record writes so one bad attempt cannot block the
+		// rest of the batch. Failed rows stay in pending for the next retry.
+		var firstErr error
+		for _, record := range records {
+			if recordErr := w.repo.UpsertQueueAttempt(ctx, record); recordErr != nil {
+				w.failed.Add(1)
+				w.failedMetric.Add(1)
+				if firstErr == nil {
+					firstErr = recordErr
+				}
+				continue
+			}
+			w.written.Add(1)
+			w.writtenMetric.Add(1)
+			delete(pending, record.ID)
+		}
+		return firstErr
 	}
 	w.written.Add(uint64(len(records)))
 	w.writtenMetric.Add(uint64(len(records)))

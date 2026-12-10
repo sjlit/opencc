@@ -59,7 +59,7 @@ func (m *QueueMedia) Start(ctx context.Context, key CallKey, leg, sound string) 
 	if _, err := node.API(ctx, "uuid_broadcast "+leg+" "+sound+" aleg"); err != nil {
 		return fmt.Errorf("queue media broadcast: %w", err)
 	}
-	m.logger.Debug("queue media started", "call_id", key.ID, "leg", leg, "sound", sound)
+	m.logger.Debug("queue media started", "call_id", key.ID, "leg_id", leg, "sound", sound)
 	return nil
 }
 
@@ -91,7 +91,7 @@ func (m *QueueMedia) Announce(ctx context.Context, key CallKey, leg, engine, voi
 	if _, err := node.API(ctx, command); err != nil {
 		return fmt.Errorf("queue media announce: %w", err)
 	}
-	m.logger.Debug("queue media announced", "call_id", key.ID, "leg", leg, "engine", engine, "voice", voice)
+	m.logger.Debug("queue media announced", "call_id", key.ID, "leg_id", leg, "engine", engine, "voice", voice)
 	return nil
 }
 
@@ -110,6 +110,6 @@ func (m *QueueMedia) Stop(ctx context.Context, key CallKey, leg string) error {
 	if _, err := node.API(ctx, "uuid_break "+leg+" all"); err != nil {
 		return fmt.Errorf("queue media break: %w", err)
 	}
-	m.logger.Debug("queue media stopped", "call_id", key.ID, "leg", leg)
+	m.logger.Debug("queue media stopped", "call_id", key.ID, "leg_id", leg)
 	return nil
 }

@@ -15,295 +15,324 @@ var (
 	ErrAgentBusy          = errors.New("agent is busy")
 	ErrAgentCooldown      = errors.New("agent is cooling down")
 	ErrAgentWrapUp        = errors.New("agent is wrapping up")
-	ErrAgentNotRegistered = errors.New("agent is not registered")
+	ErrAgentNotRegistered = errors.New("agent device is not registered")
+	ErrAgentNodeMismatch  = errors.New("agent device is registered on another node")
+	ErrAgentDeviceMissing = errors.New("agent has no current device")
 )
 
-// AgentState is the business availability of a device used by ACD. It is
-// deliberately separate from the telephony binding: an agent can be available
-// while a direct (non-ACD) call is ringing, or paused while the extension is
-// idle.
-type AgentState string
+// AcdState is the business availability of a user for ACD. It is separate
+// from call binding: a user can be available while a direct (non-ACD) call is
+// ringing on the device, or paused while the device is idle.
+type AcdState string
 
 const (
-	AgentLoggedOut AgentState = "logged_out"
-	AgentAvailable AgentState = "available"
-	AgentPaused    AgentState = "paused"
-	// AgentWrapUp is a derived state. The registry stores WrapUpUntil and
-	// reports wrap_up until that time has passed; it is never assigned
-	// directly as a persistent state.
-	AgentWrapUp AgentState = "wrap_up"
+	AcdStateLoggedOut AcdState = "logged_out"
+	AcdStateAvailable AcdState = "available"
+	AcdStatePaused    AcdState = "paused"
+	AcdStateWrapUp    AcdState = "wrap_up"
 )
 
-type AgentStats struct {
+type AcdStats struct {
 	Answered    uint64 `json:"answered"`
 	Missed      uint64 `json:"missed"`
 	TalkSeconds int64  `json:"talk_seconds"`
 }
 
-type AgentAssignmentInfo struct {
-	Queue       string     `json:"queue"`
-	CallID      string     `json:"call_id"`
-	Node        string     `json:"node,omitempty"`
-	ConnectID   string     `json:"connect_id,omitempty"`
-	OfferedAt   time.Time  `json:"offered_at"`
-	ConnectedAt *time.Time `json:"connected_at,omitempty"`
+type AcdAssignmentInfo struct {
+	QueueName    string     `json:"queue_name"`
+	CallID       string     `json:"call_id"`
+	Node         string     `json:"node,omitempty"`
+	ConnectID    string     `json:"connect_id,omitempty"`
+	DeviceNumber string     `json:"device_number,omitempty"`
+	OfferedAt    time.Time  `json:"offered_at"`
+	ConnectedAt  *time.Time `json:"connected_at,omitempty"`
 }
 
-type AgentInfo struct {
-	Domain         string               `json:"domain"`
-	Extension      string               `json:"extension"`
-	State          AgentState           `json:"state"`
-	Registered     bool                 `json:"registered"`
-	Registrar      string               `json:"registrar,omitempty"`
-	PauseReason    string               `json:"pause_reason,omitempty"`
-	Since          time.Time            `json:"since"`
-	WrapUpUntil    *time.Time           `json:"wrap_up_until,omitempty"`
-	NextEligibleAt *time.Time           `json:"next_eligible_at,omitempty"`
-	LastAssignedAt *time.Time           `json:"last_assigned_at,omitempty"`
-	LastCallEnded  *time.Time           `json:"last_call_ended_at,omitempty"`
-	Assignment     *AgentAssignmentInfo `json:"assignment,omitempty"`
-	Stats          AgentStats           `json:"stats"`
+// AgentView is a read-only projection of one user's ACD state. It is not a
+// persisted entity: agent identity is user.role plus this runtime state.
+type AgentView struct {
+	UserID              uint64             `json:"user_id"`
+	Domain              string             `json:"domain"`
+	ACDState            AcdState           `json:"acd_state"`
+	CurrentDeviceNumber string             `json:"current_device_number,omitempty"`
+	Registered          bool               `json:"registered"`
+	Registrar           string             `json:"registrar,omitempty"`
+	PauseReason         string             `json:"pause_reason,omitempty"`
+	StateSince          time.Time          `json:"state_since"`
+	WrapUpUntil         *time.Time         `json:"wrap_up_until,omitempty"`
+	NextEligibleAt      *time.Time         `json:"next_eligible_at,omitempty"`
+	LastAssignedAt      *time.Time         `json:"last_assigned_at,omitempty"`
+	LastCallEndedAt     *time.Time         `json:"last_call_ended_at,omitempty"`
+	Assignment          *AcdAssignmentInfo `json:"assignment,omitempty"`
+	Stats               AcdStats           `json:"stats"`
 }
 
-type AgentAssignment struct {
-	Queue       string
-	CallKey     CallKey
-	ConnectID   string
-	OfferedAt   time.Time
-	ConnectedAt time.Time
-	WrapUp      time.Duration
+type AcdAssignment struct {
+	QueueName    string
+	CallKey      CallKey
+	ConnectID    string
+	DeviceNumber string
+	OfferedAt    time.Time
+	ConnectedAt  time.Time
+	WrapUp       time.Duration
 }
 
 type AcquireRequest struct {
-	Queue   string
-	CallKey CallKey
-	WrapUp  time.Duration
+	QueueName string
+	CallKey   CallKey
+	WrapUp    time.Duration
 }
 
-type agentRuntime struct {
-	state          AgentState
+type userRuntime struct {
+	state          AcdState
 	pauseReason    string
 	since          time.Time
 	wrapUpUntil    time.Time
 	nextEligibleAt time.Time
 	lastAssignedAt time.Time
 	lastCallEnded  time.Time
-	assignment     *AgentAssignment
-	stats          AgentStats
+	assignment     *AcdAssignment
+	stats          AcdStats
 }
 
-// defaultAgentRetryDelay is used when an unconnected offer disappears through
-// a leg hangup before ACD can report the failure (for example, an agent leg
-// hangs up while the caller leg stays up). It prevents an immediate re-offer.
 const defaultAgentRetryDelay = 5 * time.Second
 
-// DeviceRegistry is an alias for the expanded extension registry. The runtime
-// state for a device is still owned by ExtensionRegistry; the alias makes the
-// intended ownership explicit while existing call-control code keeps working.
-type DeviceRegistry = ExtensionRegistry
-
-func NewDeviceRegistry() *DeviceRegistry {
-	return NewExtensionRegistry()
+func agentKeyFor(domain string, userID uint64) (UserKey, error) {
+	domain = normalizeDomain(domain)
+	if domain == "" || userID == 0 {
+		return UserKey{}, ErrInvalidArgument
+	}
+	return UserKey{Domain: domain, UserID: userID}, nil
 }
 
-// Login marks a device as a logged-in ACD agent. Logging in while paused keeps
-// the paused state; logging in during a direct call is allowed and the device
-// becomes available when the call ends.
-func (r *ExtensionRegistry) Login(domain, extension string) (AgentInfo, error) {
-	key, err := agentKeyFor(domain, extension)
-	if err != nil {
-		return AgentInfo{}, err
+func normalizeDeviceNumber(number string) (string, error) {
+	number = strings.TrimSpace(number)
+	if !deviceNumberPattern.MatchString(number) {
+		return "", fmt.Errorf("%w: invalid device number", ErrInvalidArgument)
 	}
+	return number, nil
+}
+
+// AgentLogin logs a user into a device for ACD. If the user is already logged
+// into another idle device, the session is moved. A device can host only one
+// logged-in user at a time.
+func (r *DeviceRegistry) AgentLogin(domain string, userID uint64, deviceNumber string) (AgentView, error) {
+	userKey, err := agentKeyFor(domain, userID)
+	if err != nil {
+		return AgentView{}, err
+	}
+	number, err := normalizeDeviceNumber(deviceNumber)
+	if err != nil {
+		return AgentView{}, err
+	}
+	deviceKey := NewDeviceKey(userKey.Domain, number)
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	agent := r.agents[key]
-	if agent == nil {
-		agent = &agentRuntime{}
-		r.agents[key] = agent
+
+	if current, ok := r.deviceSessions[deviceKey]; ok && current != userKey {
+		return AgentView{}, ErrDeviceInUse
 	}
-	if agent.state != AgentAvailable && agent.state != AgentPaused {
-		agent.state = AgentAvailable
+	if oldDevice, ok := r.userSessions[userKey]; ok && oldDevice != deviceKey {
+		if binding, busy := r.byDevice[oldDevice]; busy {
+			_ = binding
+			return AgentView{}, ErrUserBusy
+		}
+		if agent := r.users[userKey]; agent != nil && agent.assignment != nil {
+			return AgentView{}, ErrAgentBusy
+		}
+		delete(r.deviceSessions, oldDevice)
+		delete(r.userSessions, userKey)
+	}
+	agent := r.users[userKey]
+	if agent == nil {
+		agent = &userRuntime{}
+		r.users[userKey] = agent
+	}
+	if agent.state != AcdStateAvailable && agent.state != AcdStatePaused {
+		agent.state = AcdStateAvailable
 		agent.pauseReason = ""
 		agent.since = now
 	}
 	if agent.since.IsZero() {
 		agent.since = now
 	}
-	return r.agentInfoLocked(key, now), nil
+	r.deviceSessions[deviceKey] = userKey
+	r.userSessions[userKey] = deviceKey
+	return r.agentViewLocked(userKey, agent, now), nil
 }
 
-// Logout marks the agent as unavailable for ACD. It refuses to change an agent
-// that still owns a reservation or an active call; the caller should cancel the
-// offer or wait for the call to finish first.
-func (r *ExtensionRegistry) Logout(domain, extension string) (AgentInfo, error) {
-	key, err := agentKeyFor(domain, extension)
+// AgentLogout marks the user as unavailable for ACD. It refuses to change a
+// user that still owns an assignment or an active call on the current device.
+func (r *DeviceRegistry) AgentLogout(domain string, userID uint64) (AgentView, error) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
-		return AgentInfo{}, err
+		return AgentView{}, err
 	}
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	agent := r.agents[key]
+	agent := r.users[userKey]
 	if agent == nil {
-		return AgentInfo{}, ErrAgentNotFound
+		return AgentView{}, ErrAgentNotFound
 	}
 	if agent.assignment != nil {
-		return AgentInfo{}, ErrAgentBusy
+		return AgentView{}, ErrAgentBusy
 	}
-	if _, busy := r.byExtension[key]; busy {
-		return AgentInfo{}, ErrAgentBusy
+	if deviceKey, ok := r.userSessions[userKey]; ok {
+		if _, busy := r.byDevice[deviceKey]; busy {
+			return AgentView{}, ErrUserBusy
+		}
+		delete(r.deviceSessions, deviceKey)
+		delete(r.userSessions, userKey)
 	}
-	agent.state = AgentLoggedOut
+	agent.state = AcdStateLoggedOut
 	agent.pauseReason = ""
 	agent.wrapUpUntil = time.Time{}
 	agent.nextEligibleAt = time.Time{}
 	agent.since = now
-	return r.agentInfoLocked(key, now), nil
+	return r.agentViewLocked(userKey, agent, now), nil
 }
 
-// Pause stops ACD assignment without logging the agent out. It does not block
-// direct transfers or inbound calls; use a separate DND flag for that policy.
-func (r *ExtensionRegistry) Pause(domain, extension, reason string) (AgentInfo, error) {
-	key, err := agentKeyFor(domain, extension)
+// AgentPause stops ACD assignment without logging the user out.
+func (r *DeviceRegistry) AgentPause(domain string, userID uint64, reason string) (AgentView, error) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
-		return AgentInfo{}, err
+		return AgentView{}, err
 	}
 	reason = strings.TrimSpace(reason)
 	if len(reason) > 128 {
-		return AgentInfo{}, fmt.Errorf("%w: pause reason is too long", ErrInvalidArgument)
+		return AgentView{}, fmt.Errorf("%w: pause reason is too long", ErrInvalidArgument)
 	}
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	agent := r.agents[key]
-	if agent == nil || agent.state == AgentLoggedOut {
-		return AgentInfo{}, ErrAgentNotLoggedIn
+	agent := r.users[userKey]
+	if agent == nil || agent.state == AcdStateLoggedOut {
+		return AgentView{}, ErrAgentNotLoggedIn
 	}
 	if agent.assignment != nil {
-		return AgentInfo{}, ErrAgentBusy
+		return AgentView{}, ErrAgentBusy
 	}
-	if _, busy := r.byExtension[key]; busy {
-		return AgentInfo{}, ErrAgentBusy
+	if deviceKey, ok := r.userSessions[userKey]; ok {
+		if _, busy := r.byDevice[deviceKey]; busy {
+			return AgentView{}, ErrUserBusy
+		}
 	}
-	agent.state = AgentPaused
+	agent.state = AcdStatePaused
 	agent.pauseReason = reason
 	agent.since = now
-	return r.agentInfoLocked(key, now), nil
+	return r.agentViewLocked(userKey, agent, now), nil
 }
 
-func (r *ExtensionRegistry) Resume(domain, extension string) (AgentInfo, error) {
-	key, err := agentKeyFor(domain, extension)
+func (r *DeviceRegistry) AgentResume(domain string, userID uint64) (AgentView, error) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
-		return AgentInfo{}, err
+		return AgentView{}, err
 	}
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	agent := r.agents[key]
+	agent := r.users[userKey]
 	if agent == nil {
-		return AgentInfo{}, ErrAgentNotFound
+		return AgentView{}, ErrAgentNotFound
 	}
-	if agent.state == AgentLoggedOut {
-		return AgentInfo{}, ErrAgentNotLoggedIn
+	if agent.state == AcdStateLoggedOut {
+		return AgentView{}, ErrAgentNotLoggedIn
 	}
-	if agent.state != AgentAvailable {
-		agent.state = AgentAvailable
+	if agent.state != AcdStateAvailable {
+		agent.state = AcdStateAvailable
 		agent.pauseReason = ""
 		agent.since = now
 	}
-	return r.agentInfoLocked(key, now), nil
+	return r.agentViewLocked(userKey, agent, now), nil
 }
 
-func (r *ExtensionRegistry) AgentInfo(domain, extension string) (AgentInfo, bool) {
-	key, err := agentKeyFor(domain, extension)
+func (r *DeviceRegistry) AgentInfo(domain string, userID uint64) (AgentView, bool) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
-		return AgentInfo{}, false
+		return AgentView{}, false
 	}
 	now := time.Now()
 	r.mutex.RLock()
-	defer r.mutex.RUnlock()
-	if r.agents[key] == nil {
-		return AgentInfo{}, false
+	agent := r.users[userKey]
+	if agent == nil {
+		r.mutex.RUnlock()
+		return AgentView{}, false
 	}
-	return r.agentInfoLocked(key, now), true
+	view := r.agentViewLocked(userKey, agent, now)
+	r.mutex.RUnlock()
+	return view, true
 }
 
-func (r *ExtensionRegistry) Agents(domain string) []AgentInfo {
+func (r *DeviceRegistry) Agents(domain string) []AgentView {
 	domain = normalizeDomain(domain)
 	now := time.Now()
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
-	result := make([]AgentInfo, 0, len(r.agents))
-	for key := range r.agents {
+	result := make([]AgentView, 0, len(r.users))
+	for key, agent := range r.users {
 		if key.Domain != domain {
 			continue
 		}
-		result = append(result, r.agentInfoLocked(key, now))
+		result = append(result, r.agentViewLocked(key, agent, now))
 	}
 	sort.Slice(result, func(i, j int) bool {
-		return result[i].Extension < result[j].Extension
+		return result[i].UserID < result[j].UserID
 	})
 	return result
 }
 
-// AgentAvailable is a cheap read used by the queue selector before it tries an
-// atomic acquire. Expired reservations are treated as free; TryAcquire prunes
-// them under the write lock.
-func (r *ExtensionRegistry) AgentAvailable(domain, extension string) bool {
-	key, err := agentKeyFor(domain, extension)
+// AgentAvailable reports whether the user can receive an ACD call on node.
+// A user with no current device is never available. When node is non-empty,
+// the device registration must match that node (if the registrar is known).
+func (r *DeviceRegistry) AgentAvailable(domain string, userID uint64, node string) bool {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
 		return false
 	}
+	node = strings.TrimSpace(node)
 	now := time.Now()
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
-	if !r.registrationValidLocked(key, now) {
-		return false
-	}
-	agent := r.agents[key]
-	if agent == nil || agent.state != AgentAvailable {
+	return r.agentAvailableLocked(userKey, now, node)
+}
+
+func (r *DeviceRegistry) agentAvailableLocked(userKey UserKey, now time.Time, node string) bool {
+	agent := r.users[userKey]
+	if agent == nil || agent.state != AcdStateAvailable {
 		return false
 	}
 	if agent.assignment != nil || now.Before(agent.wrapUpUntil) || now.Before(agent.nextEligibleAt) {
 		return false
 	}
-	if binding, ok := r.byExtension[key]; ok {
-		if !binding.Reserved || now.Sub(binding.StartedAt) < extensionReservationTTL {
+	deviceKey, ok := r.userSessions[userKey]
+	if !ok {
+		return false
+	}
+	if _, busy := r.byDevice[deviceKey]; busy {
+		return false
+	}
+	reg, ok := r.registrations[deviceKey]
+	if !ok || !reg.Registered || (reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt)) {
+		if r.requireRegistration {
 			return false
 		}
-	}
-	return true
-}
-
-// registrationValidLocked reports whether the ACD may treat the extension as
-// reachable. Registration enforcement is opt-in so unit tests and the legacy
-// FreeSWITCH-local mode keep their historical behavior until the application
-// enables it.
-func (r *ExtensionRegistry) registrationValidLocked(key ExtensionKey, now time.Time) bool {
-	if !r.requireRegistration {
-		return true
-	}
-	reg, ok := r.registrations[key]
-	if !ok || !reg.Registered {
-		return false
-	}
-	if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
+	} else if node != "" && reg.Registrar != "" && reg.Registrar != node {
 		return false
 	}
 	return true
 }
 
-// TryAcquireForACD atomically checks the agent and telephony state and creates
-// one reservation + assignment. ConnectManager must be told PreReserved so it
-// does not create a second reservation for the same extension.
-func (r *ExtensionRegistry) TryAcquireForACD(domain, extension string, req AcquireRequest) (AgentInfo, error) {
-	key, err := agentKeyFor(domain, extension)
+// TryAcquireForACD atomically checks the user and device state and creates one
+// device reservation plus one user assignment.
+func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req AcquireRequest) (AgentView, error) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
-		return AgentInfo{}, err
+		return AgentView{}, err
 	}
 	if req.CallKey.ID == "" || req.CallKey.Node == "" {
-		return AgentInfo{}, fmt.Errorf("%w: missing call", ErrInvalidArgument)
+		return AgentView{}, fmt.Errorf("%w: missing call", ErrInvalidArgument)
 	}
 	if req.WrapUp < 0 {
 		req.WrapUp = 0
@@ -314,59 +343,83 @@ func (r *ExtensionRegistry) TryAcquireForACD(domain, extension string, req Acqui
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	if binding, ok := r.byExtension[key]; ok && binding.Reserved && now.Sub(binding.StartedAt) >= extensionReservationTTL {
-		r.dropExpiredReservationLocked(key, binding, now)
+	if binding, ok := r.byDevice[NewDeviceKey(userKey.Domain, deviceNumberOf(userKey, r))]; ok && binding.Reserved && now.Sub(binding.StartedAt) >= deviceReservationTTL {
+		r.dropExpiredReservationLocked(NewDeviceKey(userKey.Domain, deviceNumberOf(userKey, r)), binding, now)
 	}
-	agent := r.agents[key]
-	switch {
-	case agent == nil:
-		return AgentInfo{}, ErrAgentNotFound
-	case agent.state == AgentLoggedOut:
-		return AgentInfo{}, ErrAgentNotLoggedIn
-	case agent.state == AgentPaused:
-		return AgentInfo{}, ErrAgentPaused
+	agent := r.users[userKey]
+	if agent == nil {
+		return AgentView{}, ErrAgentNotFound
 	}
-	if !r.registrationValidLocked(key, now) {
-		return AgentInfo{}, ErrAgentNotRegistered
+	switch agent.state {
+	case AcdStateLoggedOut:
+		return AgentView{}, ErrAgentNotLoggedIn
+	case AcdStatePaused:
+		return AgentView{}, ErrAgentPaused
+	}
+	deviceKey, ok := r.userSessions[userKey]
+	if !ok {
+		return AgentView{}, ErrAgentDeviceMissing
 	}
 	if agent.assignment != nil {
-		return AgentInfo{}, ErrAgentBusy
+		return AgentView{}, ErrAgentBusy
 	}
 	if now.Before(agent.wrapUpUntil) {
-		return AgentInfo{}, ErrAgentWrapUp
+		return AgentView{}, ErrAgentWrapUp
 	}
 	if now.Before(agent.nextEligibleAt) {
-		return AgentInfo{}, ErrAgentCooldown
+		return AgentView{}, ErrAgentCooldown
 	}
-	if _, busy := r.byExtension[key]; busy {
-		return AgentInfo{}, ErrExtensionBusy
+	if _, busy := r.byDevice[deviceKey]; busy {
+		return AgentView{}, ErrDeviceBusy
 	}
-	r.byExtension[key] = ExtensionBinding{
-		Extension: key.Extension,
-		Domain:    key.Domain,
-		CallKey:   req.CallKey,
-		StartedAt: now,
-		Reserved:  true,
+	if !r.registrationValidLocked(deviceKey, now, req.CallKey.Node) {
+		return AgentView{}, ErrAgentNotRegistered
 	}
-	agent.assignment = &AgentAssignment{
-		Queue:     strings.TrimSpace(req.Queue),
-		CallKey:   req.CallKey,
-		OfferedAt: now,
-		WrapUp:    req.WrapUp,
+	r.byDevice[deviceKey] = DeviceBinding{
+		DeviceNumber: deviceKey.Number,
+		Domain:       deviceKey.Domain,
+		CallKey:      req.CallKey,
+		StartedAt:    now,
+		Reserved:     true,
+	}
+	agent.assignment = &AcdAssignment{
+		QueueName:    strings.TrimSpace(req.QueueName),
+		CallKey:      req.CallKey,
+		DeviceNumber: deviceKey.Number,
+		OfferedAt:    now,
+		WrapUp:       req.WrapUp,
 	}
 	agent.lastAssignedAt = now
-	return r.agentInfoLocked(key, now), nil
+	return r.agentViewLocked(userKey, agent, now), nil
 }
 
-func (r *ExtensionRegistry) MarkConnected(domain, extension string, callKey CallKey) {
-	key, err := agentKeyFor(domain, extension)
+func deviceNumberOf(key UserKey, r *DeviceRegistry) string {
+	if deviceKey, ok := r.userSessions[key]; ok {
+		return deviceKey.Number
+	}
+	return ""
+}
+
+func (r *DeviceRegistry) registrationValidLocked(deviceKey DeviceKey, now time.Time, node string) bool {
+	reg, ok := r.registrations[deviceKey]
+	if !ok || !reg.Registered || (reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt)) {
+		return !r.requireRegistration
+	}
+	if node != "" && reg.Registrar != "" && reg.Registrar != node {
+		return false
+	}
+	return true
+}
+
+func (r *DeviceRegistry) MarkConnected(domain string, userID uint64, callKey CallKey) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
 		return
 	}
 	now := time.Now()
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	agent := r.agents[key]
+	agent := r.users[userKey]
 	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != callKey {
 		return
 	}
@@ -377,135 +430,117 @@ func (r *ExtensionRegistry) MarkConnected(domain, extension string, callKey Call
 	}
 }
 
-func (r *ExtensionRegistry) SetConnectID(domain, extension string, callKey CallKey, connectID string) {
-	key, err := agentKeyFor(domain, extension)
+func (r *DeviceRegistry) SetConnectID(domain string, userID uint64, callKey CallKey, connectID string) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
 		return
 	}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	agent := r.agents[key]
+	agent := r.users[userKey]
 	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != callKey {
 		return
 	}
 	agent.assignment.ConnectID = strings.TrimSpace(connectID)
 }
 
-// ReleaseOffer releases an unconnected ACD offer. It is idempotent and also
-// removes a matching reservation left behind by ConnectManager cleanup.
-func (r *ExtensionRegistry) ReleaseOffer(domain, extension string, callKey CallKey, retryDelay time.Duration, missed bool) {
-	key, err := agentKeyFor(domain, extension)
+func (r *DeviceRegistry) ReleaseOffer(domain string, userID uint64, callKey CallKey, retryDelay time.Duration, missed bool) {
+	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
 		return
 	}
 	now := time.Now()
+	if retryDelay <= 0 {
+		retryDelay = defaultAgentRetryDelay
+	}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	r.releaseMatchingReservationLocked(key, callKey.ID)
-	agent := r.agents[key]
+	agent := r.users[userKey]
 	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != callKey {
 		return
 	}
 	if !agent.assignment.ConnectedAt.IsZero() {
-		r.finishAssignmentLocked(key, agent, now, callKey)
 		return
 	}
 	agent.assignment = nil
 	if missed {
 		agent.stats.Missed++
-	}
-	if retryDelay > 0 {
 		agent.nextEligibleAt = now.Add(retryDelay)
 	}
+	if deviceKey, ok := r.userSessions[userKey]; ok {
+		if binding, busy := r.byDevice[deviceKey]; busy && binding.Reserved && binding.CallKey == callKey {
+			delete(r.byDevice, deviceKey)
+		}
+	}
 }
 
-func (r *ExtensionRegistry) releaseMatchingReservationLocked(key ExtensionKey, callID string) {
-	binding, ok := r.byExtension[key]
-	if !ok || !binding.Reserved || binding.CallKey.ID != callID {
+func (r *DeviceRegistry) finishAssignmentLocked(userKey UserKey, agent *userRuntime, now time.Time, key CallKey, connected bool) {
+	if agent.assignment == nil || agent.assignment.CallKey != key {
 		return
 	}
-	delete(r.byExtension, key)
-}
-
-func (r *ExtensionRegistry) finishAssignmentLocked(key ExtensionKey, agent *agentRuntime, now time.Time, callKey CallKey) {
-	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != callKey {
-		return
-	}
-	assignment := agent.assignment
-	agent.assignment = nil
-	if assignment.ConnectedAt.IsZero() {
+	if !agent.assignment.ConnectedAt.IsZero() {
+		agent.stats.TalkSeconds += int64(now.Sub(agent.assignment.ConnectedAt) / time.Second)
+		agent.lastCallEnded = now
+		if agent.assignment.WrapUp > 0 {
+			agent.wrapUpUntil = now.Add(agent.assignment.WrapUp)
+		}
+		_ = connected
+	} else if connected {
 		agent.stats.Missed++
-		agent.nextEligibleAt = now.Add(defaultAgentRetryDelay)
-		return
 	}
-	if talk := now.Sub(assignment.ConnectedAt); talk > 0 {
-		agent.stats.TalkSeconds += int64(talk / time.Second)
-	}
-	agent.lastCallEnded = now
-	if agent.state == AgentAvailable && assignment.WrapUp > 0 {
-		agent.wrapUpUntil = now.Add(assignment.WrapUp)
-	}
+	agent.assignment = nil
 }
 
-func (r *ExtensionRegistry) agentInfoLocked(key ExtensionKey, now time.Time) AgentInfo {
-	agent := r.agents[key]
-	if agent == nil {
-		return AgentInfo{}
+func (r *DeviceRegistry) agentViewLocked(userKey UserKey, agent *userRuntime, now time.Time) AgentView {
+	view := AgentView{
+		UserID:     userKey.UserID,
+		Domain:     userKey.Domain,
+		ACDState:   agent.state,
+		StateSince: agent.since,
+		Stats:      agent.stats,
 	}
-	info := AgentInfo{
-		Domain:    key.Domain,
-		Extension: key.Extension,
-		State:     agent.state,
-		Since:     agent.since,
-		Stats:     agent.stats,
-	}
-	if reg, ok := r.registrations[key]; ok && reg.Registered &&
-		(reg.ExpiresAt == nil || now.Before(*reg.ExpiresAt)) {
-		info.Registered = true
-		info.Registrar = reg.Node
+	if deviceKey, ok := r.userSessions[userKey]; ok {
+		view.CurrentDeviceNumber = deviceKey.Number
+		if reg, ok := r.registrations[deviceKey]; ok && reg.Registered &&
+			(reg.ExpiresAt == nil || now.Before(*reg.ExpiresAt)) {
+			view.Registered = true
+			view.Registrar = reg.Registrar
+		}
 	}
 	if agent.pauseReason != "" {
-		info.PauseReason = agent.pauseReason
+		view.PauseReason = agent.pauseReason
 	}
-	if agent.state == AgentAvailable && now.Before(agent.wrapUpUntil) {
-		info.State = AgentWrapUp
+	if agent.state == AcdStateAvailable && now.Before(agent.wrapUpUntil) {
+		view.ACDState = AcdStateWrapUp
 		until := agent.wrapUpUntil
-		info.WrapUpUntil = &until
+		view.WrapUpUntil = &until
 	}
 	if now.Before(agent.nextEligibleAt) {
 		next := agent.nextEligibleAt
-		info.NextEligibleAt = &next
+		view.NextEligibleAt = &next
 	}
 	if !agent.lastAssignedAt.IsZero() {
 		last := agent.lastAssignedAt
-		info.LastAssignedAt = &last
+		view.LastAssignedAt = &last
 	}
 	if !agent.lastCallEnded.IsZero() {
 		last := agent.lastCallEnded
-		info.LastCallEnded = &last
+		view.LastCallEndedAt = &last
 	}
 	if agent.assignment != nil {
-		assignment := &AgentAssignmentInfo{
-			Queue:     agent.assignment.Queue,
-			CallID:    agent.assignment.CallKey.ID,
-			Node:      agent.assignment.CallKey.Node,
-			ConnectID: agent.assignment.ConnectID,
-			OfferedAt: agent.assignment.OfferedAt,
+		assignment := &AcdAssignmentInfo{
+			QueueName:    agent.assignment.QueueName,
+			CallID:       agent.assignment.CallKey.ID,
+			Node:         agent.assignment.CallKey.Node,
+			ConnectID:    agent.assignment.ConnectID,
+			DeviceNumber: agent.assignment.DeviceNumber,
+			OfferedAt:    agent.assignment.OfferedAt,
 		}
 		if !agent.assignment.ConnectedAt.IsZero() {
 			connected := agent.assignment.ConnectedAt
 			assignment.ConnectedAt = &connected
 		}
-		info.Assignment = assignment
+		view.Assignment = assignment
 	}
-	return info
-}
-
-func agentKeyFor(domain, extension string) (ExtensionKey, error) {
-	domain = normalizeDomain(domain)
-	extension = strings.TrimSpace(extension)
-	if domain == "" || extension == "" || !extensionPattern.MatchString(extension) {
-		return ExtensionKey{}, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
-	}
-	return NewExtensionKey(domain, extension), nil
+	return view
 }

@@ -31,21 +31,21 @@ type (
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
 
-	ExtensionState    = registry.ExtensionState
-	ExtensionKey      = registry.ExtensionKey
-	ExtensionCall     = registry.ExtensionCall
-	Registration      = registry.Registration
-	ExtensionInfo     = registry.ExtensionInfo
-	ExtensionBinding  = registry.ExtensionBinding
-	ExtensionRegistry = registry.ExtensionRegistry
-	DeviceRegistry    = registry.DeviceRegistry
+	DeviceState    = registry.DeviceState
+	DeviceKey      = registry.DeviceKey
+	DeviceCall     = registry.DeviceCall
+	DeviceUser     = registry.DeviceUser
+	Registration   = registry.Registration
+	DeviceInfo     = registry.DeviceInfo
+	DeviceBinding  = registry.DeviceBinding
+	DeviceRegistry = registry.DeviceRegistry
 
-	AgentState          = registry.AgentState
-	AgentStats          = registry.AgentStats
-	AgentAssignmentInfo = registry.AgentAssignmentInfo
-	AgentInfo           = registry.AgentInfo
-	AgentAssignment     = registry.AgentAssignment
-	AcquireRequest      = registry.AcquireRequest
+	AcdState          = registry.AcdState
+	AcdStats          = registry.AcdStats
+	AcdAssignmentInfo = registry.AcdAssignmentInfo
+	AgentView         = registry.AgentView
+	AcdAssignment     = registry.AcdAssignment
+	AcquireRequest    = registry.AcquireRequest
 
 	QueueMedia = media.QueueMedia
 
@@ -64,10 +64,10 @@ type (
 	ConnectResult    = control.ConnectResult
 	OriginateRequest = control.OriginateRequest
 	OriginateResult  = control.OriginateResult
-	ExtensionResult  = control.ExtensionResult
+	DeviceResult     = control.DeviceResult
 	TransferRequest  = control.TransferRequest
 	CallService      = control.CallService
-	ExtensionService = control.ExtensionService
+	DeviceService    = control.DeviceService
 
 	RecordingManager = recording.Manager
 	RecordingOptions = recording.Options
@@ -96,16 +96,16 @@ const (
 	LegBridged  = types.LegBridged
 	LegEnded    = types.LegEnded
 
-	ExtensionIdle     = registry.ExtensionIdle
-	ExtensionReserved = registry.ExtensionReserved
-	ExtensionRinging  = registry.ExtensionRinging
-	ExtensionTalking  = registry.ExtensionTalking
-	ExtensionHeld     = registry.ExtensionHeld
+	DeviceIdle     = registry.DeviceIdle
+	DeviceReserved = registry.DeviceReserved
+	DeviceRinging  = registry.DeviceRinging
+	DeviceTalking  = registry.DeviceTalking
+	DeviceHeld     = registry.DeviceHeld
 
-	AgentLoggedOut = registry.AgentLoggedOut
-	AgentAvailable = registry.AgentAvailable
-	AgentPaused    = registry.AgentPaused
-	AgentWrapUp    = registry.AgentWrapUp
+	AcdLoggedOut = registry.AcdStateLoggedOut
+	AcdAvailable = registry.AcdStateAvailable
+	AcdPaused    = registry.AcdStatePaused
+	AcdWrapUp    = registry.AcdStateWrapUp
 
 	MonitorListen  = monitor.MonitorListen
 	MonitorWhisper = monitor.MonitorWhisper
@@ -116,8 +116,8 @@ const (
 )
 
 var (
-	DomainPattern    = types.DomainPattern
-	ExtensionPattern = types.ExtensionPattern
+	DomainPattern       = types.DomainPattern
+	DeviceNumberPattern = types.DeviceNumberPattern
 
 	ErrInvalidArgument = types.ErrInvalidArgument
 	ErrCallNotFound    = types.ErrCallNotFound
@@ -130,13 +130,18 @@ var (
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
 	ErrNodeAmbiguous       = domain.ErrNodeAmbiguous
 
-	ErrExtensionBusy    = registry.ErrExtensionBusy
-	ErrAgentNotFound    = registry.ErrAgentNotFound
-	ErrAgentNotLoggedIn = registry.ErrAgentNotLoggedIn
-	ErrAgentPaused      = registry.ErrAgentPaused
-	ErrAgentBusy        = registry.ErrAgentBusy
-	ErrAgentCooldown    = registry.ErrAgentCooldown
-	ErrAgentWrapUp      = registry.ErrAgentWrapUp
+	ErrDeviceBusy         = registry.ErrDeviceBusy
+	ErrDeviceInUse        = registry.ErrDeviceInUse
+	ErrUserBusy           = registry.ErrUserBusy
+	ErrAgentNotFound      = registry.ErrAgentNotFound
+	ErrAgentNotLoggedIn   = registry.ErrAgentNotLoggedIn
+	ErrAgentPaused        = registry.ErrAgentPaused
+	ErrAgentBusy          = registry.ErrAgentBusy
+	ErrAgentCooldown      = registry.ErrAgentCooldown
+	ErrAgentWrapUp        = registry.ErrAgentWrapUp
+	ErrAgentNotRegistered = registry.ErrAgentNotRegistered
+	ErrAgentNodeMismatch  = registry.ErrAgentNodeMismatch
+	ErrAgentDeviceMissing = registry.ErrAgentDeviceMissing
 
 	ErrConnectUnavailable = control.ErrConnectUnavailable
 	ErrConnectBusy        = control.ErrConnectBusy
@@ -175,16 +180,12 @@ func NewDomainRouter(defaultDomain string, routes []DomainRoute, allNodes []stri
 	return domain.NewDomainRouter(defaultDomain, routes, allNodes)
 }
 
-func NewExtensionRegistry() *ExtensionRegistry {
-	return registry.NewExtensionRegistry()
-}
-
 func NewDeviceRegistry() *DeviceRegistry {
 	return registry.NewDeviceRegistry()
 }
 
-func NewExtensionKey(domain, extension string) ExtensionKey {
-	return registry.NewExtensionKey(domain, extension)
+func NewDeviceKey(domain, number string) DeviceKey {
+	return registry.NewDeviceKey(domain, number)
 }
 
 func NewQueueMedia(nodes *esl.NodeManager, logger *slog.Logger) *QueueMedia {

@@ -29,7 +29,7 @@ func TestServiceHangupErrors(t *testing.T) {
 	if !ok {
 		t.Fatal("call not found")
 	}
-	waitFor(t, time.Second, func() bool { return len(call.Snapshot().LegDetails) == 1 })
+	waitFor(t, time.Second, func() bool { return len(call.Snapshot().Legs) == 1 })
 
 	if err := svc.Hangup(ctx, CallKey{Node: "fs1", ID: "call-1"}, ""); !errors.Is(err, ErrNodeUnavailable) {
 		t.Fatalf("expected ErrNodeUnavailable, got %v", err)
@@ -49,7 +49,7 @@ func TestOriginateRejectsEndpointDomainMismatch(t *testing.T) {
 	if !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument, got %v", err)
 	}
-	if mgr.IsExtensionBusy("a.example.com", "1001") {
+	if mgr.IsDeviceBusy("a.example.com", "1001") {
 		t.Fatal("domain mismatch must not reserve the extension")
 	}
 }
@@ -109,7 +109,7 @@ func TestServiceTransferAcrossDomainsOnSameNode(t *testing.T) {
 	mgr.HandleEvent(bridge)
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-domain"})
-		return ok && call.Snapshot().ActiveLegs == 2
+		return ok && call.Snapshot().ActiveLegCount == 2
 	})
 
 	router := NewDomainRouter("a.example.com", []DomainRoute{
@@ -192,7 +192,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 		if !ok {
 			return false
 		}
-		return call.Snapshot().ActiveLegs == 2
+		return call.Snapshot().ActiveLegCount == 2
 	})
 
 	svc := NewService(mgr, nodes, testLogger())
@@ -214,11 +214,11 @@ func TestServiceCallControlCommands(t *testing.T) {
 	}
 
 	result, err := svc.Originate(ctx, OriginateRequest{
-		Node:     "fs1",
-		Endpoint: "user/1000@example.com",
-		CallerID: "2000",
-		Timeout:  30,
-		Vars:     map[string]string{"cc_test": "1"},
+		Node:           "fs1",
+		Endpoint:       "user/1000@example.com",
+		CallerIDNumber: "2000",
+		Timeout:        30,
+		Vars:           map[string]string{"cc_test": "1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +251,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 	if !strings.HasPrefix(command, "originate ") {
 		t.Fatalf("originate command %q must start with 'originate '", command)
 	}
-	for _, fragment := range []string{"cc_call_id=", "cc_primary=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1", "origination_uuid=" + result.CallID} {
+	for _, fragment := range []string{"cc_call_id=", "cc_primary_leg=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1", "origination_uuid=" + result.CallID} {
 		if !strings.Contains(command, fragment) {
 			t.Fatalf("originate command %q missing %q", command, fragment)
 		}
@@ -300,7 +300,7 @@ func TestServiceCommandsAreSerializedPerCall(t *testing.T) {
 	mgr.HandleEvent(bridge)
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-serialized"})
-		return ok && call.Snapshot().ActiveLegs == 2
+		return ok && call.Snapshot().ActiveLegCount == 2
 	})
 
 	svc := NewService(mgr, nodes, testLogger())
@@ -326,7 +326,7 @@ func TestServiceControlValidation(t *testing.T) {
 	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "bad endpoint"}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid argument, got %v", err)
 	}
-	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "user/1000", Role: "bad,role"}); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "user/1000", LegRole: "bad,role"}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid role, got %v", err)
 	}
 	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "user/1000"}); !errors.Is(err, ErrNodeUnavailable) {
@@ -380,7 +380,7 @@ func TestServiceHangup(t *testing.T) {
 	if !ok {
 		t.Fatal("call not found")
 	}
-	waitFor(t, time.Second, func() bool { return call.Snapshot().ActiveLegs == 2 })
+	waitFor(t, time.Second, func() bool { return call.Snapshot().ActiveLegCount == 2 })
 
 	svc := NewService(mgr, nodes, testLogger())
 	if err := svc.Hangup(ctx, CallKey{Node: "fs1", ID: "call-1"}, "USER_BUSY"); err != nil {

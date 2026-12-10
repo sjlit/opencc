@@ -6,17 +6,15 @@ import (
 	"time"
 )
 
-const testDomain = "example.com"
-
-func TestExtensionRegistryOneActiveCall(t *testing.T) {
-	reg := NewExtensionRegistry()
-	binding := ExtensionBinding{
-		Extension: "1001",
-		Domain:    testDomain,
-		CallKey:   CallKey{Node: "fs1", ID: "call-1"},
-		LegID:     "leg-1",
-		Role:      "agent",
-		StartedAt: time.Now(),
+func TestDeviceRegistryOneActiveCall(t *testing.T) {
+	reg := NewDeviceRegistry()
+	binding := DeviceBinding{
+		DeviceNumber: "1001",
+		Domain:       testDomain,
+		CallKey:      CallKey{Node: "fs1", ID: "call-1"},
+		LegID:        "leg-1",
+		LegRole:      "agent",
+		StartedAt:    time.Now(),
 	}
 	if err := reg.Bind(binding); err != nil {
 		t.Fatal(err)
@@ -27,7 +25,7 @@ func TestExtensionRegistryOneActiveCall(t *testing.T) {
 
 	binding.CallKey = CallKey{Node: "fs1", ID: "call-2"}
 	binding.LegID = "leg-2"
-	if err := reg.Bind(binding); !errors.Is(err, ErrExtensionBusy) {
+	if err := reg.Bind(binding); !errors.Is(err, ErrDeviceBusy) {
 		t.Fatalf("expected busy, got %v", err)
 	}
 
@@ -40,14 +38,14 @@ func TestExtensionRegistryOneActiveCall(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistrySeparatesDomains(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistrySeparatesDomains(t *testing.T) {
+	reg := NewDeviceRegistry()
 	for _, domain := range []string{"a.example.com", "b.example.com"} {
-		if err := reg.Bind(ExtensionBinding{
-			Extension: "1001",
-			Domain:    domain,
-			CallKey:   CallKey{Node: "fs1", ID: "call-" + domain},
-			LegID:     "leg-" + domain,
+		if err := reg.Bind(DeviceBinding{
+			DeviceNumber: "1001",
+			Domain:       domain,
+			CallKey:      CallKey{Node: "fs1", ID: "call-" + domain},
+			LegID:        "leg-" + domain,
 		}); err != nil {
 			t.Fatalf("bind %s: %v", domain, err)
 		}
@@ -67,8 +65,8 @@ func TestExtensionRegistrySeparatesDomains(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryReleaseCall(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryReleaseCall(t *testing.T) {
+	reg := NewDeviceRegistry()
 	key := CallKey{Node: "fs1", ID: "call-1"}
 	for _, item := range []struct {
 		extension string
@@ -77,11 +75,11 @@ func TestExtensionRegistryReleaseCall(t *testing.T) {
 		{"1001", "leg-a"},
 		{"1002", "leg-b"},
 	} {
-		if err := reg.Bind(ExtensionBinding{
-			Extension: item.extension,
-			Domain:    testDomain,
-			CallKey:   key,
-			LegID:     item.leg,
+		if err := reg.Bind(DeviceBinding{
+			DeviceNumber: item.extension,
+			Domain:       testDomain,
+			CallKey:      key,
+			LegID:        item.leg,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -92,26 +90,26 @@ func TestExtensionRegistryReleaseCall(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryKeepsStartTimeOnRebind(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryKeepsStartTimeOnRebind(t *testing.T) {
+	reg := NewDeviceRegistry()
 	start := time.Unix(1700000000, 0)
 	key := CallKey{Node: "fs1", ID: "call-1"}
-	if err := reg.Bind(ExtensionBinding{
-		Extension: "1001",
-		CallKey:   key,
-		LegID:     "leg-a",
-		Peer:      "2000",
-		Domain:    testDomain,
-		StartedAt: start,
+	if err := reg.Bind(DeviceBinding{
+		DeviceNumber: "1001",
+		CallKey:      key,
+		LegID:        "leg-a",
+		Peer:         "2000",
+		Domain:       testDomain,
+		StartedAt:    start,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.Bind(ExtensionBinding{
-		Extension: "1001",
-		Domain:    testDomain,
-		CallKey:   key,
-		LegID:     "leg-a",
-		StartedAt: start.Add(10 * time.Second),
+	if err := reg.Bind(DeviceBinding{
+		DeviceNumber: "1001",
+		Domain:       testDomain,
+		CallKey:      key,
+		LegID:        "leg-a",
+		StartedAt:    start.Add(10 * time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -124,13 +122,13 @@ func TestExtensionRegistryKeepsStartTimeOnRebind(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryTracksAllLegsOfOneCall(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryTracksAllLegsOfOneCall(t *testing.T) {
+	reg := NewDeviceRegistry()
 	key := CallKey{Node: "fs1", ID: "call-1"}
-	if err := reg.Bind(ExtensionBinding{Extension: "1001", Domain: testDomain, CallKey: key, LegID: "leg-a"}); err != nil {
+	if err := reg.Bind(DeviceBinding{DeviceNumber: "1001", Domain: testDomain, CallKey: key, LegID: "leg-a"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.Bind(ExtensionBinding{Extension: "1001", Domain: testDomain, CallKey: key, LegID: "leg-b"}); err != nil {
+	if err := reg.Bind(DeviceBinding{DeviceNumber: "1001", Domain: testDomain, CallKey: key, LegID: "leg-b"}); err != nil {
 		t.Fatalf("same call second leg should be accepted, got %v", err)
 	}
 	binding, ok := reg.Get(testDomain, "1001")
@@ -152,13 +150,13 @@ func TestExtensionRegistryTracksAllLegsOfOneCall(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryGetReturnsDetachedLegSet(t *testing.T) {
-	reg := NewExtensionRegistry()
-	binding := ExtensionBinding{
-		Extension: "1001",
-		Domain:    testDomain,
-		CallKey:   CallKey{Node: "fs1", ID: "call-1"},
-		LegID:     "leg-1",
+func TestDeviceRegistryGetReturnsDetachedLegSet(t *testing.T) {
+	reg := NewDeviceRegistry()
+	binding := DeviceBinding{
+		DeviceNumber: "1001",
+		Domain:       testDomain,
+		CallKey:      CallKey{Node: "fs1", ID: "call-1"},
+		LegID:        "leg-1",
 		LegIDs: map[LegKey]struct{}{
 			{Node: "fs1", ID: "leg-2"}: {},
 		},
@@ -185,15 +183,15 @@ func TestExtensionRegistryGetReturnsDetachedLegSet(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryReservation(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryReservation(t *testing.T) {
+	reg := NewDeviceRegistry()
 	if err := reg.TryReserve(testDomain, "1000", "call-1", "fs1"); err != nil {
 		t.Fatal(err)
 	}
 	if !reg.Busy(testDomain, "1000") {
 		t.Fatal("reserved extension should be busy")
 	}
-	if err := reg.TryReserve(testDomain, "1000", "call-2", "fs1"); !errors.Is(err, ErrExtensionBusy) {
+	if err := reg.TryReserve(testDomain, "1000", "call-2", "fs1"); !errors.Is(err, ErrDeviceBusy) {
 		t.Fatalf("expected busy, got %v", err)
 	}
 	reg.ReleaseReservation(testDomain, "1000", "call-2")
@@ -206,23 +204,23 @@ func TestExtensionRegistryReservation(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryBindPrunesExpiredReservation(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryBindPrunesExpiredReservation(t *testing.T) {
+	reg := NewDeviceRegistry()
 	if err := reg.TryReserve(testDomain, "1000", "old-call", "fs1"); err != nil {
 		t.Fatal(err)
 	}
-	key := NewExtensionKey(testDomain, "1000")
+	key := NewDeviceKey(testDomain, "1000")
 	reg.mutex.Lock()
-	binding := reg.byExtension[key]
-	binding.StartedAt = time.Now().Add(-2 * extensionReservationTTL)
-	reg.byExtension[key] = binding
+	binding := reg.byDevice[key]
+	binding.StartedAt = time.Now().Add(-2 * deviceReservationTTL)
+	reg.byDevice[key] = binding
 	reg.mutex.Unlock()
 
-	if err := reg.Bind(ExtensionBinding{
-		Extension: "1000",
-		Domain:    testDomain,
-		CallKey:   CallKey{Node: "fs1", ID: "new-call"},
-		LegID:     "leg-new",
+	if err := reg.Bind(DeviceBinding{
+		DeviceNumber: "1000",
+		Domain:       testDomain,
+		CallKey:      CallKey{Node: "fs1", ID: "new-call"},
+		LegID:        "leg-new",
 	}); err != nil {
 		t.Fatalf("expired reservation should not block bind: %v", err)
 	}
@@ -232,52 +230,52 @@ func TestExtensionRegistryBindPrunesExpiredReservation(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryRejectsReservationOnOtherNode(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryRejectsReservationOnOtherNode(t *testing.T) {
+	reg := NewDeviceRegistry()
 	if err := reg.TryReserve(testDomain, "1000", "call-1", "fs1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.Bind(ExtensionBinding{
-		Extension: "1000",
-		Domain:    testDomain,
-		CallKey:   CallKey{Node: "fs2", ID: "call-1"},
-		LegID:     "leg-1",
-	}); !errors.Is(err, ErrExtensionBusy) {
+	if err := reg.Bind(DeviceBinding{
+		DeviceNumber: "1000",
+		Domain:       testDomain,
+		CallKey:      CallKey{Node: "fs2", ID: "call-1"},
+		LegID:        "leg-1",
+	}); !errors.Is(err, ErrDeviceBusy) {
 		t.Fatalf("expected busy for reservation on another node, got %v", err)
 	}
 }
 
-func TestExtensionRegistrySameBindingIsIdempotent(t *testing.T) {
-	reg := NewExtensionRegistry()
-	binding := ExtensionBinding{
-		Extension: "1001",
-		Domain:    testDomain,
-		CallKey:   CallKey{Node: "fs1", ID: "call-1"},
-		LegID:     "leg-1",
+func TestDeviceRegistrySameBindingIsIdempotent(t *testing.T) {
+	reg := NewDeviceRegistry()
+	binding := DeviceBinding{
+		DeviceNumber: "1001",
+		Domain:       testDomain,
+		CallKey:      CallKey{Node: "fs1", ID: "call-1"},
+		LegID:        "leg-1",
 	}
 	if err := reg.Bind(binding); err != nil {
 		t.Fatal(err)
 	}
-	binding.Role = "agent"
+	binding.LegRole = "agent"
 	if err := reg.Bind(binding); err != nil {
 		t.Fatalf("rebind failed: %v", err)
 	}
 	got, ok := reg.Get(testDomain, "1001")
-	if !ok || got.Role != "agent" {
+	if !ok || got.LegRole != "agent" {
 		t.Fatalf("unexpected binding: %+v", got)
 	}
 }
 
-func TestExtensionRegistryGetExpiresReservation(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryGetExpiresReservation(t *testing.T) {
+	reg := NewDeviceRegistry()
 	if err := reg.TryReserve(testDomain, "1000", "old-call", "fs1"); err != nil {
 		t.Fatal(err)
 	}
-	key := NewExtensionKey(testDomain, "1000")
+	key := NewDeviceKey(testDomain, "1000")
 	reg.mutex.Lock()
-	binding := reg.byExtension[key]
-	binding.StartedAt = time.Now().Add(-2 * extensionReservationTTL)
-	reg.byExtension[key] = binding
+	binding := reg.byDevice[key]
+	binding.StartedAt = time.Now().Add(-2 * deviceReservationTTL)
+	reg.byDevice[key] = binding
 	reg.mutex.Unlock()
 
 	if _, ok := reg.Get(testDomain, "1000"); ok {
@@ -291,31 +289,31 @@ func TestExtensionRegistryGetExpiresReservation(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistrySweepExpiredReservations(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistrySweepExpiredReservations(t *testing.T) {
+	reg := NewDeviceRegistry()
 	if err := reg.TryReserve(testDomain, "1001", "old-call", "fs1"); err != nil {
 		t.Fatal(err)
 	}
-	key := NewExtensionKey(testDomain, "1001")
+	key := NewDeviceKey(testDomain, "1001")
 	reg.mutex.Lock()
-	binding := reg.byExtension[key]
-	binding.StartedAt = time.Now().Add(-2 * extensionReservationTTL)
-	reg.byExtension[key] = binding
+	binding := reg.byDevice[key]
+	binding.StartedAt = time.Now().Add(-2 * deviceReservationTTL)
+	reg.byDevice[key] = binding
 	reg.mutex.Unlock()
 
 	if removed := reg.SweepExpiredReservations(); removed != 1 {
 		t.Fatalf("removed = %d, want 1", removed)
 	}
 	reg.mutex.RLock()
-	_, exists := reg.byExtension[key]
+	_, exists := reg.byDevice[key]
 	reg.mutex.RUnlock()
 	if exists {
 		t.Fatal("expired reservation still present after sweep")
 	}
 }
 
-func TestExtensionRegistryReconcileNodeRegistrations(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryReconcileNodeRegistrations(t *testing.T) {
+	reg := NewDeviceRegistry()
 	now := time.Now()
 	expires := now.Add(time.Hour)
 	for _, item := range []struct {
@@ -327,7 +325,7 @@ func TestExtensionRegistryReconcileNodeRegistrations(t *testing.T) {
 		{extension: "1003", node: "fs2"},
 	} {
 		reg.SetRegistration(testDomain, item.extension, Registration{
-			Node:      item.node,
+			Registrar: item.node,
 			ExpiresAt: &expires,
 		})
 	}
@@ -341,15 +339,15 @@ func TestExtensionRegistryReconcileNodeRegistrations(t *testing.T) {
 		{extension: "1001", node: "fs1"},
 		{extension: "1003", node: "fs2"},
 	} {
-		key := NewExtensionKey(testDomain, item.extension)
+		key := NewDeviceKey(testDomain, item.extension)
 		value := reg.registrations[key]
 		value.lastSeen = now.Add(-time.Minute)
 		reg.registrations[key] = value
 	}
 	reg.mutex.Unlock()
 
-	seen := map[ExtensionKey]struct{}{
-		NewExtensionKey(testDomain, "1002"): {},
+	seen := map[DeviceKey]struct{}{
+		NewDeviceKey(testDomain, "1002"): {},
 	}
 	startedAt := time.Now()
 	if removed := reg.ReconcileNodeRegistrations("fs1", seen, startedAt); removed != 1 {
@@ -366,11 +364,11 @@ func TestExtensionRegistryReconcileNodeRegistrations(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryReconcileKeepsRegistrationRefreshedDuringQuery(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryReconcileKeepsRegistrationRefreshedDuringQuery(t *testing.T) {
+	reg := NewDeviceRegistry()
 	expires := time.Now().Add(time.Hour)
 	reg.SetRegistration(testDomain, "1001", Registration{
-		Node:      "fs1",
+		Registrar: "fs1",
 		ExpiresAt: &expires,
 	})
 
@@ -378,7 +376,7 @@ func TestExtensionRegistryReconcileKeepsRegistrationRefreshedDuringQuery(t *test
 	// Simulate a live sofia::register arriving after the reconciliation query
 	// started but before its result is applied.
 	reg.SetRegistration(testDomain, "1001", Registration{
-		Node:      "fs1",
+		Registrar: "fs1",
 		ExpiresAt: &expires,
 	})
 
@@ -390,17 +388,17 @@ func TestExtensionRegistryReconcileKeepsRegistrationRefreshedDuringQuery(t *test
 	}
 }
 
-func TestExtensionRegistrySyncDoesNotResurrectUnregistered(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistrySyncDoesNotResurrectUnregistered(t *testing.T) {
+	reg := NewDeviceRegistry()
 	expires := time.Now().Add(time.Hour)
 	reg.SetRegistration(testDomain, "1001", Registration{
-		Node:      "fs1",
+		Registrar: "fs1",
 		ExpiresAt: &expires,
 	})
 
 	queryStarted := time.Now()
 	reg.ClearRegistration(testDomain, "1001")
-	info := Registration{Node: "fs1", ExpiresAt: &expires}
+	info := Registration{Registrar: "fs1", ExpiresAt: &expires}
 	if applied := reg.SetRegistrationFromSync(testDomain, "1001", info, queryStarted); applied {
 		t.Fatal("sync result must not resurrect an unregister that raced the query")
 	}
@@ -409,19 +407,19 @@ func TestExtensionRegistrySyncDoesNotResurrectUnregistered(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistrySyncDoesNotOverwriteLiveRegistration(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistrySyncDoesNotOverwriteLiveRegistration(t *testing.T) {
+	reg := NewDeviceRegistry()
 	queryStarted := time.Now()
 	expires := time.Now().Add(time.Hour)
 	live := Registration{
-		Node:      "fs1",
+		Registrar: "fs1",
 		Contact:   "sip:live@192.0.2.10:5060",
 		ExpiresAt: &expires,
 	}
 	reg.SetRegistration(testDomain, "1001", live)
 
 	stale := Registration{
-		Node:      "fs1",
+		Registrar: "fs1",
 		Contact:   "sip:stale@192.0.2.11:5060",
 		ExpiresAt: &expires,
 	}
@@ -434,15 +432,15 @@ func TestExtensionRegistrySyncDoesNotOverwriteLiveRegistration(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryRegistration(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryRegistration(t *testing.T) {
+	reg := NewDeviceRegistry()
 	registeredAt := time.Now()
 	expiresAt := registeredAt.Add(time.Hour)
 	reg.SetRegistration(testDomain, "1001", Registration{
 		Contact:      "sip:1001@192.168.6.76:5062",
 		UserAgent:    "pjsua",
 		Profile:      "default",
-		Node:         "fs1",
+		Registrar:    "fs1",
 		NetworkIP:    "192.168.6.76",
 		NetworkPort:  5062,
 		RegisteredAt: &registeredAt,
@@ -460,8 +458,8 @@ func TestExtensionRegistryRegistration(t *testing.T) {
 	}
 }
 
-func TestExtensionRegistryRegistrationExpires(t *testing.T) {
-	reg := NewExtensionRegistry()
+func TestDeviceRegistryRegistrationExpires(t *testing.T) {
+	reg := NewDeviceRegistry()
 	registeredAt := time.Now().Add(-2 * time.Hour)
 	expiresAt := time.Now().Add(-time.Hour)
 	reg.SetRegistration(testDomain, "1001", Registration{
@@ -473,7 +471,7 @@ func TestExtensionRegistryRegistrationExpires(t *testing.T) {
 		t.Fatal("expired registration should not be returned")
 	}
 	// The lazy cleanup must remove the entry as well.
-	key := NewExtensionKey(testDomain, "1001")
+	key := NewDeviceKey(testDomain, "1001")
 	reg.mutex.RLock()
 	_, exists := reg.registrations[key]
 	reg.mutex.RUnlock()

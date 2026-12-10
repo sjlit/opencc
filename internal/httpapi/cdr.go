@@ -22,43 +22,46 @@ const (
 var cdrCallUUIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]{1,64}$`)
 
 type cdrCallResponse struct {
-	Node               string    `json:"node"`
-	CallUUID           string    `json:"call_uuid"`
-	Domain             string    `json:"domain"`
-	Direction          string    `json:"direction,omitempty"`
-	Caller             string    `json:"caller,omitempty"`
-	Callee             string    `json:"callee,omitempty"`
-	Device             string    `json:"device,omitempty"`
-	LastAgent          string    `json:"last_agent,omitempty"`
-	LastQueue          string    `json:"last_queue,omitempty"`
-	Status             string    `json:"status"`
-	EndReason          string    `json:"end_reason,omitempty"`
-	StartAt            string    `json:"started_at,omitempty"`
-	AnswerAt           string    `json:"answered_at,omitempty"`
-	FirstAgentAnswerAt string    `json:"first_agent_answered_at,omitempty"`
-	HangupAt           string    `json:"hangup_at,omitempty"`
-	BillSeconds        int64     `json:"bill_seconds"`
-	AgentTalkSeconds   int64     `json:"agent_talk_seconds"`
-	QueueWaitSeconds   int64     `json:"queue_wait_seconds"`
-	TransferCount      int       `json:"transfer_count"`
-	HangupCause        string    `json:"hangup_cause,omitempty"`
-	Interrupted        bool      `json:"interrupted"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	Node                  string    `json:"node"`
+	CallID                string    `json:"call_id"`
+	Domain                string    `json:"domain"`
+	Direction             string    `json:"direction,omitempty"`
+	Caller                string    `json:"caller,omitempty"`
+	Callee                string    `json:"callee,omitempty"`
+	CallerDeviceNumber    string    `json:"caller_device_number,omitempty"`
+	LastAgentUserID       uint64    `json:"last_agent_user_id,omitempty"`
+	LastAgentUsername     string    `json:"last_agent_username,omitempty"`
+	LastAgentDeviceNumber string    `json:"last_agent_device_number,omitempty"`
+	LastQueueName         string    `json:"last_queue_name,omitempty"`
+	State                 string    `json:"state"`
+	EndReason             string    `json:"end_reason,omitempty"`
+	StartAt               string    `json:"started_at,omitempty"`
+	AnswerAt              string    `json:"answered_at,omitempty"`
+	FirstAgentAnswerAt    string    `json:"first_agent_answered_at,omitempty"`
+	HangupAt              string    `json:"hangup_at,omitempty"`
+	BillSeconds           int64     `json:"bill_seconds"`
+	AgentTalkSeconds      int64     `json:"agent_talk_seconds"`
+	QueueWaitSeconds      int64     `json:"queue_wait_seconds"`
+	TransferCount         int       `json:"transfer_count"`
+	HangupCause           string    `json:"hangup_cause,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 type cdrLegResponse struct {
 	Node           string    `json:"node"`
-	LegUUID        string    `json:"leg_uuid"`
+	CallID         string    `json:"call_id"`
+	LegID          string    `json:"leg_id"`
 	Domain         string    `json:"domain,omitempty"`
-	Device         string    `json:"device,omitempty"`
-	Role           string    `json:"role,omitempty"`
-	Trunk          string    `json:"trunk,omitempty"`
-	Gateway        string    `json:"gateway,omitempty"`
+	DeviceNumber   string    `json:"device_number,omitempty"`
+	UserID         uint64    `json:"user_id,omitempty"`
+	LegRole        string    `json:"leg_role,omitempty"`
+	TrunkName      string    `json:"trunk_name,omitempty"`
+	GatewayName    string    `json:"gateway_name,omitempty"`
 	Direction      string    `json:"direction,omitempty"`
-	Status         string    `json:"status"`
+	State          string    `json:"state"`
 	QueueAttemptID string    `json:"queue_attempt_id,omitempty"`
-	Queue          string    `json:"queue,omitempty"`
+	QueueName      string    `json:"queue_name,omitempty"`
 	RecordingID    string    `json:"recording_id,omitempty"`
 	Primary        bool      `json:"primary,omitempty"`
 	StartAt        string    `json:"started_at,omitempty"`
@@ -72,33 +75,35 @@ type cdrLegResponse struct {
 }
 
 type cdrQueueAttemptResponse struct {
-	ID                  string    `json:"id"`
-	Domain              string    `json:"domain"`
-	Node                string    `json:"node"`
-	CallUUID            string    `json:"call_uuid"`
-	Queue               string    `json:"queue"`
-	EnqueueAt           string    `json:"enqueued_at,omitempty"`
-	DequeueAt           string    `json:"dequeued_at,omitempty"`
-	WaitSeconds         int64     `json:"wait_seconds"`
-	MaxWaitSeconds      int64     `json:"max_wait_seconds"`
-	ServiceLevelSeconds int64     `json:"service_level_seconds"`
-	Result              string    `json:"result"`
-	AnsweredLegUUID     string    `json:"answered_leg_uuid,omitempty"`
-	Final               bool      `json:"final"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                        string    `json:"id"`
+	Domain                    string    `json:"domain"`
+	Node                      string    `json:"node"`
+	CallID                    string    `json:"call_id"`
+	QueueName                 string    `json:"queue_name"`
+	EnqueuedAt                string    `json:"enqueued_at,omitempty"`
+	DequeuedAt                string    `json:"dequeued_at,omitempty"`
+	WaitSeconds               int64     `json:"wait_seconds"`
+	MaxWaitSeconds            int64     `json:"max_wait_seconds"`
+	ServiceLevelTargetSeconds int64     `json:"service_level_target_seconds"`
+	Result                    string    `json:"result"`
+	AnsweredLegID             string    `json:"answered_leg_id,omitempty"`
+	AnsweredDeviceNumber      string    `json:"answered_device_number,omitempty"`
+	AnsweredUserID            uint64    `json:"answered_user_id,omitempty"`
+	Finished                  bool      `json:"finished"`
+	CreatedAt                 time.Time `json:"created_at"`
+	UpdatedAt                 time.Time `json:"updated_at"`
 }
 
 type cdrFlowResponse struct {
-	Node      string `json:"node"`
-	NodeID    string `json:"node_id"`
-	Name      string `json:"name,omitempty"`
-	Type      string `json:"type,omitempty"`
-	Arguments any    `json:"arguments,omitempty"`
-	Result    string `json:"result,omitempty"`
-	Error     string `json:"error,omitempty"`
-	StartAt   string `json:"started_at,omitempty"`
-	EndAt     string `json:"ended_at,omitempty"`
+	Node       string `json:"node"`
+	FlowNodeID string `json:"flow_node_id"`
+	Title      string `json:"title,omitempty"`
+	Runnable   string `json:"runnable,omitempty"`
+	Arguments  any    `json:"arguments,omitempty"`
+	Result     string `json:"result,omitempty"`
+	Error      string `json:"error,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	EndedAt    string `json:"ended_at,omitempty"`
 }
 
 func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
@@ -131,17 +136,20 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 	}
 
 	calls, total, err := s.cdr.ListCalls(r.Context(), store.CDRCallFilter{
-		Domain:    domain,
-		Node:      strings.TrimSpace(r.URL.Query().Get("node")),
-		Caller:    strings.TrimSpace(r.URL.Query().Get("caller")),
-		Callee:    strings.TrimSpace(r.URL.Query().Get("callee")),
-		Device:    strings.TrimSpace(r.URL.Query().Get("device")),
-		Status:    strings.TrimSpace(r.URL.Query().Get("status")),
-		Direction: strings.TrimSpace(r.URL.Query().Get("direction")),
-		From:      from,
-		To:        to,
-		Limit:     limit,
-		Offset:    offset,
+		Domain:                domain,
+		Node:                  strings.TrimSpace(r.URL.Query().Get("node")),
+		Caller:                strings.TrimSpace(r.URL.Query().Get("caller")),
+		Callee:                strings.TrimSpace(r.URL.Query().Get("callee")),
+		CallerDeviceNumber:    strings.TrimSpace(r.URL.Query().Get("caller_device_number")),
+		LastAgentDeviceNumber: strings.TrimSpace(r.URL.Query().Get("last_agent_device_number")),
+		LastAgentUserID:       parseQueryUint64(r.URL.Query().Get("last_agent_user_id")),
+		State:                 strings.TrimSpace(r.URL.Query().Get("state")),
+		EndReason:             strings.TrimSpace(r.URL.Query().Get("end_reason")),
+		Direction:             strings.TrimSpace(r.URL.Query().Get("direction")),
+		From:                  from,
+		To:                    to,
+		Limit:                 limit,
+		Offset:                offset,
 	})
 	if err != nil {
 		s.writeCDRError(w, r, err)
@@ -149,7 +157,9 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]cdrCallResponse, 0, len(calls))
 	for _, call := range calls {
-		items = append(items, cdrCallResponseFrom(call))
+		item := cdrCallResponseFrom(call)
+		s.enrichCDRCall(r, &item)
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":  items,
@@ -188,14 +198,16 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	attempts, total, err := s.cdr.ListQueueAttempts(r.Context(), store.CDRQueueAttemptFilter{
-		Domain: domain,
-		Node:   strings.TrimSpace(r.URL.Query().Get("node")),
-		Queue:  strings.TrimSpace(r.URL.Query().Get("queue")),
-		Result: strings.TrimSpace(r.URL.Query().Get("result")),
-		From:   from,
-		To:     to,
-		Limit:  limit,
-		Offset: offset,
+		Domain:       domain,
+		Node:         strings.TrimSpace(r.URL.Query().Get("node")),
+		QueueName:    strings.TrimSpace(r.URL.Query().Get("queue_name")),
+		UserID:       parseQueryUint64(r.URL.Query().Get("user_id")),
+		DeviceNumber: strings.TrimSpace(r.URL.Query().Get("device_number")),
+		Result:       strings.TrimSpace(r.URL.Query().Get("result")),
+		From:         from,
+		To:           to,
+		Limit:        limit,
+		Offset:       offset,
 	})
 	if err != nil {
 		s.writeCDRError(w, r, err)
@@ -222,12 +234,12 @@ func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	callUUID := strings.TrimSpace(r.PathValue("call_uuid"))
-	if !cdrCallUUIDPattern.MatchString(callUUID) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid call_uuid", requestID(r.Context()))
+	callID := strings.TrimSpace(r.PathValue("call_id"))
+	if !cdrCallUUIDPattern.MatchString(callID) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid call_id", requestID(r.Context()))
 		return
 	}
-	detail, err := s.cdr.GetCall(r.Context(), domain, strings.TrimSpace(r.URL.Query().Get("node")), callUUID)
+	detail, err := s.cdr.GetCall(r.Context(), domain, strings.TrimSpace(r.URL.Query().Get("node")), callID)
 	if err != nil {
 		s.writeCDRError(w, r, err)
 		return
@@ -248,12 +260,33 @@ func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
 	for _, flow := range detail.Flows {
 		flows = append(flows, cdrFlowResponseFrom(flow))
 	}
+	callResponse := cdrCallResponseFrom(detail.Call)
+	s.enrichCDRCall(r, &callResponse)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"call":           cdrCallResponseFrom(detail.Call),
+		"call":           callResponse,
 		"legs":           legs,
 		"queue_attempts": queueAttempts,
 		"flows":          flows,
 	})
+}
+
+func cdrQueueName(primary, fallback string) string {
+	if value := strings.TrimSpace(primary); value != "" {
+		return value
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func parseQueryUint64(raw string) uint64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	value, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return value
 }
 
 func parseCDRPagination(r *http.Request) (int, int, error) {
@@ -299,51 +332,65 @@ func parseCDREpoch(raw string) (int64, error) {
 	return parsed.Unix(), nil
 }
 
+func (s *Server) enrichCDRCall(r *http.Request, call *cdrCallResponse) {
+	if call == nil || call.LastAgentUserID == 0 || call.LastAgentUsername != "" || s.users == nil {
+		return
+	}
+	user, err := s.users.GetUserByID(r.Context(), call.LastAgentUserID)
+	if err != nil {
+		return
+	}
+	call.LastAgentUsername = user.Username
+}
+
 func cdrCallResponseFrom(call store.CDRCall) cdrCallResponse {
 	return cdrCallResponse{
-		Node:               call.Node,
-		CallUUID:           call.CallUUID,
-		Domain:             call.Domain,
-		Direction:          call.Direction,
-		Caller:             call.Caller,
-		Callee:             call.Callee,
-		Device:             call.Device,
-		LastAgent:          call.LastAgent,
-		LastQueue:          call.LastQueue,
-		Status:             call.Status,
-		EndReason:          call.EndReason,
-		StartAt:            cdrTime(call.StartEpoch),
-		AnswerAt:           cdrTime(call.AnswerEpoch),
-		FirstAgentAnswerAt: cdrTime(call.FirstAgentAnswerEpoch),
-		HangupAt:           cdrTime(call.HangupEpoch),
-		BillSeconds:        call.BillSeconds,
-		AgentTalkSeconds:   call.AgentTalkSeconds,
-		QueueWaitSeconds:   call.QueueWaitSeconds,
-		TransferCount:      call.TransferCount,
-		HangupCause:        call.HangupCause,
-		Interrupted:        call.Interrupted,
-		CreatedAt:          call.CreatedAt,
-		UpdatedAt:          call.UpdatedAt,
+		Node:                  call.Node,
+		CallID:                call.CallID,
+		Domain:                call.Domain,
+		Direction:             call.Direction,
+		Caller:                call.Caller,
+		Callee:                call.Callee,
+		CallerDeviceNumber:    call.CallerDeviceNumber,
+		LastAgentUserID:       call.LastAgentUserID,
+		LastAgentUsername:     call.LastAgentUsername,
+		LastAgentDeviceNumber: call.LastAgentDeviceNumber,
+		LastQueueName:         call.LastQueueName,
+		State:                 call.State,
+		EndReason:             call.EndReason,
+		StartAt:               cdrTime(call.StartedEpoch),
+		AnswerAt:              cdrTime(call.AnsweredEpoch),
+		FirstAgentAnswerAt:    cdrTime(call.FirstAgentAnsweredEpoch),
+		HangupAt:              cdrTime(call.HangupEpoch),
+		BillSeconds:           call.BillSeconds,
+		AgentTalkSeconds:      call.AgentTalkSeconds,
+		QueueWaitSeconds:      call.QueueWaitSeconds,
+		TransferCount:         call.TransferCount,
+		HangupCause:           call.HangupCause,
+		CreatedAt:             call.CreatedAt,
+		UpdatedAt:             call.UpdatedAt,
 	}
 }
 
 func cdrLegResponseFrom(leg store.CDRLeg) cdrLegResponse {
 	return cdrLegResponse{
 		Node:           leg.Node,
-		LegUUID:        leg.LegUUID,
+		CallID:         leg.CallID,
+		LegID:          leg.LegID,
 		Domain:         leg.Domain,
-		Device:         leg.Device,
-		Role:           leg.Role,
-		Trunk:          leg.Trunk,
-		Gateway:        leg.Gateway,
+		DeviceNumber:   leg.DeviceNumber,
+		UserID:         leg.UserID,
+		LegRole:        leg.LegRole,
+		TrunkName:      leg.TrunkName,
+		GatewayName:    leg.GatewayName,
 		Direction:      leg.Direction,
-		Status:         leg.Status,
+		State:          leg.State,
 		QueueAttemptID: leg.QueueAttemptID,
-		Queue:          leg.Queue,
+		QueueName:      leg.QueueName,
 		RecordingID:    leg.RecordingID,
 		Primary:        leg.Primary,
-		StartAt:        cdrTime(leg.StartEpoch),
-		AnswerAt:       cdrTime(leg.AnswerEpoch),
+		StartAt:        cdrTime(leg.StartedEpoch),
+		AnswerAt:       cdrTime(leg.AnsweredEpoch),
 		BridgedAt:      cdrTime(leg.BridgedEpoch),
 		HangupAt:       cdrTime(leg.HangupEpoch),
 		BillSeconds:    leg.BillSeconds,
@@ -355,35 +402,37 @@ func cdrLegResponseFrom(leg store.CDRLeg) cdrLegResponse {
 
 func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptResponse {
 	return cdrQueueAttemptResponse{
-		ID:                  attempt.ID,
-		Domain:              attempt.Domain,
-		Node:                attempt.Node,
-		CallUUID:            attempt.CallUUID,
-		Queue:               attempt.Queue,
-		EnqueueAt:           cdrTime(attempt.EnqueueEpoch),
-		DequeueAt:           cdrTime(attempt.DequeueEpoch),
-		WaitSeconds:         attempt.WaitSeconds,
-		MaxWaitSeconds:      attempt.MaxWaitSeconds,
-		ServiceLevelSeconds: attempt.ServiceLevelSeconds,
-		Result:              attempt.Result,
-		AnsweredLegUUID:     attempt.AnsweredLegUUID,
-		Final:               attempt.Final,
-		CreatedAt:           attempt.CreatedAt,
-		UpdatedAt:           attempt.UpdatedAt,
+		ID:                        attempt.ID,
+		Domain:                    attempt.Domain,
+		Node:                      attempt.Node,
+		CallID:                    attempt.CallID,
+		QueueName:                 attempt.QueueName,
+		EnqueuedAt:                cdrTime(attempt.EnqueuedEpoch),
+		DequeuedAt:                cdrTime(attempt.DequeuedEpoch),
+		WaitSeconds:               attempt.WaitSeconds,
+		MaxWaitSeconds:            attempt.MaxWaitSeconds,
+		ServiceLevelTargetSeconds: attempt.ServiceLevelTargetSeconds,
+		Result:                    attempt.Result,
+		AnsweredLegID:             attempt.AnsweredLegID,
+		AnsweredDeviceNumber:      attempt.AnsweredDeviceNumber,
+		AnsweredUserID:            attempt.AnsweredUserID,
+		Finished:                  attempt.Finished,
+		CreatedAt:                 attempt.CreatedAt,
+		UpdatedAt:                 attempt.UpdatedAt,
 	}
 }
 
 func cdrFlowResponseFrom(flow store.CDRFlow) cdrFlowResponse {
 	return cdrFlowResponse{
-		Node:      flow.FSNode,
-		NodeID:    flow.NodeID,
-		Name:      flow.Name,
-		Type:      flow.Type,
-		Arguments: rawJSONOrString(flow.Arguments),
-		Result:    flow.Result,
-		Error:     flow.Error,
-		StartAt:   cdrTime(flow.StartEpoch),
-		EndAt:     cdrTime(flow.EndEpoch),
+		Node:       flow.Node,
+		FlowNodeID: flow.FlowNodeID,
+		Title:      flow.Title,
+		Runnable:   flow.Runnable,
+		Arguments:  rawJSONOrString(flow.Arguments),
+		Result:     flow.Result,
+		Error:      flow.Error,
+		StartedAt:  cdrTime(flow.StartedEpoch),
+		EndedAt:    cdrTime(flow.EndedEpoch),
 	}
 }
 

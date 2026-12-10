@@ -19,9 +19,9 @@ var (
 	// ErrLastAdmin is returned when an update or delete would remove the last
 	// enabled administrator in a domain.
 	ErrLastAdmin = errors.New("at least one enabled administrator is required")
-	// ErrUserExtensionTaken is returned when a non-empty extension is already
+	// ErrUserPrimaryDeviceTaken is returned when a non-empty primary device is already
 	// bound to another account in the same domain.
-	ErrUserExtensionTaken = errors.New("extension already bound to another user")
+	ErrUserPrimaryDeviceTaken = errors.New("primary device already bound to another user")
 )
 
 const (
@@ -30,21 +30,22 @@ const (
 	UserRoleAgent      = "agent"
 )
 
-// User is an API login account. Domain and Extension tie the account to a
-// tenant and, for agents/supervisors, to a specific SIP extension.
+// User is an API login account. PrimaryDeviceNumber is the default device and
+// ACDEnabled controls whether the user may act as an ACD agent.
 type User struct {
-	ID           uint64
-	Domain       string
-	Username     string
-	DisplayName  string
-	PasswordHash string
-	Role         string
-	Extension    string
-	Enabled      bool
-	Version      uint64
-	LastLoginAt  *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID                  uint64
+	Domain              string
+	Username            string
+	DisplayName         string
+	PasswordHash        string
+	Role                string
+	PrimaryDeviceNumber string
+	ACDEnabled          bool
+	Enabled             bool
+	Revision            uint64
+	LastLoginAt         *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 type UserRepository struct {
@@ -96,6 +97,26 @@ func (r *UserRepository) GetUserByUsername(ctx context.Context, username string)
 	return &user, nil
 }
 
+func (r *UserRepository) GetUserByPrimaryDeviceNumber(ctx context.Context, domain, number string) (*User, error) {
+	domain = normalizeFlowDomain(domain)
+	number = strings.TrimSpace(number)
+	if number == "" {
+		return nil, ErrUserNotFound
+	}
+	var row model.User
+	err := r.db.WithContext(ctx).
+		Where("domain = ? AND primary_device_number = ?", domain, number).
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUserNotFound
+		}
+		return nil, fmt.Errorf("get user by device %s/%s: %w", domain, number, err)
+	}
+	user := userFromModel(row)
+	return &user, nil
+}
+
 func (r *UserRepository) ListUsers(ctx context.Context, domain string) ([]User, error) {
 	domain = normalizeFlowDomain(domain)
 	var rows []model.User
@@ -130,8 +151,8 @@ func (r *UserRepository) UpdateUser(ctx context.Context, user User) error {
 		if err != nil {
 			return err
 		}
-		if user.Version > 0 && current.Version != user.Version {
-			return ErrVersionConflict
+		if user.Revision > 0 && current.Revision != user.Revision {
+			return ErrRevisionConflict
 		}
 		if isActiveAdmin(*current) && !isActiveAdmin(user) && adminCount <= 1 {
 			return ErrLastAdmin
@@ -140,12 +161,13 @@ func (r *UserRepository) UpdateUser(ctx context.Context, user User) error {
 		result := tx.Model(&model.User{}).
 			Where("id = ?", user.ID).
 			Updates(map[string]any{
-				"display_name":  user.DisplayName,
-				"password_hash": user.PasswordHash,
-				"role":          user.Role,
-				"extension":     nullableString(user.Extension),
-				"enabled":       user.Enabled,
-				"version":       gorm.Expr("version + 1"),
+				"display_name":          user.DisplayName,
+				"password_hash":         user.PasswordHash,
+				"role":                  user.Role,
+				"primary_device_number": nullableString(user.PrimaryDeviceNumber),
+				"acd_enabled":           user.ACDEnabled,
+				"enabled":               user.Enabled,
+				"revision":              gorm.Expr("revision + 1"),
 			})
 		if result.Error != nil {
 			if isDuplicateKey(result.Error) {
@@ -155,7 +177,7 @@ func (r *UserRepository) UpdateUser(ctx context.Context, user User) error {
 			return fmt.Errorf("update user %d: %w", user.ID, result.Error)
 		}
 		if result.RowsAffected == 0 {
-			return ErrVersionConflict
+			return ErrRevisionConflict
 		}
 		return nil
 	})
@@ -183,6 +205,10 @@ func (r *UserRepository) DeleteUser(ctx context.Context, id uint64) error {
 		}
 		if isActiveAdmin(*current) && adminCount <= 1 {
 			return ErrLastAdmin
+		}
+		// queue_members.user_id has no database cascade; remove it explicitly.
+		if err := tx.Where("user_id = ?", id).Delete(&model.QueueMember{}).Error; err != nil {
+			return fmt.Errorf("delete user queue memberships %d: %w", id, err)
 		}
 		// auth_sessions.user_id has ON DELETE CASCADE.
 		result := tx.Where("id = ?", id).Delete(&model.User{})
@@ -244,14 +270,14 @@ func (r *UserRepository) classifyUserDuplicate(ctx context.Context, db *gorm.DB,
 	if count > 0 {
 		return ErrUserExists
 	}
-	if user.Extension != "" {
+	if user.PrimaryDeviceNumber != "" {
 		if err := db.WithContext(ctx).Model(&model.User{}).
-			Where("domain = ? AND extension = ?", normalizeFlowDomain(user.Domain), user.Extension).
+			Where("domain = ? AND primary_device_number = ?", normalizeFlowDomain(user.Domain), user.PrimaryDeviceNumber).
 			Count(&count).Error; err != nil {
-			return fmt.Errorf("classify user extension duplicate: %w", err)
+			return fmt.Errorf("classify user primary device duplicate: %w", err)
 		}
 		if count > 0 {
-			return ErrUserExtensionTaken
+			return ErrUserPrimaryDeviceTaken
 		}
 	}
 	return ErrUserExists
@@ -295,28 +321,30 @@ func userFromModel(row model.User) User {
 		DisplayName:  row.DisplayName,
 		PasswordHash: row.PasswordHash,
 		Role:         row.Role,
+		ACDEnabled:   row.ACDEnabled,
 		Enabled:      row.Enabled,
-		Version:      row.Version,
+		Revision:     row.Revision,
 		LastLoginAt:  row.LastLoginAt,
 		CreatedAt:    row.CreatedAt,
 		UpdatedAt:    row.UpdatedAt,
 	}
-	if row.Extension != nil {
-		user.Extension = *row.Extension
+	if row.PrimaryDeviceNumber != nil {
+		user.PrimaryDeviceNumber = *row.PrimaryDeviceNumber
 	}
 	return user
 }
 
 func newUserModel(user User) model.User {
 	return model.User{
-		Domain:       normalizeFlowDomain(user.Domain),
-		Username:     strings.ToLower(strings.TrimSpace(user.Username)),
-		DisplayName:  user.DisplayName,
-		PasswordHash: user.PasswordHash,
-		Role:         user.Role,
-		Extension:    nullableString(user.Extension),
-		Enabled:      user.Enabled,
-		Version:      1,
-		LastLoginAt:  user.LastLoginAt,
+		Domain:              normalizeFlowDomain(user.Domain),
+		Username:            strings.ToLower(strings.TrimSpace(user.Username)),
+		DisplayName:         user.DisplayName,
+		PasswordHash:        user.PasswordHash,
+		Role:                user.Role,
+		PrimaryDeviceNumber: nullableString(user.PrimaryDeviceNumber),
+		ACDEnabled:          user.ACDEnabled,
+		Enabled:             user.Enabled,
+		Revision:            1,
+		LastLoginAt:         user.LastLoginAt,
 	}
 }

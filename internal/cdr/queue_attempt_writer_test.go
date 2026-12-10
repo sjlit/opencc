@@ -2,15 +2,17 @@ package cdr
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 )
 
 type fakeQueueAttemptRepo struct {
-	mutex   sync.Mutex
-	records map[string]QueueAttemptRecord
-	batches int
+	mutex     sync.Mutex
+	records   map[string]QueueAttemptRecord
+	batches   int
+	failBatch bool
 }
 
 func newFakeQueueAttemptRepo() *fakeQueueAttemptRepo {
@@ -31,9 +33,12 @@ func (r *fakeQueueAttemptRepo) UpsertQueueAttempts(
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.batches++
+	if r.failBatch && len(records) > 1 {
+		return errors.New("batch failed")
+	}
 	for _, record := range records {
 		existing, ok := r.records[record.ID]
-		if ok && existing.Final && !record.Final {
+		if ok && existing.Finished && !record.Finished {
 			continue
 		}
 		r.records[record.ID] = record
@@ -68,23 +73,23 @@ func TestQueueAttemptWriterKeepsFinalRecord(t *testing.T) {
 	})
 
 	writer.Enqueue(QueueAttemptRecord{
-		ID:       "attempt-1",
-		CallUUID: "call-1",
-		Queue:    "support",
-		Result:   "in_progress",
+		ID:        "attempt-1",
+		CallID:    "call-1",
+		QueueName: "support",
+		Result:    "in_progress",
 	})
 	writer.Enqueue(QueueAttemptRecord{
-		ID:       "attempt-1",
-		CallUUID: "call-1",
-		Queue:    "support",
-		Result:   "answered",
-		Final:    true,
+		ID:        "attempt-1",
+		CallID:    "call-1",
+		QueueName: "support",
+		Result:    "answered",
+		Finished:  true,
 	})
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		record, ok := repo.get("attempt-1")
-		if ok && record.Final && record.Result == "answered" {
+		if ok && record.Finished && record.Result == "answered" {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -113,22 +118,57 @@ func TestQueueAttemptWriterDropsLateProgressAfterFinal(t *testing.T) {
 	})
 
 	writer.Enqueue(QueueAttemptRecord{
-		ID:       "attempt-1",
-		CallUUID: "call-1",
-		Queue:    "support",
-		Result:   "answered",
-		Final:    true,
+		ID:        "attempt-1",
+		CallID:    "call-1",
+		QueueName: "support",
+		Result:    "answered",
+		Finished:  true,
 	})
 	writer.Enqueue(QueueAttemptRecord{
-		ID:       "attempt-1",
-		CallUUID: "call-1",
-		Queue:    "support",
-		Result:   "in_progress",
+		ID:        "attempt-1",
+		CallID:    "call-1",
+		QueueName: "support",
+		Result:    "in_progress",
 	})
 
 	time.Sleep(50 * time.Millisecond)
 	record, ok := repo.get("attempt-1")
-	if !ok || !record.Final || record.Result != "answered" {
+	if !ok || !record.Finished || record.Result != "answered" {
 		t.Fatalf("final record regressed: ok=%v record=%+v", ok, record)
 	}
+}
+
+func TestQueueAttemptWriterFallsBackToPerRecord(t *testing.T) {
+	repo := newFakeQueueAttemptRepo()
+	repo.failBatch = true
+	writer := NewQueueAttemptWriter(
+		repo,
+		nil,
+		QueueAttemptWriterOptions{
+			QueueSize:     8,
+			BatchSize:     10,
+			FlushInterval: 10 * time.Millisecond,
+			WriteTimeout:  time.Second,
+		},
+	)
+	writer.Start()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = writer.Close(ctx)
+	})
+
+	writer.Enqueue(QueueAttemptRecord{ID: "attempt-1", CallID: "call-1", QueueName: "support", Result: "answered", Finished: true})
+	writer.Enqueue(QueueAttemptRecord{ID: "attempt-2", CallID: "call-2", QueueName: "support", Result: "answered", Finished: true})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := repo.get("attempt-1"); ok {
+			if _, ok := repo.get("attempt-2"); ok {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("records were not written after batch fallback")
 }

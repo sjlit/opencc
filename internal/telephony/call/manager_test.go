@@ -69,7 +69,7 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 	}
 	waitFor(t, time.Second, func() bool {
 		info := call.Snapshot()
-		return info.State == StateBridged.String() && info.ActiveLegs == 2
+		return info.State == StateBridged.String() && info.ActiveLegCount == 2
 	})
 
 	// A-leg 是 primary leg。它挂断后 Call 进入 ending，但 B-leg 还存在，
@@ -77,12 +77,12 @@ func TestManagerGroupsLegsByCallID(t *testing.T) {
 	mgr.HandleEvent(event("CHANNEL_HANGUP_COMPLETE", "leg-a", "call-1"))
 	waitFor(t, time.Second, func() bool {
 		info := call.Snapshot()
-		return info.State == StateEnding.String() && info.Legs == 2
+		return info.State == StateEnding.String() && info.LegCount == 2
 	})
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-1"))
 	waitFor(t, time.Second, func() bool {
 		info := call.Snapshot()
-		return mgr.Count() == 1 && info.Legs == 2 && info.ActiveLegs == 1
+		return mgr.Count() == 1 && info.LegCount == 2 && info.ActiveLegCount == 1
 	})
 
 	mgr.HandleEvent(event("CHANNEL_HANGUP_COMPLETE", "leg-b", "call-1"))
@@ -107,17 +107,17 @@ func TestManagerForceHangupCallback(t *testing.T) {
 
 	select {
 	case info := <-forced:
-		if info.State != StateEnded.String() || info.ActiveLegs != 0 || info.EndReason != "timeout" {
+		if info.State != StateEnded.String() || info.ActiveLegCount != 0 || info.EndReason != "timeout" {
 			t.Fatalf("unexpected forced close: %+v", info)
 		}
 		found := false
-		for _, leg := range info.LegDetails {
-			if leg.ID == "leg-b" && leg.ForceClose {
+		for _, leg := range info.Legs {
+			if leg.LegID == "leg-b" && leg.ForceClosed {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("leg-b was not marked force_close: %+v", info.LegDetails)
+			t.Fatalf("leg-b was not marked force_close: %+v", info.Legs)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for force hangup callback")
@@ -135,7 +135,7 @@ func TestManagerDestroyOneLegKeepsCall(t *testing.T) {
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-b", "call-2"))
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{ID: "call-2"})
-		return ok && call.Snapshot().ActiveLegs == 1
+		return ok && call.Snapshot().ActiveLegCount == 1
 	})
 
 	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-a", "call-2"))
@@ -177,7 +177,7 @@ func TestManagerBridgeHeaderMapsBothLegs(t *testing.T) {
 
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{ID: "call-4"})
-		return ok && call.Snapshot().ActiveLegs == 2
+		return ok && call.Snapshot().ActiveLegCount == 2
 	})
 
 	// B-leg 的后续事件应通过 bridge mapping 回到 call-4，而不是新建 Call。
@@ -198,22 +198,22 @@ func TestBridgeDoesNotCopyLegMetadata(t *testing.T) {
 	defer mgr.Close()
 
 	createA := eventOnNode("CHANNEL_CREATE", "leg-a", "call-bridge-meta", "fs1")
-	createA.Set("variable_cc_extension", "1001")
+	createA.Set("variable_cc_device_number", "1001")
 	createA.Set("variable_cc_domain", "a.example.com")
 	mgr.HandleEvent(createA)
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
-		return ok && call.Snapshot().ActiveLegs == 1
+		return ok && call.Snapshot().ActiveLegCount == 1
 	})
 
 	bridge := bridgeEvent("leg-a", "call-bridge-meta", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_extension", "1001")
+	bridge.Set("variable_cc_device_number", "1001")
 	bridge.Set("variable_cc_domain", "a.example.com")
 	mgr.HandleEvent(bridge)
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
-		return ok && call.Snapshot().ActiveLegs == 2
+		return ok && call.Snapshot().ActiveLegCount == 2
 	})
 
 	call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-bridge-meta"})
@@ -222,12 +222,12 @@ func TestBridgeDoesNotCopyLegMetadata(t *testing.T) {
 	}
 	if leg := snapshotLeg(call.Snapshot(), "leg-b"); leg == nil {
 		t.Fatal("bridge leg not found")
-	} else if leg.Extension != "" {
-		t.Fatalf("bridge copied extension %q onto the other leg", leg.Extension)
+	} else if leg.DeviceNumber != "" {
+		t.Fatalf("bridge copied extension %q onto the other leg", leg.DeviceNumber)
 	}
 
 	answerB := eventOnNode("CHANNEL_ANSWER", "leg-b", "call-bridge-meta", "fs1")
-	answerB.Set("variable_cc_extension", "1002")
+	answerB.Set("variable_cc_device_number", "1002")
 	answerB.Set("variable_cc_domain", "b.example.com")
 	mgr.HandleEvent(answerB)
 	waitFor(t, time.Second, func() bool {
@@ -236,19 +236,19 @@ func TestBridgeDoesNotCopyLegMetadata(t *testing.T) {
 			return false
 		}
 		leg := snapshotLeg(call.Snapshot(), "leg-b")
-		return leg != nil && leg.Extension == "1002" && leg.Domain == "b.example.com"
+		return leg != nil && leg.DeviceNumber == "1002" && leg.Domain == "b.example.com"
 	})
 
-	binding, ok := mgr.ExtensionBinding("b.example.com", "1002")
+	binding, ok := mgr.DeviceBinding("b.example.com", "1002")
 	if !ok || binding.LegID != "leg-b" || binding.CallKey.ID != "call-bridge-meta" {
 		t.Fatalf("target extension binding = %+v, ok=%v", binding, ok)
 	}
 }
 
 func snapshotLeg(info CallInfo, id string) *LegInfo {
-	for i := range info.LegDetails {
-		if info.LegDetails[i].ID == id {
-			return &info.LegDetails[i]
+	for i := range info.Legs {
+		if info.Legs[i].LegID == id {
+			return &info.Legs[i]
 		}
 	}
 	return nil
@@ -323,23 +323,23 @@ func TestCallKeepsLegHistoryAfterClose(t *testing.T) {
 	if info.EndReason != "normal" {
 		t.Fatalf("unexpected end reason %q", info.EndReason)
 	}
-	if info.Node != "fs1" || info.ID != "call-history" {
-		t.Fatalf("unexpected identity node=%q id=%q", info.Node, info.ID)
+	if info.Node != "fs1" || info.CallID != "call-history" {
+		t.Fatalf("unexpected identity node=%q id=%q", info.Node, info.CallID)
 	}
-	if info.Legs != 2 || info.ActiveLegs != 0 {
-		t.Fatalf("unexpected leg counts legs=%d active=%d", info.Legs, info.ActiveLegs)
+	if info.LegCount != 2 || info.ActiveLegCount != 0 {
+		t.Fatalf("unexpected leg counts legs=%d active=%d", info.LegCount, info.ActiveLegCount)
 	}
-	if len(info.LegDetails) != 2 {
-		t.Fatalf("expected 2 leg details, got %d", len(info.LegDetails))
+	if len(info.Legs) != 2 {
+		t.Fatalf("expected 2 leg details, got %d", len(info.Legs))
 	}
-	for _, leg := range info.LegDetails {
+	for _, leg := range info.Legs {
 		if leg.State != string(LegEnded) {
-			t.Fatalf("leg %s state %q, want ended", leg.ID, leg.State)
+			t.Fatalf("leg %s state %q, want ended", leg.LegID, leg.State)
 		}
 		if leg.DestroyedAt == nil || leg.HangupAt == nil {
-			t.Fatalf("leg %s missing timestamps: hangup=%v destroyed=%v", leg.ID, leg.HangupAt, leg.DestroyedAt)
+			t.Fatalf("leg %s missing timestamps: hangup=%v destroyed=%v", leg.LegID, leg.HangupAt, leg.DestroyedAt)
 		}
-		if leg.ID == "leg-a" && !leg.Primary {
+		if leg.LegID == "leg-a" && !leg.Primary {
 			t.Fatal("leg-a should be primary")
 		}
 	}
@@ -389,7 +389,7 @@ func TestCallExplicitPrimaryOverridesFirstSeen(t *testing.T) {
 
 	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-b", "call-primary"))
 	primary := event("CHANNEL_CREATE", "leg-a", "call-primary")
-	primary.Set("variable_cc_primary", "true")
+	primary.Set("variable_cc_primary_leg", "true")
 	mgr.HandleEvent(primary)
 
 	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
@@ -397,13 +397,13 @@ func TestCallExplicitPrimaryOverridesFirstSeen(t *testing.T) {
 	if !ok {
 		t.Fatal("call not found")
 	}
-	waitFor(t, time.Second, func() bool { return len(call.Snapshot().LegDetails) == 2 })
+	waitFor(t, time.Second, func() bool { return len(call.Snapshot().Legs) == 2 })
 
 	info := call.Snapshot()
-	for _, leg := range info.LegDetails {
-		want := leg.ID == "leg-a"
+	for _, leg := range info.Legs {
+		want := leg.LegID == "leg-a"
 		if leg.Primary != want {
-			t.Fatalf("leg %s primary=%v, want %v", leg.ID, leg.Primary, want)
+			t.Fatalf("leg %s primary=%v, want %v", leg.LegID, leg.Primary, want)
 		}
 	}
 }
@@ -579,5 +579,46 @@ func TestCallForceCloseReason(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return call.Snapshot().State == StateEnded.String() })
 	if reason := call.Snapshot().EndReason; reason != "inbox_full" {
 		t.Fatalf("end reason = %q", reason)
+	}
+}
+
+func TestCallUsesBusinessDirectionFromDialplan(t *testing.T) {
+	mgr := NewManager(t.Context(), testLogger())
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-direction"))
+	answer := event("CHANNEL_ANSWER", "leg-a", "call-direction")
+	answer.Set("variable_cc_direction", "outbound")
+	mgr.HandleEvent(answer)
+
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "", ID: "call-direction"})
+		return ok && call.Snapshot().Direction == "outbound"
+	})
+}
+
+func TestCallUsesDirectionFromLateDialplanVariable(t *testing.T) {
+	closed := make(chan CallInfo, 1)
+	call := newCall(t.Context(), CallKey{Node: "fs1", ID: "call-late-direction"}, testDomain,
+		time.Now(), testLogger(), func(_ *Call, info CallInfo) { closed <- info }, nil, time.Second, 0)
+	call.start()
+
+	if err := call.Send(eventOnNode("CHANNEL_CREATE", "leg-a", "call-late-direction", "fs1")); err != nil {
+		t.Fatal(err)
+	}
+	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", "leg-a", "call-late-direction", "fs1")
+	hangup.Set("variable_cc_direction", "outbound")
+	if err := call.Send(hangup); err != nil {
+		t.Fatal(err)
+	}
+	if err := call.Send(eventOnNode("CHANNEL_DESTROY", "leg-a", "call-late-direction", "fs1")); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case info := <-closed:
+		if info.Direction != "outbound" {
+			t.Fatalf("direction = %q, want outbound", info.Direction)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for close")
 	}
 }

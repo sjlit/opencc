@@ -90,40 +90,40 @@ func TestCDRUpsert(t *testing.T) {
 	callUUID := fmt.Sprintf("test-cdr-%d", suffix)
 	legUUID := callUUID + "-leg"
 	call := cdr.CallRecord{
-		Node:        "fs-test",
-		CallUUID:    callUUID,
-		Domain:      "example.com",
-		Direction:   "inbound",
-		Caller:      "1000",
-		Callee:      "2000",
-		Status:      "ringing",
-		StartEpoch:  time.Now().Unix(),
-		HangupCause: "",
+		Node:         "fs-test",
+		CallID:       callUUID,
+		Domain:       "example.com",
+		Direction:    "inbound",
+		Caller:       "1000",
+		Callee:       "2000",
+		State:        "ringing",
+		StartedEpoch: time.Now().Unix(),
+		HangupCause:  "",
 	}
 	legs := []cdr.LegRecord{{
-		Node:       "fs-test",
-		CallUUID:   callUUID,
-		LegUUID:    legUUID,
-		Direction:  "inbound",
-		Status:     "ringing",
-		StartEpoch: call.StartEpoch,
+		Node:         "fs-test",
+		CallID:       callUUID,
+		LegID:        legUUID,
+		Direction:    "inbound",
+		State:        "ringing",
+		StartedEpoch: call.StartedEpoch,
 	}}
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		testExec(t, st, cleanupCtx, "DELETE FROM cdr_legs WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
-		testExec(t, st, cleanupCtx, "DELETE FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID)
+		testExec(t, st, cleanupCtx, "DELETE FROM cdr_legs WHERE node = ? AND call_id = ?", call.Node, call.CallID)
+		testExec(t, st, cleanupCtx, "DELETE FROM cdr_calls WHERE node = ? AND call_id = ?", call.Node, call.CallID)
 	})
 
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
 	}
-	call.Status = "completed"
-	call.AnswerEpoch = call.StartEpoch + 5
-	call.HangupEpoch = call.StartEpoch + 30
+	call.State = "ended"
+	call.AnsweredEpoch = call.StartedEpoch + 5
+	call.HangupEpoch = call.StartedEpoch + 30
 	call.BillSeconds = 25
-	legs[0].Status = "ended"
-	legs[0].AnswerEpoch = call.AnswerEpoch
+	legs[0].State = "ended"
+	legs[0].AnsweredEpoch = call.AnsweredEpoch
 	legs[0].HangupEpoch = call.HangupEpoch
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
@@ -133,15 +133,15 @@ func TestCDRUpsert(t *testing.T) {
 	var billSeconds int
 	var callCount int
 	if err := st.GORM().WithContext(ctx).
-		Raw("SELECT status, bill_seconds FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID).
+		Raw("SELECT state, bill_seconds FROM cdr_calls WHERE node = ? AND call_id = ?", call.Node, call.CallID).
 		Row().Scan(&status, &billSeconds); err != nil {
 		t.Fatal(err)
 	}
-	if status != "completed" || billSeconds != 25 {
+	if status != "ended" || billSeconds != 25 {
 		t.Fatalf("unexpected call row status=%q bill=%d", status, billSeconds)
 	}
 	if err := st.GORM().WithContext(ctx).
-		Raw("SELECT COUNT(*) FROM cdr_calls WHERE node = ? AND call_uuid = ?", call.Node, call.CallUUID).
+		Raw("SELECT COUNT(*) FROM cdr_calls WHERE node = ? AND call_id = ?", call.Node, call.CallID).
 		Row().Scan(&callCount); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestCDRUpsert(t *testing.T) {
 	}
 	var legStatus string
 	if err := st.GORM().WithContext(ctx).
-		Raw("SELECT status FROM cdr_legs WHERE node = ? AND leg_uuid = ?", legs[0].Node, legs[0].LegUUID).
+		Raw("SELECT state FROM cdr_legs WHERE node = ? AND leg_id = ?", legs[0].Node, legs[0].LegID).
 		Row().Scan(&legStatus); err != nil {
 		t.Fatal(err)
 	}

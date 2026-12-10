@@ -48,7 +48,7 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.gatewayReloader.RequestGateway(profile)
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":  "reload_requested",
+		"result":  "reload_requested",
 		"profile": profile,
 	})
 }
@@ -63,11 +63,11 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"generation":               status.Generation,
 		"loaded_at":                status.LoadedAt,
-		"devices":                  status.Devices,
-		"inbound_routes":           status.InboundRoutes,
-		"trunks":                   status.Trunks,
-		"outbound_routes":          status.OutboundRoutes,
-		"queues":                   status.Queues,
+		"device_count":             status.Devices,
+		"inbound_route_count":      status.InboundRoutes,
+		"trunk_count":              status.Trunks,
+		"outbound_route_count":     status.OutboundRoutes,
+		"queue_count":              status.Queues,
 		"last_attempt_at":          status.LastAttemptAt,
 		"last_error":               status.LastError,
 		"consecutive_failures":     status.ConsecutiveFailures,

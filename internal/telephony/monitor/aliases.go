@@ -11,13 +11,13 @@ type (
 	Manager = call.Manager
 	Call    = call.Call
 
-	CallKey          = types.CallKey
-	LegKey           = types.LegKey
-	CallInfo         = types.CallInfo
-	LegInfo          = types.LegInfo
-	ExtensionBinding = registry.ExtensionBinding
-	ExtensionKey     = registry.ExtensionKey
-	Registration     = registry.Registration
+	CallKey       = types.CallKey
+	LegKey        = types.LegKey
+	CallInfo      = types.CallInfo
+	LegInfo       = types.LegInfo
+	DeviceBinding = registry.DeviceBinding
+	DeviceKey     = registry.DeviceKey
+	Registration  = registry.Registration
 
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
@@ -47,7 +47,7 @@ var (
 	ErrNodeUnavailable = types.ErrNodeUnavailable
 	ErrNoActiveCall    = types.ErrNoActiveCall
 
-	ErrExtensionBusy = registry.ErrExtensionBusy
+	ErrDeviceBusy = registry.ErrDeviceBusy
 
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
 	ErrNodeAmbiguous       = domain.ErrNodeAmbiguous
@@ -55,9 +55,9 @@ var (
 
 	NormalizeDomain = domain.NormalizeDomain
 	NewDomainRouter = domain.NewDomainRouter
-	NewExtensionKey = registry.NewExtensionKey
+	NewDeviceKey    = registry.NewDeviceKey
 
-	extensionPattern = types.ExtensionPattern
-	domainPattern    = types.DomainPattern
-	legIDPattern     = types.LegIDPattern
+	deviceNumberPattern = types.DeviceNumberPattern
+	domainPattern       = types.DomainPattern
+	legIDPattern        = types.LegIDPattern
 )

@@ -72,24 +72,26 @@ func TestCallNodeFiltering(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
-	var calls []telephony.CallInfo
-	if err := json.Unmarshal(rec.Body.Bytes(), &calls); err != nil {
+	var page struct {
+		Items []telephony.CallInfo `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 1 || calls[0].Node != "fs1" {
-		t.Fatalf("unexpected fs1 calls: %+v", calls)
+	if len(page.Items) != 1 || page.Items[0].Node != "fs1" {
+		t.Fatalf("unexpected fs1 calls: %+v", page.Items)
 	}
 
 	rec = get("/api/v1/calls?node=fs2")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
-	calls = nil
-	if err := json.Unmarshal(rec.Body.Bytes(), &calls); err != nil {
+	page.Items = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 1 || calls[0].Node != "fs2" {
-		t.Fatalf("unexpected fs2 calls: %+v", calls)
+	if len(page.Items) != 1 || page.Items[0].Node != "fs2" {
+		t.Fatalf("unexpected fs2 calls: %+v", page.Items)
 	}
 
 	if rec = get("/api/v1/calls/shared?node=fs1"); rec.Code != http.StatusOK {
@@ -103,12 +105,12 @@ func TestCallNodeFiltering(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("paginated list status %d: %s", rec.Code, rec.Body.String())
 	}
-	calls = nil
-	if err := json.Unmarshal(rec.Body.Bytes(), &calls); err != nil {
+	page.Items = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 1 {
-		t.Fatalf("paginated calls = %d, want 1", len(calls))
+	if len(page.Items) != 1 {
+		t.Fatalf("paginated calls = %d, want 1", len(page.Items))
 	}
 	if rec = get("/api/v1/calls?limit=0"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid pagination status %d", rec.Code)
@@ -216,7 +218,7 @@ func TestOriginateAPI(t *testing.T) {
 	svc := &fakeCallService{}
 	s := New(Deps{Config: cfg, Logger: logger, Service: svc})
 
-	body := `{"node":"fs1","endpoint":"user/1000@example.com","caller_id":"2000","timeout":30,"vars":{"x":"y"}}`
+	body := `{"node":"fs1","endpoint":"user/1000@example.com","caller_id_number":"2000","timeout_seconds":30,"vars":{"x":"y"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/calls", strings.NewReader(body))
 	req = authorizeTestRequest(req, testDomain)
 	rec := httptest.NewRecorder()
@@ -227,7 +229,7 @@ func TestOriginateAPI(t *testing.T) {
 	if svc.originateReq.Node != "fs1" || svc.originateReq.Endpoint != "user/1000@example.com" {
 		t.Fatalf("unexpected originate request: %+v", svc.originateReq)
 	}
-	if svc.originateReq.Domain != testDomain || svc.originateReq.Extension != "1001" {
+	if svc.originateReq.Domain != testDomain || svc.originateReq.DeviceNumber != "1001" {
 		t.Fatalf("domain/extension defaults not applied: %+v", svc.originateReq)
 	}
 	if !strings.Contains(rec.Body.String(), `"call_id":"generated-call-id"`) {
@@ -267,7 +269,7 @@ func TestTransferAndSimpleControls(t *testing.T) {
 		return rec
 	}
 
-	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","leg":"both"}`)
+	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","leg_preference":"both"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("transfer status %d: %s", rec.Code, rec.Body.String())
 	}

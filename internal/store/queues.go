@@ -25,7 +25,7 @@ func (r *QueueRepository) LoadQueue(ctx context.Context, domain, name string) (*
 	var row model.Queue
 	err := r.db.WithContext(ctx).
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
-			return db.Order("penalty, extension")
+			return db.Order("penalty, user_id")
 		}).
 		Where("domain = ? AND name = ?", domain, name).
 		First(&row).Error
@@ -46,7 +46,7 @@ func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]acd.
 	var rows []model.Queue
 	if err := r.db.WithContext(ctx).
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
-			return db.Order("penalty, extension")
+			return db.Order("penalty, user_id")
 		}).
 		Where("domain = ?", domain).
 		Order("name").
@@ -60,7 +60,7 @@ func (r *QueueRepository) ListAllQueues(ctx context.Context) ([]acd.QueueDefinit
 	var rows []model.Queue
 	if err := r.db.WithContext(ctx).
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
-			return db.Order("penalty, extension")
+			return db.Order("penalty, user_id")
 		}).
 		Order("domain, name").
 		Find(&rows).Error; err != nil {
@@ -99,7 +99,7 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row model.Queue
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "version").
+			Select("id", "revision").
 			Where("domain = ? AND name = ?", def.Domain, def.Name).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -108,30 +108,30 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 			return err
 		}
 		query := tx.Model(&model.Queue{}).Where("id = ?", row.ID)
-		if def.Version > 0 {
-			query = query.Where("version = ?", def.Version)
+		if def.Revision > 0 {
+			query = query.Where("revision = ?", def.Revision)
 		}
 		result := query.Updates(map[string]any{
-			"strategy":          string(def.Strategy),
-			"max_wait":          seconds(def.MaxWait),
-			"ring_timeout":      seconds(def.RingTimeout),
-			"retry_delay":       seconds(def.RetryDelay),
-			"wrap_up":           seconds(def.WrapUp),
-			"max_waiting":       def.MaxWaiting,
-			"service_level":     seconds(def.ServiceLevel),
-			"moh":               def.MOH,
-			"tts_engine":        def.TTSEngine,
-			"tts_voice":         def.TTSVoice,
-			"announce_interval": seconds(def.AnnounceInterval),
-			"announce_template": def.AnnounceTemplate,
-			"enabled":           def.Enabled,
-			"version":           gorm.Expr("version + 1"),
+			"strategy":                     string(def.Strategy),
+			"max_wait_seconds":             seconds(def.MaxWait),
+			"ring_timeout_seconds":         seconds(def.RingTimeout),
+			"retry_delay_seconds":          seconds(def.RetryDelay),
+			"wrap_up_seconds":              seconds(def.WrapUp),
+			"max_waiting_calls":            def.MaxWaitingCalls,
+			"service_level_target_seconds": seconds(def.ServiceLevelTarget),
+			"moh":                          def.MOH,
+			"tts_engine":                   def.TTSEngine,
+			"tts_voice":                    def.TTSVoice,
+			"announce_interval_seconds":    seconds(def.AnnounceInterval),
+			"announce_template":            def.AnnounceTemplate,
+			"enabled":                      def.Enabled,
+			"revision":                     gorm.Expr("revision + 1"),
 		})
 		if result.Error != nil {
 			return fmt.Errorf("update queue %s/%s: %w", def.Domain, def.Name, result.Error)
 		}
 		if result.RowsAffected == 0 {
-			return ErrVersionConflict
+			return ErrRevisionConflict
 		}
 		if err := tx.Where("queue_id = ?", row.ID).Delete(&model.QueueMember{}).Error; err != nil {
 			return err
@@ -140,7 +140,7 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 	})
 }
 
-func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedVersion uint64) error {
+func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedRevision uint64) error {
 	normalized := acd.QueueDefinition{Domain: domain, Name: name, Members: members, Enabled: true}
 	if err := acd.NormalizeQueueDefinition(&normalized); err != nil {
 		return err
@@ -148,7 +148,7 @@ func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name strin
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row model.Queue
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "version").
+			Select("id", "revision").
 			Where("domain = ? AND name = ?", domain, name).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -156,8 +156,8 @@ func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name strin
 			}
 			return err
 		}
-		if expectedVersion > 0 && row.Version != expectedVersion {
-			return ErrVersionConflict
+		if expectedRevision > 0 && row.Revision != expectedRevision {
+			return ErrRevisionConflict
 		}
 		if err := tx.Where("queue_id = ?", row.ID).Delete(&model.QueueMember{}).Error; err != nil {
 			return err
@@ -167,7 +167,7 @@ func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name strin
 		}
 		if err := tx.Model(&model.Queue{}).Where("id = ?", row.ID).
 			Updates(map[string]any{
-				"version": gorm.Expr("version + 1"),
+				"revision": gorm.Expr("revision + 1"),
 			}).Error; err != nil {
 			return err
 		}
@@ -201,10 +201,10 @@ func insertMembers(ctx context.Context, tx *gorm.DB, queueID uint64, members []a
 	rows := make([]model.QueueMember, 0, len(members))
 	for _, member := range members {
 		rows = append(rows, model.QueueMember{
-			QueueID:   queueID,
-			Extension: member.Extension,
-			Penalty:   member.Penalty,
-			Enabled:   member.Enabled,
+			QueueID: queueID,
+			UserID:  member.UserID,
+			Penalty: member.Penalty,
+			Enabled: member.Enabled,
 		})
 	}
 	if err := tx.WithContext(ctx).Create(&rows).Error; err != nil {
@@ -222,23 +222,23 @@ func seconds(d time.Duration) int {
 
 func queueFromModel(row model.Queue) acd.QueueDefinition {
 	def := acd.QueueDefinition{
-		Domain:           row.Domain,
-		Name:             row.Name,
-		Version:          row.Version,
-		Strategy:         acd.Strategy(row.Strategy),
-		MaxWait:          time.Duration(row.MaxWait) * time.Second,
-		RingTimeout:      time.Duration(row.RingTimeout) * time.Second,
-		RetryDelay:       time.Duration(row.RetryDelay) * time.Second,
-		WrapUp:           time.Duration(row.WrapUp) * time.Second,
-		MaxWaiting:       row.MaxWaiting,
-		ServiceLevel:     time.Duration(row.ServiceLevel) * time.Second,
-		MOH:              row.MOH,
-		TTSEngine:        row.TTSEngine,
-		TTSVoice:         row.TTSVoice,
-		AnnounceTemplate: row.AnnounceTemplate,
-		AnnounceInterval: time.Duration(row.AnnounceInterval) * time.Second,
-		Enabled:          row.Enabled,
-		Members:          queueMembersFromModels(row.Members),
+		Domain:             row.Domain,
+		Name:               row.Name,
+		Revision:           row.Revision,
+		Strategy:           acd.Strategy(row.Strategy),
+		MaxWait:            time.Duration(row.MaxWaitSeconds) * time.Second,
+		RingTimeout:        time.Duration(row.RingTimeoutSeconds) * time.Second,
+		RetryDelay:         time.Duration(row.RetryDelaySeconds) * time.Second,
+		WrapUp:             time.Duration(row.WrapUpSeconds) * time.Second,
+		MaxWaitingCalls:    row.MaxWaitingCalls,
+		ServiceLevelTarget: time.Duration(row.ServiceLevelTargetSeconds) * time.Second,
+		MOH:                row.MOH,
+		TTSEngine:          row.TTSEngine,
+		TTSVoice:           row.TTSVoice,
+		AnnounceTemplate:   row.AnnounceTemplate,
+		AnnounceInterval:   time.Duration(row.AnnounceIntervalSeconds) * time.Second,
+		Enabled:            row.Enabled,
+		Members:            queueMembersFromModels(row.Members),
 	}
 	return def
 }
@@ -259,9 +259,9 @@ func queueMembersFromModels(rows []model.QueueMember) []acd.QueueMember {
 	members := make([]acd.QueueMember, 0, len(rows))
 	for _, row := range rows {
 		members = append(members, acd.QueueMember{
-			Extension: row.Extension,
-			Penalty:   row.Penalty,
-			Enabled:   row.Enabled,
+			UserID:  row.UserID,
+			Penalty: row.Penalty,
+			Enabled: row.Enabled,
 		})
 	}
 	return members
@@ -269,21 +269,21 @@ func queueMembersFromModels(rows []model.QueueMember) []acd.QueueMember {
 
 func newQueueModel(def acd.QueueDefinition) model.Queue {
 	return model.Queue{
-		Domain:           def.Domain,
-		Name:             def.Name,
-		Strategy:         string(def.Strategy),
-		MaxWait:          seconds(def.MaxWait),
-		RingTimeout:      seconds(def.RingTimeout),
-		RetryDelay:       seconds(def.RetryDelay),
-		WrapUp:           seconds(def.WrapUp),
-		MaxWaiting:       def.MaxWaiting,
-		ServiceLevel:     seconds(def.ServiceLevel),
-		MOH:              def.MOH,
-		TTSEngine:        def.TTSEngine,
-		TTSVoice:         def.TTSVoice,
-		AnnounceInterval: seconds(def.AnnounceInterval),
-		AnnounceTemplate: def.AnnounceTemplate,
-		Enabled:          def.Enabled,
-		Version:          1,
+		Domain:                    def.Domain,
+		Name:                      def.Name,
+		Strategy:                  string(def.Strategy),
+		MaxWaitSeconds:            seconds(def.MaxWait),
+		RingTimeoutSeconds:        seconds(def.RingTimeout),
+		RetryDelaySeconds:         seconds(def.RetryDelay),
+		WrapUpSeconds:             seconds(def.WrapUp),
+		MaxWaitingCalls:           def.MaxWaitingCalls,
+		ServiceLevelTargetSeconds: seconds(def.ServiceLevelTarget),
+		MOH:                       def.MOH,
+		TTSEngine:                 def.TTSEngine,
+		TTSVoice:                  def.TTSVoice,
+		AnnounceIntervalSeconds:   seconds(def.AnnounceInterval),
+		AnnounceTemplate:          def.AnnounceTemplate,
+		Enabled:                   def.Enabled,
+		Revision:                  1,
 	}
 }

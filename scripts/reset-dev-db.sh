@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Destructive: drop all opencc tables so AutoMigrate can create the v2 schema.
+# Development only. Requires an explicit --yes.
+set -euo pipefail
+
+if [[ "${1:-}" != "--yes" ]]; then
+  echo "Refusing to drop tables without --yes" >&2
+  echo "Usage: OPENCC_DB_HOST=... OPENCC_DB_USER=... OPENCC_DB_PASSWORD=... OPENCC_DB_NAME=opencc $0 --yes" >&2
+  exit 1
+fi
+
+: "${OPENCC_DB_HOST:?set OPENCC_DB_HOST}"
+: "${OPENCC_DB_USER:?set OPENCC_DB_USER}"
+: "${OPENCC_DB_PASSWORD:?set OPENCC_DB_PASSWORD}"
+OPENCC_DB_NAME="${OPENCC_DB_NAME:-opencc}"
+OPENCC_DB_PORT="${OPENCC_DB_PORT:-3306}"
+
+mysql --host="$OPENCC_DB_HOST" --port="$OPENCC_DB_PORT" \
+  --user="$OPENCC_DB_USER" --password="$OPENCC_DB_PASSWORD" \
+  "$OPENCC_DB_NAME" <<'SQL'
+SET FOREIGN_KEY_CHECKS=0;
+DROP TABLE IF EXISTS audit_logs, auth_sessions, cdr_calls, cdr_flows,
+  cdr_legs, cdr_queue_attempts, devices, flows, inbound_routes,
+  outbound_routes, queue_members, queues, trunks, users;
+SET FOREIGN_KEY_CHECKS=1;
+SQL
+
+echo "Dropped opencc tables in $OPENCC_DB_NAME. Start opencc with auto_migrate=true to recreate them."

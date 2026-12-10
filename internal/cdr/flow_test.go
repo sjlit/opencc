@@ -13,12 +13,12 @@ import (
 )
 
 type fakeFlowRepo struct {
-	mutex           sync.Mutex
-	records         []FlowRecord
-	failures        int
-	attempts        int
-	failNodeID      string
-	permanentNodeID string
+	mutex               sync.Mutex
+	records             []FlowRecord
+	failures            int
+	attempts            int
+	failFlowNodeID      string
+	permanentFlowNodeID string
 }
 
 func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
@@ -29,10 +29,10 @@ func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
 		r.failures--
 		return errors.New("write failed")
 	}
-	if record.NodeID == r.permanentNodeID {
+	if record.FlowNodeID == r.permanentFlowNodeID {
 		return &mysql.MySQLError{Number: 1406, Message: "Data too long"}
 	}
-	if record.NodeID == r.failNodeID {
+	if record.FlowNodeID == r.failFlowNodeID {
 		return errors.New("poison record")
 	}
 	r.records = append(r.records, record)
@@ -43,8 +43,8 @@ func TestFlowWriterDrainsOnClose(t *testing.T) {
 	repo := &fakeFlowRepo{}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	writer.Start()
-	writer.Enqueue(FlowRecord{CallUUID: "call-1", NodeID: "welcome", Name: "welcome", Type: "playback"})
-	writer.Enqueue(FlowRecord{CallUUID: "call-1", NodeID: "menu", Name: "menu", Type: "menu"})
+	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "welcome", Title: "welcome", Runnable: "playback"})
+	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -56,7 +56,7 @@ func TestFlowWriterDrainsOnClose(t *testing.T) {
 	if len(repo.records) != 2 {
 		t.Fatalf("records = %+v", repo.records)
 	}
-	if repo.records[0].NodeID != "welcome" || repo.records[1].NodeID != "menu" {
+	if repo.records[0].FlowNodeID != "welcome" || repo.records[1].FlowNodeID != "menu" {
 		t.Fatalf("records out of order: %+v", repo.records)
 	}
 }
@@ -65,7 +65,7 @@ func TestFlowWriterRetriesDuringClose(t *testing.T) {
 	repo := &fakeFlowRepo{failures: 1}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	writer.Start()
-	writer.Enqueue(FlowRecord{CallUUID: "call-1", NodeID: "menu", Name: "menu", Type: "menu"})
+	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -83,12 +83,12 @@ func TestFlowWriterRetriesDuringClose(t *testing.T) {
 }
 
 func TestFlowWriterPoisonRecordDoesNotBlockOthers(t *testing.T) {
-	repo := &fakeFlowRepo{failNodeID: "bad"}
+	repo := &fakeFlowRepo{failFlowNodeID: "bad"}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	pending := []FlowRecord{
-		{CallUUID: "call-1", NodeID: "good-1"},
-		{CallUUID: "call-1", NodeID: "bad"},
-		{CallUUID: "call-1", NodeID: "good-2"},
+		{CallID: "call-1", FlowNodeID: "good-1"},
+		{CallID: "call-1", FlowNodeID: "bad"},
+		{CallID: "call-1", FlowNodeID: "good-2"},
 	}
 
 	pending, ok := writer.flush(pending)
@@ -99,23 +99,23 @@ func TestFlowWriterPoisonRecordDoesNotBlockOthers(t *testing.T) {
 	if ok {
 		t.Fatal("second flush should still fail on the poison record")
 	}
-	if len(pending) != 1 || pending[0].NodeID != "bad" {
+	if len(pending) != 1 || pending[0].FlowNodeID != "bad" {
 		t.Fatalf("pending = %+v, want only the poison record", pending)
 	}
 
 	repo.mutex.Lock()
 	defer repo.mutex.Unlock()
-	if len(repo.records) != 2 || repo.records[0].NodeID != "good-1" || repo.records[1].NodeID != "good-2" {
+	if len(repo.records) != 2 || repo.records[0].FlowNodeID != "good-1" || repo.records[1].FlowNodeID != "good-2" {
 		t.Fatalf("good records were blocked: %+v", repo.records)
 	}
 }
 
 func TestFlowWriterDropsPermanentDataError(t *testing.T) {
-	repo := &fakeFlowRepo{permanentNodeID: "too-long"}
+	repo := &fakeFlowRepo{permanentFlowNodeID: "too-long"}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	pending := []FlowRecord{
-		{CallUUID: "call-1", NodeID: "too-long"},
-		{CallUUID: "call-1", NodeID: "good"},
+		{CallID: "call-1", FlowNodeID: "too-long"},
+		{CallID: "call-1", FlowNodeID: "good"},
 	}
 	pending, ok := writer.flush(pending)
 	if !ok || len(pending) != 0 {
@@ -123,7 +123,7 @@ func TestFlowWriterDropsPermanentDataError(t *testing.T) {
 	}
 	repo.mutex.Lock()
 	defer repo.mutex.Unlock()
-	if len(repo.records) != 1 || repo.records[0].NodeID != "good" {
+	if len(repo.records) != 1 || repo.records[0].FlowNodeID != "good" {
 		t.Fatalf("records = %+v", repo.records)
 	}
 }

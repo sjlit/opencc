@@ -85,10 +85,10 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 	agentLeg := "leg-" + callID + "-agent"
 
 	a := eventOnNode("CHANNEL_CREATE", callerLeg, callID, "fs1")
-	a.Set("variable_cc_call_uuid", callID)
+	a.Set("variable_cc_call_id", callID)
 	a.Set("variable_cc_domain", "ssa.dialme.cn")
-	a.Set("variable_cc_extension", "2000")
-	a.Set("variable_cc_role", "caller")
+	a.Set("variable_cc_device_number", "2000")
+	a.Set("variable_cc_leg_role", "caller")
 	a.Set("variable_cc_primary", "true")
 	a.Set("Call-Direction", "inbound")
 	a.Set("Caller-Caller-ID-Number", "2000")
@@ -96,25 +96,25 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 	h.calls.HandleEvent(a)
 
 	b := eventOnNode("CHANNEL_CREATE", agentLeg, callID, "fs1")
-	b.Set("variable_cc_call_uuid", callID)
+	b.Set("variable_cc_call_id", callID)
 	b.Set("variable_cc_domain", "ssa.dialme.cn")
-	b.Set("variable_cc_extension", agent)
-	b.Set("variable_cc_role", "agent")
+	b.Set("variable_cc_device_number", agent)
+	b.Set("variable_cc_leg_role", "agent")
 	b.Set("Call-Direction", "outbound")
 	b.Set("Caller-Caller-ID-Number", "2000")
 	b.Set("Caller-Destination-Number", agent)
 	h.calls.HandleEvent(b)
 
 	answer := eventOnNode("CHANNEL_ANSWER", agentLeg, callID, "fs1")
-	answer.Set("variable_cc_call_uuid", callID)
+	answer.Set("variable_cc_call_id", callID)
 	answer.Set("variable_cc_domain", "ssa.dialme.cn")
-	answer.Set("variable_cc_extension", agent)
-	answer.Set("variable_cc_role", "agent")
+	answer.Set("variable_cc_device_number", agent)
+	answer.Set("variable_cc_leg_role", "agent")
 	h.calls.HandleEvent(answer)
 
 	bridge := bridgeEvent(callerLeg, callID, callerLeg, agentLeg)
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_call_uuid", callID)
+	bridge.Set("variable_cc_call_id", callID)
 	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
 	h.calls.HandleEvent(bridge)
 
@@ -127,7 +127,7 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 func (h *monitorHarness) createUnbridgedCall(t *testing.T, callID string) {
 	t.Helper()
 	e := eventOnNode("CHANNEL_CREATE", "leg-"+callID, callID, "fs1")
-	e.Set("variable_cc_call_uuid", callID)
+	e.Set("variable_cc_call_id", callID)
 	e.Set("variable_cc_domain", "ssa.dialme.cn")
 	e.Set("variable_cc_primary", "true")
 	h.calls.HandleEvent(e)
@@ -141,35 +141,35 @@ func (h *monitorHarness) activateMonitor(t *testing.T, state MonitorState) {
 	t.Helper()
 	leg := "monitor-leg-" + state.ID
 	create := eventOnNode("CHANNEL_CREATE", leg, state.ID, "fs1")
-	create.Set("variable_cc_call_uuid", state.ID)
+	create.Set("variable_cc_call_id", state.ID)
 	create.Set("variable_cc_domain", state.Domain)
-	create.Set("variable_cc_extension", state.Supervisor)
-	create.Set("variable_cc_role", "supervisor")
+	create.Set("variable_cc_device_number", state.SupervisorDeviceNumber)
+	create.Set("variable_cc_leg_role", "supervisor")
 	create.Set("variable_cc_primary", "true")
 	create.Set("Call-Direction", "outbound")
 	h.calls.HandleEvent(create)
 
 	answer := eventOnNode("CHANNEL_ANSWER", leg, state.ID, "fs1")
-	answer.Set("variable_cc_call_uuid", state.ID)
+	answer.Set("variable_cc_call_id", state.ID)
 	answer.Set("variable_cc_domain", state.Domain)
-	answer.Set("variable_cc_extension", state.Supervisor)
-	answer.Set("variable_cc_role", "supervisor")
+	answer.Set("variable_cc_device_number", state.SupervisorDeviceNumber)
+	answer.Set("variable_cc_leg_role", "supervisor")
 	h.calls.HandleEvent(answer)
 	waitFor(t, time.Second, func() bool {
 		current, err := h.monitors.Get(h.ctx, state.Domain, state.ID)
-		return err == nil && current.State == monitorStateActive && current.SupervisorLeg == leg
+		return err == nil && current.State == monitorStateActive && current.SupervisorLegID == leg
 	})
 }
 
 func testMonitorRequest(agent string) MonitorRequest {
 	return MonitorRequest{
-		Domain:          "ssa.dialme.cn",
-		Supervisor:      "1001",
-		TargetExtension: agent,
-		Mode:            MonitorWhisper,
-		WhisperTo:       WhisperTargetTarget,
-		DTMFControl:     true,
-		Timeout:         10 * time.Second,
+		Domain:                 "ssa.dialme.cn",
+		SupervisorDeviceNumber: "1001",
+		TargetDeviceNumber:     agent,
+		Mode:                   MonitorWhisper,
+		WhisperTo:              WhisperTargetTarget,
+		DTMFControl:            true,
+		Timeout:                10 * time.Second,
 	}
 }
 
@@ -184,16 +184,16 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 	if state.State != monitorStateOriginating {
 		t.Fatalf("state = %q", state.State)
 	}
-	if state.TargetLeg != "leg-target-call-agent" || state.TargetExtension != "1002" {
+	if state.TargetLegID != "leg-target-call-agent" || state.TargetDeviceNumber != "1002" {
 		t.Fatalf("unexpected target: %+v", state)
 	}
 	command := h.bgapi()
 	for _, want := range []string{
 		"originate {",
 		"origination_uuid=" + state.ID,
-		"cc_role=supervisor",
-		"cc_monitor_call=target-call",
-		"cc_monitor_leg=leg-target-call-agent",
+		"cc_leg_role=supervisor",
+		"cc_monitor_call_id=target-call",
+		"cc_monitor_leg_id=leg-target-call-agent",
 		"eavesdrop_enable_dtmf=true",
 		"eavesdrop_bridge_aleg=true",
 		"eavesdrop_bridge_bleg=true",
@@ -223,7 +223,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 		t.Fatalf("mode = %q", updated.Mode)
 	}
 	cmds := h.apiCommands()
-	if len(cmds) != 1 || !strings.Contains(cmds[0], "uuid_recv_dtmf "+current.SupervisorLeg+" 3") {
+	if len(cmds) != 1 || !strings.Contains(cmds[0], "uuid_recv_dtmf "+current.SupervisorLegID+" 3") {
 		t.Fatalf("unexpected api commands: %v", cmds)
 	}
 
@@ -232,7 +232,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 	}
 	waitFor(t, time.Second, func() bool {
 		for _, command := range h.apiCommands() {
-			if strings.Contains(command, "uuid_kill "+current.SupervisorLeg) {
+			if strings.Contains(command, "uuid_kill "+current.SupervisorLegID) {
 				return true
 			}
 		}
@@ -243,7 +243,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 		t.Fatalf("state after stop = %q", current.State)
 	}
 
-	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", current.SupervisorLeg, state.ID, "fs1")
+	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", current.SupervisorLegID, state.ID, "fs1")
 	hangup.Set("Hangup-Cause", "NORMAL_CLEARING")
 	h.calls.HandleEvent(hangup)
 	waitFor(t, time.Second, func() bool {
@@ -302,7 +302,7 @@ func TestMonitorTargetHangupStopsSupervisor(t *testing.T) {
 	h.calls.HandleEvent(hangup)
 	waitFor(t, time.Second, func() bool {
 		for _, command := range h.apiCommands() {
-			if strings.Contains(command, "uuid_kill "+current.SupervisorLeg) {
+			if strings.Contains(command, "uuid_kill "+current.SupervisorLegID) {
 				return true
 			}
 		}
@@ -328,7 +328,7 @@ func TestMonitorRejectsInvalidTargets(t *testing.T) {
 		h := newMonitorHarness(t)
 		h.createBridgedCall(t, "target-call", "1002")
 		req := testMonitorRequest("1002")
-		req.Supervisor = "1002"
+		req.SupervisorDeviceNumber = "1002"
 		_, err := h.monitors.Start(h.ctx, req)
 		if !errors.Is(err, ErrMonitorSupervisorTarget) {
 			t.Fatalf("err = %v", err)
@@ -342,7 +342,7 @@ func TestMonitorRejectsInvalidTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := testMonitorRequest("1002")
-		req.Supervisor = "1003"
+		req.SupervisorDeviceNumber = "1003"
 		_, err := h.monitors.Start(h.ctx, req)
 		if !errors.Is(err, ErrMonitorAlreadyActive) {
 			t.Fatalf("err = %v", err)
@@ -379,14 +379,14 @@ func TestMonitorSupervisorBusy(t *testing.T) {
 	h.createBridgedCall(t, "target-call", "1002")
 
 	busy := eventOnNode("CHANNEL_CREATE", "leg-supervisor", "supervisor-call", "fs1")
-	busy.Set("variable_cc_call_uuid", "supervisor-call")
+	busy.Set("variable_cc_call_id", "supervisor-call")
 	busy.Set("variable_cc_domain", "ssa.dialme.cn")
-	busy.Set("variable_cc_extension", "1001")
-	busy.Set("variable_cc_role", "callee")
+	busy.Set("variable_cc_device_number", "1001")
+	busy.Set("variable_cc_leg_role", "callee")
 	busy.Set("Call-Direction", "outbound")
 	h.calls.HandleEvent(busy)
 	waitFor(t, time.Second, func() bool {
-		binding, ok := h.calls.ExtensionBinding("ssa.dialme.cn", "1001")
+		binding, ok := h.calls.DeviceBinding("ssa.dialme.cn", "1001")
 		return ok && binding.CallKey.ID == "supervisor-call"
 	})
 
@@ -420,7 +420,7 @@ func TestMonitorStarDTMFEndsNormally(t *testing.T) {
 	dtmf := esl.NewEvent()
 	dtmf.Node = "fs1"
 	dtmf.Set("Event-Name", "DTMF")
-	dtmf.Set("Unique-ID", current.SupervisorLeg)
+	dtmf.Set("Unique-ID", current.SupervisorLegID)
 	dtmf.Set("DTMF-Digit", "*")
 	h.calls.HandleEvent(dtmf)
 
@@ -429,7 +429,7 @@ func TestMonitorStarDTMFEndsNormally(t *testing.T) {
 		return err == nil && current.State == monitorStateEnding && current.EndReason == "supervisor_ended"
 	})
 
-	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", current.SupervisorLeg, state.ID, "fs1")
+	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", current.SupervisorLegID, state.ID, "fs1")
 	hangup.Set("Hangup-Cause", "NORMAL_CLEARING")
 	h.calls.HandleEvent(hangup)
 	waitFor(t, time.Second, func() bool {
@@ -444,13 +444,13 @@ func TestMonitorSupervisorRegisteredOnAnotherRegistrar(t *testing.T) {
 	// With an external registrar the registration source is not a FreeSWITCH
 	// node. Monitoring only requires the supervisor leg to be created on the
 	// target's node, which checkNode already enforces.
-	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", Registration{Node: "kamailio-1"})
+	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", Registration{Registrar: "kamailio-1"})
 
 	state, err := h.monitors.Start(h.ctx, testMonitorRequest("1002"))
 	if err != nil {
 		t.Fatalf("monitor should not reject a remote registrar: %v", err)
 	}
-	if state.Supervisor != "1001" || state.TargetCallID != "target-call" {
+	if state.SupervisorDeviceNumber != "1001" || state.TargetCallID != "target-call" {
 		t.Fatalf("unexpected monitor state: %+v", state)
 	}
 }
@@ -466,11 +466,11 @@ func TestMonitorPeerUnbridgeStopsSupervisor(t *testing.T) {
 	current, _ := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
 
 	unbridge := eventOnNode("CHANNEL_UNBRIDGE", "leg-target-call-caller", "target-call", "fs1")
-	unbridge.Set("variable_cc_call_uuid", "target-call")
+	unbridge.Set("variable_cc_call_id", "target-call")
 	h.calls.HandleEvent(unbridge)
 	waitFor(t, time.Second, func() bool {
 		for _, command := range h.apiCommands() {
-			if strings.Contains(command, "uuid_kill "+current.SupervisorLeg) {
+			if strings.Contains(command, "uuid_kill "+current.SupervisorLegID) {
 				return true
 			}
 		}
@@ -509,7 +509,7 @@ func TestMonitorCloseFinalizesAndHangsUp(t *testing.T) {
 	if !found {
 		t.Fatalf("supervisor was not hung up: %v", h.apiCommands())
 	}
-	if h.calls.IsExtensionBusy("ssa.dialme.cn", "1001") {
+	if h.calls.IsDeviceBusy("ssa.dialme.cn", "1001") {
 		t.Fatal("supervisor reservation was not released")
 	}
 }

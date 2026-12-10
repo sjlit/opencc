@@ -119,10 +119,10 @@ func (s *Server) validateFlowQueues(ctx context.Context, domain string, flow ivr
 		return nil
 	}
 	for _, node := range flow.Nodes {
-		if node.Runable != "queue" {
+		if node.Runnable != "queue" {
 			continue
 		}
-		name := strings.TrimSpace(fmt.Sprint(node.Args["queue"]))
+		name := strings.TrimSpace(fmt.Sprint(node.Arguments["queue_name"]))
 		if _, err := s.queues.LoadQueue(ctx, domain, name); err != nil {
 			if errors.Is(err, acd.ErrQueueNotFound) {
 				return fmt.Errorf("%w: queue %q not found", store.ErrFlowInvalid, name)
@@ -356,7 +356,7 @@ func (s *Server) handleFlowReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.flowCache.InvalidateFlow(domain, flowID)
-	writeJSON(w, http.StatusOK, map[string]any{"status": "reloaded", "flow_id": flowID})
+	writeJSON(w, http.StatusOK, map[string]any{"result": "reloaded", "flow_id": flowID})
 }
 
 func flowVersionQuery(w http.ResponseWriter, r *http.Request) (int, bool) {

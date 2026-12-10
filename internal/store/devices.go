@@ -17,20 +17,19 @@ var (
 	ErrDeviceExists   = errors.New("device already exists")
 )
 
-// Device is the persisted directory configuration for one extension. Runtime
-// registration/agent state lives in telephony.DeviceRegistry, not here.
+// Device is the persisted directory configuration for one device number.
+// Runtime registration/ACD state lives in telephony.DeviceRegistry, not here.
 type Device struct {
 	Domain         string
-	Extension      string
+	Number         string
 	DisplayName    string
 	Password       string
 	CallTimeout    int
-	Contact        string
 	UserContext    string
 	CallerIDName   string
 	CallerIDNumber string
 	Enabled        bool
-	Version        uint64
+	Revision       uint64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -43,21 +42,21 @@ func (s *Store) Devices() *DeviceRepository {
 	return &DeviceRepository{db: s.db}
 }
 
-func (r *DeviceRepository) GetDevice(ctx context.Context, domain, extension string) (*Device, error) {
+func (r *DeviceRepository) GetDevice(ctx context.Context, domain, number string) (*Device, error) {
 	domain = normalizeFlowDomain(domain)
-	extension = strings.TrimSpace(extension)
-	if extension == "" {
+	number = strings.TrimSpace(number)
+	if number == "" {
 		return nil, ErrDeviceNotFound
 	}
 	var row model.Device
 	err := r.db.WithContext(ctx).
-		Where("domain = ? AND extension = ?", domain, extension).
+		Where("domain = ? AND number = ?", domain, number).
 		First(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDeviceNotFound
 		}
-		return nil, fmt.Errorf("get device %s/%s: %w", domain, extension, err)
+		return nil, fmt.Errorf("get device %s/%s: %w", domain, number, err)
 	}
 	device := deviceFromModel(row)
 	return &device, nil
@@ -68,7 +67,7 @@ func (r *DeviceRepository) ListDevices(ctx context.Context, domain string) ([]De
 	var rows []model.Device
 	if err := r.db.WithContext(ctx).
 		Where("domain = ?", domain).
-		Order("extension").
+		Order("number").
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list devices %s: %w", domain, err)
 	}
@@ -76,8 +75,7 @@ func (r *DeviceRepository) ListDevices(ctx context.Context, domain string) ([]De
 }
 
 // CountDevices reports how many device rows exist for a domain, including
-// disabled rows. It lets the directory provider distinguish "domain not
-// migrated yet" from "user disabled/removed".
+// disabled rows.
 func (r *DeviceRepository) CountDevices(ctx context.Context, domain string) (int64, error) {
 	domain = normalizeFlowDomain(domain)
 	var count int64
@@ -91,8 +89,8 @@ func (r *DeviceRepository) CountDevices(ctx context.Context, domain string) (int
 
 func (r *DeviceRepository) CreateDevice(ctx context.Context, device Device) error {
 	device.Domain = normalizeFlowDomain(device.Domain)
-	device.Extension = strings.TrimSpace(device.Extension)
-	if err := r.ensureNoTrunkConflict(ctx, device.Domain, device.Extension); err != nil {
+	device.Number = strings.TrimSpace(device.Number)
+	if err := r.ensureNoTrunkConflict(ctx, device.Domain, device.Number); err != nil {
 		return err
 	}
 	row := newDeviceModel(device)
@@ -100,62 +98,61 @@ func (r *DeviceRepository) CreateDevice(ctx context.Context, device Device) erro
 		if isDuplicateKey(err) {
 			return ErrDeviceExists
 		}
-		return fmt.Errorf("create device %s/%s: %w", device.Domain, device.Extension, err)
+		return fmt.Errorf("create device %s/%s: %w", device.Domain, device.Number, err)
 	}
 	return nil
 }
 
 func (r *DeviceRepository) UpdateDevice(ctx context.Context, device Device) error {
 	device.Domain = normalizeFlowDomain(device.Domain)
-	device.Extension = strings.TrimSpace(device.Extension)
-	if err := r.ensureNoTrunkConflict(ctx, device.Domain, device.Extension); err != nil {
+	device.Number = strings.TrimSpace(device.Number)
+	if err := r.ensureNoTrunkConflict(ctx, device.Domain, device.Number); err != nil {
 		return err
 	}
 	query := r.db.WithContext(ctx).Model(&model.Device{}).
-		Where("domain = ? AND extension = ?", device.Domain, device.Extension)
-	if device.Version > 0 {
-		query = query.Where("version = ?", device.Version)
+		Where("domain = ? AND number = ?", device.Domain, device.Number)
+	if device.Revision > 0 {
+		query = query.Where("revision = ?", device.Revision)
 	}
 	result := query.Updates(map[string]any{
 		"display_name":     device.DisplayName,
 		"password":         device.Password,
 		"call_timeout":     device.CallTimeout,
-		"contact":          device.Contact,
 		"user_context":     device.UserContext,
 		"caller_id_name":   device.CallerIDName,
 		"caller_id_number": device.CallerIDNumber,
 		"enabled":          device.Enabled,
-		"version":          gorm.Expr("version + 1"),
+		"revision":         gorm.Expr("revision + 1"),
 	})
 	if result.Error != nil {
-		return fmt.Errorf("update device %s/%s: %w", device.Domain, device.Extension, result.Error)
+		return fmt.Errorf("update device %s/%s: %w", device.Domain, device.Number, result.Error)
 	}
 	if result.RowsAffected > 0 {
 		return nil
 	}
 	var row model.Device
-	if err := r.db.WithContext(ctx).Select("version").
-		Where("domain = ? AND extension = ?", device.Domain, device.Extension).
+	if err := r.db.WithContext(ctx).Select("revision").
+		Where("domain = ? AND number = ?", device.Domain, device.Number).
 		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrDeviceNotFound
 		}
-		return fmt.Errorf("check device %s/%s: %w", device.Domain, device.Extension, err)
+		return fmt.Errorf("check device %s/%s: %w", device.Domain, device.Number, err)
 	}
-	if device.Version > 0 {
-		return ErrVersionConflict
+	if device.Revision > 0 {
+		return ErrRevisionConflict
 	}
 	return nil
 }
 
-// ensureNoTrunkConflict prevents a device extension from colliding with a
+// ensureNoTrunkConflict prevents a device number from colliding with a
 // remote-register trunk username in the same directory domain.
-func (r *DeviceRepository) ensureNoTrunkConflict(ctx context.Context, domain, extension string) error {
+func (r *DeviceRepository) ensureNoTrunkConflict(ctx context.Context, domain, number string) error {
 	var count int64
 	if err := r.db.WithContext(ctx).Model(&model.Trunk{}).
-		Where("domain = ? AND mode = ? AND register_user = ?", domain, string(TrunkModeRemoteRegister), extension).
+		Where("domain = ? AND trunk_mode = ? AND register_user = ?", domain, string(TrunkModeRemoteRegister), number).
 		Count(&count).Error; err != nil {
-		return fmt.Errorf("check trunk user conflict %s/%s: %w", domain, extension, err)
+		return fmt.Errorf("check trunk user conflict %s/%s: %w", domain, number, err)
 	}
 	if count > 0 {
 		return ErrDirectoryUserExists
@@ -163,14 +160,14 @@ func (r *DeviceRepository) ensureNoTrunkConflict(ctx context.Context, domain, ex
 	return nil
 }
 
-func (r *DeviceRepository) DeleteDevice(ctx context.Context, domain, extension string) error {
+func (r *DeviceRepository) DeleteDevice(ctx context.Context, domain, number string) error {
 	domain = normalizeFlowDomain(domain)
-	extension = strings.TrimSpace(extension)
+	number = strings.TrimSpace(number)
 	result := r.db.WithContext(ctx).
-		Where("domain = ? AND extension = ?", domain, extension).
+		Where("domain = ? AND number = ?", domain, number).
 		Delete(&model.Device{})
 	if result.Error != nil {
-		return fmt.Errorf("delete device %s/%s: %w", domain, extension, result.Error)
+		return fmt.Errorf("delete device %s/%s: %w", domain, number, result.Error)
 	}
 	if result.RowsAffected == 0 {
 		return ErrDeviceNotFound
@@ -180,7 +177,7 @@ func (r *DeviceRepository) DeleteDevice(ctx context.Context, domain, extension s
 
 func (r *DeviceRepository) ListAllDevices(ctx context.Context) ([]Device, error) {
 	var rows []model.Device
-	if err := r.db.WithContext(ctx).Order("domain, extension").Find(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Order("domain, number").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list all devices: %w", err)
 	}
 	return devicesFromModels(rows), nil
@@ -189,16 +186,15 @@ func (r *DeviceRepository) ListAllDevices(ctx context.Context) ([]Device, error)
 func deviceFromModel(row model.Device) Device {
 	return Device{
 		Domain:         row.Domain,
-		Extension:      row.Extension,
+		Number:         row.Number,
 		DisplayName:    row.DisplayName,
 		Password:       row.Password,
 		CallTimeout:    row.CallTimeout,
-		Contact:        row.Contact,
 		UserContext:    row.UserContext,
 		CallerIDName:   row.CallerIDName,
 		CallerIDNumber: row.CallerIDNumber,
 		Enabled:        row.Enabled,
-		Version:        row.Version,
+		Revision:       row.Revision,
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
@@ -215,15 +211,14 @@ func devicesFromModels(rows []model.Device) []Device {
 func newDeviceModel(device Device) model.Device {
 	return model.Device{
 		Domain:         device.Domain,
-		Extension:      device.Extension,
+		Number:         device.Number,
 		DisplayName:    device.DisplayName,
 		Password:       device.Password,
 		CallTimeout:    device.CallTimeout,
-		Contact:        device.Contact,
 		UserContext:    device.UserContext,
 		CallerIDName:   device.CallerIDName,
 		CallerIDNumber: device.CallerIDNumber,
 		Enabled:        device.Enabled,
-		Version:        1,
+		Revision:       1,
 	}
 }

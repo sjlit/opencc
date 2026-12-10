@@ -1,5 +1,11 @@
 # HTTP API
 
+> **v2 user/device model.** `extension` is now `device.number`; `agent` is a
+> read-only view of `user.role=agent` plus runtime ACD state. See
+> `docs/glossary.md` and `docs/migration-user-device.md` for the field map.
+> Examples below use the v2 names; older screenshots or client code may still
+> use `extension`, `call_uuid`, `leg_uuid` or `status`.
+
 基础地址：`http://127.0.0.1:32180`
 
 除 `/healthz`、`/readyz`、`/fs/xml` 外，`/api/v1/*` 需要 Bearer JWT：
@@ -44,7 +50,8 @@ Content-Type: application/json
     "username": "admin",
     "display_name": "Administrator",
     "role": "admin",
-    "extension": "",
+    "primary_device_number": "",
+    "acd_enabled": false,
     "enabled": true
   }
 }
@@ -107,7 +114,8 @@ DELETE /api/v1/users/{id}
   "password": "Pwd#12345",
   "display_name": "Alice",
   "role": "agent",
-  "extension": "1001",
+  "primary_device_number": "1001",
+  "acd_enabled": true,
   "enabled": true
 }
 ```
@@ -115,8 +123,8 @@ DELETE /api/v1/users/{id}
 - `username` 全局唯一，不可修改；
 - 密码 8–72 字节，使用 bcrypt 存储；
 - `role`：`admin` / `supervisor` / `agent`；
-- `extension` 可选；必须指向同 domain 下已启用的设备，且非空时不能与其他账号重复；
-- `PUT` 必须带 `version`，冲突返回 `409 USER_VERSION_CONFLICT`；
+- `primary_device_number` 可选；必须指向同 domain 下已启用的设备，且非空时不能与其他账号重复；
+- `PUT` 必须带 `revision`，冲突返回 `409 USER_REVISION_CONFLICT`；
 - 密码和密码 hash 不会出现在任何响应中；
 - 禁止删除/禁用自己，也禁止删除或降级最后一个启用的 admin；
 - 并发更新/删除 admin 时会在数据库层锁住本 domain 的启用 admin，避免出现 0 admin。
@@ -125,8 +133,8 @@ DELETE /api/v1/users/{id}
 
 - `404 USER_NOT_FOUND`；
 - `409 USER_EXISTS`：username 已存在；
-- `409 EXTENSION_IN_USE`：extension 已绑定其他账号；
-- `409 USER_VERSION_CONFLICT`：版本冲突；
+- `409 PRIMARY_DEVICE_IN_USE`：primary_device_number 已绑定其他账号；
+- `409 USER_REVISION_CONFLICT`：版本冲突；
 - `409 LAST_ADMIN`：操作会导致 domain 没有启用 admin。
 
 ### 审计日志
@@ -161,8 +169,8 @@ GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 | system/config/reload、system/config/status、system/status | ✅ | ❌ | ❌ |
 | CDR、calls、monitors、queues、agents 查询 | ✅ | ✅ | ❌ |
 | originate / hangup / transfer / hold / mute | ✅ | ✅ | ❌ |
-| 显式 `/extensions/{ext}/...` 控制 | ✅ | ✅ | ❌ |
-| 自服务 `/extension/...`、`/agent/...` | ✅ | ✅ | ✅ |
+| 显式 `/devices/{number}/...` 控制 | ✅ | ✅ | ❌ |
+| 自服务 `/me/device/...`、`/me/agent/...` | ✅ | ✅ | ✅ |
 | `/auth/me`、`/auth/password`、`/api/v1/version` | ✅ | ✅ | ✅ |
 
 agent 只能操作 token 绑定的分机；显式分机控制和全局呼叫控制仅 admin/supervisor。
@@ -192,19 +200,19 @@ Content-Type: application/json
 {
   "event": "register",
   "domain": "tenant-a.com",
-  "extension": "1001",
+  "device_number": "1001",
   "contact": "sip:1001@203.0.113.10:5060",
-  "received": "203.0.113.10:5060",
+  "received_from": "203.0.113.10:5060",
   "user_agent": "MicroSIP/3.21.3",
   "profile": "edge",
   "registrar": "kamailio-1",
-  "expires": 300
+  "expires_in_seconds": 300
 }
 ```
 
 - `event`：`register` / `unregister` / `expire`；
-- `expires <= 0` 等同注销；
-- `unregister` / `expire` 只需要 `domain` 和 `extension`；
+- `expires_in_seconds <= 0` 等同注销；
+- `unregister` / `expire` 只需要 `domain` 和 `device_number`；
 - 成功返回 `204 No Content`；
 - 鉴权使用 `telephony.edge.push_token` 或 `telephony.edge.allowed_cidrs`，两者都未配置时接口拒绝所有请求；
 - 注册状态按 `expires` 惰性过期；不提供周期性全量同步。opencc 重启后，分机在下次 REGISTER 前显示为未注册，ACD 不会分配。
@@ -227,11 +235,11 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 {
   "generation": 12,
   "loaded_at": "2026-12-09T10:00:00+08:00",
-  "devices": 2,
-  "inbound_routes": 1,
-  "trunks": 3,
-  "outbound_routes": 2,
-  "queues": 2,
+  "device_count": 2,
+  "inbound_route_count": 1,
+  "trunk_count": 3,
+  "outbound_route_count": 2,
+  "queue_count": 2,
   "last_attempt_at": "2026-12-09T10:01:00+08:00",
   "last_error": "",
   "consecutive_failures": 0,
@@ -283,9 +291,9 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 ```http
 GET    /api/v1/devices
 POST   /api/v1/devices
-GET    /api/v1/devices/{extension}
-PUT    /api/v1/devices/{extension}
-DELETE /api/v1/devices/{extension}
+GET    /api/v1/devices/{number}
+PUT    /api/v1/devices/{number}
+DELETE /api/v1/devices/{number}
 ```
 
 创建：
@@ -293,11 +301,10 @@ DELETE /api/v1/devices/{extension}
 ```json
 POST /api/v1/devices
 {
-  "extension": "15626585645",
+  "number": "15626585645",
   "display_name": "pjsua A",
   "password": "Pwd#15626585645",
   "call_timeout": 30,
-  "contact": "",
   "user_context": "default",
   "caller_id_name": "pjsua A",
   "caller_id_number": "15626585645",
@@ -305,9 +312,9 @@ POST /api/v1/devices
 }
 ```
 
-- 响应不返回 `password`，只返回 `password_set: true/false` 和 `version`；
+- 响应不返回 `password`，只返回 `password_set: true/false` 和 `revision`；
 - 列表会返回 disabled 设备；`/fs/xml` directory 只返回 enabled 设备；
-- `PUT` 必须带 `version`，版本不匹配返回 `409 CONFIG_VERSION_CONFLICT`；
+- `PUT` 必须带 `revision`，版本不匹配返回 `409 CONFIG_REVISION_CONFLICT`；
 - `PUT` 时 `password` 为空表示保留原密码，`enabled` 省略表示保留原值，其他字段按请求替换；
 - `contact` 目前只保存，directory 的 domain dial-string 仍使用默认值；
 - 新增/修改后下一次 REGISTER/认证立即生效；已经存在的注册不会被主动踢掉，
@@ -317,8 +324,8 @@ POST /api/v1/devices
 错误码：
 
 - `404 DEVICE_NOT_FOUND`：设备不存在；
-- `409 DEVICE_EXISTS`：同 domain/extension 已存在；
-- `400 INVALID_ARGUMENT`：extension/password/timeout 等非法；
+- `409 DEVICE_EXISTS`：同 domain/number 已存在；
+- `400 INVALID_ARGUMENT`：number/password/call_timeout 等非法；
 - `503 DEVICE_STORE_UNAVAILABLE`：设备存储未配置；
 - `504 DEVICE_STORE_TIMEOUT`：数据库请求超时；
 - `500 DEVICE_STORE_ERROR`：数据库或内部错误。
@@ -353,7 +360,7 @@ POST /api/v1/inbound-routes
 - 创建/更新时校验 flow/version 是否存在且 enabled；
 - 路由禁用或删除后，该被叫号码回到 `default` flow；
 - `/fs/xml` 读取内存配置快照，修改成功后自动重建，不需要重启；
-- `PUT` 必须带 `version`，冲突返回 `409 CONFIG_VERSION_CONFLICT`。
+- `PUT` 必须带 `revision`，冲突返回 `409 CONFIG_REVISION_CONFLICT`。
 
 错误码：
 
@@ -368,7 +375,7 @@ trunk 是外呼线路，全部配置存数据库，支持三种模式：
 
 - `peer`：点对点/IP 白名单，不注册；
 - `register`：FreeSWITCH 注册到外部线路；
-- `remote-register`：外部网关注册到 FreeSWITCH。
+- `remote_register`：外部网关注册到 FreeSWITCH。
 
 ```http
 GET    /api/v1/trunks
@@ -384,7 +391,7 @@ DELETE /api/v1/trunks/{name}
 ```json
 {
   "name": "carrier-a",
-  "mode": "register",
+  "trunk_mode": "register",
   "profile": "default",
   "gateway_name": "carrier-a",
   "proxy": "sip.carrier.example:5060",
@@ -399,12 +406,12 @@ DELETE /api/v1/trunks/{name}
 }
 ```
 
-remote-register 示例：
+remote_register 示例：
 
 ```json
 {
   "name": "customer-gw",
-  "mode": "remote-register",
+  "trunk_mode": "remote_register",
   "register_user": "gw100",
   "register_password": "secret",
   "caller_id_number": "gw100",
@@ -419,13 +426,13 @@ remote-register 示例：
 - `gateway_name` 省略时按 domain+name 自动生成；
 - `peer` 不保存用户名密码，按 IP 白名单；
 - `register` 必须提供 `proxy`、`username`、`password`；
-- `remote-register` 不生成 gateway，`register_user/password` 会合并进 directory；
-- trunk 的 `register_user` 不能与同 domain 的 device extension 冲突；
+- `remote_register` 不生成 gateway，`register_user/password` 会合并进 directory；
+- trunk 的 `register_user` 不能与同 domain 的 device number 冲突；
 - 密码不回显，只返回 `password_set` / `register_password_set`；
-- `PUT` 必须带 `version`，冲突返回 `409 CONFIG_VERSION_CONFLICT`；
+- `PUT` 必须带 `revision`，冲突返回 `409 CONFIG_REVISION_CONFLICT`；
 - trunk 变更后 opencc 会刷新配置快照，并触发 `reloadxml` + `sofia profile <profile> rescan`；
 - 删除/禁用 gateway 会先 `killgw`；
-- `GET .../state` 返回 remote-register 的 SIP 注册状态，或 register gateway 的
+- `GET .../state` 返回 remote_register 的 SIP 注册状态，或 register gateway 的
   `sofia status gateway` 文本。
 
 错误码：
@@ -433,8 +440,8 @@ remote-register 示例：
 - `404 TRUNK_NOT_FOUND`；
 - `409 TRUNK_EXISTS`；
 - `409 TRUNK_IN_USE`：仍有 outbound route 引用；
-- `409 DIRECTORY_USER_EXISTS`：remote-register 用户名与设备冲突；
-- `409 CONFIG_VERSION_CONFLICT`；
+- `409 DIRECTORY_USER_EXISTS`：remote_register 用户名与设备冲突；
+- `409 CONFIG_REVISION_CONFLICT`；
 - `400 INVALID_ARGUMENT`：模式字段组合或号码格式非法；
 - `503 TRUNK_STORE_UNAVAILABLE`。
 
@@ -464,9 +471,9 @@ DELETE /api/v1/outbound-routes/{name}
 
 - 匹配规则：最长 `match_prefix` 优先，同前缀按 `priority`；
 - 被叫处理：先去掉 `strip_digits` 位，再拼 `prepend`；
-- `caller_id_mode`：`trunk` / `extension` / `custom`；
+- `caller_id_mode`：`trunk` / `device` / `custom`；
 - `trunk_name` 必须是同 domain 下 enabled 的 trunk；
-- `PUT` 必须带 `version`；
+- `PUT` 必须带 `revision`；
 - 不支持正则，只有前缀匹配。
 
 ## 流程管理
@@ -494,10 +501,10 @@ POST /api/v1/flows
   "name": "support ivr",
   "start": "start",
   "nodes": [
-    {"id":"start","runable":"start","nexts":[{"result":"@success","target":"queue"}]},
-    {"id":"queue","runable":"queue","args":{"queue":"support"},
-     "nexts":[{"result":"@timeout","target":"hangup"}]},
-    {"id":"hangup","runable":"hangup","args":{"cause":"NORMAL_CLEARING"}}
+    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
+    {"id":"queue","runnable":"queue","arguments":{"queue_name":"support"},
+     "transitions":[{"result":"@timeout","next":"hangup"}]},
+    {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
   ]
 }
 ```
@@ -514,7 +521,7 @@ POST /api/v1/flows
 
 - `404 FLOW_NOT_FOUND`：流程或版本不存在；
 - `409 FLOW_EXISTS`：同 domain 下 flow_id 已存在；
-- `400 FLOW_INVALID`：节点、目标、runable 或 queue 参数非法；
+- `400 FLOW_INVALID`：节点、目标、runnable 或 queue_name 参数非法；
 - `503 FLOW_STORE_UNAVAILABLE`：流程存储未配置；
 - `500 FLOW_STORE_ERROR`：数据库或内部错误。
 
@@ -537,34 +544,38 @@ PUT    /api/v1/queues/{name}/members
 ```json
 {
   "name": "support",
-  "strategy": "longest-idle-agent",
-  "max_wait": 120,
-  "ring_timeout": 30,
-  "retry_delay": 5,
-  "wrap_up": 15,
-  "max_waiting": 100,
-  "service_level": 20,
+  "strategy": "longest_idle_agent",
+  "max_wait_seconds": 120,
+  "ring_timeout_seconds": 30,
+  "retry_delay_seconds": 5,
+  "wrap_up_seconds": 15,
+  "max_waiting_calls": 100,
+  "service_level_target_seconds": 20,
   "moh": "local_stream://default",
   "tts_engine": "tts_commandline",
   "tts_voice": "zh",
   "announce_template": "您当前排在第{position}位，请稍候。",
-  "announce_interval": 30,
+  "announce_interval_seconds": 30,
   "enabled": true,
   "members": [
-    {"extension": "1001", "penalty": 0, "enabled": true},
-    {"extension": "1002", "penalty": 1, "enabled": true}
+    {"user_id": 1, "penalty": 0, "enabled": true},
+    {"user_id": 2, "penalty": 1, "enabled": true}
   ]
 }
 ```
 
 - `PUT` 是完整替换：未提供的字段使用默认值，未提供 `members` 会清空成员；
   仅更新成员请使用 `PUT .../members`；
-- `PUT` 和 `PUT .../members` 必须带 `version`，冲突返回 `409 CONFIG_VERSION_CONFLICT`；
+- `PUT` 和 `PUT .../members` 必须带 `revision`，冲突返回 `409 CONFIG_REVISION_CONFLICT`；
 - 队列成员必须是同 domain 下存在的设备；
 - 服务写入 `queues`/`queue_members` 后调用 ACD `ReloadQueue`；
-- `strategy` 支持 `longest-idle-agent`、`round-robin`；
+- `strategy` 支持 `longest_idle_agent`、`round_robin`；
 - `penalty` 越小优先级越高；
-- `max_wait` 秒；`ring_timeout` 最大 55 秒；`max_waiting=0` 表示不限制；
+- `max_wait_seconds` 为等待秒数；`ring_timeout_seconds` 最大 55 秒；
+  `max_waiting_calls > 0` 为显式等待上限（最大 10000）；`0` 表示按队列 enabled
+  成员数自动取 `2 × 成员数`（最小 20、最大 1000）；`-1` 表示不限制；
+- `acd.max_waiting_calls_per_domain` 可限制同一 domain 下所有队列的等待人数
+  总和，`0` 表示不启用；建议按 1.5~2 × 该域坐席数配置；
 - `moh` 默认 `local_stream://default`；设为 `none` 关闭等待音乐；
 - TTS 播报通过 FreeSWITCH `speak:tts_commandline|<voice>|<text>` 执行，
   `tts_engine` 默认 `tts_commandline`；
@@ -586,20 +597,22 @@ GET /api/v1/queues/{name}/state
   "domain": "ssa.dialme.cn",
   "name": "support",
   "enabled": true,
-  "strategy": "longest-idle-agent",
-  "waiting": 2,
+  "strategy": "longest_idle_agent",
+  "max_waiting_calls": 100,
+  "waiting_calls": 2,
   "longest_wait_seconds": 42,
-  "assigned": 1,
+  "assigned_agents": 1,
   "agents": {
     "total": 3,
     "available": 1,
+    "not_ready": 0,
     "paused": 1,
     "wrap_up": 0,
     "busy": 1,
     "logged_out": 0
   },
   "stats": {
-    "offered": 9,
+    "enqueued": 9,
     "answered": 5,
     "abandoned": 1,
     "timeout": 2,
@@ -608,11 +621,12 @@ GET /api/v1/queues/{name}/state
 }
 ```
 
-- `waiting` 是当前在队列中等待的 caller 数；已经分配给坐席、正在振铃/通话的不算 waiting；
-- `assigned` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
+- `waiting_calls` 是当前在队列中等待的 caller 数；已经分配给坐席、正在振铃/通话的不算 waiting；
+- `max_waiting_calls` 是当前生效的等待上限（`0` 自动值解析后的结果；`-1` 表示不限制）；
+- `assigned_agents` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
 - `agents.total` 只统计 enabled 的队列成员；`available` 表示当前可被 ACD 分配；
-- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；
-- `longest_wait_seconds` 是当前 waiting caller 中最长等待秒数。
+- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；
+- `longest_wait_seconds` 是当前 waiting_calls 中最长等待秒数。
 
 队列错误码：
 
@@ -624,33 +638,33 @@ GET /api/v1/queues/{name}/state
 ## 分机控制（推荐）
 
 业务调用方使用分机号控制，不需要保存 `call_id`。分机在 **domain 内** 唯一；
-同一分机号可以出现在多个 domain。一个 `{domain, extension}` 同一时间最多
+同一分机号可以出现在多个 domain。一个 `{domain, number}` 同一时间最多
 一个活跃通话；振铃、通话、保持期间都视为 busy。
 
 显式指定分机：
 
 ```http
-GET  /api/v1/extensions/{ext}
-POST /api/v1/extensions/{ext}/answer
-POST /api/v1/extensions/{ext}/hangup
-POST /api/v1/extensions/{ext}/transfer
-POST /api/v1/extensions/{ext}/hold
-POST /api/v1/extensions/{ext}/unhold
-POST /api/v1/extensions/{ext}/mute
-POST /api/v1/extensions/{ext}/unmute
+GET  /api/v1/devices/{number}
+POST /api/v1/devices/{number}/answer
+POST /api/v1/devices/{number}/hangup
+POST /api/v1/devices/{number}/transfer
+POST /api/v1/devices/{number}/hold
+POST /api/v1/devices/{number}/unhold
+POST /api/v1/devices/{number}/mute
+POST /api/v1/devices/{number}/unmute
 ```
 
 如果登录账号绑定了分机，可以省略 `{ext}`，直接使用当前账号的分机：
 
 ```http
-GET  /api/v1/extension
-POST /api/v1/extension/answer
-POST /api/v1/extension/hangup
-POST /api/v1/extension/transfer
-POST /api/v1/extension/hold
-POST /api/v1/extension/unhold
-POST /api/v1/extension/mute
-POST /api/v1/extension/unmute
+GET  /api/v1/me/device
+POST /api/v1/me/device/answer
+POST /api/v1/me/device/hangup
+POST /api/v1/me/device/transfer
+POST /api/v1/me/device/hold
+POST /api/v1/me/device/unhold
+POST /api/v1/me/device/mute
+POST /api/v1/me/device/unmute
 ```
 
 账号没有绑定分机时，自服务接口返回 `400 USER_EXTENSION_REQUIRED`。
@@ -658,14 +672,14 @@ POST /api/v1/extension/unmute
 ### 查询分机状态
 
 ```http
-GET /api/v1/extensions/1001
+GET /api/v1/devices/1001
 ```
 
 空闲：
 
 ```json
 {
-  "extension": "1001",
+  "number": "1001",
   "domain": "ssa.dialme.cn",
   "state": "idle",
   "registration": {
@@ -673,7 +687,7 @@ GET /api/v1/extensions/1001
     "contact": "sip:1001@192.168.6.76:5062",
     "user_agent": "pjsua",
     "profile": "default",
-    "node": "fs1",
+    "registrar": "fs1",
     "network_ip": "192.168.6.76",
     "network_port": 5062,
     "registered_at": "2026-12-08T10:00:00+08:00",
@@ -688,7 +702,7 @@ GET /api/v1/extensions/1001
 
 ```json
 {
-  "extension": "1001",
+  "number": "1001",
   "domain": "ssa.dialme.cn",
   "state": "idle",
   "registration": {"registered": false}
@@ -699,7 +713,7 @@ GET /api/v1/extensions/1001
 
 ```json
 {
-  "extension": "1001",
+  "number": "1001",
   "domain": "ssa.dialme.cn",
   "state": "talking",
   "registration": {"registered": true},
@@ -710,7 +724,7 @@ GET /api/v1/extensions/1001
     "direction": "inbound",
     "peer": "13800138000",
     "leg_id": "e3a1...",
-    "role": "agent",
+    "leg_role": "agent",
     "started_at": "2026-12-07T15:20:00+08:00"
   }
 }
@@ -719,22 +733,18 @@ GET /api/v1/extensions/1001
 `state` 取值：`idle`、`reserved`、`ringing`、`talking`、`held`。
 `reserved` 表示分机已被某个待建立的呼叫占用，通常只出现很短暂的时间。
 
-如果该分机已作为 ACD 坐席登录，响应会额外带 `agent`：
+如果该设备当前登录了 ACD 用户，响应会额外带 `current_user`：
 
 ```json
 {
-  "extension": "1001",
+  "number": "1001",
   "domain": "ssa.dialme.cn",
   "state": "idle",
-  "agent": {
-    "domain": "ssa.dialme.cn",
-    "extension": "1001",
-    "state": "available",
-    "since": "2026-12-08T10:00:00+08:00",
-    "stats": {"answered": 12, "missed": 1, "talk_seconds": 3600}
-  }
+  "current_user": {"user_id": 1, "acd_state": "available"}
 }
 ```
+
+完整的坐席状态见 `GET /api/v1/agents` 或 `GET /api/v1/users/{id}`。
 
 `agent.state` 取值：`logged_out`、`available`、`paused`、`wrap_up`。
 `wrap_up` 由 `wrap_up_until` 派生，不是持久状态。分机的 `state` 和
@@ -745,19 +755,19 @@ GET /api/v1/extensions/1001
 
 ```http
 GET  /api/v1/agents
-POST /api/v1/extensions/1001/agent/login
-POST /api/v1/extensions/1001/agent/logout
-POST /api/v1/extensions/1001/agent/pause?reason=break
-POST /api/v1/extensions/1001/agent/resume
+POST /api/v1/devices/1001/agent/login   {"user_id": 1}
+POST /api/v1/devices/1001/agent/logout
+POST /api/v1/devices/1001/agent/pause?reason=break
+POST /api/v1/devices/1001/agent/resume
 ```
 
 账号绑定分机后，可使用自服务路径（无需传 `1001`）：
 
 ```http
-POST /api/v1/agent/login
-POST /api/v1/agent/logout
-POST /api/v1/agent/pause?reason=break
-POST /api/v1/agent/resume
+POST /api/v1/me/agent/login
+POST /api/v1/me/agent/logout
+POST /api/v1/me/agent/pause?reason=break
+POST /api/v1/me/agent/resume
 ```
 
 - `login` 后坐席才参与 ACD 分配；默认新设备是 `logged_out`；
@@ -769,13 +779,13 @@ POST /api/v1/agent/resume
 
 ```json
 {
-  "status": "agent_paused",
+  "result": "agent_paused",
   "agent": {
-    "extension": "1001",
+    "user_id": 1,
     "domain": "ssa.dialme.cn",
-    "state": "paused",
+    "acd_state": "paused",
     "pause_reason": "break",
-    "since": "2026-12-08T10:05:00+08:00",
+    "state_since": "2026-12-08T10:05:00+08:00",
     "stats": {"answered": 12, "missed": 1, "talk_seconds": 3600}
   }
 }
@@ -784,7 +794,7 @@ POST /api/v1/agent/resume
 ### 挂断
 
 ```http
-POST /api/v1/extensions/1001/hangup?cause=USER_BUSY
+POST /api/v1/devices/1001/hangup?cause=USER_BUSY
 ```
 
 MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客户回队列”的策略。
@@ -792,7 +802,7 @@ MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客�
 ### 转接
 
 ```http
-POST /api/v1/extensions/1001/transfer
+POST /api/v1/devices/1001/transfer
 Content-Type: application/json
 
 {
@@ -805,9 +815,9 @@ Content-Type: application/json
 转接，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`；跨 domain 能力后续
 配合平台管理员角色再开放。
 
-默认 `mode=extension`：opencc 自己 originate 目标分机，目标应答后执行
+默认 `mode=device`：opencc 自己 originate 目标分机，目标应答后执行
 `uuid_bridge`，不依赖 `default` context 或外部 Lua/dialplan。目标 leg 会带上
-`cc_extension`、`cc_domain` 和当前 `cc_call_uuid`，因此分机 API 可以直接看到
+`cc_device_number`、`cc_domain` 和当前 `cc_call_id`，因此分机 API 可以直接看到
 目标分机。
 
 - 分机有两方通话时：目标分机桥接到分机的对端 leg，桥接完成后释放分机自己的
@@ -830,10 +840,10 @@ Content-Type: application/json
 ### 保持 / 静音
 
 ```http
-POST /api/v1/extensions/1001/hold
-POST /api/v1/extensions/1001/unhold
-POST /api/v1/extensions/1001/mute
-POST /api/v1/extensions/1001/unmute
+POST /api/v1/devices/1001/hold
+POST /api/v1/devices/1001/unhold
+POST /api/v1/devices/1001/mute
+POST /api/v1/devices/1001/unmute
 ```
 
 - `hold/unhold` 操作对端 leg；
@@ -843,8 +853,8 @@ POST /api/v1/extensions/1001/unmute
 
 ```json
 {
-  "status": "hangup_requested",
-  "extension": "1001",
+  "result": "hangup_requested",
+  "device_number": "1001",
   "domain": "ssa.dialme.cn",
   "call_id": "2f1c...",
   "node": "fs1"
@@ -889,9 +899,9 @@ GET /api/v1/calls/{id}?node=fs1
 - Call 的唯一标识是 `{node, id}`。同一个 `id` 可能出现在多个节点，
   此时查询详情必须传 `node`，否则返回 `409 CALL_AMBIGUOUS`。
 - `CallInfo` 中 `domain` 是 owner domain；`leg_details[].domain` 是该 leg
-  实际所属 domain。`legs` 是 leg 总数（包含已销毁的 leg），`active_legs` 是
-  当前活跃 leg 数；`leg_details` 保留完整 leg 历史，包含 `destroyed_at` 和
-  `hangup_cause`。
+  实际所属 domain。`leg_count` 是 leg 总数（包含已销毁的 leg），
+  `active_leg_count` 是当前活跃 leg 数；`legs` 保留完整 leg 历史，包含
+  `destroyed_at` 和 `hangup_cause`。
 
 ### Call 状态
 
@@ -941,10 +951,10 @@ Content-Type: application/json
 {
   "node": "fs1",
   "endpoint": "user/1000@example.com",
-  "extension": "1000",
-  "role": "callee",
-  "caller_id": "2000",
-  "timeout": 30,
+  "device_number": "1000",
+  "leg_role": "agent",
+  "caller_id_number": "2000",
+  "timeout_seconds": 30,
   "vars": {
     "cc_test": "1"
   }
@@ -954,23 +964,23 @@ Content-Type: application/json
 - `endpoint` 必填，使用 FreeSWITCH origination endpoint 语法，例如
   `user/1000@example.com`、`sofia/gateway/gw1/13800138000`。
 - domain 自动取当前登录账号，写入 `cc_domain`。
-- `extension` 可选；显式传入时关联该分机；不传且账号绑定了分机时默认使用
+- `device_number` 可选；显式传入时关联该设备；不传且账号绑定了设备时默认使用
   账号分机。设置后该 leg 会在分机 busy 时返回 `409 EXTENSION_BUSY`。
-- `role` 可选，默认 `callee`，写入 `cc_role`。
+- `role` 可选，默认 `callee`，写入 `cc_leg_role`。
 - `node` 可选；domain 只配置了一个可用节点时可省略；配置多个节点时必须显式指定。
 - `timeout` 单位秒，0 表示使用 FreeSWITCH 默认值。
-- `cc_call_uuid`、`cc_call_id`、`cc_domain`、`cc_primary` 由 opencc 自动注入，
+- `cc_call_id`、`cc_domain`、`cc_primary_leg` 由 opencc 自动注入，
   不允许覆盖。
-- `cc_call_uuid`、`cc_domain` 会自动加入 `export_vars`，保证 A/B leg 归入
+- `cc_call_id`、`cc_domain` 会自动加入 `export_vars`，保证 A/B leg 归入
   同一个 Call 并保留 domain。
 - 返回 `202 Accepted`：
 
 ```json
 {
-  "status": "originate_submitted",
+  "result": "originate_submitted",
   "domain": "ssa.dialme.cn",
   "node": "fs1",
-  "call_id": "内部 CallUUID",
+  "call_id": "内部 Call ID",
   "job_id": "FreeSWITCH Job-UUID"
 }
 ```
@@ -985,7 +995,7 @@ POST /api/v1/calls/{id}/hangup?node=fs1&cause=USER_BUSY
 
 - `cause` 可选，默认 `NORMAL_CLEARING`。
 - 挂断整个 Call：会向所有活跃 leg 发送挂断命令。
-- 成功返回 `{"status":"hangup_requested","call_id":"...","node":"..."}`。
+- 成功返回 `{"result":"hangup_requested","call_id":"...","node":"..."}`。
 
 ### 转接
 
@@ -997,19 +1007,19 @@ Content-Type: application/json
   "target": "2000",
   "target_domain": "ssa.dialme.cn",
   "context": "default",
-  "leg": "both"
+  "leg_preference": "both"
 }
 ```
 
 - `target` 必填，扩展号/目的地。
 - `target_domain` 可选；默认当前 Call 的 owner domain。当前版本只允许同
   domain，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`。
-- `mode` 可选：默认 `dialplan`；`extension` 时走 opencc originate + bridge，
+- `mode` 可选：默认 `dialplan`；`device` 时走 opencc originate + bridge，
   `target` 必须是分机号。
 - `context` 可选；仅 `mode=dialplan` 时使用 `XML` dialplan 和该 context。
-- `leg` 可选：`a`（默认）、`b`、`both`。
-- 成功返回 `{"status":"transfer_requested","call_id":"...","node":"..."}`；
-  `mode=extension` 的 `connect_id` 目前只写入日志。
+- `leg_preference` 可选：`a`（默认）、`b`、`both`。
+- 成功返回 `{"result":"transfer_requested","call_id":"...","node":"..."}`；
+  `mode=device` 的 `connect_id` 目前只写入日志。
 
 ### 保持 / 静音
 
@@ -1069,12 +1079,12 @@ Content-Type: application/json
 
 ```json
 {
-  "supervisor": "1001",
-  "target_extension": "15625229038",
+  "supervisor_device_number": "1001",
+  "target_device_number": "15625229038",
   "mode": "whisper",
-  "whisper_to": "target",
+  "whisper_side": "target",
   "dtmf_control": true,
-  "timeout": 30
+  "timeout_seconds": 30
 }
 ```
 
@@ -1082,7 +1092,7 @@ Content-Type: application/json
 
 ```json
 {
-  "supervisor": "1001",
+  "supervisor_device_number": "1001",
   "target_call_id": "f00a3838-742e-4a5f-8001-21205268774c",
   "node": "fs1",
   "mode": "listen"
@@ -1093,16 +1103,16 @@ Content-Type: application/json
 
 | 字段 | 说明 |
 |---|---|
-| `supervisor` | 可选，班长分机；不传时使用当前账号绑定分机；必须在 `devices` 中存在且启用 |
-| `target_extension` | 被监听分机，和 `target_call_id` 二选一 |
-| `target_call_id` | 被监听 Call ID，和 `target_extension` 二选一 |
+| `supervisor_device_number` | 可选，班长设备号；不传时使用当前账号绑定分机；必须在 `devices` 中存在且启用 |
+| `target_device_number` | 被监听分机，和 `target_call_id` 二选一 |
+| `target_call_id` | 被监听 Call ID，和 `target_device_number` 二选一 |
 | `node` | 仅 `target_call_id` 时可选；多节点同名时必填 |
 | `mode` | `listen` / `whisper` / `barge`，默认 `listen` |
-| `whisper_to` | `target` / `peer`，仅 `whisper` 有效，默认 `target` |
+| `whisper_side` | `target` / `peer`，仅 `whisper` 有效，默认 `target` |
 | `dtmf_control` | 是否允许班长用 DTMF 切换模式，默认 `true` |
-| `timeout` | supervisor 振铃超时秒数，默认 30，范围 5～120 |
+| `timeout_seconds` | supervisor 振铃超时秒数，默认 30，范围 5～120 |
 
-`whisper_to`：
+`whisper_side`：
 
 - `target`：只让被监听 leg 听到班长（通常是坐席）；
 - `peer`：只让对端 leg 听到班长（通常是客户）。
@@ -1111,18 +1121,18 @@ Content-Type: application/json
 
 ```json
 {
-  "status": "monitor_requested",
+  "result": "monitor_requested",
   "monitor": {
     "id": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
     "domain": "ssa.dialme.cn",
     "node": "fs1",
-    "supervisor": "1001",
-    "supervisor_leg": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
+    "supervisor_device_number": "1001",
+    "supervisor_leg_id": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
     "target_call_id": "7caaf25f-6737-4185-9965-6bfc71bdb620",
-    "target_extension": "15625229038",
-    "target_leg": "9abf2f8e-4d50-4e0a-abde-8e6c28e04ecc",
+    "target_device_number": "15625229038",
+    "target_leg_id": "9abf2f8e-4d50-4e0a-abde-8e6c28e04ecc",
     "mode": "whisper",
-    "whisper_to": "target",
+    "whisper_side": "target",
     "dtmf_control": true,
     "state": "originating",
     "job_id": "a2d9db38-dec5-4927-b918-4e99e656a298",
@@ -1132,7 +1142,7 @@ Content-Type: application/json
 ```
 
 `originate` 是异步的；`state` 会从 `originating` 变为 `active`，也可能会变为
-`failed`（未接听、supervisor 不可达等）。`supervisor_leg` 在 FreeSWITCH 创建
+`failed`（未接听、supervisor 不可达等）。`supervisor_leg_id` 在 FreeSWITCH 创建
 channel 后出现，正常情况下等于 `id`。
 
 ### 查询
@@ -1168,7 +1178,7 @@ POST /api/v1/monitors/{id}/stop
 返回：
 
 ```json
-{"status":"monitor_stopped","monitor_id":"f81fd8e0-82c5-43f3-8c8f-7a14e519b596"}
+{"result":"monitor_stopped","monitor_id":"f81fd8e0-82c5-43f3-8c8f-7a14e519b596"}
 ```
 
 停止只影响 supervisor leg，不会挂断被监听的通话。
@@ -1189,11 +1199,11 @@ Content-Type: application/json
 ```json
 {
   "mode": "whisper",
-  "whisper_to": "peer"
+  "whisper_side": "peer"
 }
 ```
 
-成功后返回新的 `mode`、`whisper_to` 和完整 `monitor` 状态。
+成功后返回新的 `mode`、`whisper_side` 和完整 `monitor` 状态。
 
 模式切换通过向 supervisor leg 注入 DTMF 实现：
 
@@ -1232,38 +1242,40 @@ Content-Type: application/json
 
 ```http
 GET /api/v1/cdr/calls
-GET /api/v1/cdr/calls/{call_uuid}
+GET /api/v1/cdr/calls/{call_id}
 GET /api/v1/cdr/queue-attempts
 ```
 
 列表过滤：
 
-- `node`、`caller`、`callee`、`device`、`status`、`direction`：精确匹配；
-- `from`、`to`：RFC3339 或 unix 秒，按 `start_epoch` 过滤，包含边界；
+- `node`、`caller`、`callee`、`caller_device_number`、`last_agent_device_number`、`last_agent_user_id`、`state`、`end_reason`、`direction`：精确匹配；
+- `from`、`to`：RFC3339 或 unix 秒，按 `started_epoch` 过滤，包含边界；
 - `limit` 默认 50、最大 500；`offset` 默认 0。
 
 队列明细过滤：
 
-- `node`、`queue`、`result`：精确匹配；
-- `from`、`to`：按 `enqueue_epoch` 过滤；
+- `node`、`queue_name`、`result`、`device_number`、`user_id`：精确匹配；
+- `from`、`to`：按 `enqueued_epoch` 过滤；
 - 分页参数与 calls 列表一致；
 - `result` 取值：`in_progress`、`answered`、`abandoned`、`timeout`、
-  `overflow`、`canceled`、`error`、`interrupted`。
+  `overflow`、`canceled`、`unavailable`、`error`、`interrupted`。
 
 ```json
 {
   "items": [
     {
       "node": "fs1",
-      "call_uuid": "17cb513b-c770-4b9a-beae-77f5e4ae3160",
+      "call_id": "17cb513b-c770-4b9a-beae-77f5e4ae3160",
       "domain": "ssa.dialme.cn",
       "direction": "inbound",
       "caller": "15626585645",
       "callee": "9999",
-      "device": "15625229038",
-      "last_agent": "15625229038",
-      "last_queue": "support",
-      "status": "completed",
+      "caller_device_number": "",
+      "last_agent_user_id": 1,
+      "last_agent_username": "pjsua-b",
+      "last_agent_device_number": "15625229038",
+      "last_queue_name": "support",
+      "state": "ended",
       "end_reason": "normal",
       "started_at": "2026-12-08T21:50:50+08:00",
       "answered_at": "2026-12-08T21:50:50+08:00",
@@ -1274,7 +1286,6 @@ GET /api/v1/cdr/queue-attempts
       "queue_wait_seconds": 3,
       "transfer_count": 0,
       "hangup_cause": "NORMAL_CLEARING",
-      "interrupted": false,
       "created_at": "2026-12-08T21:50:50.47+08:00",
       "updated_at": "2026-12-08T21:50:58.61+08:00"
     }
@@ -1288,21 +1299,22 @@ GET /api/v1/cdr/queue-attempts
 详情在列表字段之外返回：
 
 - `call`：通话主记录；
-- `legs`：leg 列表，包含 `role`、`trunk`、`gateway`、`queue_attempt_id`、
-  `queue`、`recording_id`、`bridged_at`、`bill_seconds`；
+- `legs`：leg 列表，包含 `leg_role`、`device_number`、`user_id`、`trunk_name`、
+  `gateway_name`、`queue_attempt_id`、`queue_name`、`recording_id`、
+  `bridged_at`、`bill_seconds`；
 - `queue_attempts`：每次排队的等待时长、结果和最终接听 leg；
 - `flows`：IVR 节点执行记录，`arguments` 为 JSON 时返回对象。
 
-`device` 保留为“第一个坐席 leg 的分机”；`last_agent` 是最后一次接听坐席，
-`last_queue` 是最后一次排队队列。`answer_at` 是系统/运营商应答时间，
+`last_agent_user_id` 是最后一次接听坐席的用户 ID，`last_agent_device_number` 是对应设备；
+`last_queue_name` 是最后一次排队队列。`answered_at` 是系统/运营商应答时间，
 `first_agent_answered_at` 才是首次坐席应答时间；`bill_seconds` 按系统应答到挂断
-计算，`agent_talk_seconds` 按坐席 bridge 到挂断累计。
+计算，`agent_talk_seconds` 按 `leg_role=agent` 的 bridge 到挂断累计。
 
 错误码：
 
-- `400 INVALID_ARGUMENT`：时间、分页或 call_uuid 非法；
+- `400 INVALID_ARGUMENT`：时间、分页或 call_id 非法；
 - `404 CDR_NOT_FOUND`：CDR 不存在；
-- `409 CDR_AMBIGUOUS`：同一 call_uuid 存在于多个节点，需指定 `node`；
+- `409 CDR_AMBIGUOUS`：同一 call_id 存在于多个节点，需指定 `node`；
 - `503 CDR_STORE_UNAVAILABLE`：CDR 存储未配置；
 - `504 CDR_STORE_TIMEOUT`：数据库查询超时；
 - `500 CDR_STORE_ERROR`：数据库或内部错误。
@@ -1311,7 +1323,7 @@ GET /api/v1/cdr/queue-attempts
 超时未结束记录（`initiated/ringing/answered/bridged/ending`）的清理：后台任务先用
 ESL `show channels` 核对通话是否真实存在，确认不存在才标记为 `interrupted`，
 `hangup_cause=stale_cleanup`。任一项为 0 关闭。超过阈值的未完成
-`cdr_queue_attempts` 会标记为 `result=interrupted`、`final=true`。
+`cdr_queue_attempts` 会标记为 `result=interrupted`、`finished=true`。
 
 ## 录音
 
@@ -1330,8 +1342,8 @@ recording:
 - 实际对 caller leg 执行 `uuid_record ... start/stop`，录音文件包含双方音频；
 - `recording_id` 写在 agent leg 的 `cdr_legs.recording_id` 上；
 - 文件路径为
-  `{root}/{domain}/{node}/{YYYYMMDD}/{call_uuid}/{recording_id}.wav`，
-  其中 domain/node/call_uuid 会做路径安全处理；
+  `{root}/{domain}/{node}/{YYYYMMDD}/{call_id}/{recording_id}.wav`，
+  其中 domain/node/call_id 会做路径安全处理；
 - 录音元数据不落库；列表用 `recording_id` 判断是否有录音，文件是否存在、
   时长、格式和清理由外部存储负责；
 - `mode=dialplan` 的 `uuid_transfer`、外部 dialplan bridge 和普通
@@ -1349,7 +1361,7 @@ Content-Type: application/x-www-form-urlencoded
 
 `/fs/xml` 提供 directory、dialplan 和 configuration 三类 section：
 
-- `section=directory`：从数据库 `devices` 和 remote-register trunk 生成用户 XML；
+- `section=directory`：从数据库 `devices` 和 remote_register trunk 生成用户 XML；
   domain 完全没有配置时返回空文档回退静态 directory，已有配置但用户不存在/禁用
   时返回 `user not found`；
 - `Hunt-Context=opencc`：返回 `opencc` entry dialplan；
@@ -1367,7 +1379,7 @@ set cc_trunk
 set cc_outbound_number
 set effective_caller_id_name/number
 peer/register:     bridge sofia/gateway/<gateway>/<number>
-remote-register:   bridge user/<register_user>@<domain>
+remote_register:   bridge user/<register_user>@<domain>
 ```
 
 `mod_xml_curl` 的测试环境绑定为：
@@ -1383,14 +1395,14 @@ bindings="dialplan directory configuration"
 `opencc` entry dialplan 负责：
 
 ```text
-set cc_call_uuid=${call_uuid}
-set cc_call_id=${call_uuid}
+set cc_call_id=${call_id}
+set cc_call_id=${call_id}
 set cc_domain=<请求的 domain>
-set cc_primary=true
-set cc_role=caller
+set cc_primary_leg=true
+set cc_leg_role=caller
 set cc_flow_id=<route flow_id，fallback default>
 set cc_flow_version=<route flow_version，fallback 0>
-export cc_call_uuid=${call_uuid}
+export cc_call_id=${call_id}
 export cc_domain=<请求的 domain>
 answer
 park
@@ -1398,8 +1410,8 @@ park
 
 注意：不要在 XML dialplan 中使用裸 `export cc_call_id`；FreeSWITCH 会把
 `cc_call_id` 当作导出变量并置为 `UNDEF`。需要传给 B-leg 时，应在
-`originate` 中使用 `export_vars=cc_call_id,cc_call_uuid,cc_domain`，或显式
-`export cc_call_id=${call_uuid}`。
+`originate` 中使用 `export_vars=cc_call_id,cc_call_id,cc_domain`，或显式
+`export cc_call_id=${call_id}`。
 
 `/fs/xml` 从 channel 变量提取 domain（`variable_cc_transfer_domain`、
 `variable_cc_domain`、`variable_domain_name`、`variable_sip_to_host`），并写入

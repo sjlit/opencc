@@ -54,7 +54,7 @@ func (f *fakeTrunkStore) CreateTrunk(_ context.Context, trunk store.Trunk) error
 	if _, ok := f.trunks[key]; ok {
 		return store.ErrTrunkExists
 	}
-	trunk.Version = 1
+	trunk.Revision = 1
 	trunk.CreatedAt = time.Now()
 	trunk.UpdatedAt = trunk.CreatedAt
 	f.trunks[key] = trunk
@@ -69,10 +69,10 @@ func (f *fakeTrunkStore) UpdateTrunk(_ context.Context, trunk store.Trunk) error
 	if !ok {
 		return store.ErrTrunkNotFound
 	}
-	if trunk.Version > 0 && trunk.Version != existing.Version {
-		return store.ErrVersionConflict
+	if trunk.Revision > 0 && trunk.Revision != existing.Revision {
+		return store.ErrRevisionConflict
 	}
-	trunk.Version = existing.Version + 1
+	trunk.Revision = existing.Revision + 1
 	trunk.CreatedAt = existing.CreatedAt
 	trunk.UpdatedAt = time.Now()
 	f.trunks[key] = trunk
@@ -128,7 +128,7 @@ func (f *fakeOutboundRouteStore) CreateOutboundRoute(_ context.Context, route st
 	if _, ok := f.routes[key]; ok {
 		return store.ErrOutboundRouteExists
 	}
-	route.Version = 1
+	route.Revision = 1
 	route.CreatedAt = time.Now()
 	route.UpdatedAt = route.CreatedAt
 	f.routes[key] = route
@@ -143,10 +143,10 @@ func (f *fakeOutboundRouteStore) UpdateOutboundRoute(_ context.Context, route st
 	if !ok {
 		return store.ErrOutboundRouteNotFound
 	}
-	if route.Version > 0 && route.Version != existing.Version {
-		return store.ErrVersionConflict
+	if route.Revision > 0 && route.Revision != existing.Revision {
+		return store.ErrRevisionConflict
 	}
-	route.Version = existing.Version + 1
+	route.Revision = existing.Revision + 1
 	route.CreatedAt = existing.CreatedAt
 	route.UpdatedAt = time.Now()
 	f.routes[key] = route
@@ -183,7 +183,7 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 
 	body := `{
 		"name":"peer-a",
-		"mode":"peer",
+		"trunk_mode":"peer",
 		"proxy":"192.0.2.10:5060",
 		"enabled":true
 	}`
@@ -196,11 +196,11 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.Version != 1 || created.GatewayName == "" || created.PasswordSet {
+	if created.Revision != 1 || created.GatewayName == "" || created.PasswordSet {
 		t.Fatalf("unexpected trunk: %+v", created)
 	}
 
-	update := `{"name":"peer-a","mode":"peer","proxy":"192.0.2.11:5060","transport":"udp","enabled":true,"version":1}`
+	update := `{"name":"peer-a","trunk_mode":"peer","proxy":"192.0.2.11:5060","transport":"udp","enabled":true,"revision":1}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/trunks/peer-a", update))
 	if rec.Code != http.StatusOK {
@@ -210,13 +210,13 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Proxy != "192.0.2.11:5060" || updated.Version != 2 {
+	if updated.Proxy != "192.0.2.11:5060" || updated.Revision != 2 {
 		t.Fatalf("unexpected updated trunk: %+v", updated)
 	}
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/trunks/peer-a", update))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "CONFIG_VERSION_CONFLICT") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "CONFIG_REVISION_CONFLICT") {
 		t.Fatalf("expected version conflict, got %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -230,8 +230,8 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 	trunks := newFakeTrunkStore()
 	trunks.trunks["ssa.dialme.cn/peer-a"] = store.Trunk{
-		Domain: "ssa.dialme.cn", Name: "peer-a", Mode: store.TrunkModePeer,
-		GatewayName: "cc_peer-a", Proxy: "192.0.2.10:5060", Enabled: true, Version: 1,
+		Domain: "ssa.dialme.cn", Name: "peer-a", TrunkMode: store.TrunkModePeer,
+		GatewayName: "cc_peer-a", Proxy: "192.0.2.10:5060", Enabled: true, Revision: 1,
 	}
 	routes := newFakeOutboundRouteStore()
 	s := newTrunkTestServer(trunks, routes)
@@ -254,11 +254,11 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.Version != 1 || created.MatchPrefix != "9" {
+	if created.Revision != 1 || created.MatchPrefix != "9" {
 		t.Fatalf("unexpected route: %+v", created)
 	}
 
-	update := `{"priority":5,"match_prefix":"9","strip_digits":1,"trunk_name":"peer-a","caller_id_mode":"trunk","enabled":true,"version":1}`
+	update := `{"priority":5,"match_prefix":"9","strip_digits":1,"trunk_name":"peer-a","caller_id_mode":"trunk","enabled":true,"revision":1}`
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, trunkTestRequest(http.MethodPut, "/api/v1/outbound-routes/nine", update))
 	if rec.Code != http.StatusOK {
@@ -268,7 +268,7 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Version != 2 || updated.Priority != 5 {
+	if updated.Revision != 2 || updated.Priority != 5 {
 		t.Fatalf("unexpected updated route: %+v", updated)
 	}
 }

@@ -55,7 +55,7 @@ func TestFlowCRUD(t *testing.T) {
 
 	flow := ivr.Flow{
 		ID: flowID, Name: "crud v1", Start: "start",
-		Nodes: []ivr.Node{{ID: "start", Runable: "start"}},
+		Nodes: []ivr.Node{{ID: "start", Runnable: "start"}},
 	}
 	first, err := st.Flows().CreateFlow(ctx, domain, flow)
 	if err != nil {
@@ -70,7 +70,7 @@ func TestFlowCRUD(t *testing.T) {
 
 	second, err := st.Flows().CreateFlowVersion(ctx, domain, flowID, ivr.Flow{
 		Name: "crud v2", Start: "start",
-		Nodes: []ivr.Node{{ID: "start", Runable: "start"}},
+		Nodes: []ivr.Node{{ID: "start", Runnable: "start"}},
 	})
 	if err != nil {
 		t.Fatal(err)

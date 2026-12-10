@@ -190,8 +190,8 @@ const testFlowBody = `{
   "name":"support ivr",
   "start":"start",
   "nodes":[
-    {"id":"start","runable":"start","nexts":[{"result":"@success","target":"hangup"}]},
-    {"id":"hangup","runable":"hangup","args":{"cause":"NORMAL_CLEARING"}}
+    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"hangup"}]},
+    {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
   ]
 }`
 
@@ -223,8 +223,8 @@ func TestFlowCRUDAPI(t *testing.T) {
 	  "name":"support ivr v2",
 	  "start":"start",
 	  "nodes":[
-	    {"id":"start","runable":"start","nexts":[{"result":"@success","target":"hangup"}]},
-	    {"id":"hangup","runable":"hangup"}
+	    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"hangup"}]},
+	    {"id":"hangup","runnable":"hangup"}
 	  ]
 	}`
 	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/versions", versionBody)
@@ -262,7 +262,7 @@ func TestFlowCRUDAPI(t *testing.T) {
 
 func TestFlowAPIRejectsInvalidFlow(t *testing.T) {
 	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
-	body := `{"flow_id":"bad","name":"bad","nodes":[{"id":"start","runable":"not-a-node"}]}`
+	body := `{"flow_id":"bad","name":"bad","nodes":[{"id":"start","runnable":"not-a-node"}]}`
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FLOW_INVALID") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -281,7 +281,7 @@ func TestFlowSummaryHelper(t *testing.T) {
 	store := newFakeFlowStore()
 	if _, err := store.CreateFlow(context.Background(), "example.com", ivr.Flow{
 		ID: "x", Name: "x", Start: "start",
-		Nodes: []ivr.Node{{ID: "start", Runable: "start"}},
+		Nodes: []ivr.Node{{ID: "start", Runnable: "start"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

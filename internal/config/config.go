@@ -83,8 +83,11 @@ type Node struct {
 	Name     string `yaml:"name"`
 	Addr     string `yaml:"addr"`
 	Password string `yaml:"password"`
-	Disabled bool   `yaml:"disabled"`
+	Enabled  *bool  `yaml:"enabled"`
 }
+
+// IsEnabled defaults to true so existing configs without the field keep working.
+func (n Node) IsEnabled() bool { return n.Enabled == nil || *n.Enabled }
 
 type FreeSWITCH struct {
 	EventBuffer      int      `yaml:"event_buffer"`
@@ -104,7 +107,11 @@ type Telephony struct {
 	MaxCallDuration    Duration `yaml:"max_call_duration"`
 	ReconcileInterval  Duration `yaml:"reconcile_interval"`
 	ReconcileGrace     Duration `yaml:"reconcile_grace"`
-	Edge               Edge     `yaml:"edge"`
+	// RequireRegistration controls whether ACD availability requires a live SIP
+	// registration. When nil, registration is required (the safe default for a
+	// call center); static-endpoint deployments can opt out.
+	RequireRegistration *bool `yaml:"require_registration"`
+	Edge                Edge  `yaml:"edge"`
 }
 
 type Domain struct {
@@ -114,7 +121,7 @@ type Domain struct {
 
 // Edge describes how FreeSWITCH reaches endpoints that register through an
 // external SIP edge (for example Kamailio). When Gateway and Address are both
-// empty, opencc keeps the original user/<extension>@<domain> behavior.
+// empty, opencc keeps the original user/<device>@<domain> behavior.
 type Edge struct {
 	Gateway      string      `yaml:"gateway"`
 	Address      string      `yaml:"address"`
@@ -125,9 +132,9 @@ type Edge struct {
 }
 
 type EdgeHeaders struct {
-	Domain    string `yaml:"domain"`
-	CallUUID  string `yaml:"call_uuid"`
-	Extension string `yaml:"extension"`
+	Domain       string `yaml:"domain"`
+	CallID       string `yaml:"call_id"`
+	DeviceNumber string `yaml:"device_number"`
 }
 
 // Enabled reports whether any edge integration is configured. It is evaluated
@@ -165,11 +172,11 @@ type JWT struct {
 // Bootstrap creates the first administrator when the users table is empty.
 // It is intentionally ignored once any user exists.
 type Bootstrap struct {
-	Domain      string `yaml:"domain"`
-	Username    string `yaml:"username"`
-	Password    string `yaml:"password"`
-	DisplayName string `yaml:"display_name"`
-	Extension   string `yaml:"extension"`
+	Domain              string `yaml:"domain"`
+	Username            string `yaml:"username"`
+	Password            string `yaml:"password"`
+	DisplayName         string `yaml:"display_name"`
+	PrimaryDeviceNumber string `yaml:"primary_device_number"`
 }
 
 type Debug struct {
@@ -218,12 +225,21 @@ type Config struct {
 	Database   Database   `yaml:"database"`
 	FreeSWITCH FreeSWITCH `yaml:"freeswitch"`
 	Telephony  Telephony  `yaml:"telephony"`
+	ACD        ACD        `yaml:"acd"`
 	Auth       Auth       `yaml:"auth"`
 	Debug      Debug      `yaml:"debug"`
 	FSXML      FSXML      `yaml:"fsxml"`
 	Metrics    Metrics    `yaml:"metrics"`
 	CDR        CDR        `yaml:"cdr"`
 	Recording  Recording  `yaml:"recording"`
+}
+
+// ACD bounds queue admission. Per-queue limits live in the queue definition;
+// this section only holds cross-queue guardrails.
+type ACD struct {
+	// MaxWaitingCallsPerDomain is the total number of waiting callers allowed
+	// across all queues in one domain. Zero disables the domain-level guard.
+	MaxWaitingCallsPerDomain int `yaml:"max_waiting_calls_per_domain"`
 }
 
 func Default() *Config {
@@ -445,6 +461,9 @@ func (c *Config) Validate() error {
 		c.Telephony.ReconcileGrace.Duration < 0 {
 		return fmt.Errorf("telephony durations must not be negative")
 	}
+	if c.ACD.MaxWaitingCallsPerDomain < 0 {
+		return fmt.Errorf("acd.max_waiting_calls_per_domain must not be negative")
+	}
 	if c.CDR.StaleAfter.Duration < 0 || c.CDR.JanitorInterval.Duration < 0 {
 		return fmt.Errorf("cdr durations must not be negative")
 	}
@@ -487,7 +506,7 @@ func (c *Config) Validate() error {
 		}
 		seen[n.Name] = struct{}{}
 		nodeNames[n.Name] = struct{}{}
-		if !n.Disabled {
+		if n.IsEnabled() {
 			enabledNodes++
 		}
 	}
@@ -640,16 +659,16 @@ func validateEdge(e *Edge) error {
 	if e.Headers.Domain == "" {
 		e.Headers.Domain = "X-CC-Domain"
 	}
-	if e.Headers.CallUUID == "" {
-		e.Headers.CallUUID = "X-CC-Call-UUID"
+	if e.Headers.CallID == "" {
+		e.Headers.CallID = "X-CC-Call-ID"
 	}
-	if e.Headers.Extension == "" {
-		e.Headers.Extension = "X-CC-Extension"
+	if e.Headers.DeviceNumber == "" {
+		e.Headers.DeviceNumber = "X-CC-Device-Number"
 	}
 	for name, value := range map[string]string{
-		"headers.domain":    e.Headers.Domain,
-		"headers.call_uuid": e.Headers.CallUUID,
-		"headers.extension": e.Headers.Extension,
+		"headers.domain":        e.Headers.Domain,
+		"headers.call_id":       e.Headers.CallID,
+		"headers.device_number": e.Headers.DeviceNumber,
 	} {
 		if !edgeHeaderPattern.MatchString(value) {
 			return fmt.Errorf("telephony.edge.%s is invalid", name)
@@ -670,9 +689,9 @@ func validateBootstrap(b *Bootstrap) error {
 	b.Username = strings.TrimSpace(b.Username)
 	b.Password = strings.TrimSpace(b.Password)
 	b.DisplayName = strings.TrimSpace(b.DisplayName)
-	b.Extension = strings.TrimSpace(b.Extension)
+	b.PrimaryDeviceNumber = strings.TrimSpace(b.PrimaryDeviceNumber)
 
-	empty := b.Domain == "" && b.Username == "" && b.Password == "" && b.DisplayName == "" && b.Extension == ""
+	empty := b.Domain == "" && b.Username == "" && b.Password == "" && b.DisplayName == "" && b.PrimaryDeviceNumber == ""
 	if empty {
 		return nil
 	}
@@ -691,8 +710,8 @@ func validateBootstrap(b *Bootstrap) error {
 	if len(b.DisplayName) > 128 {
 		return fmt.Errorf("auth.bootstrap.display_name must be at most 128 bytes")
 	}
-	if len(b.Extension) > 64 {
-		return fmt.Errorf("auth.bootstrap.extension must be at most 64 bytes")
+	if len(b.PrimaryDeviceNumber) > 64 {
+		return fmt.Errorf("auth.bootstrap.primary_device_number must be at most 64 bytes")
 	}
 	return nil
 }

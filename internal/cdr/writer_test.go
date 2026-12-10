@@ -62,11 +62,11 @@ func testLogger() *slog.Logger {
 
 func testRecord(status string) Record {
 	return Record{Call: CallRecord{
-		Node:     "fs1",
-		CallUUID: "call-1",
-		Status:   status,
-		Caller:   "1000",
-		Callee:   "2000",
+		Node:   "fs1",
+		CallID: "call-1",
+		State:  status,
+		Caller: "1000",
+		Callee: "2000",
 	}}
 }
 
@@ -124,7 +124,7 @@ func TestWriterKeepsLatestRecordAndFlushesOnClose(t *testing.T) {
 	key := recordKey(testRecord("completed"))
 	waitFor(t, time.Second, func() bool {
 		record, ok := repo.get(key)
-		return ok && record.Call.Status == "completed"
+		return ok && record.Call.State == "completed"
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -222,7 +222,7 @@ func TestWriterUsesBatchRepository(t *testing.T) {
 
 	first := testRecord("completed")
 	second := testRecord("completed")
-	second.Call.CallUUID = "call-2"
+	second.Call.CallID = "call-2"
 	w.Enqueue(first)
 	w.Enqueue(second)
 
@@ -274,7 +274,7 @@ func TestWriterCapsFlushBatch(t *testing.T) {
 	pending := make(map[string]Record, 600)
 	for i := range 600 {
 		record := testRecord("completed")
-		record.Call.CallUUID = fmt.Sprintf("call-%d", i)
+		record.Call.CallID = fmt.Sprintf("call-%d", i)
 		pending[recordKey(record)] = record
 	}
 	if err := w.flush(pending); err != nil {
@@ -295,7 +295,7 @@ func TestWriterFlushOnStopWritesAllCappedBatches(t *testing.T) {
 	pending := make(map[string]Record, 600)
 	for i := range 600 {
 		record := testRecord("completed")
-		record.Call.CallUUID = fmt.Sprintf("call-%d", i)
+		record.Call.CallID = fmt.Sprintf("call-%d", i)
 		pending[recordKey(record)] = record
 	}
 
@@ -325,7 +325,7 @@ func TestWriterRunLoopKeepsRecordsBeyondFlushCap(t *testing.T) {
 
 	for i := range 600 {
 		record := testRecord("completed")
-		record.Call.CallUUID = fmt.Sprintf("run-%d", i)
+		record.Call.CallID = fmt.Sprintf("run-%d", i)
 		w.Enqueue(record)
 	}
 
@@ -342,9 +342,9 @@ func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
 	w.maxPending = 2
 	pending := make(map[string]Record)
 
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "a"}})
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "b"}})
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "c"}})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "a"}})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "b"}})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}})
 	if len(pending) != 2 {
 		t.Fatalf("pending = %d, want 2", len(pending))
 	}
@@ -352,7 +352,7 @@ func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
 		t.Fatalf("dropped = %d, want 1", got)
 	}
 
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "c"}, Final: true})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}, Final: true})
 	if len(pending) != 2 {
 		t.Fatalf("pending = %d after final insert, want 2", len(pending))
 	}
@@ -362,7 +362,7 @@ func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
 	}
 
 	// A late non-final snapshot must not overwrite the final one.
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallUUID: "c"}})
+	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}})
 	if !pending["fs1\x00c"].Final {
 		t.Fatal("final record was downgraded")
 	}

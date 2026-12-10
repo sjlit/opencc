@@ -4,123 +4,312 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
-type extensionActionResponse struct {
-	Status    string `json:"status"`
-	Extension string `json:"extension"`
-	Domain    string `json:"domain,omitempty"`
-	CallID    string `json:"call_id,omitempty"`
-	Node      string `json:"node,omitempty"`
-	ConnectID string `json:"connect_id,omitempty"`
+type deviceActionResponse struct {
+	Result       string `json:"result"`
+	DeviceNumber string `json:"device_number"`
+	UserID       uint64 `json:"user_id,omitempty"`
+	Domain       string `json:"domain,omitempty"`
+	CallID       string `json:"call_id,omitempty"`
+	Node         string `json:"node,omitempty"`
+	ConnectID    string `json:"connect_id,omitempty"`
 }
 
-func (s *Server) handleExtension(w http.ResponseWriter, r *http.Request) {
-	if s.extensions == nil {
-		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
-		return
-	}
-	domain, extension, ok := s.extensionTarget(w, r)
-	if !ok {
-		return
-	}
-	info, err := s.extensions.Extension(r.Context(), domain, extension)
-	if err != nil {
-		writeExtensionError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
+type userAgentBody struct {
+	DeviceNumber string `json:"device_number"`
+}
+
+type userAgentAction struct {
+	UserID uint64 `json:"user_id"`
+}
+
+type agentResponse struct {
+	UserID              uint64                       `json:"user_id"`
+	Username            string                       `json:"username"`
+	DisplayName         string                       `json:"display_name,omitempty"`
+	Domain              string                       `json:"domain"`
+	ACDState            telephony.AcdState           `json:"acd_state"`
+	CurrentDeviceNumber string                       `json:"current_device_number,omitempty"`
+	Registered          bool                         `json:"registered"`
+	Registrar           string                       `json:"registrar,omitempty"`
+	PauseReason         string                       `json:"pause_reason,omitempty"`
+	StateSince          time.Time                    `json:"state_since"`
+	WrapUpUntil         *time.Time                   `json:"wrap_up_until,omitempty"`
+	NextEligibleAt      *time.Time                   `json:"next_eligible_at,omitempty"`
+	LastAssignedAt      *time.Time                   `json:"last_assigned_at,omitempty"`
+	LastCallEndedAt     *time.Time                   `json:"last_call_ended_at,omitempty"`
+	Assignment          *telephony.AcdAssignmentInfo `json:"assignment,omitempty"`
+	Stats               telephony.AcdStats           `json:"stats"`
+	Queues              []string                     `json:"queues,omitempty"`
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	if s.extensions == nil {
-		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
+	if s.deviceControl == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
 	}
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
-	agents, err := s.extensions.Agents(r.Context(), domain)
+	agents, err := s.deviceControl.Agents(r.Context(), domain)
 	if err != nil {
-		writeExtensionError(w, r, err)
+		s.writeDeviceControlError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+	userNames := map[uint64]store.User{}
+	if s.users != nil {
+		if users, err := s.users.ListUsers(r.Context(), domain); err == nil {
+			for _, user := range users {
+				userNames[user.ID] = user
+			}
+		}
+	}
+	queueNames := map[uint64][]string{}
+	if s.queues != nil {
+		if queues, err := s.queues.ListQueues(r.Context(), domain); err == nil {
+			for _, queue := range queues {
+				for _, member := range queue.Members {
+					queueNames[member.UserID] = append(queueNames[member.UserID], queue.Name)
+				}
+			}
+		}
+	}
+	result := make([]agentResponse, 0, len(agents))
+	for _, agent := range agents {
+		user := userNames[agent.UserID]
+		result = append(result, agentResponse{
+			UserID:              agent.UserID,
+			Username:            user.Username,
+			DisplayName:         user.DisplayName,
+			Domain:              agent.Domain,
+			ACDState:            agent.ACDState,
+			CurrentDeviceNumber: agent.CurrentDeviceNumber,
+			Registered:          agent.Registered,
+			Registrar:           agent.Registrar,
+			PauseReason:         agent.PauseReason,
+			StateSince:          agent.StateSince,
+			WrapUpUntil:         agent.WrapUpUntil,
+			NextEligibleAt:      agent.NextEligibleAt,
+			LastAssignedAt:      agent.LastAssignedAt,
+			LastCallEndedAt:     agent.LastCallEndedAt,
+			Assignment:          agent.Assignment,
+			Stats:               agent.Stats,
+			Queues:              queueNames[agent.UserID],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": result})
 }
 
-func (s *Server) handleExtensionAgentLogin(w http.ResponseWriter, r *http.Request) {
-	s.handleAgentAction(w, r, "agent_logged_in", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
-		return s.extensions.AgentLogin(ctx, domain, extension)
-	})
-}
-
-func (s *Server) handleExtensionAgentLogout(w http.ResponseWriter, r *http.Request) {
-	s.handleAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
-		return s.extensions.AgentLogout(ctx, domain, extension)
-	})
-}
-
-func (s *Server) handleExtensionAgentPause(w http.ResponseWriter, r *http.Request) {
-	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	s.handleAgentAction(w, r, "agent_paused", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
-		return s.extensions.AgentPause(ctx, domain, extension, reason)
-	})
-}
-
-func (s *Server) handleExtensionAgentResume(w http.ResponseWriter, r *http.Request) {
-	s.handleAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain, extension string) (telephony.AgentInfo, error) {
-		return s.extensions.AgentResume(ctx, domain, extension)
-	})
-}
-
-func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, status string, action func(context.Context, string, string) (telephony.AgentInfo, error)) {
-	if s.extensions == nil {
-		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
+func (s *Server) handleUserAgentLogin(w http.ResponseWriter, r *http.Request) {
+	if s.deviceControl == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, extension, ok := s.extensionTarget(w, r)
+	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
 	}
-	info, err := action(r.Context(), domain, extension)
+	userID, ok := s.userIDFromPath(w, r)
+	if !ok {
+		return
+	}
+	user, ok := s.loadDomainUser(w, r, domain)
+	if !ok {
+		return
+	}
+	if !user.ACDEnabled || !user.Enabled {
+		writeError(w, http.StatusConflict, "AGENT_DISABLED", "user is not enabled for ACD", requestID(r.Context()))
+		return
+	}
+	var body userAgentBody
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+			return
+		}
+	}
+	deviceNumber := strings.TrimSpace(body.DeviceNumber)
+	if deviceNumber == "" {
+		deviceNumber = strings.TrimSpace(user.PrimaryDeviceNumber)
+	}
+	if deviceNumber == "" {
+		writeError(w, http.StatusBadRequest, "DEVICE_REQUIRED", "device_number is required", requestID(r.Context()))
+		return
+	}
+	if !s.validateDeviceNumber(w, r, domain, deviceNumber) {
+		return
+	}
+	info, err := s.deviceControl.AgentLogin(r.Context(), domain, userID, deviceNumber)
 	if err != nil {
-		writeExtensionError(w, r, err)
+		s.writeDeviceControlError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": status,
-		"agent":  info,
+	writeJSON(w, http.StatusOK, map[string]any{"result": "agent_logged_in", "agent": info})
+}
+
+func (s *Server) handleDeviceAgentLogin(w http.ResponseWriter, r *http.Request) {
+	if s.deviceControl == nil || s.users == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	deviceNumber, ok := s.deviceNumberPath(w, r)
+	if !ok {
+		return
+	}
+	var body userAgentAction
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	if body.UserID == 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "user_id is required", requestID(r.Context()))
+		return
+	}
+	user, err := s.users.GetUserByID(r.Context(), body.UserID)
+	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
+			return
+		}
+		s.writeUserError(w, r, err)
+		return
+	}
+	if user.Domain != domain || !user.Enabled || !user.ACDEnabled {
+		writeError(w, http.StatusConflict, "AGENT_DISABLED", "user is not enabled for ACD", requestID(r.Context()))
+		return
+	}
+	if !s.validateDeviceNumber(w, r, domain, deviceNumber) {
+		return
+	}
+	info, err := s.deviceControl.AgentLogin(r.Context(), domain, body.UserID, deviceNumber)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": "agent_logged_in", "agent": info})
+}
+
+func (s *Server) handleDeviceAgentLogout(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentLogout(ctx, domain, userID)
 	})
 }
 
-func (s *Server) handleExtensionAnswer(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "answer_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.AnswerExtension(ctx, domain, extension)
+func (s *Server) handleDeviceAgentPause(w http.ResponseWriter, r *http.Request) {
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	s.handleDeviceAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentPause(ctx, domain, userID, reason)
 	})
 }
 
-func (s *Server) handleExtensionHangup(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeviceAgentResume(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentResume(ctx, domain, userID)
+	})
+}
+
+func (s *Server) handleDeviceAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
+	if s.deviceControl == nil || s.calls == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	number, ok := s.deviceNumberPath(w, r)
+	if !ok {
+		return
+	}
+	user, ok := s.calls.Devices().UserByDevice(domain, number)
+	if !ok {
+		writeError(w, http.StatusConflict, "AGENT_NOT_LOGGED_IN", "device has no logged-in user", requestID(r.Context()))
+		return
+	}
+	info, err := action(r.Context(), domain, user.UserID)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result, "agent": info})
+}
+
+func (s *Server) handleUserAgentLogout(w http.ResponseWriter, r *http.Request) {
+	s.handleUserAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentLogout(ctx, domain, userID)
+	})
+}
+
+func (s *Server) handleUserAgentPause(w http.ResponseWriter, r *http.Request) {
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	s.handleUserAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentPause(ctx, domain, userID, reason)
+	})
+}
+
+func (s *Server) handleUserAgentResume(w http.ResponseWriter, r *http.Request) {
+	s.handleUserAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentResume(ctx, domain, userID)
+	})
+}
+
+func (s *Server) handleUserAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
+	if s.deviceControl == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	userID, ok := s.userIDFromPath(w, r)
+	if !ok {
+		return
+	}
+	info, err := action(r.Context(), domain, userID)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result, "agent": info})
+}
+
+func (s *Server) handleDeviceAnswer(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.AnswerDevice(ctx, domain, number)
+	}, "answer_requested")
+}
+
+func (s *Server) handleDeviceHangup(w http.ResponseWriter, r *http.Request) {
 	cause := strings.TrimSpace(r.URL.Query().Get("cause"))
-	s.handleExtensionAction(w, r, "hangup_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.HangupExtension(ctx, domain, extension, cause)
-	})
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.HangupDevice(ctx, domain, number, cause)
+	}, "hangup_requested")
 }
 
-func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request) {
-	if s.extensions == nil {
-		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
-		return
-	}
+func (s *Server) handleDeviceTransfer(w http.ResponseWriter, r *http.Request) {
 	var req transferRequestBody
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	domain, extension, ok := s.extensionTarget(w, r)
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	number, ok := s.deviceNumberPath(w, r)
 	if !ok {
 		return
 	}
@@ -128,171 +317,396 @@ func (s *Server) handleExtensionTransfer(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	result, err := s.extensions.TransferExtension(r.Context(), domain, extension, telephony.TransferRequest{
+	result, err := s.deviceControl.TransferDevice(r.Context(), domain, number, telephony.TransferRequest{
 		Target:       req.Target,
 		TargetDomain: targetDomain,
 		Context:      req.Context,
-		Mode:         req.Mode,
+		TransferMode: req.TransferMode,
+		Leg:          req.LegPreference,
 	})
 	if err != nil {
-		writeExtensionError(w, r, err)
+		s.writeDeviceControlError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, extensionActionResponse{
-		Status:    "transfer_requested",
-		Extension: result.Extension,
-		Domain:    result.Domain,
-		CallID:    result.CallID,
-		Node:      result.Node,
-		ConnectID: result.ConnectID,
+	writeJSON(w, http.StatusOK, deviceActionResponse{
+		Result:       "transfer_requested",
+		DeviceNumber: result.DeviceNumber,
+		UserID:       result.UserID,
+		Domain:       result.Domain,
+		CallID:       result.CallID,
+		Node:         result.Node,
+		ConnectID:    result.ConnectID,
 	})
 }
 
-func (s *Server) handleExtensionHold(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "hold_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.HoldExtension(ctx, domain, extension)
-	})
+func (s *Server) handleDeviceHold(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.HoldDevice(ctx, domain, number)
+	}, "hold_requested")
 }
 
-func (s *Server) handleExtensionUnhold(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "unhold_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.UnholdExtension(ctx, domain, extension)
-	})
+func (s *Server) handleDeviceUnhold(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.UnholdDevice(ctx, domain, number)
+	}, "unhold_requested")
 }
 
-func (s *Server) handleExtensionMute(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "mute_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.MuteExtension(ctx, domain, extension)
-	})
+func (s *Server) handleDeviceMute(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.MuteDevice(ctx, domain, number)
+	}, "mute_requested")
 }
 
-func (s *Server) handleExtensionUnmute(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAction(w, r, "unmute_requested", func(ctx context.Context, domain, extension string) (telephony.ExtensionResult, error) {
-		return s.extensions.UnmuteExtension(ctx, domain, extension)
-	})
+func (s *Server) handleDeviceUnmute(w http.ResponseWriter, r *http.Request) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.UnmuteDevice(ctx, domain, number)
+	}, "unmute_requested")
 }
 
-func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request, status string, action func(context.Context, string, string) (telephony.ExtensionResult, error)) {
-	if s.extensions == nil {
-		writeError(w, http.StatusServiceUnavailable, "EXTENSION_CONTROL_UNAVAILABLE", "extension control is not configured", requestID(r.Context()))
+func (s *Server) handleDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telephony.DeviceResult, error), result string) {
+	if s.deviceControl == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
 	}
-	domain, extension, ok := s.extensionTarget(w, r)
-	if !ok {
-		return
-	}
-	result, err := action(r.Context(), domain, extension)
-	if err != nil {
-		writeExtensionError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, extensionActionResponse{
-		Status:    status,
-		Extension: result.Extension,
-		Domain:    result.Domain,
-		CallID:    result.CallID,
-		Node:      result.Node,
-	})
-}
-
-func (s *Server) extensionTarget(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
-		return "", "", false
+		return
 	}
-	extension := strings.TrimSpace(r.PathValue("ext"))
-	if extension == "" {
-		extension, ok = s.requestExtension(w, r)
-		if !ok {
-			return "", "", false
-		}
+	number, ok := s.deviceNumberPath(w, r)
+	if !ok {
+		return
 	}
-	return domain, extension, true
+	info, err := action(r.Context(), domain, number)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, deviceActionResponse{
+		Result:       result,
+		DeviceNumber: info.DeviceNumber,
+		UserID:       info.UserID,
+		Domain:       info.Domain,
+		CallID:       info.CallID,
+		Node:         info.Node,
+		ConnectID:    info.ConnectID,
+	})
 }
 
-func (s *Server) handleOwnExtension(w http.ResponseWriter, r *http.Request) {
-	s.handleExtension(w, r)
+func (s *Server) handleOwnDevice(w http.ResponseWriter, r *http.Request) {
+	domain, number, ok := s.ownDevice(w, r)
+	if !ok {
+		return
+	}
+	info, err := s.deviceControl.Device(r.Context(), domain, number)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
-func (s *Server) handleOwnExtensionAnswer(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAnswer(w, r)
+func (s *Server) handleOwnDeviceAnswer(w http.ResponseWriter, r *http.Request) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.AnswerDevice(ctx, domain, number)
+	}, "answer_requested")
 }
 
-func (s *Server) handleOwnExtensionHangup(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionHangup(w, r)
+func (s *Server) handleOwnDeviceHangup(w http.ResponseWriter, r *http.Request) {
+	cause := strings.TrimSpace(r.URL.Query().Get("cause"))
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.HangupDevice(ctx, domain, number, cause)
+	}, "hangup_requested")
 }
 
-func (s *Server) handleOwnExtensionTransfer(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionTransfer(w, r)
+func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request) {
+	var req transferRequestBody
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	domain, number, ok := s.ownDevice(w, r)
+	if !ok {
+		return
+	}
+	targetDomain, ok := s.targetDomain(w, r, req.TargetDomain)
+	if !ok {
+		return
+	}
+	result, err := s.deviceControl.TransferDevice(r.Context(), domain, number, telephony.TransferRequest{
+		Target:       req.Target,
+		TargetDomain: targetDomain,
+		Context:      req.Context,
+		TransferMode: req.TransferMode,
+		Leg:          req.LegPreference,
+	})
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, deviceActionResponse{
+		Result:       "transfer_requested",
+		DeviceNumber: result.DeviceNumber,
+		UserID:       result.UserID,
+		Domain:       result.Domain,
+		CallID:       result.CallID,
+		Node:         result.Node,
+		ConnectID:    result.ConnectID,
+	})
 }
 
-func (s *Server) handleOwnExtensionHold(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionHold(w, r)
+func (s *Server) handleOwnDeviceHold(w http.ResponseWriter, r *http.Request) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.HoldDevice(ctx, domain, number)
+	}, "hold_requested")
 }
 
-func (s *Server) handleOwnExtensionUnhold(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionUnhold(w, r)
+func (s *Server) handleOwnDeviceUnhold(w http.ResponseWriter, r *http.Request) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.UnholdDevice(ctx, domain, number)
+	}, "unhold_requested")
 }
 
-func (s *Server) handleOwnExtensionMute(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionMute(w, r)
+func (s *Server) handleOwnDeviceMute(w http.ResponseWriter, r *http.Request) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.MuteDevice(ctx, domain, number)
+	}, "mute_requested")
 }
 
-func (s *Server) handleOwnExtensionUnmute(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionUnmute(w, r)
+func (s *Server) handleOwnDeviceUnmute(w http.ResponseWriter, r *http.Request) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.UnmuteDevice(ctx, domain, number)
+	}, "unmute_requested")
+}
+
+func (s *Server) handleOwnDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telephony.DeviceResult, error), result string) {
+	domain, number, ok := s.ownDevice(w, r)
+	if !ok {
+		return
+	}
+	info, err := action(r.Context(), domain, number)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, deviceActionResponse{
+		Result:       result,
+		DeviceNumber: info.DeviceNumber,
+		UserID:       info.UserID,
+		Domain:       info.Domain,
+		CallID:       info.CallID,
+		Node:         info.Node,
+		ConnectID:    info.ConnectID,
+	})
 }
 
 func (s *Server) handleOwnAgentLogin(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAgentLogin(w, r)
+	principal, ok := s.requestPrincipal(w, r)
+	if !ok {
+		return
+	}
+	domain := telephony.NormalizeDomain(principal.Domain)
+	if domain == "" {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
+		return
+	}
+	var body userAgentBody
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+			return
+		}
+	}
+	if s.users != nil {
+		user, err := s.users.GetUserByID(r.Context(), principal.UserID)
+		if err != nil {
+			if errors.Is(err, store.ErrUserNotFound) {
+				writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
+				return
+			}
+			s.writeUserError(w, r, err)
+			return
+		}
+		if !user.Enabled || !user.ACDEnabled {
+			writeError(w, http.StatusConflict, "AGENT_DISABLED", "user is not enabled for ACD", requestID(r.Context()))
+			return
+		}
+	}
+	deviceNumber := strings.TrimSpace(body.DeviceNumber)
+	if deviceNumber == "" {
+		if s.calls != nil {
+			if current, found := s.calls.Devices().DeviceByUser(domain, principal.UserID); found {
+				deviceNumber = current
+			}
+		}
+	}
+	if deviceNumber == "" {
+		deviceNumber = strings.TrimSpace(principal.PrimaryDeviceNumber)
+	}
+	if deviceNumber == "" {
+		writeError(w, http.StatusBadRequest, "DEVICE_REQUIRED", "device_number is required", requestID(r.Context()))
+		return
+	}
+	if !s.validateDeviceNumber(w, r, domain, deviceNumber) {
+		return
+	}
+	info, err := s.deviceControl.AgentLogin(r.Context(), domain, principal.UserID, deviceNumber)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": "agent_logged_in", "agent": info})
 }
 
 func (s *Server) handleOwnAgentLogout(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAgentLogout(w, r)
+	s.handleOwnAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentLogout(ctx, domain, userID)
+	})
 }
 
 func (s *Server) handleOwnAgentPause(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAgentPause(w, r)
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	s.handleOwnAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentPause(ctx, domain, userID, reason)
+	})
 }
 
 func (s *Server) handleOwnAgentResume(w http.ResponseWriter, r *http.Request) {
-	s.handleExtensionAgentResume(w, r)
+	s.handleOwnAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+		return s.deviceControl.AgentResume(ctx, domain, userID)
+	})
 }
 
-func writeExtensionError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) handleOwnAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
+	principal, ok := s.requestPrincipal(w, r)
+	if !ok {
+		return
+	}
+	domain := telephony.NormalizeDomain(principal.Domain)
+	if domain == "" {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
+		return
+	}
+	info, err := action(r.Context(), domain, principal.UserID)
+	if err != nil {
+		s.writeDeviceControlError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result, "agent": info})
+}
+
+func (s *Server) ownDevice(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	if s.deviceControl == nil {
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
+		return "", "", false
+	}
+	principal, ok := s.requestPrincipal(w, r)
+	if !ok {
+		return "", "", false
+	}
+	domain := telephony.NormalizeDomain(principal.Domain)
+	if domain == "" {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
+		return "", "", false
+	}
+	number := ""
+	if s.calls != nil {
+		if current, found := s.calls.Devices().DeviceByUser(domain, principal.UserID); found {
+			number = current
+		}
+	}
+	if number == "" {
+		number = strings.TrimSpace(principal.PrimaryDeviceNumber)
+	}
+	if number == "" {
+		writeError(w, http.StatusBadRequest, "DEVICE_REQUIRED", "login account has no current or primary device", requestID(r.Context()))
+		return "", "", false
+	}
+	return domain, number, true
+}
+
+func (s *Server) deviceNumberPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	number := strings.TrimSpace(r.PathValue("number"))
+	if number == "" {
+		number = strings.TrimSpace(r.PathValue("ext"))
+	}
+	if number == "" || !deviceNumberPattern.MatchString(number) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid device number", requestID(r.Context()))
+		return "", false
+	}
+	return number, true
+}
+
+func (s *Server) userIDFromPath(w http.ResponseWriter, r *http.Request) (uint64, bool) {
+	id, err := strconv.ParseUint(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || id == 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid user id", requestID(r.Context()))
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *Server) validateDeviceNumber(w http.ResponseWriter, r *http.Request, domain, number string) bool {
+	if s.devices == nil {
+		return true
+	}
+	device, err := s.devices.GetDevice(r.Context(), domain, number)
+	if err != nil {
+		if errors.Is(err, store.ErrDeviceNotFound) {
+			writeError(w, http.StatusNotFound, "DEVICE_NOT_FOUND", "device not found", requestID(r.Context()))
+			return false
+		}
+		s.writeDeviceControlError(w, r, err)
+		return false
+	}
+	if !device.Enabled {
+		writeError(w, http.StatusConflict, "DEVICE_DISABLED", "device is disabled", requestID(r.Context()))
+		return false
+	}
+	return true
+}
+
+func (s *Server) writeDeviceControlError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, telephony.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNoActiveCall):
-		writeError(w, http.StatusConflict, "EXTENSION_IDLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrExtensionBusy):
-		writeError(w, http.StatusConflict, "EXTENSION_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentBusy):
-		writeError(w, http.StatusConflict, "AGENT_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentNotLoggedIn):
-		writeError(w, http.StatusConflict, "AGENT_NOT_LOGGED_IN", err.Error(), requestID(r.Context()))
+		writeError(w, http.StatusConflict, "DEVICE_IDLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDeviceBusy):
+		writeError(w, http.StatusConflict, "DEVICE_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDeviceInUse):
+		writeError(w, http.StatusConflict, "DEVICE_IN_USE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrUserBusy):
+		writeError(w, http.StatusConflict, "USER_BUSY", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrAgentNotFound):
 		writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentNotLoggedIn):
+		writeError(w, http.StatusConflict, "AGENT_NOT_LOGGED_IN", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrAgentPaused):
 		writeError(w, http.StatusConflict, "AGENT_PAUSED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentBusy):
+		writeError(w, http.StatusConflict, "AGENT_BUSY", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrAgentCooldown), errors.Is(err, telephony.ErrAgentWrapUp):
 		writeError(w, http.StatusConflict, "AGENT_NOT_AVAILABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentNotRegistered):
+		writeError(w, http.StatusConflict, "AGENT_NOT_REGISTERED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentDeviceMissing):
+		writeError(w, http.StatusConflict, "DEVICE_REQUIRED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrAgentNodeMismatch):
+		writeError(w, http.StatusConflict, "AGENT_NODE_MISMATCH", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCallNotActive):
 		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCallNotFound):
-		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNodeUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrNodeAmbiguous):
-		writeError(w, http.StatusConflict, "NODE_AMBIGUOUS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConnectBusy):
-		writeError(w, http.StatusConflict, "CONNECT_BUSY", err.Error(), requestID(r.Context()))
+		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", "node is unavailable", requestID(r.Context()))
 	case errors.Is(err, telephony.ErrConnectUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "CONNECT_UNAVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDomainNotConfigured):
-		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
+		writeError(w, http.StatusServiceUnavailable, "CONNECT_UNAVAILABLE", "connect manager is not configured", requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConnectBusy):
+		writeError(w, http.StatusConflict, "CONNECT_BUSY", "call already has an active connect", requestID(r.Context()))
 	case errors.Is(err, telephony.ErrCrossNodeTransfer):
 		writeError(w, http.StatusConflict, "CROSS_NODE_TRANSFER_UNSUPPORTED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrDomainNotConfigured):
+		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
 	default:
-		writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
+		s.logger.Error("device control failed", "request_id", requestID(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "internal server error", requestID(r.Context()))
 	}
 }

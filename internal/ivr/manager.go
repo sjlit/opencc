@@ -199,7 +199,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 	m.actors[key] = actor
 	m.mutex.Unlock()
 	actor.Start()
-	m.logger.Info("flow started", "call_id", key.ID, "domain", domain, "node", key.Node, "leg", park.UniqueID(), "flow_id", flow.ID, "version", flow.Version)
+	m.logger.Info("flow started", "call_id", key.ID, "domain", domain, "node", key.Node, "leg_id", park.UniqueID(), "flow_id", flow.ID, "version", flow.Version)
 }
 
 func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
@@ -295,7 +295,7 @@ func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {
 	m.mutex.Lock()
 	delete(m.actors, key)
 	m.mutex.Unlock()
-	m.logger.Warn("flow not started", "call_id", key.ID, "node", key.Node, "leg", legID, "reason", reason)
+	m.logger.Warn("flow not started", "call_id", key.ID, "node", key.Node, "leg_id", legID, "reason", reason)
 	if legID == "" {
 		return
 	}
@@ -307,7 +307,7 @@ func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := node.Hangup(ctx, legID, "NORMAL_CLEARING"); err != nil {
-			m.logger.Warn("flow start failure hangup failed", "call_id", key.ID, "leg", legID, "error", err)
+			m.logger.Warn("flow start failure hangup failed", "call_id", key.ID, "leg_id", legID, "error", err)
 		}
 	}()
 }

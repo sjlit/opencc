@@ -56,18 +56,18 @@ func (s *Server) requestDomain(w http.ResponseWriter, r *http.Request) (string, 
 	return domain, true
 }
 
-// requestExtension returns the SIP extension bound to the login account.
-func (s *Server) requestExtension(w http.ResponseWriter, r *http.Request) (string, bool) {
+// requestPrimaryDeviceNumber returns the default device bound to the account.
+func (s *Server) requestPrimaryDeviceNumber(w http.ResponseWriter, r *http.Request) (string, bool) {
 	principal, ok := s.requestPrincipal(w, r)
 	if !ok {
 		return "", false
 	}
-	extension := strings.TrimSpace(principal.Extension)
-	if extension == "" {
-		writeError(w, http.StatusBadRequest, "USER_EXTENSION_REQUIRED", "login account has no bound extension", requestID(r.Context()))
+	number := strings.TrimSpace(principal.PrimaryDeviceNumber)
+	if number == "" {
+		writeError(w, http.StatusBadRequest, "DEVICE_REQUIRED", "login account has no primary device", requestID(r.Context()))
 		return "", false
 	}
-	return extension, true
+	return number, true
 }
 
 // targetDomain resolves an optional transfer target domain. Cross-domain

@@ -5,13 +5,15 @@
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
 、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
-基础节点、Go 托管的分机 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
-状态已落地。分机/API/流程/CDR 已按 domain 隔离；业务接口不再在路径中携带
-domain，统一使用 JWT 登录账号绑定的 domain。业务控制优先使用
-`/api/v1/extensions/{ext}/...`，坐席账号绑定分机后可使用 `/api/v1/agent/*`
-和 `/api/v1/extension/*` 自服务接口。ACD 坐席通过
-`/agent/login`、`/agent/pause` 等接口管理，设备运行时状态统一由
-`telephony.DeviceRegistry` 持有，ACD 不再保存第二份坐席状态。队列定义和成员
+基础节点、Go 托管的设备 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
+状态已落地。API 只使用 User 和 Device 两个实体：`extension` 不再是独立实体，
+它就是 `device.number`；`agent` 只是 `user.role=agent` + 运行时 ACD 状态。
+分机/API/流程/CDR 已按 domain 隔离；业务接口不再在路径中携带
+domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
+`/api/v1/devices/{number}/...`，坐席账号绑定 `primary_device_number` 后可使用
+`/api/v1/me/device/*` 和 `/api/v1/me/agent/*` 自服务接口。ACD 登录/暂停通过
+`/api/v1/users/{id}/agent/*` 或 `/api/v1/me/agent/*` 管理，运行时状态统一由
+`telephony.DeviceRegistry` 持有。队列定义和成员
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
 （`tts_commandline` + 模板）；流程 CRUD/reload 和 inbound route 已接入，
@@ -105,6 +107,15 @@ OPENCC_LOADTEST_DOMAIN=ssa.dialme.cn make loadtest
 ```
 
 参数、场景和清理说明见 `test/load/README.md`。
+
+需要验证真实 SIP 信令（REGISTER/INVITE/407 Digest/ACK/BYE/RTP）时使用 SIPp：
+
+```bash
+SIPP_PASS='...' SIPP_CALLS=50 SIPP_CONCURRENCY=50 SIPP_RATE=10 \
+make sipp
+```
+
+场景、安装方式和前置路由配置见 `test/sipp/README.md`。
 
 ## 目录
 

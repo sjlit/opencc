@@ -65,9 +65,9 @@ func testJanitor(repo MaintenanceRepository, channels ChannelLister) *Janitor {
 func TestJanitorMarksCallsMissingFromNode(t *testing.T) {
 	repo := &fakeMaintenanceRepo{
 		stale: []StaleCall{
-			{Node: "fs1", CallUUID: "alive", StartEpoch: 1},
-			{Node: "fs1", CallUUID: "gone", StartEpoch: 2},
-			{Node: "fs2", CallUUID: "gone-2", StartEpoch: 3},
+			{Node: "fs1", CallID: "alive", StartedEpoch: 1},
+			{Node: "fs1", CallID: "gone", StartedEpoch: 2},
+			{Node: "fs2", CallID: "gone-2", StartedEpoch: 3},
 		},
 		markResult: true,
 	}
@@ -101,7 +101,7 @@ func TestJanitorMarksCallsMissingFromNode(t *testing.T) {
 
 func TestJanitorSkipsUnavailableNode(t *testing.T) {
 	repo := &fakeMaintenanceRepo{
-		stale:      []StaleCall{{Node: "fs1", CallUUID: "call-1"}},
+		stale:      []StaleCall{{Node: "fs1", CallID: "call-1"}},
 		markResult: true,
 	}
 	channels := &fakeChannelLister{
@@ -119,7 +119,7 @@ func TestJanitorSkipsUnavailableNode(t *testing.T) {
 
 func TestJanitorSkipsAlreadyFinalizedRace(t *testing.T) {
 	repo := &fakeMaintenanceRepo{
-		stale:      []StaleCall{{Node: "fs1", CallUUID: "call-1"}},
+		stale:      []StaleCall{{Node: "fs1", CallID: "call-1"}},
 		markResult: false,
 	}
 	channels := &fakeChannelLister{channels: map[string][]string{"fs1": {}}}
@@ -134,7 +134,7 @@ func TestJanitorSkipsAlreadyFinalizedRace(t *testing.T) {
 
 func TestJanitorCountsMarkErrors(t *testing.T) {
 	repo := &fakeMaintenanceRepo{
-		stale:   []StaleCall{{Node: "fs1", CallUUID: "call-1"}},
+		stale:   []StaleCall{{Node: "fs1", CallID: "call-1"}},
 		markErr: errors.New("db down"),
 	}
 	channels := &fakeChannelLister{channels: map[string][]string{"fs1": {}}}
@@ -148,7 +148,7 @@ func TestJanitorCountsMarkErrors(t *testing.T) {
 }
 
 func TestJanitorDisabledWithoutThreshold(t *testing.T) {
-	repo := &fakeMaintenanceRepo{stale: []StaleCall{{Node: "fs1", CallUUID: "call-1"}}}
+	repo := &fakeMaintenanceRepo{stale: []StaleCall{{Node: "fs1", CallID: "call-1"}}}
 	janitor := NewJanitor(JanitorOptions{
 		Repository: repo,
 		Channels:   &fakeChannelLister{},

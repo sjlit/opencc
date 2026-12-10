@@ -39,7 +39,7 @@ func TestManagerHandlesSofiaRegisterEvents(t *testing.T) {
 	if !ok || !reg.Registered {
 		t.Fatalf("registration not stored: %+v, ok=%v", reg, ok)
 	}
-	if reg.Contact != "sip:1001@192.168.6.76:5062" || reg.UserAgent != "pjsua" || reg.Node != "fs1" {
+	if reg.Contact != "sip:1001@192.168.6.76:5062" || reg.UserAgent != "pjsua" || reg.Registrar != "fs1" {
 		t.Fatalf("unexpected registration: %+v", reg)
 	}
 	if reg.NetworkIP != "192.168.6.76" || reg.NetworkPort != 5062 {

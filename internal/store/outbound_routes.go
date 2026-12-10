@@ -35,7 +35,7 @@ type OutboundRoute struct {
 	CallerIDMode   string
 	CallerIDNumber string
 	Enabled        bool
-	Version        uint64
+	Revision       uint64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -63,9 +63,9 @@ func NormalizeOutboundRoute(route *OutboundRoute) error {
 		route.CallerIDMode = "trunk"
 	}
 	switch route.CallerIDMode {
-	case "trunk", "extension", "custom":
+	case "trunk", "device", "custom":
 	default:
-		return fmt.Errorf("%w: caller_id_mode must be trunk/extension/custom", ErrOutboundRouteInvalid)
+		return fmt.Errorf("%w: caller_id_mode must be trunk/device/custom", ErrOutboundRouteInvalid)
 	}
 	if !outboundNamePattern.MatchString(route.Name) {
 		return fmt.Errorf("%w: invalid route name", ErrOutboundRouteInvalid)
@@ -191,8 +191,8 @@ func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route
 	}
 	query := r.db.WithContext(ctx).Model(&model.OutboundRoute{}).
 		Where("domain = ? AND name = ?", route.Domain, route.Name)
-	if route.Version > 0 {
-		query = query.Where("version = ?", route.Version)
+	if route.Revision > 0 {
+		query = query.Where("revision = ?", route.Revision)
 	}
 	result := query.Updates(map[string]any{
 		"priority":         route.Priority,
@@ -203,7 +203,7 @@ func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route
 		"caller_id_mode":   route.CallerIDMode,
 		"caller_id_number": route.CallerIDNumber,
 		"enabled":          route.Enabled,
-		"version":          gorm.Expr("version + 1"),
+		"revision":         gorm.Expr("revision + 1"),
 	})
 	if result.Error != nil {
 		return fmt.Errorf("update outbound route %s/%s: %w", route.Domain, route.Name, result.Error)
@@ -212,7 +212,7 @@ func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route
 		return nil
 	}
 	var row model.OutboundRoute
-	if err := r.db.WithContext(ctx).Select("version").
+	if err := r.db.WithContext(ctx).Select("revision").
 		Where("domain = ? AND name = ?", route.Domain, route.Name).
 		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -220,8 +220,8 @@ func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route
 		}
 		return fmt.Errorf("check outbound route %s/%s: %w", route.Domain, route.Name, err)
 	}
-	if route.Version > 0 {
-		return ErrVersionConflict
+	if route.Revision > 0 {
+		return ErrRevisionConflict
 	}
 	return nil
 }
@@ -272,7 +272,7 @@ func outboundRouteFromModel(row model.OutboundRoute) OutboundRoute {
 		CallerIDMode:   row.CallerIDMode,
 		CallerIDNumber: row.CallerIDNumber,
 		Enabled:        row.Enabled,
-		Version:        row.Version,
+		Revision:       row.Revision,
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
@@ -298,6 +298,6 @@ func newOutboundRouteModel(route OutboundRoute) model.OutboundRoute {
 		CallerIDMode:   route.CallerIDMode,
 		CallerIDNumber: route.CallerIDNumber,
 		Enabled:        route.Enabled,
-		Version:        1,
+		Revision:       1,
 	}
 }

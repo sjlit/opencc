@@ -49,6 +49,18 @@ func (f *fakeUserStore) GetUserByUsername(_ context.Context, username string) (*
 	return &user, nil
 }
 
+func (f *fakeUserStore) GetUserByPrimaryDeviceNumber(_ context.Context, domain, number string) (*store.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, user := range f.byID {
+		if user.Domain == domain && user.PrimaryDeviceNumber == number {
+			copy := user
+			return &copy, nil
+		}
+	}
+	return nil, store.ErrUserNotFound
+}
+
 func (f *fakeUserStore) ListUsers(_ context.Context, domain string) ([]store.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -67,12 +79,12 @@ func (f *fakeUserStore) CreateUser(_ context.Context, user store.User) error {
 	if _, ok := f.byName[user.Username]; ok {
 		return store.ErrUserExists
 	}
-	if f.extensionTakenLocked(user.Domain, user.Extension, 0) {
-		return store.ErrUserExtensionTaken
+	if f.extensionTakenLocked(user.Domain, user.PrimaryDeviceNumber, 0) {
+		return store.ErrUserPrimaryDeviceTaken
 	}
 	f.nextID++
 	user.ID = f.nextID
-	user.Version = 1
+	user.Revision = 1
 	now := time.Now()
 	user.CreatedAt = now
 	user.UpdatedAt = now
@@ -88,16 +100,16 @@ func (f *fakeUserStore) UpdateUser(_ context.Context, user store.User) error {
 	if !ok {
 		return store.ErrUserNotFound
 	}
-	if user.Version > 0 && user.Version != existing.Version {
-		return store.ErrVersionConflict
+	if user.Revision > 0 && user.Revision != existing.Revision {
+		return store.ErrRevisionConflict
 	}
-	if f.extensionTakenLocked(user.Domain, user.Extension, user.ID) {
-		return store.ErrUserExtensionTaken
+	if f.extensionTakenLocked(user.Domain, user.PrimaryDeviceNumber, user.ID) {
+		return store.ErrUserPrimaryDeviceTaken
 	}
 	if isActiveAdmin(existing) && !isActiveAdmin(user) && f.adminCountLocked(existing.Domain, user.ID) == 0 {
 		return store.ErrLastAdmin
 	}
-	user.Version = existing.Version + 1
+	user.Revision = existing.Revision + 1
 	user.CreatedAt = existing.CreatedAt
 	user.UpdatedAt = time.Now()
 	f.byID[user.ID] = user
@@ -124,7 +136,7 @@ func (f *fakeUserStore) extensionTakenLocked(domain, extension string, excludeID
 		return false
 	}
 	for _, user := range f.byID {
-		if user.ID != excludeID && user.Domain == domain && user.Extension == extension {
+		if user.ID != excludeID && user.Domain == domain && user.PrimaryDeviceNumber == extension {
 			return true
 		}
 	}
@@ -181,7 +193,7 @@ func TestUserCRUD(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPost, "/api/v1/users",
-		`{"username":"alice","password":"Pwd#12345","display_name":"Alice","role":"agent","extension":"1001"}`,
+		`{"username":"alice","password":"Pwd#12345","display_name":"Alice","role":"agent","primary_device_number":"1001"}`,
 		testDomain, "admin"))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
@@ -193,7 +205,7 @@ func TestUserCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.Username != "alice" || created.Domain != testDomain || created.Version != 1 {
+	if created.Username != "alice" || created.Domain != testDomain || created.Revision != 1 {
 		t.Fatalf("unexpected user: %+v", created)
 	}
 
@@ -206,14 +218,14 @@ func TestUserCRUD(t *testing.T) {
 	path := "/api/v1/users/" + strconv.FormatUint(created.ID, 10)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, path,
-		`{"display_name":"Alice 2","enabled":true,"version":1}`, testDomain, "admin"))
+		`{"display_name":"Alice 2","enabled":true,"revision":1}`, testDomain, "admin"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"display_name":"Alice 2"`) {
 		t.Fatalf("update status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, path,
-		`{"display_name":"stale","version":1}`, testDomain, "admin"))
+		`{"display_name":"stale","revision":1}`, testDomain, "admin"))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale update status = %d", rec.Code)
 	}
@@ -267,14 +279,14 @@ func TestUserSelfProtectionAndLastAdmin(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, "/api/v1/users/1",
-		`{"enabled":false,"version":1}`, testDomain, "admin"))
+		`{"enabled":false,"revision":1}`, testDomain, "admin"))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("self disable status = %d: %s", rec.Code, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, "/api/v1/users/1",
-		`{"role":"agent","version":1}`, testDomain, "admin"))
+		`{"role":"agent","revision":1}`, testDomain, "admin"))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "LAST_ADMIN") {
 		t.Fatalf("last admin demotion status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -283,8 +295,8 @@ func TestUserSelfProtectionAndLastAdmin(t *testing.T) {
 func TestUserExtensionValidation(t *testing.T) {
 	users := newFakeUserStore()
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey(testDomain, "1001")] = store.Device{Domain: testDomain, Extension: "1001", Enabled: true}
-	devices.devices[deviceKey(testDomain, "1002")] = store.Device{Domain: testDomain, Extension: "1002", Enabled: false}
+	devices.devices[deviceKey(testDomain, "1001")] = store.Device{Domain: testDomain, Number: "1001", Enabled: true}
+	devices.devices[deviceKey(testDomain, "1002")] = store.Device{Domain: testDomain, Number: "1002", Enabled: false}
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := New(Deps{Config: cfg, Logger: logger, Users: users, Devices: devices})
@@ -298,16 +310,16 @@ func TestUserExtensionValidation(t *testing.T) {
 		return rec
 	}
 
-	if rec := create(`{"username":"missing-ext","password":"Pwd#12345","extension":"9999"}`); rec.Code != http.StatusBadRequest {
+	if rec := create(`{"username":"missing-ext","password":"Pwd#12345","primary_device_number":"9999"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing extension status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := create(`{"username":"disabled-ext","password":"Pwd#12345","extension":"1002"}`); rec.Code != http.StatusBadRequest {
+	if rec := create(`{"username":"disabled-ext","password":"Pwd#12345","primary_device_number":"1002"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("disabled extension status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := create(`{"username":"alice","password":"Pwd#12345","extension":"1001"}`); rec.Code != http.StatusCreated {
+	if rec := create(`{"username":"alice","password":"Pwd#12345","primary_device_number":"1001"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("valid extension status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := create(`{"username":"bob","password":"Pwd#12345","extension":"1001"}`); rec.Code != http.StatusConflict {
+	if rec := create(`{"username":"bob","password":"Pwd#12345","primary_device_number":"1001"}`); rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate extension status = %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -332,7 +344,7 @@ func TestUserUpdateMissing(t *testing.T) {
 	s := newUserTestServer(newFakeUserStore())
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, "/api/v1/users/99",
-		`{"display_name":"x","version":1}`, testDomain, "admin"))
+		`{"display_name":"x","revision":1}`, testDomain, "admin"))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing update status = %d", rec.Code)
 	}

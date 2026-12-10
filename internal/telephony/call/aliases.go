@@ -16,10 +16,9 @@ type (
 	LegInfo       = types.LegInfo
 	CallInfo      = types.CallInfo
 
-	ExtensionRegistry = registry.ExtensionRegistry
-	DeviceRegistry    = registry.DeviceRegistry
-	ExtensionBinding  = registry.ExtensionBinding
-	Registration      = registry.Registration
+	DeviceRegistry = registry.DeviceRegistry
+	DeviceBinding  = registry.DeviceBinding
+	Registration   = registry.Registration
 )
 
 const (
@@ -36,7 +35,7 @@ const (
 	LegBridged  = types.LegBridged
 	LegEnded    = types.LegEnded
 
-	extensionReservationTTL = registry.ExtensionReservationTTL
+	deviceReservationTTL = registry.DeviceReservationTTL
 
 	DefaultDomain = domain.DefaultDomain
 )
@@ -52,10 +51,9 @@ var (
 	DomainFromEvent     = domain.DomainFromEvent
 	BaseDomainFromEvent = domain.BaseDomainFromEvent
 
-	NewExtensionRegistry = registry.NewExtensionRegistry
-	NewDeviceRegistry    = registry.NewDeviceRegistry
+	NewDeviceRegistry = registry.NewDeviceRegistry
 
-	extensionPattern = types.ExtensionPattern
-	domainPattern    = types.DomainPattern
-	legIDPattern     = types.LegIDPattern
+	deviceNumberPattern = types.DeviceNumberPattern
+	domainPattern       = types.DomainPattern
+	legIDPattern        = types.LegIDPattern
 )

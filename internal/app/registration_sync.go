@@ -10,7 +10,7 @@ import (
 // registrationSyncLoop seeds the in-memory registry from FreeSWITCH after an
 // opencc restart, then re-reconciles a node whenever its ESL reader reconnects.
 // Registration events only arrive on the next REGISTER, so without this the API
-// can report every extension as unregistered after an outage.
+// can report every device as unregistered after an outage.
 func (a *App) registrationSyncLoop(ctx context.Context) {
 	if a.calls == nil || a.nodes == nil {
 		return
@@ -114,19 +114,19 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 		return 0, err
 	}
 
-	seen := make(map[telephony.ExtensionKey]struct{}, len(registrations))
+	seen := make(map[telephony.DeviceKey]struct{}, len(registrations))
 	for _, registration := range registrations {
 		domain := telephony.NormalizeDomain(registration.Realm)
 		if domain == "" || registration.User == "" {
 			continue
 		}
-		seen[telephony.NewExtensionKey(domain, registration.User)] = struct{}{}
+		seen[telephony.NewDeviceKey(domain, registration.User)] = struct{}{}
 
 		now := time.Now()
 		info := telephony.Registration{
 			Contact:      registration.Contact,
 			Profile:      registration.Profile,
-			Node:         nodeName,
+			Registrar:    nodeName,
 			NetworkIP:    registration.NetworkIP,
 			NetworkPort:  registration.NetworkPort,
 			RegisteredAt: &now,

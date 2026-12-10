@@ -21,18 +21,18 @@ const (
 
 // FlowRecord is one node execution in the flow engine.
 type FlowRecord struct {
-	Domain     string
-	FSNode     string
-	CallUUID   string
-	ExecID     string
-	NodeID     string
-	Name       string
-	Type       string
-	Arguments  string
-	Result     string
-	Error      string
-	StartEpoch int64
-	EndEpoch   int64
+	Domain       string
+	Node         string
+	CallID       string
+	ExecID       string
+	FlowNodeID   string
+	Title        string
+	Runnable     string
+	Arguments    string
+	Result       string
+	Error        string
+	StartedEpoch int64
+	EndedEpoch   int64
 }
 
 type FlowRepository interface {
@@ -75,8 +75,8 @@ func (w *FlowWriter) Enqueue(record FlowRecord) {
 	case w.queue <- record:
 	default:
 		w.logger.Warn("flow cdr queue full, record dropped",
-			"call_id", record.CallUUID,
-			"node_id", record.NodeID,
+			"call_id", record.CallID,
+			"flow_node_id", record.FlowNodeID,
 		)
 	}
 }
@@ -141,8 +141,8 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 		if err != nil {
 			if isPermanentFlowError(err) {
 				w.logger.Error("flow cdr record dropped",
-					"call_id", record.CallUUID,
-					"node_id", record.NodeID,
+					"call_id", record.CallID,
+					"flow_node_id", record.FlowNodeID,
 					"error", err,
 				)
 				delete(w.attempts, flowRecordKey(record))
@@ -156,14 +156,14 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 			w.attempts[key]++
 			if w.attempts[key] == 1 {
 				w.logger.Warn("flow cdr write failed",
-					"call_id", record.CallUUID,
-					"node_id", record.NodeID,
+					"call_id", record.CallID,
+					"flow_node_id", record.FlowNodeID,
 					"error", err,
 				)
 			} else {
 				w.logger.Debug("flow cdr write still failing",
-					"call_id", record.CallUUID,
-					"node_id", record.NodeID,
+					"call_id", record.CallID,
+					"flow_node_id", record.FlowNodeID,
 					"attempts", w.attempts[key],
 					"error", err,
 				)
@@ -193,7 +193,7 @@ func flowRecordKey(record FlowRecord) string {
 	if record.ExecID != "" {
 		return record.ExecID
 	}
-	return record.FSNode + "\x00" + record.CallUUID + "\x00" + record.NodeID + "\x00" + strconv.FormatInt(record.StartEpoch, 10)
+	return record.Node + "\x00" + record.CallID + "\x00" + record.FlowNodeID + "\x00" + strconv.FormatInt(record.StartedEpoch, 10)
 }
 
 func (w *FlowWriter) Close(ctx context.Context) error {

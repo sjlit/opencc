@@ -25,8 +25,8 @@ func (p *fakeFlowProvider) LoadFlow(_ context.Context, domain, flowID string, _ 
 		Version: p.version,
 		Start:   "start",
 		Nodes: []Node{{
-			ID:      "start",
-			Runable: "start",
+			ID:       "start",
+			Runnable: "start",
 		}},
 	}, nil
 }

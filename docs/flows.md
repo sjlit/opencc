@@ -78,7 +78,7 @@ flow 的 domain。
 | `assignment` | 设置流程变量 |
 | `sleep` | 暂停 |
 | `queue` | 将当前 leg 放入 ACD 队列，分配坐席后 ConnectManager 桥接 |
-| `transfer` | 分机目标走 ConnectManager originate+bridge；`mode=dialplan` 走 `uuid_transfer` |
+| `transfer` | 分机目标走 ConnectManager originate+bridge；`transfer_mode=dialplan` 走 `uuid_transfer` |
 | `hangup` | 挂断当前 leg 并结束 Flow |
 
 `queue` 示例节点：
@@ -86,22 +86,22 @@ flow 的 domain。
 ```json
 {
   "id": "queue_support",
-  "runable": "queue",
-  "args": {"queue": "support"},
-  "nexts": [
-    {"result": "@success", "target": "hangup"},
-    {"result": "@timeout", "target": "busy"},
-    {"result": "@overflow", "target": "busy"},
-    {"result": "@error", "target": "hangup"}
+  "runnable": "queue",
+  "arguments": {"queue_name": "support"},
+  "transitions": [
+    {"result": "@success", "next": "hangup"},
+    {"result": "@timeout", "next": "busy"},
+    {"result": "@overflow", "next": "busy"},
+    {"result": "@error", "next": "hangup"}
   ]
 }
 ```
 
-- 队列成员、strategy、max_wait、ring_timeout、retry_delay、wrap_up 全部来自
+- 队列成员、strategy、max_wait_seconds、ring_timeout_seconds、retry_delay_seconds、wrap_up_seconds 全部来自
   数据库 `queues`/`queue_members`，按 `domain + name` 严格隔离；
 - 当前按单 FS/数据库 directory 设计，坐席用 `user/<ext>@<domain>` originate；
   设备注册在 Kamailio 时，endpoint 路由需要后续单独扩展；
-- flow 节点只用队列名；`max_wait` 可以作为可选覆盖参数；
+- flow 节点只用队列名；`max_wait_seconds` 可以作为可选覆盖参数；
 - `queue` 成功桥接后结束 Flow，但不挂断通话；
 - 超时返回 `@timeout`；队列不存在/禁用/满返回 `@overflow`；
 - 坐席必须先通过 `/extensions/{ext}/agent/login` 登录，`paused/logged_out`
@@ -116,8 +116,8 @@ flow 的 domain。
 ```json
 {
   "id": "transfer_agent",
-  "runable": "transfer",
-  "args": {"target": "1002", "target_domain": "ssa.dialme.cn"}
+  "runnable": "transfer",
+  "arguments": {"target": "1002", "target_domain": "ssa.dialme.cn"}
 }
 ```
 
@@ -129,12 +129,12 @@ flow 的 domain。
 ```json
 {
   "id": "transfer_external",
-  "runable": "transfer",
-  "args": {"target": "some-destination", "context": "default", "mode": "dialplan"}
+  "runnable": "transfer",
+  "arguments": {"target": "some-destination", "context": "default", "transfer_mode": "dialplan"}
 }
 ```
 
-`mode=dialplan` 时使用 `uuid_transfer`，控制权交回 FreeSWITCH dialplan；Flow
+`transfer_mode=dialplan` 时使用 `uuid_transfer`，控制权交回 FreeSWITCH dialplan；Flow
 不会在结束时挂断通话。
 
 ## cdr_flows
@@ -142,8 +142,8 @@ flow 的 domain。
 每个节点执行写一行：
 
 ```text
-domain, fs_node, call_uuid, node_id, name, type, arguments, result, error,
-start_epoch, end_epoch
+domain, node, call_id, flow_node_id, title, runnable, arguments, result, error,
+started_epoch, ended_epoch
 ```
 
 由 `cdr.FlowWriter` 异步批量写入，不阻塞 FlowActor；队列满时记录告警并丢弃。

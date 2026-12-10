@@ -16,16 +16,16 @@ func TestTransferLegUsesTargetDomain(t *testing.T) {
 	defer mgr.Close()
 
 	first := eventOnNode("CHANNEL_CREATE", "leg-a", "call-domain", "fs1")
-	first.Set("variable_cc_call_uuid", "call-domain")
+	first.Set("variable_cc_call_id", "call-domain")
 	first.Set("variable_cc_domain", "a.example.com")
-	first.Set("variable_cc_extension", "1001")
+	first.Set("variable_cc_device_number", "1001")
 	mgr.HandleEvent(first)
 
 	second := eventOnNode("CHANNEL_CREATE", "leg-b", "call-domain", "fs1")
-	second.Set("variable_cc_call_uuid", "call-domain")
+	second.Set("variable_cc_call_id", "call-domain")
 	second.Set("variable_cc_domain", "a.example.com")
 	second.Set("variable_cc_transfer_domain", "b.example.com")
-	second.Set("variable_cc_extension", "2001")
+	second.Set("variable_cc_device_number", "2001")
 	mgr.HandleEvent(second)
 
 	waitFor(t, time.Second, func() bool {
@@ -34,17 +34,17 @@ func TestTransferLegUsesTargetDomain(t *testing.T) {
 			return false
 		}
 		info := call.Snapshot()
-		if info.Domain != "a.example.com" || len(info.LegDetails) != 2 {
+		if info.Domain != "a.example.com" || len(info.Legs) != 2 {
 			return false
 		}
-		for _, leg := range info.LegDetails {
-			if leg.ID == "leg-b" && leg.Domain != "b.example.com" {
+		for _, leg := range info.Legs {
+			if leg.LegID == "leg-b" && leg.Domain != "b.example.com" {
 				return false
 			}
 		}
 		return true
 	})
-	binding, ok := mgr.ExtensionBinding("b.example.com", "2001")
+	binding, ok := mgr.DeviceBinding("b.example.com", "2001")
 	if !ok || binding.LegID != "leg-b" || binding.CallKey.ID != "call-domain" {
 		t.Fatalf("target extension binding = %+v, ok=%v", binding, ok)
 	}
@@ -126,7 +126,7 @@ func TestServiceRejectsCrossNodeTransfer(t *testing.T) {
 	mgr.HandleEvent(event)
 	waitFor(t, time.Second, func() bool {
 		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-cross-domain"})
-		return ok && call.Snapshot().ActiveLegs == 1
+		return ok && call.Snapshot().ActiveLegCount == 1
 	})
 
 	router := NewDomainRouter("a.example.com", []DomainRoute{

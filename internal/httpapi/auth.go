@@ -26,14 +26,14 @@ type passwordChangeBody struct {
 }
 
 type authUserResponse struct {
-	ID          uint64     `json:"id"`
-	Domain      string     `json:"domain"`
-	Username    string     `json:"username"`
-	DisplayName string     `json:"display_name,omitempty"`
-	Role        string     `json:"role"`
-	Extension   string     `json:"extension,omitempty"`
-	Enabled     bool       `json:"enabled"`
-	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
+	ID                  uint64     `json:"id"`
+	Domain              string     `json:"domain"`
+	Username            string     `json:"username"`
+	DisplayName         string     `json:"display_name,omitempty"`
+	Role                string     `json:"role"`
+	PrimaryDeviceNumber string     `json:"primary_device_number,omitempty"`
+	Enabled             bool       `json:"enabled"`
+	LastLoginAt         *time.Time `json:"last_login_at,omitempty"`
 }
 
 type tokenResponse struct {
@@ -152,13 +152,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, authUserResponse{
-		ID:          principal.UserID,
-		Domain:      principal.Domain,
-		Username:    principal.Username,
-		DisplayName: principal.DisplayName,
-		Role:        principal.Role,
-		Extension:   principal.Extension,
-		Enabled:     principal.Enabled,
+		ID:                  principal.UserID,
+		Domain:              principal.Domain,
+		Username:            principal.Username,
+		DisplayName:         principal.DisplayName,
+		Role:                principal.Role,
+		PrimaryDeviceNumber: principal.PrimaryDeviceNumber,
+		Enabled:             principal.Enabled,
 	})
 }
 
@@ -207,8 +207,8 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 			return
 		}
-		if errors.Is(err, store.ErrVersionConflict) {
-			writeError(w, http.StatusConflict, "USER_VERSION_CONFLICT", "user was modified by another request", requestID(r.Context()))
+		if errors.Is(err, store.ErrRevisionConflict) {
+			writeError(w, http.StatusConflict, "USER_REVISION_CONFLICT", "user was modified by another request", requestID(r.Context()))
 			return
 		}
 		s.logger.Error("change password failed", "error", err, "user_id", principal.UserID, "request_id", requestID(r.Context()))
@@ -220,25 +220,25 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 
 func authUserFromStore(user store.User) authUserResponse {
 	return authUserResponse{
-		ID:          user.ID,
-		Domain:      user.Domain,
-		Username:    user.Username,
-		DisplayName: user.DisplayName,
-		Role:        user.Role,
-		Extension:   user.Extension,
-		Enabled:     user.Enabled,
-		LastLoginAt: user.LastLoginAt,
+		ID:                  user.ID,
+		Domain:              user.Domain,
+		Username:            user.Username,
+		DisplayName:         user.DisplayName,
+		Role:                user.Role,
+		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
+		Enabled:             user.Enabled,
+		LastLoginAt:         user.LastLoginAt,
 	}
 }
 
 func setAuditPrincipal(r *http.Request, user store.User) {
 	auth.SetPrincipal(r.Context(), auth.Principal{
-		UserID:      user.ID,
-		Username:    user.Username,
-		DisplayName: user.DisplayName,
-		Domain:      user.Domain,
-		Role:        user.Role,
-		Extension:   user.Extension,
-		Enabled:     user.Enabled,
+		UserID:              user.ID,
+		Username:            user.Username,
+		DisplayName:         user.DisplayName,
+		Domain:              user.Domain,
+		Role:                user.Role,
+		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
+		Enabled:             user.Enabled,
 	})
 }

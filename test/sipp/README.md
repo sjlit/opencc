@@ -1,0 +1,416 @@
+# SIPp 真实信令压测
+
+该场景用真实 SIP 信令验证 FreeSWITCH + opencc：
+
+- 首次 `INVITE` 收到 `407 Proxy Authentication Required`；
+- 发送 `ACK` 并带 Digest 认证重发 `INVITE`；
+- 收到 `200 OK` 后 `ACK`，保持 8 秒；
+- 发送 `BYE` 并等待 `200 OK`；
+- 通过 `-rtp_echo` 同时打开 RTP 媒体端口。
+
+它和 `test/load` 的分工：
+
+- `test/load`：验证 opencc API、flow、ACD、CDR 的业务链路；
+- `test/sipp`：验证真实 SIP 注册/认证/INVITE/ACK/BYE/RTP 信令路径。
+
+## 前置条件
+
+1. FreeSWITCH 和 opencc 正常运行；
+2. SIPp 使用的设备已存在，例如 `15626585645`：
+   - `devices` 表有该号码；
+   - FreeSWITCH directory 密码与 `SIPP_PASS` 一致；
+   - 不需要预先注册，SIPp 会直接走 `INVITE + 407` 认证。
+3. 创建一个持续足够长的 flow 并挂到 `9999`：
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+
+curl -X POST http://127.0.0.1:32180/api/v1/flows \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"flow_id":"sipp-test","name":"sipp signaling test","start":"start","nodes":[
+    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"sleep"}]},
+    {"id":"sleep","runnable":"sleep","arguments":{"seconds":15},"transitions":[{"result":"@success","next":"hangup"}]},
+    {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}]}'
+
+curl -X POST http://127.0.0.1:32180/api/v1/inbound-routes \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"destination":"9999","flow_id":"sipp-test","flow_version":0}'
+```
+
+`sipp-test` 已存在时会返回 409，可忽略；需要修改 flow 时创建新版本并更新路由。
+
+## 安装 SIPp
+
+Debian/Ubuntu：
+
+```bash
+sudo apt-get install sip-tester
+```
+
+没有 root 时可以在 `/tmp` 解包运行（本机验证用的方式）：
+
+```bash
+cd /tmp/opencode
+apt-get download sip-tester libgsl27 libgslcblas0 libwolfssl42t64 libsctp1
+mkdir -p sipp-root
+for deb in sip-tester_*.deb libgsl27_*.deb libgslcblas0_*.deb libwolfssl42t64_*.deb libsctp1_*.deb; do
+  dpkg-deb -x "$deb" sipp-root
+done
+export SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp
+export LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu
+```
+
+## 运行
+
+先跑 1 路确认认证和 media 正常：
+
+```bash
+SIPP_PASS='Pwd#15626585645' \
+SIPP_CALLS=1 SIPP_CONCURRENCY=1 SIPP_RATE=1 \
+SIPP_BIN="${SIPP_BIN:-sipp}" \
+scripts/run-sipp.sh
+```
+
+50 并发、10 呼/秒：
+
+```bash
+SIPP_PASS='Pwd#15626585645' \
+SIPP_CALLS=50 SIPP_CONCURRENCY=50 SIPP_RATE=10 \
+SIPP_BIN="${SIPP_BIN:-sipp}" \
+scripts/run-sipp.sh
+```
+
+关键参数：
+
+- `-m 50`：总呼叫数；
+- `-l 50`：最大并发；
+- `-r 10`：每秒发起 10 路；
+- 场景内 `pause 8000`：每路保持 8 秒，flow 的 `sleep` 必须大于该值；
+- `-rtp_echo`：SIPp 回声 RTP，避免 FreeSWITCH 收不到媒体。
+
+## 预期结果
+
+SIPp 统计屏幕：
+
+```text
+Total Calls created   | 50
+Successful call       | 50
+Failed call           | 0
+```
+
+同时检查：
+
+```bash
+ssh root@192.168.9.199 'podman exec vos fs_cli -x "show channels count"'
+# 0 total
+
+mysql ... -e "SELECT state, COUNT(*) FROM cdr_calls WHERE caller='15626585645' GROUP BY state;"
+# ended 50+ 
+```
+
+opencc 日志中应能看到 `flow started ... flow_id=sipp-test`，以及每条呼叫的 CDR。
+
+## 清理
+
+测试完成后删除测试路由和 flow 版本：
+
+```bash
+curl -X DELETE http://127.0.0.1:32180/api/v1/inbound-routes/9999 \
+  -H "Authorization: Bearer $TOKEN"
+curl -X DELETE http://127.0.0.1:32180/api/v1/flows/sipp-test/versions/1 \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+如果不再需要，可在数据库中删除测试 flow 行。
+
+## 注意
+
+- 场景固定请求 `sip:9999@[remote_ip]:[remote_port]`，From/Contact 使用 `[service]`，由 `-s` 指定；
+- 认证使用 `-au/-ap`，场景中的 `[authentication]` 会自动生成 `Proxy-Authorization`；
+- 首次 `407` 的 ACK 必须复用原始 `Via` 分支，场景使用 `[last_Via:]`，否则 FreeSWITCH 会持续重发 407；
+- `-trace_stat` 输出 CSV，`-trace_err` 输出异常消息，便于失败时排查；
+- 该场景不执行 `REGISTER`，验证的是 `INVITE` 认证路径；需要注册压力时另加 REGISTER 场景。
+
+## 外呼网关场景（50 设备）
+
+该场景模拟 50 个 SIP 设备通过 opencc 外呼到两组点对点网关：
+
+```text
+SIPp B1..B50 (18100..18149, 端口 5100..5149)
+  每个设备按 80/20 选择被叫：
+    91234 (80%) -> outbound route sipp-out-a -> trunk sipp-gw
+    92234 (20%) -> outbound route sipp-out-r -> trunk sipp-gw-r
+        |
+        v
+FreeSWITCH / opencc outbound route
+        |
+        +--> SIPp A answer UAS 192.168.6.76:5080
+        |      等待 5~15s -> 200 OK -> 保持 60s -> BYE
+        |
+        +--> SIPp R reject UAS 192.168.6.76:5081
+               等待 5~15s -> 486 Busy Here
+```
+
+两个网关分别固定接听/拒绝，80/20 由设备侧的被叫号码决定，避免 SIPp
+条件分支和随机数在同一批进程中相关。
+
+### 前置配置
+
+创建设备 `18100`~`18149`（幂等，409 可忽略）：
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+
+for i in $(seq 0 49); do
+  n=$((18100+i))
+  curl -s -o /dev/null -X POST http://127.0.0.1:32180/api/v1/devices \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"number\":\"$n\",\"display_name\":\"sipp $n\",\"password\":\"Pwd#$n\",\"call_timeout\":30,\"user_context\":\"default\",\"caller_id_name\":\"$n\",\"caller_id_number\":\"$n\",\"enabled\":true}"
+done
+```
+
+创建两个 peer trunk：
+
+```bash
+curl -X POST http://127.0.0.1:32180/api/v1/trunks \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"sipp-gw","trunk_mode":"peer","profile":"default","gateway_name":"sipp-gw","proxy":"192.168.6.76:5080","transport":"udp","from_domain":"ssa.dialme.cn","enabled":true}'
+
+curl -X POST http://127.0.0.1:32180/api/v1/trunks \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"sipp-gw-r","trunk_mode":"peer","profile":"default","gateway_name":"sipp-gw-r","proxy":"192.168.6.76:5081","transport":"udp","from_domain":"ssa.dialme.cn","enabled":true}'
+```
+
+创建两个 outbound route：
+
+```bash
+curl -X POST http://127.0.0.1:32180/api/v1/outbound-routes \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"sipp-out-a","priority":10,"match_prefix":"91","strip_digits":2,"trunk_name":"sipp-gw","caller_id_mode":"device","enabled":true}'
+
+curl -X POST http://127.0.0.1:32180/api/v1/outbound-routes \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"sipp-out-r","priority":10,"match_prefix":"92","strip_digits":2,"trunk_name":"sipp-gw-r","caller_id_mode":"device","enabled":true}'
+```
+
+确认两个 gateway 已加载：
+
+```bash
+ssh root@192.168.9.199 \
+  'podman exec vos fs_cli -x "sofia status" | grep sipp-gw'
+```
+
+### 运行
+
+终端 1，接听网关：
+
+```bash
+SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp \
+LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu \
+scripts/run-sipp-gateway.sh
+```
+
+终端 2，拒绝网关：
+
+```bash
+SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp \
+LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu \
+scripts/run-sipp-gateway-reject.sh
+```
+
+终端 3，50 个设备各发起 10 路外呼：
+
+```bash
+SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp \
+LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu \
+SIPP_DEVICE_COUNT=50 SIPP_CALLS=10 SIPP_STAGGER=0.2 \
+scripts/run-sipp-device-fleet.sh
+```
+
+fleet 脚本会为每个设备生成 `decisions-<number>.csv`，每 10 路包含
+8 个 `91234` 和 2 个 `92234`，并按设备索引旋转拒绝位置，保证总量约 80/20
+且拒绝不会集中在同一时刻。
+
+参数说明：
+
+- 每个设备一个 SIPp 进程，独立本地端口、REGISTER Contact 和 RTP 端口段；
+- `-l 1`：每个设备同时最多 1 路呼叫；
+- 50 个进程 => 约 50 路总并发；
+- 接听 call 约 65~75 秒，拒绝 call 约 5~15 秒；
+- `SIPP_CALLS=10` 时 50 个设备合计约 500 路，时间约 10 分钟；
+- `SIPP_STAGGER` 用于错开启动，避免 50 个 REGISTER/INVITE 同时冲击 FreeSWITCH。
+
+### 预期结果
+
+fleet 结束输出：
+
+```text
+fleet done: processes_failed=0 completed=500 answered=400 rejected=100
+```
+
+- `completed` 是 SIPp 场景完成数（486 也算完成）；
+- `answered` / `rejected` 来自场景内自定义 counter，分别对应 200 和 486 分支；
+- 不要看 SIPp 的 `FailedCall`，它统计的是脚本异常/超时，不是 SIP 486。
+
+同时检查：
+
+```bash
+# 50 条注册
+ssh root@192.168.9.199 \
+  'podman exec vos fs_cli -x "show registrations as json"'
+
+# 稳态约 80 条通道（约 40 路已接听，每路 2 条 leg）
+ssh root@192.168.9.199 \
+  'podman exec vos fs_cli -x "show channels count"'
+
+# CDR 按被叫区分接听/拒绝
+mysql ... -e "SELECT callee, COUNT(*) FROM cdr_calls
+  WHERE caller BETWEEN '18100' AND '18149' GROUP BY callee;"
+```
+
+### 清理
+
+删除 outbound route 和 trunk（设备按需保留）：
+
+```bash
+for route in sipp-out-a sipp-out-r; do
+  curl -X DELETE "http://127.0.0.1:32180/api/v1/outbound-routes/$route" \
+    -H "Authorization: Bearer $TOKEN"
+done
+for trunk in sipp-gw sipp-gw-r; do
+  curl -X DELETE "http://127.0.0.1:32180/api/v1/trunks/$trunk" \
+    -H "Authorization: Bearer $TOKEN"
+done
+```
+
+停止 SIPp 进程后，可用 FreeSWITCH `flush_inbound_reg` 或等待注册过期清理 50 条注册。
+
+### 注意
+
+- SIPp 3.7 不支持 `[last_*.value]`，接听网关的 BYE 通过 `ereg` 提取主叫 tag，
+  用 `[$1]`/`[$2]` 构造 From/To；
+- `SEQUENTIAL` 是 SIPp injection 文件的第一行，缺少会报
+  `Unknown file type`；
+- 每个设备每通呼叫都会重新 REGISTER，便于保持注册状态，但会增加注册信令；
+- FreeSWITCH 会向注册设备发送 MWI NOTIFY，SIPp 会丢弃并在 `*-err.log` 中记录，
+  不影响呼叫。
+
+## 呼入排队场景（50 坐席）
+
+该场景用 50 个 SIPp UAS 模拟坐席，用 60 路 SIPp caller 模拟呼入排队：
+
+```text
+SIPp caller 18200:5200 (60 并发)
+  INVITE 9999
+        |
+        v
+flow queue-inbound -> queue sipp-inbound (50 个 agent user)
+        |
+        v
+SIPp agent UAS 18100..18149:5100..5149
+  收 INVITE -> 180 -> 200 -> 收 ACK
+  保持 30s -> BYE
+```
+
+### 前置配置
+
+1. 保留 `18100`~`18149` 设备；
+2. 创建 50 个 agent user：
+   - username `sipp-18100` ~ `sipp-18149`
+   - `role=agent`
+   - `primary_device_number=181xx`
+   - `acd_enabled=true`
+3. 创建 caller 设备 `18200`；
+4. 创建队列 `sipp-inbound`，成员填 50 个 agent user_id；
+5. 创建 flow：
+
+```json
+{
+  "flow_id": "queue-inbound",
+  "name": "inbound queue test",
+  "start": "start",
+  "nodes": [
+    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
+    {"id":"queue","runnable":"queue","arguments":{"queue_name":"sipp-inbound"},"transitions":[
+      {"result":"@success","next":"hangup"},
+      {"result":"@timeout","next":"hangup"},
+      {"result":"@overflow","next":"hangup"},
+      {"result":"@error","next":"hangup"}]},
+    {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
+  ]
+}
+```
+
+6. inbound route：`9999 -> queue-inbound`。
+
+### 运行顺序
+
+**先注册 50 个坐席设备**：
+
+```bash
+SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp \
+LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu \
+scripts/run-sipp-agent-register-fleet.sh
+```
+
+注册进程退出后，注册仍然有效（Expires 3600）。**再启动 50 个 UAS 占用相同端口**：
+
+```bash
+SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp \
+LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu \
+SIPP_UAS_CALLS=30 \
+scripts/run-sipp-agent-uas-fleet.sh
+```
+
+然后逐个调用 agent login：
+
+```text
+POST /api/v1/users/{user_id}/agent/login
+{"device_number":"181xx"}
+```
+
+确认：
+
+```bash
+GET /api/v1/queues/sipp-inbound/state
+# agents.available = 50
+```
+
+caller 账号 `18200` 只需单独注册一次：
+
+```bash
+SIPP_BIN=... LD_LIBRARY_PATH=... \
+./sipp -sf test/sipp/agent-register.xml 192.168.9.199:5060 \
+  -i 192.168.6.76 -p 5200 -s 18200 -au 18200 -ap 'Pwd#18200' -m 1
+```
+
+最后启动 60 路 caller（示例运行 5 分钟）：
+
+```bash
+SIPP_BIN=/tmp/opencode/sipp-root/usr/bin/sipp \
+LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu \
+SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' \
+SIPP_CALLS=1000 SIPP_CONCURRENCY=60 SIPP_RATE=10 \
+timeout -s INT 300 scripts/run-sipp-caller-queue.sh
+```
+
+### 预期结果
+
+- 50 个坐席全部 `busy`；
+- `waiting_calls` 在 10~30 左右波动；
+- 每通坐席通话约 30 秒，wrap-up 5 秒；
+- caller 进入队列时立即收到 200，随后等待坐席 BYE；
+- 结束后 `cdr_queue_attempts` 有 answered/timeout 记录。
+
+### 注意
+
+- agent 必须先注册再 login，否则返回 `AGENT_NOT_REGISTERED`；
+- 注册和 UAS 使用相同本地端口，因此注册进程必须先退出，UAS 再绑定；
+- caller 的 200 是队列应答，不是坐席接听；caller 场景要一直等到 BYE；
+- 坐席 UAS 在 30 秒超时后主动 BYE，并处理 caller 提前 BYE 的情况；
+- 该场景数据按约定保留，不自动清理 queue/route/users/devices；
+- 测试结束可以停止 UAS；注册和 agent login 属于运行时状态，复用前重新注册并登录。

@@ -30,15 +30,15 @@ type fakeMonitorService struct {
 func newFakeMonitorService() *fakeMonitorService {
 	return &fakeMonitorService{
 		state: telephony.MonitorState{
-			ID:           "monitor-1",
-			Domain:       "ssa.dialme.cn",
-			Node:         "fs1",
-			Supervisor:   "1001",
-			TargetCallID: "call-1",
-			TargetLeg:    "leg-b",
-			Mode:         telephony.MonitorListen,
-			State:        "originating",
-			RequestedAt:  time.Now(),
+			ID:                     "monitor-1",
+			Domain:                 "ssa.dialme.cn",
+			Node:                   "fs1",
+			SupervisorDeviceNumber: "1001",
+			TargetCallID:           "call-1",
+			TargetLegID:            "leg-b",
+			Mode:                   telephony.MonitorListen,
+			State:                  "originating",
+			RequestedAt:            time.Now(),
 		},
 	}
 }
@@ -110,7 +110,7 @@ func monitorTestRequest(method, path, body string) *http.Request {
 func TestMonitorCreateAPI(t *testing.T) {
 	devices := newFakeDeviceStore()
 	devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-		Domain: "ssa.dialme.cn", Extension: "1001", Enabled: true,
+		Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
 	}
 	monitors := newFakeMonitorService()
 	server := newMonitorTestServer(devices, monitors)
@@ -118,15 +118,15 @@ func TestMonitorCreateAPI(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
 		"/api/v1/monitors",
-		`{"supervisor":"1001","target_extension":"1002","mode":"whisper","whisper_to":"target","timeout":15}`))
+		`{"supervisor_device_number":"1001","target_device_number":"1002","mode":"whisper","whisper_side":"target","timeout_seconds":15}`))
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
-	if !strings.Contains(recorder.Body.String(), `"status":"monitor_requested"`) {
+	if !strings.Contains(recorder.Body.String(), `"result":"monitor_requested"`) {
 		t.Fatalf("body = %s", recorder.Body.String())
 	}
 	req := monitors.startReq
-	if req.Domain != "ssa.dialme.cn" || req.Supervisor != "1001" || req.TargetExtension != "1002" {
+	if req.Domain != "ssa.dialme.cn" || req.SupervisorDeviceNumber != "1001" || req.TargetDeviceNumber != "1002" {
 		t.Fatalf("unexpected request: %+v", req)
 	}
 	if req.Mode != telephony.MonitorWhisper || req.WhisperTo != telephony.WhisperTarget("target") {
@@ -140,18 +140,18 @@ func TestMonitorCreateAPI(t *testing.T) {
 func TestMonitorCreateRejectsInvalidInput(t *testing.T) {
 	devices := newFakeDeviceStore()
 	devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-		Domain: "ssa.dialme.cn", Extension: "1001", Enabled: true,
+		Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
 	}
 	monitors := newFakeMonitorService()
 	server := newMonitorTestServer(devices, monitors)
 
 	cases := []string{
-		`{"supervisor":"1001"}`,
-		`{"supervisor":"1001","target_extension":"1002","target_call_id":"call-1"}`,
-		`{"supervisor":"1001","target_extension":"1002","mode":"invalid"}`,
-		`{"supervisor":"1001","target_extension":"1002","mode":"listen","whisper_to":"peer"}`,
-		`{"supervisor":"1001","target_extension":"1002","timeout":2}`,
-		`{"supervisor":"1001","target_extension":"1002","node":"fs1"}`,
+		`{"supervisor_device_number":"1001"}`,
+		`{"supervisor_device_number":"1001","target_device_number":"1002","target_call_id":"call-1"}`,
+		`{"supervisor_device_number":"1001","target_device_number":"1002","mode":"invalid"}`,
+		`{"supervisor_device_number":"1001","target_device_number":"1002","mode":"listen","whisper_side":"peer"}`,
+		`{"supervisor_device_number":"1001","target_device_number":"1002","timeout_seconds":2}`,
+		`{"supervisor_device_number":"1001","target_device_number":"1002","node":"fs1"}`,
 	}
 	for _, body := range cases {
 		recorder := httptest.NewRecorder()
@@ -169,7 +169,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
 			"/api/v1/monitors",
-			`{"supervisor":"9999","target_extension":"1002"}`))
+			`{"supervisor_device_number":"9999","target_device_number":"1002"}`))
 		if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "SUPERVISOR_NOT_FOUND") {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 		}
@@ -178,13 +178,13 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
 		devices := newFakeDeviceStore()
 		devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-			Domain: "ssa.dialme.cn", Extension: "1001", Enabled: false,
+			Domain: "ssa.dialme.cn", Number: "1001", Enabled: false,
 		}
 		server := newMonitorTestServer(devices, newFakeMonitorService())
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
 			"/api/v1/monitors",
-			`{"supervisor":"1001","target_extension":"1002"}`))
+			`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
 		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "SUPERVISOR_DISABLED") {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 		}
@@ -193,7 +193,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 	t.Run("busy", func(t *testing.T) {
 		devices := newFakeDeviceStore()
 		devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-			Domain: "ssa.dialme.cn", Extension: "1001", Enabled: true,
+			Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
 		}
 		monitors := newFakeMonitorService()
 		monitors.err = telephony.ErrMonitorSupervisorBusy
@@ -201,7 +201,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
 			"/api/v1/monitors",
-			`{"supervisor":"1001","target_extension":"1002"}`))
+			`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
 		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "SUPERVISOR_BUSY") {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 		}
@@ -240,7 +240,7 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPut,
 		"/api/v1/monitors/monitor-1/mode",
-		`{"mode":"whisper","whisper_to":"peer"}`))
+		`{"mode":"whisper","whisper_side":"peer"}`))
 	if recorder.Code != http.StatusOK || monitors.mode != telephony.MonitorWhisper || monitors.whisper != telephony.WhisperTargetPeer {
 		t.Fatalf("status = %d body=%s mode=%q whisper=%q", recorder.Code, recorder.Body.String(), monitors.mode, monitors.whisper)
 	}
@@ -256,7 +256,7 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 func TestMonitorErrorMapping(t *testing.T) {
 	devices := newFakeDeviceStore()
 	devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-		Domain: "ssa.dialme.cn", Extension: "1001", Enabled: true,
+		Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
 	}
 	for _, tc := range []struct {
 		err    error
@@ -274,7 +274,7 @@ func TestMonitorErrorMapping(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
 			"/api/v1/monitors",
-			`{"supervisor":"1001","target_extension":"1002"}`))
+			`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
 		if recorder.Code != tc.status || !strings.Contains(recorder.Body.String(), tc.code) {
 			t.Fatalf("%v: status = %d body=%s", tc.err, recorder.Code, recorder.Body.String())
 		}

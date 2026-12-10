@@ -3,45 +3,48 @@ package cdr
 import "context"
 
 type CallRecord struct {
-	Node                  string
-	CallUUID              string
-	Domain                string
-	Direction             string
-	Caller                string
-	Callee                string
-	Device                string
-	LastAgent             string
-	LastQueue             string
-	Status                string
-	EndReason             string
-	StartEpoch            int64
-	AnswerEpoch           int64
-	FirstAgentAnswerEpoch int64
-	HangupEpoch           int64
-	BillSeconds           int64
-	AgentTalkSeconds      int64
-	QueueWaitSeconds      int64
-	TransferCount         int
-	HangupCause           string
+	Node                    string
+	CallID                  string
+	Domain                  string
+	Direction               string
+	Caller                  string
+	Callee                  string
+	CallerDeviceNumber      string
+	LastAgentUserID         uint64
+	LastAgentUsername       string
+	LastAgentDeviceNumber   string
+	LastQueueName           string
+	State                   string
+	EndReason               string
+	StartedEpoch            int64
+	AnsweredEpoch           int64
+	FirstAgentAnsweredEpoch int64
+	HangupEpoch             int64
+	BillSeconds             int64
+	AgentTalkSeconds        int64
+	QueueWaitSeconds        int64
+	TransferCount           int
+	HangupCause             string
 }
 
 type LegRecord struct {
 	Node           string
-	CallUUID       string
-	LegUUID        string
+	CallID         string
+	LegID          string
 	Domain         string
-	Device         string
-	Role           string
-	Trunk          string
-	Gateway        string
+	DeviceNumber   string
+	UserID         uint64
+	LegRole        string
+	TrunkName      string
+	GatewayName    string
 	Direction      string
-	Status         string
+	State          string
 	QueueAttemptID string
-	Queue          string
+	QueueName      string
 	RecordingID    string
 	Primary        bool
-	StartEpoch     int64
-	AnswerEpoch    int64
+	StartedEpoch   int64
+	AnsweredEpoch  int64
 	BridgedEpoch   int64
 	HangupEpoch    int64
 	BillSeconds    int64
@@ -49,21 +52,23 @@ type LegRecord struct {
 }
 
 // QueueAttemptRecord is one queue wait from enqueue to answer, abandon,
-// timeout, overflow, or cancellation.
+// timeout, overflow, unavailability, or cancellation.
 type QueueAttemptRecord struct {
-	ID                  string
-	Domain              string
-	Node                string
-	CallUUID            string
-	Queue               string
-	EnqueueEpoch        int64
-	DequeueEpoch        int64
-	WaitSeconds         int64
-	MaxWaitSeconds      int64
-	ServiceLevelSeconds int64
-	Result              string
-	AnsweredLegUUID     string
-	Final               bool
+	ID                        string
+	Domain                    string
+	Node                      string
+	CallID                    string
+	QueueName                 string
+	EnqueuedEpoch             int64
+	DequeuedEpoch             int64
+	WaitSeconds               int64
+	MaxWaitSeconds            int64
+	ServiceLevelTargetSeconds int64
+	Result                    string
+	AnsweredLegID             string
+	AnsweredDeviceNumber      string
+	AnsweredUserID            uint64
+	Finished                  bool
 }
 
 type Record struct {

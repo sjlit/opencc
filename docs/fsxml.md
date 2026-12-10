@@ -13,7 +13,7 @@
 
 ```text
 devices 表
-  domain, extension, display_name, password, call_timeout, contact,
+  domain, number, display_name, password, call_timeout,
   user_context, caller_id_name, caller_id_number, enabled
 ```
 
@@ -100,14 +100,13 @@ user=15626585645
     <context name="opencc">
       <extension name="opencc_entry">
         <condition field="destination_number" expression="^.*$">
-          <action application="set" data="cc_call_uuid=${call_uuid}"/>
           <action application="set" data="cc_call_id=${call_uuid}"/>
           <action application="set" data="cc_domain=<请求 domain>"/>
-          <action application="set" data="cc_primary=true"/>
-          <action application="set" data="cc_role=caller"/>
+          <action application="set" data="cc_primary_leg=true"/>
+          <action application="set" data="cc_leg_role=caller"/>
           <action application="set" data="cc_flow_id=default"/>
           <action application="set" data="cc_flow_version=1"/>
-          <action application="export" data="cc_call_uuid=${call_uuid}"/>
+          <action application="export" data="cc_call_id=${call_uuid}"/>
           <action application="export" data="cc_domain=<请求 domain>"/>
           <action application="answer"/>
           <action application="park"/>
@@ -127,7 +126,7 @@ user=15626585645
 - 不要写裸 `<action application="export" data="cc_call_id"/>`。实测
   FreeSWITCH 会把 `cc_call_id` 解释为导出变量并置为 `UNDEF`。
 - 需要把 Call ID 传给 B-leg 时，在 `originate` 中设置
-  `export_vars=cc_call_uuid,cc_domain`，或显式 `export cc_call_uuid=${call_uuid}`。
+  `export_vars=cc_call_id,cc_domain`，或显式 `export cc_call_id=${call_uuid}`。
 - 非 `opencc` context 返回空 `<document type="freeswitch/xml"></document>`，
   FreeSWITCH 会回退到本地静态 XML。
 

@@ -17,35 +17,34 @@ var (
 	ErrQueueCanceled    = errors.New("queue wait canceled")
 )
 
-// QueueMember is one agent in a queue. Penalty is ordered ascending: a lower
-// number is selected before a higher one. Node is reserved for future FS-node
-// affinity and is intentionally not used by the current scheduler.
+// QueueMember is one user in a queue. Penalty is ordered ascending: a lower
+// number is selected before a higher one.
 type QueueMember struct {
-	Extension string `json:"extension"`
-	Penalty   int    `json:"penalty"`
-	Enabled   bool   `json:"enabled"`
+	UserID  uint64 `json:"user_id"`
+	Penalty int    `json:"penalty"`
+	Enabled bool   `json:"enabled"`
 }
 
 // QueueDefinition is the immutable configuration snapshot used by ACD. A
 // definition belongs to exactly one domain; there is no cross-domain fallback.
 type QueueDefinition struct {
-	Domain           string        `json:"domain"`
-	Name             string        `json:"name"`
-	Version          uint64        `json:"version"`
-	Strategy         Strategy      `json:"strategy"`
-	MaxWait          time.Duration `json:"-"`
-	RingTimeout      time.Duration `json:"-"`
-	RetryDelay       time.Duration `json:"-"`
-	WrapUp           time.Duration `json:"-"`
-	MaxWaiting       int           `json:"max_waiting"`
-	ServiceLevel     time.Duration `json:"-"`
-	MOH              string        `json:"moh"`
-	TTSEngine        string        `json:"tts_engine"`
-	TTSVoice         string        `json:"tts_voice"`
-	AnnounceTemplate string        `json:"announce_template"`
-	AnnounceInterval time.Duration `json:"-"`
-	Enabled          bool          `json:"enabled"`
-	Members          []QueueMember `json:"members"`
+	Domain             string        `json:"domain"`
+	Name               string        `json:"name"`
+	Revision           uint64        `json:"revision"`
+	Strategy           Strategy      `json:"strategy"`
+	MaxWait            time.Duration `json:"-"`
+	RingTimeout        time.Duration `json:"-"`
+	RetryDelay         time.Duration `json:"-"`
+	WrapUp             time.Duration `json:"-"`
+	MaxWaitingCalls    int           `json:"max_waiting_calls"`
+	ServiceLevelTarget time.Duration `json:"-"`
+	MOH                string        `json:"moh"`
+	TTSEngine          string        `json:"tts_engine"`
+	TTSVoice           string        `json:"tts_voice"`
+	AnnounceTemplate   string        `json:"announce_template"`
+	AnnounceInterval   time.Duration `json:"-"`
+	Enabled            bool          `json:"enabled"`
+	Members            []QueueMember `json:"members"`
 }
 
 // QueueProvider loads queue configurations from a repository. Implementations
@@ -58,13 +57,12 @@ type QueueProvider interface {
 type Strategy string
 
 const (
-	StrategyLongestIdle Strategy = "longest-idle-agent"
-	StrategyRoundRobin  Strategy = "round-robin"
+	StrategyLongestIdle Strategy = "longest_idle_agent"
+	StrategyRoundRobin  Strategy = "round_robin"
 )
 
 // QueueAgentCounts summarizes the live state of the enabled members of one
-// queue. Agents are counted from DeviceRegistry, so the numbers include direct
-// calls and manual pause state.
+// queue. Agents are users; device state is resolved through DeviceRegistry.
 type QueueAgentCounts struct {
 	Total     int `json:"total"`
 	Available int `json:"available"`
@@ -75,11 +73,9 @@ type QueueAgentCounts struct {
 	LoggedOut int `json:"logged_out"`
 }
 
-// QueueStats are process-lifetime counters for one queue. They reset when the
-// queue is removed/recreated or the service restarts; persistent reporting is
-// out of scope for the MVP.
+// QueueStats are process-lifetime counters for one queue.
 type QueueStats struct {
-	Offered   uint64 `json:"offered"`
+	Enqueued  uint64 `json:"enqueued"`
 	Answered  uint64 `json:"answered"`
 	Abandoned uint64 `json:"abandoned"`
 	Timeout   uint64 `json:"timeout"`
@@ -90,36 +86,36 @@ type QueueStats struct {
 type QueueAttemptResult string
 
 const (
-	QueueAttemptInProgress QueueAttemptResult = "in_progress"
-	QueueAttemptAnswered   QueueAttemptResult = "answered"
-	QueueAttemptAbandoned  QueueAttemptResult = "abandoned"
-	QueueAttemptTimeout    QueueAttemptResult = "timeout"
-	QueueAttemptOverflow   QueueAttemptResult = "overflow"
-	QueueAttemptCanceled   QueueAttemptResult = "canceled"
-	QueueAttemptError      QueueAttemptResult = "error"
+	QueueAttemptInProgress  QueueAttemptResult = "in_progress"
+	QueueAttemptAnswered    QueueAttemptResult = "answered"
+	QueueAttemptAbandoned   QueueAttemptResult = "abandoned"
+	QueueAttemptTimeout     QueueAttemptResult = "timeout"
+	QueueAttemptOverflow    QueueAttemptResult = "overflow"
+	QueueAttemptCanceled    QueueAttemptResult = "canceled"
+	QueueAttemptUnavailable QueueAttemptResult = "unavailable"
+	QueueAttemptError       QueueAttemptResult = "error"
 )
 
-// QueueAttempt is one queue entry. EnqueuedAt/DequeuedAt and Wait are filled
-// by the ACD manager; the sink must be non-blocking because it is called from
-// queue state transitions.
+// QueueAttempt is one queue entry.
 type QueueAttempt struct {
-	ID           string
-	Domain       string
-	Node         string
-	CallUUID     string
-	Queue        string
-	EnqueuedAt   time.Time
-	DequeuedAt   time.Time
-	Wait         time.Duration
-	MaxWait      time.Duration
-	ServiceLevel time.Duration
-	Result       QueueAttemptResult
-	AnsweredLeg  string
-	Final        bool
+	ID            string
+	Domain        string
+	Node          string
+	CallID        string
+	QueueName     string
+	EnqueuedAt    time.Time
+	DequeuedAt    time.Time
+	Wait          time.Duration
+	MaxWait       time.Duration
+	ServiceLevel  time.Duration
+	Result        QueueAttemptResult
+	AnsweredLegID string
+	UserID        uint64
+	DeviceNumber  string
+	Finished      bool
 }
 
-// QueueAttemptSink receives queue attempt lifecycle events. Implementations
-// must not block.
+// QueueAttemptSink receives queue attempt lifecycle events.
 type QueueAttemptSink interface {
 	EnqueueQueueAttempt(attempt QueueAttempt)
 }
@@ -130,24 +126,22 @@ type QueueState struct {
 	Name               string           `json:"name"`
 	Enabled            bool             `json:"enabled"`
 	Strategy           Strategy         `json:"strategy"`
-	Waiting            int              `json:"waiting"`
+	MaxWaitingCalls    int              `json:"max_waiting_calls"`
+	WaitingCalls       int              `json:"waiting_calls"`
 	LongestWaitSeconds int64            `json:"longest_wait_seconds"`
-	Assigned           int              `json:"assigned"`
+	AssignedAgents     int              `json:"assigned_agents"`
 	Agents             QueueAgentCounts `json:"agents"`
 	Stats              QueueStats       `json:"stats"`
 }
 
-// Request asks the ACD manager to find an agent for one waiting caller. The
-// queue definition supplies members, strategy and timing; MaxWait is an
-// optional per-call override. OnDone is called exactly once when the caller is
-// connected, times out, is canceled, or the queue becomes unavailable.
+// Request asks the ACD manager to find an agent for one waiting caller.
 type Request struct {
-	CallKey   telephony.CallKey
-	CallerLeg string
-	Domain    string
-	Queue     string
-	MaxWait   time.Duration
-	OnDone    func(error)
+	CallKey     telephony.CallKey
+	CallerLegID string
+	Domain      string
+	QueueName   string
+	MaxWait     time.Duration
+	OnDone      func(error)
 }
 
 type Handle interface {

@@ -4,6 +4,7 @@ package load
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -122,15 +123,6 @@ func TestP217QueueAgentBusy(t *testing.T) {
 	}
 
 	agents := []string{"15625229038", "15626585645"}
-	for _, extension := range agents {
-		info, err := client.extension(ctx, cfg.domain, extension)
-		if err != nil {
-			t.Fatalf("query agent %s: %v", extension, err)
-		}
-		if !info.Registration.Registered {
-			t.Skipf("agent %s is not registered; start pjsua first", extension)
-		}
-	}
 	closed := false
 	defer func() {
 		if closed {
@@ -150,7 +142,7 @@ func TestP217QueueAgentBusy(t *testing.T) {
 
 	if err := client.ensureFlow(ctx, cfg.domain, "p217-queue", "p217 queue load", []flowNode{
 		{ID: "start", Runable: "start", Nexts: []flowNext{{Result: "@success", Target: "queue"}}},
-		{ID: "queue", Runable: "queue", Args: map[string]any{"queue": "p217-support"}, Nexts: []flowNext{
+		{ID: "queue", Runable: "queue", Args: map[string]any{"queue_name": "p217-support"}, Nexts: []flowNext{
 			{Result: "@success", Target: "hangup"},
 			{Result: "@timeout", Target: "hangup"},
 			{Result: "@overflow", Target: "hangup"},
@@ -165,6 +157,9 @@ func TestP217QueueAgentBusy(t *testing.T) {
 	}
 	for _, extension := range agents {
 		if err := client.agentLogin(ctx, cfg.domain, extension); err != nil {
+			if errors.Is(err, errAgentNotRegistered) {
+				t.Skipf("agent %s is not registered; start pjsua first", extension)
+			}
 			t.Fatalf("login agent %s: %v", extension, err)
 		}
 	}
@@ -189,18 +184,18 @@ func TestP217QueueAgentBusy(t *testing.T) {
 	for time.Now().Before(deadline) {
 		var err error
 		state, err = client.queueState(ctx, cfg.domain, "p217-support")
-		if err == nil && state.Assigned == 2 && state.Waiting == callers-2 {
+		if err == nil && state.AssignedAgents == 2 && state.WaitingCalls == callers-2 {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if state.Assigned != 2 || state.Waiting != callers-2 {
+	if state.AssignedAgents != 2 || state.WaitingCalls != callers-2 {
 		t.Fatalf("unexpected queue state: %+v", state)
 	}
 	if state.Agents.Busy != 2 || state.Agents.Available != 0 {
 		t.Fatalf("unexpected agent counts: %+v", state.Agents)
 	}
-	t.Logf("queue state: waiting=%d assigned=%d agents=%+v stats=%+v", state.Waiting, state.Assigned, state.Agents, state.Stats)
+	t.Logf("queue state: waiting=%d assigned=%d agents=%+v stats=%+v", state.WaitingCalls, state.AssignedAgents, state.Agents, state.Stats)
 
 	if err := client.deleteQueue(ctx, cfg.domain, "p217-support"); err != nil {
 		t.Fatalf("delete queue: %v", err)

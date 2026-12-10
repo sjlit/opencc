@@ -16,28 +16,29 @@ import (
 )
 
 var (
-	endpointPattern    = types.EndpointPattern
-	targetPattern      = types.TargetPattern
-	contextPattern     = types.ContextPattern
-	legIDPattern       = types.LegIDPattern
-	varKeyPattern      = types.VarKeyPattern
-	callerIDPattern    = types.CallerIDPattern
-	hangupCauseRegex   = types.HangupCausePattern
-	extensionPattern   = types.ExtensionPattern
-	rolePattern        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
-	domainPattern      = types.DomainPattern
-	userEndpointRegexp = regexp.MustCompile(`^user/([^/@]+)(?:@([^/]+))?$`)
+	endpointPattern     = types.EndpointPattern
+	targetPattern       = types.TargetPattern
+	contextPattern      = types.ContextPattern
+	legIDPattern        = types.LegIDPattern
+	varKeyPattern       = types.VarKeyPattern
+	callerIDPattern     = types.CallerIDPattern
+	hangupCauseRegex    = types.HangupCausePattern
+	deviceNumberPattern = types.DeviceNumberPattern
+	rolePattern         = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+	domainPattern       = types.DomainPattern
+	userEndpointRegexp  = regexp.MustCompile(`^user/([^/@]+)(?:@([^/]+))?$`)
 )
 
 type OriginateRequest struct {
-	Domain    string
-	Node      string
-	Endpoint  string
-	Extension string
-	Role      string
-	CallerID  string
-	Timeout   int
-	Vars      map[string]string
+	Domain         string
+	Node           string
+	Endpoint       string
+	DeviceNumber   string
+	UserID         uint64
+	LegRole        string
+	CallerIDNumber string
+	Timeout        int
+	Vars           map[string]string
 }
 
 type OriginateResult struct {
@@ -47,19 +48,20 @@ type OriginateResult struct {
 	JobID  string
 }
 
-type ExtensionResult struct {
-	Extension string `json:"extension"`
-	Domain    string `json:"domain,omitempty"`
-	CallID    string `json:"call_id,omitempty"`
-	Node      string `json:"node,omitempty"`
-	ConnectID string `json:"connect_id,omitempty"`
+type DeviceResult struct {
+	DeviceNumber string `json:"device_number"`
+	UserID       uint64 `json:"user_id,omitempty"`
+	Domain       string `json:"domain,omitempty"`
+	CallID       string `json:"call_id,omitempty"`
+	Node         string `json:"node,omitempty"`
+	ConnectID    string `json:"connect_id,omitempty"`
 }
 
 type TransferRequest struct {
 	Target       string
 	TargetDomain string
 	Context      string
-	Mode         string // extension (default) or dialplan
+	TransferMode string // device (default) or dialplan
 	Leg          string // a, b or both
 }
 
@@ -75,23 +77,22 @@ type CallService interface {
 	Unmute(ctx context.Context, key CallKey) error
 }
 
-// ExtensionService is the extension-centric control surface. An extension has
-// at most one active call inside one domain, so a command does not need a call
-// ID.
-type ExtensionService interface {
-	Extension(ctx context.Context, domain, extension string) (ExtensionInfo, error)
-	Agents(ctx context.Context, domain string) ([]AgentInfo, error)
-	AgentLogin(ctx context.Context, domain, extension string) (AgentInfo, error)
-	AgentLogout(ctx context.Context, domain, extension string) (AgentInfo, error)
-	AgentPause(ctx context.Context, domain, extension, reason string) (AgentInfo, error)
-	AgentResume(ctx context.Context, domain, extension string) (AgentInfo, error)
-	AnswerExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
-	HangupExtension(ctx context.Context, domain, extension, cause string) (ExtensionResult, error)
-	TransferExtension(ctx context.Context, domain, extension string, req TransferRequest) (ExtensionResult, error)
-	HoldExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
-	UnholdExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
-	MuteExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
-	UnmuteExtension(ctx context.Context, domain, extension string) (ExtensionResult, error)
+// DeviceService is the device-centric control surface. A device has at most
+// one active call inside one domain, so a command does not need a call ID.
+type DeviceService interface {
+	Device(ctx context.Context, domain, number string) (DeviceInfo, error)
+	Agents(ctx context.Context, domain string) ([]AgentView, error)
+	AgentLogin(ctx context.Context, domain string, userID uint64, deviceNumber string) (AgentView, error)
+	AgentLogout(ctx context.Context, domain string, userID uint64) (AgentView, error)
+	AgentPause(ctx context.Context, domain string, userID uint64, reason string) (AgentView, error)
+	AgentResume(ctx context.Context, domain string, userID uint64) (AgentView, error)
+	AnswerDevice(ctx context.Context, domain, number string) (DeviceResult, error)
+	HangupDevice(ctx context.Context, domain, number, cause string) (DeviceResult, error)
+	TransferDevice(ctx context.Context, domain, number string, req TransferRequest) (DeviceResult, error)
+	HoldDevice(ctx context.Context, domain, number string) (DeviceResult, error)
+	UnholdDevice(ctx context.Context, domain, number string) (DeviceResult, error)
+	MuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
+	UnmuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 }
 
 type ServiceOptions struct {
@@ -165,7 +166,7 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	if req.Timeout < 0 || req.Timeout > 3600 {
 		return OriginateResult{}, fmt.Errorf("%w: timeout must be between 0 and 3600", ErrInvalidArgument)
 	}
-	callerID := strings.TrimSpace(req.CallerID)
+	callerID := strings.TrimSpace(req.CallerIDNumber)
 	if callerID != "" && (len(callerID) > 128 || !callerIDPattern.MatchString(callerID)) {
 		return OriginateResult{}, fmt.Errorf("%w: invalid caller_id", ErrInvalidArgument)
 	}
@@ -173,20 +174,20 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 		return OriginateResult{}, fmt.Errorf("%w: too many vars", ErrInvalidArgument)
 	}
 
-	extension := strings.TrimSpace(req.Extension)
-	if extension == "" {
-		extension = extensionFromEndpoint(endpoint)
+	deviceNumber := strings.TrimSpace(req.DeviceNumber)
+	if deviceNumber == "" {
+		deviceNumber = deviceNumberFromEndpoint(endpoint)
 	}
-	if extension != "" && !extensionPattern.MatchString(extension) {
-		return OriginateResult{}, fmt.Errorf("%w: invalid extension", ErrInvalidArgument)
+	if deviceNumber != "" && !deviceNumberPattern.MatchString(deviceNumber) {
+		return OriginateResult{}, fmt.Errorf("%w: invalid device number", ErrInvalidArgument)
 	}
 	if epDomain != "" && epDomain != domain {
 		return OriginateResult{}, fmt.Errorf("%w: endpoint domain %q does not match request domain %q",
 			ErrInvalidArgument, epDomain, domain)
 	}
-	role := strings.TrimSpace(req.Role)
-	if role != "" && !rolePattern.MatchString(role) {
-		return OriginateResult{}, fmt.Errorf("%w: invalid role", ErrInvalidArgument)
+	legRole := strings.TrimSpace(req.LegRole)
+	if legRole != "" && !rolePattern.MatchString(legRole) {
+		return OriginateResult{}, fmt.Errorf("%w: invalid leg_role", ErrInvalidArgument)
 	}
 
 	vars := make(map[string]string, len(req.Vars)+6)
@@ -206,35 +207,41 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 
 	callID := uuid.NewString()
 	reserved := false
-	if extension != "" && s.calls != nil {
-		if err := s.calls.TryReserveExtension(domain, extension, callID, node.Name()); err != nil {
+	if deviceNumber != "" && s.calls != nil {
+		if err := s.calls.TryReserveDevice(domain, deviceNumber, callID, node.Name()); err != nil {
 			return OriginateResult{}, err
 		}
 		reserved = true
 	}
 	releaseReservation := func() {
 		if reserved {
-			s.calls.ReleaseExtensionReservation(domain, extension, callID)
+			s.calls.ReleaseDeviceReservation(domain, deviceNumber, callID)
 		}
 	}
 
-	vars["cc_call_uuid"] = callID
 	vars["cc_call_id"] = callID
 	vars["cc_domain"] = domain
-	vars["cc_primary"] = "true"
+	vars["cc_primary_leg"] = "true"
 	// Keep the FreeSWITCH channel UUID equal to the opencc call key so the CDR
 	// janitor can verify liveness with "show channels".
 	vars["origination_uuid"] = callID
-	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain")
-	if extension != "" {
-		vars["cc_extension"] = extension
-		if role == "" {
-			role = "callee"
+	addExportVars(vars, "cc_call_id", "cc_domain")
+	if deviceNumber != "" {
+		vars["cc_device_number"] = deviceNumber
+		if legRole == "" {
+			if req.UserID != 0 {
+				legRole = "agent"
+			} else {
+				legRole = "callee"
+			}
 		}
-		vars["cc_role"] = role
+		vars["cc_leg_role"] = legRole
 	}
-	if callerID != "" {
-		vars["origination_caller_id_number"] = callerID
+	if req.UserID != 0 {
+		vars["cc_user_id"] = strconv.FormatUint(req.UserID, 10)
+	}
+	if req.CallerIDNumber != "" {
+		vars["origination_caller_id_number"] = req.CallerIDNumber
 	}
 	if req.Timeout > 0 {
 		vars["originate_timeout"] = strconv.Itoa(req.Timeout)
@@ -307,13 +314,13 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 	default:
 		return fmt.Errorf("%w: leg must be a, b or both", ErrInvalidArgument)
 	}
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	mode := strings.ToLower(strings.TrimSpace(req.TransferMode))
 	switch mode {
 	case "", "dialplan":
 		mode = "dialplan"
-	case "extension":
+	case "device":
 	default:
-		return fmt.Errorf("%w: mode must be extension or dialplan", ErrInvalidArgument)
+		return fmt.Errorf("%w: mode must be device or dialplan", ErrInvalidArgument)
 	}
 
 	call, node, err := s.callAndNode(key)
@@ -338,30 +345,30 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 		if err != nil {
 			return err
 		}
-		if mode == "extension" {
+		if mode == "device" {
 			if s.connect == nil {
 				return ErrConnectUnavailable
 			}
-			if !extensionPattern.MatchString(target) {
-				return fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+			if !deviceNumberPattern.MatchString(target) {
+				return fmt.Errorf("%w: invalid target device number", ErrInvalidArgument)
 			}
 			callerID := strings.TrimSpace(info.Caller)
 			if !callerIDPattern.MatchString(callerID) {
 				callerID = ""
 			}
 			result, err := s.connect.Connect(ctx, ConnectRequest{
-				CallKey:         key,
-				SourceLeg:       leg.ID,
-				TargetDomain:    targetDomain,
-				TargetExtension: target,
-				CallerID:        callerID,
-				Role:            "callee",
+				CallKey:            key,
+				SourceLegID:        leg.LegID,
+				TargetDomain:       targetDomain,
+				TargetDeviceNumber: target,
+				CallerIDNumber:     callerID,
+				LegRole:            "callee",
 			})
 			if err != nil {
 				return err
 			}
 			s.logger.Info("transfer connect requested",
-				"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
+				"call_id", key.ID, "node", key.Node, "leg_id", leg.LegID, "target", target,
 				"target_domain", targetDomain, "connect_id", result.ConnectID)
 			return nil
 		}
@@ -371,11 +378,11 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 			currentDomain = NormalizeDomain(info.Domain)
 		}
 		if targetDomain != currentDomain {
-			if _, err := node.API(ctx, "uuid_setvar "+leg.ID+" cc_transfer_domain "+targetDomain); err != nil {
+			if _, err := node.API(ctx, "uuid_setvar "+leg.LegID+" cc_transfer_domain "+targetDomain); err != nil {
 				return fmt.Errorf("set transfer domain: %w", err)
 			}
 		}
-		args := []string{"uuid_transfer", leg.ID}
+		args := []string{"uuid_transfer", leg.LegID}
 		switch legPreference {
 		case "b":
 			args = append(args, "-bleg")
@@ -390,7 +397,7 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 			return fmt.Errorf("transfer: %w", err)
 		}
 		s.logger.Info("transfer requested",
-			"call_id", key.ID, "node", key.Node, "leg", leg.ID, "target", target,
+			"call_id", key.ID, "node", key.Node, "leg_id", leg.LegID, "target", target,
 			"target_domain", targetDomain, "context", contextName)
 		return nil
 	})
@@ -398,25 +405,25 @@ func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest
 
 func (s *Service) Hold(ctx context.Context, key CallKey) error {
 	return s.simpleControl(ctx, key, "hold", func(leg *LegInfo) string {
-		return "uuid_hold " + leg.ID
+		return "uuid_hold " + leg.LegID
 	})
 }
 
 func (s *Service) Unhold(ctx context.Context, key CallKey) error {
 	return s.simpleControl(ctx, key, "unhold", func(leg *LegInfo) string {
-		return "uuid_hold " + leg.ID + " off"
+		return "uuid_hold " + leg.LegID + " off"
 	})
 }
 
 func (s *Service) Mute(ctx context.Context, key CallKey) error {
 	return s.simpleControl(ctx, key, "mute", func(leg *LegInfo) string {
-		return "uuid_audio " + leg.ID + " start read mute"
+		return "uuid_audio " + leg.LegID + " start read mute"
 	})
 }
 
 func (s *Service) Unmute(ctx context.Context, key CallKey) error {
 	return s.simpleControl(ctx, key, "unmute", func(leg *LegInfo) string {
-		return "uuid_audio " + leg.ID + " stop"
+		return "uuid_audio " + leg.LegID + " stop"
 	})
 }
 
@@ -435,11 +442,11 @@ func (s *Service) simpleControl(ctx context.Context, key CallKey, action string,
 		}
 		switch action {
 		case "hold":
-			s.setHeld(key, leg.ID, true)
+			s.setHeld(key, leg.LegID, true)
 		case "unhold":
-			s.setHeld(key, leg.ID, false)
+			s.setHeld(key, leg.LegID, false)
 		}
-		s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg", leg.ID)
+		s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg_id", leg.LegID)
 		return nil
 	})
 }
@@ -536,12 +543,12 @@ func (s *Service) node(domain, name string) (*esl.Client, error) {
 
 func activeLeg(info CallInfo, preference string) (*LegInfo, error) {
 	var primary, alternate *LegInfo
-	for i := range info.LegDetails {
-		leg := &info.LegDetails[i]
+	for i := range info.Legs {
+		leg := &info.Legs[i]
 		if leg.State == string(LegEnded) {
 			continue
 		}
-		if !legIDPattern.MatchString(leg.ID) {
+		if !legIDPattern.MatchString(leg.LegID) {
 			continue
 		}
 		if leg.Primary && primary == nil {

@@ -21,7 +21,7 @@ func TestQueueDeleteCascadesMembers(t *testing.T) {
 	def := acd.QueueDefinition{
 		Domain: domain, Name: name, Strategy: acd.StrategyRoundRobin,
 		MaxWait: time.Minute, Enabled: true,
-		Members: []acd.QueueMember{{Extension: "1001", Penalty: 0, Enabled: true}},
+		Members: []acd.QueueMember{{UserID: 1001, Penalty: 0, Enabled: true}},
 	}
 	if err := repo.CreateQueue(ctx, def); err != nil {
 		t.Fatal(err)
@@ -74,20 +74,20 @@ func TestQueueRepositoryCRUD(t *testing.T) {
 	})
 
 	def := acd.QueueDefinition{
-		Domain:       domain,
-		Name:         name,
-		Strategy:     acd.StrategyRoundRobin,
-		MaxWait:      time.Minute,
-		RingTimeout:  20 * time.Second,
-		RetryDelay:   5 * time.Second,
-		WrapUp:       15 * time.Second,
-		MaxWaiting:   50,
-		ServiceLevel: 20 * time.Second,
-		MOH:          "local_stream://default",
-		Enabled:      true,
+		Domain:             domain,
+		Name:               name,
+		Strategy:           acd.StrategyRoundRobin,
+		MaxWait:            time.Minute,
+		RingTimeout:        20 * time.Second,
+		RetryDelay:         5 * time.Second,
+		WrapUp:             15 * time.Second,
+		MaxWaitingCalls:    50,
+		ServiceLevelTarget: 20 * time.Second,
+		MOH:                "local_stream://default",
+		Enabled:            true,
 		Members: []acd.QueueMember{
-			{Extension: "1002", Penalty: 1, Enabled: true},
-			{Extension: "1001", Penalty: 0, Enabled: true},
+			{UserID: 1002, Penalty: 1, Enabled: true},
+			{UserID: 1001, Penalty: 0, Enabled: true},
 		},
 	}
 	if err := repo.CreateQueue(ctx, def); err != nil {
@@ -100,7 +100,7 @@ func TestQueueRepositoryCRUD(t *testing.T) {
 	if loaded.Strategy != acd.StrategyRoundRobin || loaded.MaxWait != time.Minute || len(loaded.Members) != 2 {
 		t.Fatalf("unexpected queue: %+v", loaded)
 	}
-	if loaded.Members[0].Extension != "1001" {
+	if loaded.Members[0].UserID != 1001 {
 		t.Fatalf("members should be ordered by penalty: %+v", loaded.Members)
 	}
 	if err := repo.CreateQueue(ctx, def); !errors.Is(err, acd.ErrQueueExists) {
@@ -109,7 +109,7 @@ func TestQueueRepositoryCRUD(t *testing.T) {
 
 	def.Strategy = acd.StrategyLongestIdle
 	def.MaxWait = 90 * time.Second
-	def.Members = []acd.QueueMember{{Extension: "1003", Penalty: 0, Enabled: true}}
+	def.Members = []acd.QueueMember{{UserID: 1003, Penalty: 0, Enabled: true}}
 	if err := repo.UpdateQueue(ctx, def); err != nil {
 		t.Fatal(err)
 	}
@@ -121,14 +121,14 @@ func TestQueueRepositoryCRUD(t *testing.T) {
 		t.Fatalf("unexpected updated queue: %+v", loaded)
 	}
 
-	if err := repo.ReplaceMembers(ctx, domain, name, []acd.QueueMember{{Extension: "1004", Penalty: 0, Enabled: true}}, 0); err != nil {
+	if err := repo.ReplaceMembers(ctx, domain, name, []acd.QueueMember{{UserID: 1004, Penalty: 0, Enabled: true}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = repo.LoadQueue(ctx, domain, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Members) != 1 || loaded.Members[0].Extension != "1004" {
+	if len(loaded.Members) != 1 || loaded.Members[0].UserID != 1004 {
 		t.Fatalf("unexpected members: %+v", loaded.Members)
 	}
 

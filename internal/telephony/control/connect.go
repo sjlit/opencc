@@ -21,6 +21,9 @@ const (
 	defaultConnectTimeout = 30 * time.Second
 	maxConnectTimeout     = 55 * time.Second
 	connectCommandTimeout = 5 * time.Second
+	bridgeFallbackDelay   = 100 * time.Millisecond
+	bridgeRetryDelay      = 500 * time.Millisecond
+	maxBridgeAttempts     = 3
 )
 
 var (
@@ -31,52 +34,59 @@ var (
 	ErrConnectCanceled    = errors.New("connect canceled")
 )
 
-// ConnectRequest asks opencc to originate a target extension and bridge it to
+// ConnectRequest asks opencc to originate a target device and bridge it to
 // an existing leg. The target leg joins the same Call as the source leg.
 type ConnectRequest struct {
-	CallKey         CallKey
-	SourceLeg       string
-	ReleaseLeg      string
-	TargetDomain    string
-	TargetExtension string
-	CallerID        string
-	Timeout         time.Duration
-	Role            string
-	Vars            map[string]string
-	// PreReserved means the caller already reserved the target extension in
+	CallKey            CallKey
+	SourceLegID        string
+	ReleaseLegID       string
+	TargetDomain       string
+	TargetDeviceNumber string
+	TargetUserID       uint64
+	CallerIDNumber     string
+	Timeout            time.Duration
+	LegRole            string
+	Vars               map[string]string
+	// PreReserved means the caller already reserved the target device in
 	// DeviceRegistry (ACD does this atomically with agent selection). Connect
 	// must not create a second reservation.
 	PreReserved bool
-	// OnAnswered runs after the target answers and before uuid_bridge is
-	// submitted. It lets ACD stop waiting media before the bridge. It runs on
-	// a ConnectManager goroutine and must not block.
-	OnAnswered func(ConnectResult)
+	// PrepareBridge runs after the target answers/parks and before
+	// uuid_bridge is submitted. It lets ACD stop waiting media and wait for
+	// the media command to finish. It may block until ctx is done.
+	PrepareBridge func(context.Context, ConnectResult) error
 	// OnComplete is called once when the connect succeeds or fails. It runs
 	// on a ConnectManager goroutine and must not block.
 	OnComplete func(ConnectResult, error)
 }
 
 type ConnectResult struct {
-	ConnectID string
-	CallID    string
-	Domain    string
-	Extension string
-	Node      string
-	TargetLeg string
-	JobID     string
+	ConnectID    string
+	CallID       string
+	Domain       string
+	DeviceNumber string
+	UserID       uint64
+	Node         string
+	TargetLegID  string
+	JobID        string
 }
 
 type pendingConnect struct {
-	result          ConnectResult
-	sourceLeg       string
-	releaseLeg      string
-	targetLeg       string
-	answered        bool
-	bridgeSubmitted bool
-	bridged         bool
-	timer           *time.Timer
-	onAnswered      func(ConnectResult)
-	onComplete      func(ConnectResult, error)
+	result           ConnectResult
+	sourceLeg        string
+	releaseLeg       string
+	targetLeg        string
+	answered         bool
+	parked           bool
+	bridgeTriggered  bool
+	bridgeSubmitted  bool
+	bridgeAttempts   int
+	bridged          bool
+	timer            *time.Timer
+	bridgeReadyTimer *time.Timer
+	bridgeRetryTimer *time.Timer
+	prepareBridge    func(context.Context, ConnectResult) error
+	onComplete       func(ConnectResult, error)
 }
 
 // ConnectManager owns pending originate+bridge operations. It is a
@@ -134,9 +144,9 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if m == nil || m.calls == nil || m.nodes == nil {
 		return ConnectResult{}, ErrConnectUnavailable
 	}
-	target := strings.TrimSpace(req.TargetExtension)
-	if target == "" || !extensionPattern.MatchString(target) {
-		return ConnectResult{}, fmt.Errorf("%w: invalid target extension", ErrInvalidArgument)
+	target := strings.TrimSpace(req.TargetDeviceNumber)
+	if target == "" || !deviceNumberPattern.MatchString(target) {
+		return ConnectResult{}, fmt.Errorf("%w: invalid target device number", ErrInvalidArgument)
 	}
 	domain := NormalizeDomain(req.TargetDomain)
 	if domain == "" {
@@ -145,7 +155,7 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if !domainPattern.MatchString(domain) {
 		return ConnectResult{}, fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
 	}
-	if req.CallKey.ID == "" || req.CallKey.Node == "" || req.SourceLeg == "" {
+	if req.CallKey.ID == "" || req.CallKey.Node == "" || req.SourceLegID == "" {
 		return ConnectResult{}, fmt.Errorf("%w: missing connect source", ErrInvalidArgument)
 	}
 	if err := m.checkTargetDomain(domain, req.CallKey.Node); err != nil {
@@ -159,18 +169,18 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if info.State == StateEnded.String() {
 		return ConnectResult{}, ErrCallNotFound
 	}
-	source := legByID(info, req.SourceLeg)
+	source := legByID(info, req.SourceLegID)
 	if source == nil || source.State == string(LegEnded) {
 		return ConnectResult{}, ErrCallNotActive
 	}
-	role := strings.TrimSpace(req.Role)
+	role := strings.TrimSpace(req.LegRole)
 	if role == "" {
 		role = "callee"
 	}
 	if !rolePattern.MatchString(role) {
 		return ConnectResult{}, fmt.Errorf("%w: invalid role", ErrInvalidArgument)
 	}
-	callerID := strings.TrimSpace(req.CallerID)
+	callerID := strings.TrimSpace(req.CallerIDNumber)
 	if callerID != "" && (len(callerID) > 128 || !callerIDPattern.MatchString(callerID)) {
 		return ConnectResult{}, fmt.Errorf("%w: invalid caller_id", ErrInvalidArgument)
 	}
@@ -191,18 +201,19 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	}
 	connectID := uuid.NewString()
 	result := ConnectResult{
-		ConnectID: connectID,
-		CallID:    req.CallKey.ID,
-		Domain:    domain,
-		Extension: target,
-		Node:      node.Name(),
+		ConnectID:    connectID,
+		CallID:       req.CallKey.ID,
+		Domain:       domain,
+		DeviceNumber: target,
+		UserID:       req.TargetUserID,
+		Node:         node.Name(),
 	}
 	pending := &pendingConnect{
-		result:     result,
-		sourceLeg:  req.SourceLeg,
-		releaseLeg: strings.TrimSpace(req.ReleaseLeg),
-		onAnswered: req.OnAnswered,
-		onComplete: req.OnComplete,
+		result:        result,
+		sourceLeg:     req.SourceLegID,
+		releaseLeg:    strings.TrimSpace(req.ReleaseLegID),
+		prepareBridge: req.PrepareBridge,
+		onComplete:    req.OnComplete,
 	}
 
 	m.mutex.Lock()
@@ -219,26 +230,28 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		m.byCall[req.CallKey] = make(map[string]struct{})
 	}
 	m.byCall[req.CallKey][connectID] = struct{}{}
-	m.byLeg[LegKey{Node: req.CallKey.Node, ID: req.SourceLeg}] = connectID
+	m.byLeg[LegKey{Node: req.CallKey.Node, ID: req.SourceLegID}] = connectID
 	m.mutex.Unlock()
 
 	if req.PreReserved {
-		binding, ok := m.calls.ExtensionBinding(domain, target)
+		binding, ok := m.calls.DeviceBinding(domain, target)
 		if !ok || !binding.Reserved || binding.CallKey.ID != req.CallKey.ID || binding.CallKey.Node != req.CallKey.Node {
 			m.removePending(connectID, "reservation missing")
-			return ConnectResult{}, ErrExtensionBusy
+			return ConnectResult{}, ErrDeviceBusy
 		}
-	} else if err := m.calls.TryReserveExtension(domain, target, req.CallKey.ID, node.Name()); err != nil {
+	} else if err := m.calls.TryReserveDevice(domain, target, req.CallKey.ID, node.Name()); err != nil {
 		m.removePending(connectID, "reserve failed")
 		return ConnectResult{}, err
 	}
 
-	vars["cc_call_uuid"] = req.CallKey.ID
 	vars["cc_call_id"] = req.CallKey.ID
 	vars["cc_domain"] = domain
-	vars["cc_extension"] = target
-	vars["cc_role"] = role
-	vars["cc_primary"] = "false"
+	vars["cc_device_number"] = target
+	if req.TargetUserID != 0 {
+		vars["cc_user_id"] = strconv.FormatUint(req.TargetUserID, 10)
+	}
+	vars["cc_leg_role"] = role
+	vars["cc_primary_leg"] = "false"
 	vars["cc_connect_id"] = connectID
 	if callerID != "" {
 		vars["origination_caller_id_number"] = callerID
@@ -252,15 +265,15 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 			vars[key] = value
 		}
 	}
-	m.edge.ApplyCallUUID(vars, req.CallKey.ID)
-	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain", "cc_connect_id", "cc_queue_attempt_id", "cc_queue_name")
+	m.edge.ApplyCallID(vars, req.CallKey.ID)
+	addExportVars(vars, "cc_call_id", "cc_domain", "cc_connect_id", "cc_queue_attempt_id", "cc_queue_name")
 
 	command := buildOriginateCommand(vars, endpoint)
 	m.logger.Debug("connect originate", "call_id", req.CallKey.ID, "connect_id", connectID, "command", command)
 	jobID, err := node.BGAPI(ctx, command)
 	if err != nil {
 		m.removePending(connectID, "originate failed")
-		m.calls.ReleaseExtensionReservation(domain, target, req.CallKey.ID)
+		m.calls.ReleaseDeviceReservation(domain, target, req.CallKey.ID)
 		return ConnectResult{}, fmt.Errorf("connect originate: %w", err)
 	}
 	result.JobID = jobID
@@ -274,9 +287,9 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		"call_id", req.CallKey.ID,
 		"connect_id", connectID,
 		"domain", domain,
-		"extension", target,
+		"device_number", target,
 		"node", node.Name(),
-		"source_leg", req.SourceLeg,
+		"source_leg", req.SourceLegID,
 		"job_id", jobID,
 	)
 	return result, nil
@@ -301,7 +314,7 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 		}
 		if pending.targetLeg == "" && event.UniqueID() != "" {
 			pending.targetLeg = event.UniqueID()
-			pending.result.TargetLeg = pending.targetLeg
+			pending.result.TargetLegID = pending.targetLeg
 			m.byLeg[LegKey{Node: event.Node, ID: event.UniqueID()}] = pending.result.ConnectID
 		}
 		m.mutex.Unlock()
@@ -319,38 +332,40 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 			pending.targetLeg = event.UniqueID()
 			m.byLeg[LegKey{Node: event.Node, ID: event.UniqueID()}] = pending.result.ConnectID
 		}
-		pending.result.TargetLeg = pending.targetLeg
-		pending.bridgeSubmitted = true
+		pending.result.TargetLegID = pending.targetLeg
 		connectID = pending.result.ConnectID
-		sourceLeg := pending.sourceLeg
-		targetLeg := pending.targetLeg
-		result := pending.result
-		onAnswered := pending.onAnswered
-		m.mutex.Unlock()
-		if onAnswered != nil {
-			onAnswered(result)
+		parked := pending.parked
+		if pending.bridgeReadyTimer == nil {
+			pending.bridgeReadyTimer = time.AfterFunc(bridgeFallbackDelay, func() {
+				m.maybeBridge(connectID)
+			})
 		}
-		go m.bridge(connectID, sourceLeg, targetLeg)
-	case "CHANNEL_BRIDGE":
-		if pending.bridged || pending.targetLeg == "" || !eventHasLeg(event, pending.targetLeg) {
+		m.mutex.Unlock()
+		if parked {
+			go m.maybeBridge(connectID)
+		}
+	case "CHANNEL_PARK":
+		if pending.targetLeg == "" || event.UniqueID() != pending.targetLeg {
 			m.mutex.Unlock()
 			return
 		}
-		pending.bridged = true
-		releaseLeg := pending.releaseLeg
-		node := pending.result.Node
-		m.removePendingLocked(pending)
-		m.mutex.Unlock()
-		m.cancelTimer(pending)
-		m.logger.Info("connect bridged",
-			"call_id", pending.result.CallID,
-			"connect_id", pending.result.ConnectID,
-			"extension", pending.result.Extension,
-		)
-		m.notify(pending, nil)
-		if releaseLeg != "" {
-			go m.hangupLeg(node, releaseLeg, "NORMAL_CLEARING")
+		pending.parked = true
+		if pending.answered && !pending.bridgeTriggered {
+			connectID = pending.result.ConnectID
+			m.mutex.Unlock()
+			go m.maybeBridge(connectID)
+			return
 		}
+		m.mutex.Unlock()
+	case "CHANNEL_BRIDGE":
+		if pending.bridged || pending.targetLeg == "" ||
+			(!eventHasLeg(event, pending.targetLeg) && !eventHasLeg(event, pending.sourceLeg)) {
+			m.mutex.Unlock()
+			return
+		}
+		connectID = pending.result.ConnectID
+		m.mutex.Unlock()
+		m.confirmBridged(connectID, "event")
 	case "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
 		if pending.bridged {
 			m.removePendingLocked(pending)
@@ -422,15 +437,58 @@ func (m *ConnectManager) Close() {
 	wait.Wait()
 }
 
-func (m *ConnectManager) bridge(connectID, sourceLeg, targetLeg string) {
+func (m *ConnectManager) maybeBridge(connectID string) {
 	m.mutex.Lock()
 	pending := m.pending[connectID]
-	if pending == nil {
+	if pending == nil || pending.bridged || pending.bridgeTriggered || !pending.answered {
 		m.mutex.Unlock()
 		return
 	}
+	pending.bridgeTriggered = true
+	if pending.bridgeReadyTimer != nil {
+		pending.bridgeReadyTimer.Stop()
+		pending.bridgeReadyTimer = nil
+	}
+	prepare := pending.prepareBridge
+	result := pending.result
+	m.mutex.Unlock()
+
+	go m.prepareAndBridge(connectID, prepare, result)
+}
+
+func (m *ConnectManager) prepareAndBridge(connectID string, prepare func(context.Context, ConnectResult) error, result ConnectResult) {
+	if prepare != nil {
+		ctx, cancel := context.WithTimeout(m.ctx, connectCommandTimeout)
+		err := prepare(ctx, result)
+		cancel()
+		if err != nil {
+			m.fail(connectID, "prepare bridge: "+err.Error())
+			return
+		}
+	}
+	m.submitBridge(connectID)
+}
+
+func (m *ConnectManager) submitBridge(connectID string) {
+	m.mutex.Lock()
+	pending := m.pending[connectID]
+	if pending == nil || pending.bridged {
+		m.mutex.Unlock()
+		return
+	}
+	sourceLeg := pending.sourceLeg
+	targetLeg := pending.targetLeg
+	if sourceLeg == "" || targetLeg == "" {
+		m.mutex.Unlock()
+		m.fail(connectID, "bridge legs missing")
+		return
+	}
+	pending.bridgeSubmitted = true
+	pending.bridgeAttempts++
+	attempt := pending.bridgeAttempts
 	nodeName := pending.result.Node
 	m.mutex.Unlock()
+
 	node, ok := m.nodes.Get(nodeName)
 	if !ok || !node.Connected() {
 		m.fail(connectID, "node unavailable")
@@ -443,7 +501,71 @@ func (m *ConnectManager) bridge(connectID, sourceLeg, targetLeg string) {
 		return
 	}
 	m.logger.Debug("connect bridge submitted",
-		"connect_id", connectID, "source_leg", sourceLeg, "target_leg", targetLeg)
+		"connect_id", connectID,
+		"source_leg", sourceLeg,
+		"target_leg", targetLeg,
+		"attempt", attempt,
+	)
+	m.scheduleBridgeRetry(connectID)
+}
+
+func (m *ConnectManager) scheduleBridgeRetry(connectID string) {
+	m.mutex.Lock()
+	pending := m.pending[connectID]
+	if pending == nil || pending.bridged || pending.bridgeAttempts >= maxBridgeAttempts {
+		m.mutex.Unlock()
+		return
+	}
+	if pending.bridgeRetryTimer != nil {
+		pending.bridgeRetryTimer.Stop()
+	}
+	pending.bridgeRetryTimer = time.AfterFunc(bridgeRetryDelay, func() {
+		m.retryBridge(connectID)
+	})
+	m.mutex.Unlock()
+}
+
+func (m *ConnectManager) retryBridge(connectID string) {
+	m.mutex.Lock()
+	pending := m.pending[connectID]
+	if pending == nil || pending.bridged {
+		m.mutex.Unlock()
+		return
+	}
+	callKey := CallKey{Node: pending.result.Node, ID: pending.result.CallID}
+	targetLeg := pending.targetLeg
+	m.mutex.Unlock()
+
+	if call, ok := m.calls.Get(callKey); ok && call.Snapshot().HasBridgedLeg(targetLeg) {
+		m.confirmBridged(connectID, "snapshot")
+		return
+	}
+	m.submitBridge(connectID)
+}
+
+func (m *ConnectManager) confirmBridged(connectID, source string) {
+	m.mutex.Lock()
+	pending := m.pending[connectID]
+	if pending == nil || pending.bridged {
+		m.mutex.Unlock()
+		return
+	}
+	pending.bridged = true
+	releaseLeg := pending.releaseLeg
+	node := pending.result.Node
+	m.removePendingLocked(pending)
+	m.mutex.Unlock()
+	m.cancelTimer(pending)
+	m.logger.Info("connect bridged",
+		"call_id", pending.result.CallID,
+		"connect_id", connectID,
+		"device_number", pending.result.DeviceNumber,
+		"source", source,
+	)
+	m.notify(pending, nil)
+	if releaseLeg != "" {
+		go m.hangupLeg(node, releaseLeg, "NORMAL_CLEARING")
+	}
 }
 
 func (m *ConnectManager) handleTimeout(connectID string) {
@@ -454,6 +576,7 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 		return
 	}
 	m.removePendingLocked(pending)
+	m.cancelTimer(pending)
 	bridgeSubmitted := pending.bridgeSubmitted
 	m.mutex.Unlock()
 	if bridgeSubmitted {
@@ -466,7 +589,7 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 				m.logger.Info("connect bridge confirmed by snapshot",
 					"call_id", pending.result.CallID,
 					"connect_id", connectID,
-					"extension", pending.result.Extension,
+					"device_number", pending.result.DeviceNumber,
 					"target_leg", pending.targetLeg,
 				)
 				m.notify(pending, nil)
@@ -476,7 +599,7 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 		m.logger.Warn("connect bridge confirmation missing",
 			"call_id", pending.result.CallID,
 			"connect_id", connectID,
-			"extension", pending.result.Extension,
+			"device_number", pending.result.DeviceNumber,
 		)
 		m.cleanup(pending, "bridge confirmation timeout")
 		return
@@ -511,7 +634,7 @@ func (m *ConnectManager) cleanupWith(pending *pendingConnect, reason string, syn
 	if pending == nil {
 		return
 	}
-	m.calls.ReleaseExtensionReservation(pending.result.Domain, pending.result.Extension, pending.result.CallID)
+	m.calls.ReleaseDeviceReservation(pending.result.Domain, pending.result.DeviceNumber, pending.result.CallID)
 	if pending.targetLeg != "" {
 		if syncHangup {
 			m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
@@ -522,7 +645,7 @@ func (m *ConnectManager) cleanupWith(pending *pendingConnect, reason string, syn
 	m.logger.Warn("connect failed",
 		"call_id", pending.result.CallID,
 		"connect_id", pending.result.ConnectID,
-		"extension", pending.result.Extension,
+		"device_number", pending.result.DeviceNumber,
 		"target_leg", pending.targetLeg,
 		"reason", reason,
 	)
@@ -572,7 +695,7 @@ func (m *ConnectManager) hangupLeg(nodeName, legID, cause string) {
 	defer cancel()
 	if err := node.Hangup(ctx, legID, cause); err != nil {
 		m.logger.Warn("connect hangup failed",
-			"node", nodeName, "leg", legID, "error", err)
+			"node", nodeName, "leg_id", legID, "error", err)
 	}
 }
 
@@ -622,7 +745,7 @@ func isTargetEvent(pending *pendingConnect, event *esl.Event, connectID string) 
 	if event.UniqueID() == pending.sourceLeg {
 		return false
 	}
-	return strings.TrimSpace(event.Get("variable_cc_extension")) == pending.result.Extension
+	return strings.TrimSpace(event.Get("variable_cc_device_number")) == pending.result.DeviceNumber
 }
 
 func (m *ConnectManager) findPendingLocked(key CallKey, event *esl.Event, connectID string) *pendingConnect {
@@ -641,12 +764,12 @@ func (m *ConnectManager) findPendingLocked(key CallKey, event *esl.Event, connec
 			return m.pending[pendingID]
 		}
 	}
-	extension := strings.TrimSpace(event.Get("variable_cc_extension"))
-	if extension == "" {
+	deviceNumber := strings.TrimSpace(event.Get("variable_cc_device_number"))
+	if deviceNumber == "" {
 		return nil
 	}
 	for id := range m.byCall[key] {
-		if pending := m.pending[id]; pending != nil && pending.result.Extension == extension {
+		if pending := m.pending[id]; pending != nil && pending.result.DeviceNumber == deviceNumber {
 			return pending
 		}
 	}
@@ -654,8 +777,17 @@ func (m *ConnectManager) findPendingLocked(key CallKey, event *esl.Event, connec
 }
 
 func (m *ConnectManager) cancelTimer(pending *pendingConnect) {
-	if pending != nil && pending.timer != nil {
+	if pending == nil {
+		return
+	}
+	if pending.timer != nil {
 		pending.timer.Stop()
+	}
+	if pending.bridgeReadyTimer != nil {
+		pending.bridgeReadyTimer.Stop()
+	}
+	if pending.bridgeRetryTimer != nil {
+		pending.bridgeRetryTimer.Stop()
 	}
 }
 

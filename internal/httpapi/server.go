@@ -38,16 +38,16 @@ type QueueStateProvider interface {
 }
 
 type DeviceStore interface {
-	GetDevice(ctx context.Context, domain, extension string) (*store.Device, error)
+	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
 	CreateDevice(ctx context.Context, device store.Device) error
 	UpdateDevice(ctx context.Context, device store.Device) error
-	DeleteDevice(ctx context.Context, domain, extension string) error
+	DeleteDevice(ctx context.Context, domain, number string) error
 }
 
 type CDRStore interface {
 	ListCalls(ctx context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error)
-	GetCall(ctx context.Context, domain, node, callUUID string) (*store.CDRCallDetail, error)
+	GetCall(ctx context.Context, domain, node, callID string) (*store.CDRCallDetail, error)
 	ListQueueAttempts(
 		ctx context.Context,
 		filter store.CDRQueueAttemptFilter,
@@ -106,6 +106,7 @@ type OutboundRouteStore interface {
 type UserStore interface {
 	GetUserByID(ctx context.Context, id uint64) (*store.User, error)
 	GetUserByUsername(ctx context.Context, username string) (*store.User, error)
+	GetUserByPrimaryDeviceNumber(ctx context.Context, domain, number string) (*store.User, error)
 	ListUsers(ctx context.Context, domain string) ([]store.User, error)
 	CreateUser(ctx context.Context, user store.User) error
 	UpdateUser(ctx context.Context, user store.User) error
@@ -144,7 +145,7 @@ type Deps struct {
 	Nodes           *esl.NodeManager
 	Calls           *telephony.Manager
 	Service         telephony.CallService
-	Extensions      telephony.ExtensionService
+	DeviceControl   telephony.DeviceService
 	Queues          QueueStore
 	ACD             QueueReloader
 	QueueStates     QueueStateProvider
@@ -171,7 +172,7 @@ type Server struct {
 	nodes            *esl.NodeManager
 	calls            *telephony.Manager
 	service          telephony.CallService
-	extensions       telephony.ExtensionService
+	deviceControl    telephony.DeviceService
 	queues           QueueStore
 	acd              QueueReloader
 	queueStates      QueueStateProvider
@@ -213,7 +214,7 @@ func New(deps Deps) *Server {
 		nodes:           deps.Nodes,
 		calls:           deps.Calls,
 		service:         deps.Service,
-		extensions:      deps.Extensions,
+		deviceControl:   deps.DeviceControl,
 		queues:          deps.Queues,
 		acd:             deps.ACD,
 		queueStates:     deps.QueueStates,
@@ -352,11 +353,11 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/audit-logs", s.handleAuditLogs)
 
 	// Configuration is administrator-only.
-	api.HandleFunc("GET /api/v1/devices", admin(s.handleDevices))
+	api.HandleFunc("GET /api/v1/devices", supervisor(s.handleDevices))
 	api.HandleFunc("POST /api/v1/devices", admin(s.handleDeviceCreate))
-	api.HandleFunc("GET /api/v1/devices/{extension}", admin(s.handleDevice))
-	api.HandleFunc("PUT /api/v1/devices/{extension}", admin(s.handleDeviceUpdate))
-	api.HandleFunc("DELETE /api/v1/devices/{extension}", admin(s.handleDeviceDelete))
+	api.HandleFunc("GET /api/v1/devices/{number}", supervisor(s.handleDevice))
+	api.HandleFunc("PUT /api/v1/devices/{number}", admin(s.handleDeviceUpdate))
+	api.HandleFunc("DELETE /api/v1/devices/{number}", admin(s.handleDeviceDelete))
 	api.HandleFunc("GET /api/v1/trunks", admin(s.handleTrunks))
 	api.HandleFunc("POST /api/v1/trunks", admin(s.handleTrunkCreate))
 	api.HandleFunc("GET /api/v1/trunks/{name}", admin(s.handleTrunk))
@@ -389,7 +390,7 @@ func (s *Server) routes() http.Handler {
 
 	// Operational reads and call/monitor control are available to supervisors.
 	api.HandleFunc("GET /api/v1/cdr/calls", supervisor(s.handleCDRCalls))
-	api.HandleFunc("GET /api/v1/cdr/calls/{call_uuid}", supervisor(s.handleCDRCall))
+	api.HandleFunc("GET /api/v1/cdr/calls/{call_id}", supervisor(s.handleCDRCall))
 	api.HandleFunc("GET /api/v1/cdr/queue-attempts", supervisor(s.handleCDRQueueAttempts))
 	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
 	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
@@ -400,41 +401,48 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/monitors/{id}/stop", supervisor(s.handleMonitorStop))
 	api.HandleFunc("PUT /api/v1/monitors/{id}/mode", supervisor(s.handleMonitorMode))
 	api.HandleFunc("GET /api/v1/calls", supervisor(s.handleCalls))
-	api.HandleFunc("GET /api/v1/calls/{id}", supervisor(s.handleCall))
+	api.HandleFunc("GET /api/v1/calls/{call_id}", supervisor(s.handleCall))
 	api.HandleFunc("POST /api/v1/calls", supervisor(s.handleOriginate))
-	api.HandleFunc("POST /api/v1/calls/{id}/hangup", supervisor(s.handleHangup))
-	api.HandleFunc("POST /api/v1/calls/{id}/transfer", supervisor(s.handleTransfer))
-	api.HandleFunc("POST /api/v1/calls/{id}/hold", supervisor(s.handleHold))
-	api.HandleFunc("POST /api/v1/calls/{id}/unhold", supervisor(s.handleUnhold))
-	api.HandleFunc("POST /api/v1/calls/{id}/mute", supervisor(s.handleMute))
-	api.HandleFunc("POST /api/v1/calls/{id}/unmute", supervisor(s.handleUnmute))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/hangup", supervisor(s.handleHangup))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/transfer", supervisor(s.handleTransfer))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/hold", supervisor(s.handleHold))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/unhold", supervisor(s.handleUnhold))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/mute", supervisor(s.handleMute))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/unmute", supervisor(s.handleUnmute))
 	api.HandleFunc("GET /api/v1/agents", supervisor(s.handleAgents))
-	api.HandleFunc("GET /api/v1/extensions/{ext}", supervisor(s.handleExtension))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/login", supervisor(s.handleExtensionAgentLogin))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/logout", supervisor(s.handleExtensionAgentLogout))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/pause", supervisor(s.handleExtensionAgentPause))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/agent/resume", supervisor(s.handleExtensionAgentResume))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/answer", supervisor(s.handleExtensionAnswer))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/hangup", supervisor(s.handleExtensionHangup))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/transfer", supervisor(s.handleExtensionTransfer))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/hold", supervisor(s.handleExtensionHold))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/unhold", supervisor(s.handleExtensionUnhold))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/mute", supervisor(s.handleExtensionMute))
-	api.HandleFunc("POST /api/v1/extensions/{ext}/unmute", supervisor(s.handleExtensionUnmute))
 
-	// Self-service routes only operate on the extension bound to the token.
-	api.HandleFunc("GET /api/v1/extension", s.handleOwnExtension)
-	api.HandleFunc("POST /api/v1/extension/answer", s.handleOwnExtensionAnswer)
-	api.HandleFunc("POST /api/v1/extension/hangup", s.handleOwnExtensionHangup)
-	api.HandleFunc("POST /api/v1/extension/transfer", s.handleOwnExtensionTransfer)
-	api.HandleFunc("POST /api/v1/extension/hold", s.handleOwnExtensionHold)
-	api.HandleFunc("POST /api/v1/extension/unhold", s.handleOwnExtensionUnhold)
-	api.HandleFunc("POST /api/v1/extension/mute", s.handleOwnExtensionMute)
-	api.HandleFunc("POST /api/v1/extension/unmute", s.handleOwnExtensionUnmute)
-	api.HandleFunc("POST /api/v1/agent/login", s.handleOwnAgentLogin)
-	api.HandleFunc("POST /api/v1/agent/logout", s.handleOwnAgentLogout)
-	api.HandleFunc("POST /api/v1/agent/pause", s.handleOwnAgentPause)
-	api.HandleFunc("POST /api/v1/agent/resume", s.handleOwnAgentResume)
+	// Device control is addressed by device number.
+	api.HandleFunc("POST /api/v1/devices/{number}/answer", supervisor(s.handleDeviceAnswer))
+	api.HandleFunc("POST /api/v1/devices/{number}/hangup", supervisor(s.handleDeviceHangup))
+	api.HandleFunc("POST /api/v1/devices/{number}/transfer", supervisor(s.handleDeviceTransfer))
+	api.HandleFunc("POST /api/v1/devices/{number}/hold", supervisor(s.handleDeviceHold))
+	api.HandleFunc("POST /api/v1/devices/{number}/unhold", supervisor(s.handleDeviceUnhold))
+	api.HandleFunc("POST /api/v1/devices/{number}/mute", supervisor(s.handleDeviceMute))
+	api.HandleFunc("POST /api/v1/devices/{number}/unmute", supervisor(s.handleDeviceUnmute))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/login", supervisor(s.handleUserAgentLogin))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/logout", supervisor(s.handleUserAgentLogout))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/pause", supervisor(s.handleUserAgentPause))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/resume", supervisor(s.handleUserAgentResume))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/login", supervisor(s.handleDeviceAgentLogin))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/logout", supervisor(s.handleDeviceAgentLogout))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/pause", supervisor(s.handleDeviceAgentPause))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/resume", supervisor(s.handleDeviceAgentResume))
+
+	// Self-service routes operate on the token's current/primary device.
+	api.HandleFunc("GET /api/v1/me/device", s.handleOwnDevice)
+	api.HandleFunc("POST /api/v1/me/device/answer", s.handleOwnDeviceAnswer)
+	api.HandleFunc("POST /api/v1/me/device/hangup", s.handleOwnDeviceHangup)
+	api.HandleFunc("POST /api/v1/me/device/transfer", s.handleOwnDeviceTransfer)
+	api.HandleFunc("POST /api/v1/me/device/hold", s.handleOwnDeviceHold)
+	api.HandleFunc("POST /api/v1/me/device/unhold", s.handleOwnDeviceUnhold)
+	api.HandleFunc("POST /api/v1/me/device/mute", s.handleOwnDeviceMute)
+	api.HandleFunc("POST /api/v1/me/device/unmute", s.handleOwnDeviceUnmute)
+	api.HandleFunc("POST /api/v1/me/agent/login", s.handleOwnAgentLogin)
+	api.HandleFunc("POST /api/v1/me/agent/logout", s.handleOwnAgentLogout)
+	api.HandleFunc("POST /api/v1/me/agent/pause", s.handleOwnAgentPause)
+	api.HandleFunc("POST /api/v1/me/agent/resume", s.handleOwnAgentResume)
+
+	// Deprecated aliases retained for one development cycle.
 
 	var apiHandler http.Handler
 	if s.authService != nil {

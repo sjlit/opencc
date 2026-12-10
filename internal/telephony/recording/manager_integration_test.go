@@ -52,30 +52,30 @@ func TestManagerStartsAndStopsRecording(t *testing.T) {
 	})
 
 	calls.HandleEvent(event("CHANNEL_CREATE", "caller-leg", map[string]string{
-		"variable_cc_call_uuid": "call-1",
-		"variable_cc_domain":    "example.com",
-		"variable_cc_role":      "caller",
-		"variable_cc_extension": "1000",
-		"Call-Direction":        "inbound",
+		"variable_cc_call_id":       "call-1",
+		"variable_cc_domain":        "example.com",
+		"variable_cc_leg_role":      "caller",
+		"variable_cc_device_number": "1000",
+		"Call-Direction":            "inbound",
 	}))
 	calls.HandleEvent(event("CHANNEL_CREATE", "agent-leg", map[string]string{
-		"variable_cc_call_uuid": "call-1",
-		"variable_cc_domain":    "example.com",
-		"variable_cc_role":      "agent",
-		"variable_cc_extension": "2000",
-		"Call-Direction":        "outbound",
+		"variable_cc_call_id":       "call-1",
+		"variable_cc_domain":        "example.com",
+		"variable_cc_leg_role":      "agent",
+		"variable_cc_device_number": "2000",
+		"Call-Direction":            "outbound",
 	}))
 	calls.HandleEvent(event("CHANNEL_ANSWER", "agent-leg", map[string]string{
-		"variable_cc_call_uuid": "call-1",
-		"variable_cc_domain":    "example.com",
-		"variable_cc_role":      "agent",
-		"variable_cc_extension": "2000",
+		"variable_cc_call_id":       "call-1",
+		"variable_cc_domain":        "example.com",
+		"variable_cc_leg_role":      "agent",
+		"variable_cc_device_number": "2000",
 	}))
 	bridge := event("CHANNEL_BRIDGE", "agent-leg", map[string]string{
-		"variable_cc_call_uuid": "call-1",
-		"variable_cc_domain":    "example.com",
-		"variable_cc_role":      "agent",
-		"variable_cc_extension": "2000",
+		"variable_cc_call_id":       "call-1",
+		"variable_cc_domain":        "example.com",
+		"variable_cc_leg_role":      "agent",
+		"variable_cc_device_number": "2000",
 	})
 	bridge.Set("Bridge-A-Unique-ID", "caller-leg")
 	bridge.Set("Bridge-B-Unique-ID", "agent-leg")
@@ -134,8 +134,8 @@ func waitForSnapshot(t *testing.T, calls *call.Manager, legID string, want bool)
 	for time.Now().Before(deadline) {
 		snapshots := calls.Snapshots("example.com", "fs1")
 		for _, snapshot := range snapshots {
-			for _, leg := range snapshot.LegDetails {
-				if leg.ID == legID {
+			for _, leg := range snapshot.Legs {
+				if leg.LegID == legID {
 					if (leg.RecordingID != "") == want {
 						return
 					}

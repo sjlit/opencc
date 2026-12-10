@@ -22,8 +22,9 @@ func TestStaticProviderDialplanContexts(t *testing.T) {
 	xml := string(body)
 	for _, fragment := range []string{
 		`<context name="opencc">`,
-		`data="cc_call_uuid=${call_uuid}"`,
 		`data="cc_call_id=${call_uuid}"`,
+		`data="cc_primary_leg=true"`,
+		`data="cc_leg_role=caller"`,
 		`data="cc_domain=a.example.com"`,
 		`data="cc_flow_id=default"`,
 		`data="cc_flow_version=0"`,
@@ -81,6 +82,7 @@ func TestStaticProviderInboundRoute(t *testing.T) {
 	xml := string(body)
 	for _, fragment := range []string{
 		`data="cc_domain=ssa.dialme.cn"`,
+		`data="cc_direction=inbound"`,
 		`data="cc_flow_id=support"`,
 		`data="cc_flow_version=2"`,
 	} {
@@ -153,7 +155,7 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 		devices: map[string]store.Device{
 			"ssa.dialme.cn/15626585645": {
 				Domain:         "ssa.dialme.cn",
-				Extension:      "15626585645",
+				Number:         "15626585645",
 				DisplayName:    `pjsua <A> & co`,
 				Password:       "Pwd#15626585645",
 				CallTimeout:    45,
@@ -178,6 +180,7 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 		`<variable name="user_context" value="default"></variable>`,
 		`<variable name="effective_caller_id_name" value="pjsua &lt;A&gt; &amp; co"></variable>`,
 		`<variable name="ring_timeout" value="45"></variable>`,
+		`<variable name="cc_device_number" value="15626585645"></variable>`,
 	} {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("directory missing %q:\n%s", fragment, text)
@@ -188,7 +191,7 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 	configured := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
-			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Extension: "1001", Password: "x", Enabled: true},
+			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Number: "1001", Password: "x", Enabled: true},
 		},
 	})
 	body, err := configured.Directory(context.Background(), "ssa.dialme.cn", "missing")
@@ -202,7 +205,7 @@ func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 
 	disabled := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
-			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Extension: "1001", Password: "x", Enabled: false},
+			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Number: "1001", Password: "x", Enabled: false},
 		},
 	})
 	body, err = disabled.Directory(context.Background(), "ssa.dialme.cn", "1001")
@@ -233,8 +236,8 @@ func TestStaticProviderDynamicDirectoryEmptyFallsBack(t *testing.T) {
 func TestStaticProviderDynamicDirectoryListsEnabled(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
 		list: []store.Device{
-			{Domain: "ssa.dialme.cn", Extension: "1001", Password: "a", Enabled: true},
-			{Domain: "ssa.dialme.cn", Extension: "1002", Password: "b", Enabled: false},
+			{Domain: "ssa.dialme.cn", Number: "1001", Password: "a", Enabled: true},
+			{Domain: "ssa.dialme.cn", Number: "1002", Password: "b", Enabled: false},
 		},
 	})
 	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "")
@@ -312,7 +315,7 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 		list: []store.Trunk{{
 			Domain:           "ssa.dialme.cn",
 			Name:             "remote-a",
-			Mode:             store.TrunkModeRemoteRegister,
+			TrunkMode:        store.TrunkModeRemoteRegister,
 			RegisterUser:     "gw100",
 			RegisterPassword: "pwd100",
 			Enabled:          true,
@@ -321,7 +324,7 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 			"ssa.dialme.cn/gw100": {
 				Domain:           "ssa.dialme.cn",
 				Name:             "remote-a",
-				Mode:             store.TrunkModeRemoteRegister,
+				TrunkMode:        store.TrunkModeRemoteRegister,
 				RegisterUser:     "gw100",
 				RegisterPassword: "pwd100",
 				Enabled:          true,
@@ -336,6 +339,9 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 	xml := string(body)
 	if !strings.Contains(xml, `<user id="gw100">`) || !strings.Contains(xml, `name="password" value="pwd100"`) {
 		t.Fatalf("remote-register trunk missing from directory: %s", xml)
+	}
+	if strings.Contains(xml, "cc_device_number") {
+		t.Fatalf("remote-register trunk must not be attributed as a managed device: %s", xml)
 	}
 }
 
@@ -353,7 +359,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 	trunk := &store.Trunk{
 		Domain:      "ssa.dialme.cn",
 		Name:        "peer-a",
-		Mode:        store.TrunkModePeer,
+		TrunkMode:   store.TrunkModePeer,
 		GatewayName: "cc_peer-a",
 		Enabled:     true,
 	}
@@ -370,6 +376,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 	xml := string(body)
 	for _, fragment := range []string{
 		`<context name="opencc_outbound">`,
+		`data="cc_direction=outbound"`,
 		`data="cc_outbound_route=nine"`,
 		`data="cc_outbound_number=00123"`,
 		`data="sofia/gateway/cc_peer-a/00123"`,
@@ -379,7 +386,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 		}
 	}
 
-	trunk.Mode = store.TrunkModeRemoteRegister
+	trunk.TrunkMode = store.TrunkModeRemoteRegister
 	trunk.GatewayName = ""
 	trunk.RegisterUser = "gw100"
 	body, err = provider.Dialplan(context.Background(), map[string]string{
@@ -393,6 +400,18 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 	if !strings.Contains(string(body), `data="user/gw100@ssa.dialme.cn"`) {
 		t.Fatalf("remote-register outbound endpoint missing:\n%s", body)
 	}
+	body, err = NewFullProvider(nil, nil, nil, fakeOutboundProvider{err: store.ErrOutboundRouteNotFound}).Dialplan(context.Background(), map[string]string{
+		"context":     OutboundDialplanContext,
+		"domain":      "ssa.dialme.cn",
+		"destination": "0000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `data="cc_direction=outbound"`) ||
+		!strings.Contains(string(body), `data="UNALLOCATED_NUMBER"`) {
+		t.Fatalf("unallocated outbound dialplan missing direction/hangup:\n%s", body)
+	}
 }
 
 func TestStaticProviderConfigurationGateways(t *testing.T) {
@@ -400,7 +419,7 @@ func TestStaticProviderConfigurationGateways(t *testing.T) {
 		{
 			Domain:      "ssa.dialme.cn",
 			Name:        "peer-a",
-			Mode:        store.TrunkModePeer,
+			TrunkMode:   store.TrunkModePeer,
 			GatewayName: "cc_peer-a",
 			Proxy:       "192.0.2.10:5060",
 			Enabled:     true,
@@ -408,7 +427,7 @@ func TestStaticProviderConfigurationGateways(t *testing.T) {
 		{
 			Domain:        "ssa.dialme.cn",
 			Name:          "register-a",
-			Mode:          store.TrunkModeRegister,
+			TrunkMode:     store.TrunkModeRegister,
 			GatewayName:   "cc_register-a",
 			Proxy:         "sip.example.com:5060",
 			Username:      "user",

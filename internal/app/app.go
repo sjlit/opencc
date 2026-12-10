@@ -80,7 +80,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	clients := make([]*esl.Client, 0, len(cfg.FreeSWITCH.Nodes))
 	allNodes := make([]string, 0, len(cfg.FreeSWITCH.Nodes))
 	for _, node := range cfg.FreeSWITCH.Nodes {
-		if node.Disabled {
+		if !node.IsEnabled() {
 			logger.Info("freeswitch node disabled", "node", node.Name)
 			continue
 		}
@@ -135,8 +135,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 	forceHangup := func(info telephony.CallInfo) {
 		hasForceClose := false
-		for _, leg := range info.LegDetails {
-			if leg.ForceClose {
+		for _, leg := range info.Legs {
+			if leg.ForceClosed {
 				hasForceClose = true
 				break
 			}
@@ -150,15 +150,15 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		for _, leg := range info.LegDetails {
-			if !leg.ForceClose {
+		for _, leg := range info.Legs {
+			if !leg.ForceClosed {
 				continue
 			}
-			if err := node.Hangup(ctx, leg.ID, "RECOVERY_ON_TIMER_EXPIRE"); err != nil {
+			if err := node.Hangup(ctx, leg.LegID, "RECOVERY_ON_TIMER_EXPIRE"); err != nil {
 				logger.Warn("force hangup failed",
 					"node", info.Node,
-					"call_id", info.ID,
-					"leg", leg.ID,
+					"call_id", info.CallID,
+					"leg_id", leg.LegID,
 					"error", err,
 				)
 			}
@@ -177,14 +177,19 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Address:      cfg.Telephony.Edge.Address,
 		InviteDomain: cfg.Telephony.Edge.InviteDomain,
 		Headers: telephony.EdgeHeaders{
-			Domain:    cfg.Telephony.Edge.Headers.Domain,
-			CallUUID:  cfg.Telephony.Edge.Headers.CallUUID,
-			Extension: cfg.Telephony.Edge.Headers.Extension,
+			Domain:       cfg.Telephony.Edge.Headers.Domain,
+			CallID:       cfg.Telephony.Edge.Headers.CallID,
+			DeviceNumber: cfg.Telephony.Edge.Headers.DeviceNumber,
 		},
 	}
-	if cfg.Telephony.Edge.Enabled() {
-		calls.Devices().SetRequireRegistration(true)
+	// ACD availability requires a live SIP registration by default. Sites
+	// that use static/non-registering endpoints can opt out with
+	// telephony.require_registration=false.
+	requireRegistration := true
+	if cfg.Telephony.RequireRegistration != nil {
+		requireRegistration = *cfg.Telephony.RequireRegistration
 	}
+	calls.Devices().SetRequireRegistration(requireRegistration)
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
 	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger, telephony.WithMonitorEdge(edgeConfig))
 	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
@@ -195,7 +200,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			defer cancel()
 			if err := cdrStore.UpdateLegRecording(ctx, key.Node, agentLeg, recordingID); err != nil {
 				logger.Warn("persist recording id failed",
-					"call_id", key.ID, "leg", agentLeg, "error", err)
+					"call_id", key.ID, "leg_id", agentLeg, "error", err)
 			}
 		},
 	})
@@ -204,6 +209,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		acd.WithQueueProvider(st.Queues()),
 		acd.WithQueueMedia(queueMedia),
 		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
+		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
@@ -227,7 +233,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Nodes:           nodes,
 		Calls:           calls,
 		Service:         control,
-		Extensions:      control,
+		DeviceControl:   control,
 		Monitors:        monitors,
 		Queues:          st.Queues(),
 		ACD:             acdMgr,
@@ -469,7 +475,7 @@ func (a *App) recoverConfig(base, current *store.ConfigSnapshot) {
 				cancel()
 				if err != nil {
 					a.logger.Warn("queue removal after snapshot recovery failed",
-						"domain", queue.Domain, "queue", queue.Name, "error", err)
+						"domain", queue.Domain, "queue_name", queue.Name, "error", err)
 				}
 			}
 		}
@@ -479,7 +485,7 @@ func (a *App) recoverConfig(base, current *store.ConfigSnapshot) {
 			cancel()
 			if err != nil {
 				a.logger.Warn("queue reload after snapshot recovery failed",
-					"domain", queue.Domain, "queue", queue.Name, "error", err)
+					"domain", queue.Domain, "queue_name", queue.Name, "error", err)
 			}
 		}
 	}

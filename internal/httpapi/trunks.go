@@ -15,7 +15,7 @@ var trunkResourceNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 type trunkBody struct {
 	Name             string  `json:"name"`
-	Mode             string  `json:"mode"`
+	TrunkMode        string  `json:"trunk_mode"`
 	Profile          string  `json:"profile"`
 	GatewayName      string  `json:"gateway_name"`
 	Proxy            string  `json:"proxy"`
@@ -32,13 +32,13 @@ type trunkBody struct {
 	RetrySeconds     int     `json:"retry_seconds"`
 	CodecPrefs       string  `json:"codec_prefs"`
 	Enabled          *bool   `json:"enabled"`
-	Version          *uint64 `json:"version"`
+	Revision         *uint64 `json:"revision"`
 }
 
 type trunkResponse struct {
 	Domain              string    `json:"domain"`
 	Name                string    `json:"name"`
-	Mode                string    `json:"mode"`
+	TrunkMode           string    `json:"trunk_mode"`
 	Profile             string    `json:"profile"`
 	GatewayName         string    `json:"gateway_name,omitempty"`
 	Proxy               string    `json:"proxy,omitempty"`
@@ -55,7 +55,7 @@ type trunkResponse struct {
 	RetrySeconds        int       `json:"retry_seconds"`
 	CodecPrefs          string    `json:"codec_prefs,omitempty"`
 	Enabled             bool      `json:"enabled"`
-	Version             uint64    `json:"version"`
+	Revision            uint64    `json:"revision"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
@@ -133,7 +133,7 @@ func (s *Server) handleTrunkCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	if created.Mode == store.TrunkModePeer || created.Mode == store.TrunkModeRegister {
+	if created.TrunkMode == store.TrunkModePeer || created.TrunkMode == store.TrunkModeRegister {
 		s.requestGatewayReload(created.Profile)
 	}
 	writeJSON(w, http.StatusCreated, trunkResponseFrom(*created))
@@ -166,8 +166,8 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "name does not match path", requestID(r.Context()))
 		return
 	}
-	if body.Version == nil {
-		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
+	if body.Revision == nil {
+		writeError(w, http.StatusBadRequest, "REVISION_REQUIRED", "version is required", requestID(r.Context()))
 		return
 	}
 	trunk, err := trunkFromBody(domain, body, existing)
@@ -188,8 +188,8 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	if existing.Mode == store.TrunkModePeer || existing.Mode == store.TrunkModeRegister ||
-		updated.Mode == store.TrunkModePeer || updated.Mode == store.TrunkModeRegister {
+	if existing.TrunkMode == store.TrunkModePeer || existing.TrunkMode == store.TrunkModeRegister ||
+		updated.TrunkMode == store.TrunkModePeer || updated.TrunkMode == store.TrunkModeRegister {
 		s.requestGatewayReload(updated.Profile)
 		if existing.Profile != updated.Profile {
 			s.requestGatewayReload(existing.Profile)
@@ -226,11 +226,11 @@ func (s *Server) handleTrunkDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.reloadSnapshotOrPending(w, r) {
 		return
 	}
-	if existing.Mode == store.TrunkModePeer || existing.Mode == store.TrunkModeRegister {
+	if existing.TrunkMode == store.TrunkModePeer || existing.TrunkMode == store.TrunkModeRegister {
 		s.requestKillGateway(existing.Profile, existing.GatewayName)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "trunk_deleted",
+		"result": "trunk_deleted",
 		"domain": domain,
 		"name":   name,
 	})
@@ -249,7 +249,7 @@ func trunkFromBody(domain string, body trunkBody, existing *store.Trunk) (store.
 	trunk := store.Trunk{
 		Domain:           domain,
 		Name:             strings.TrimSpace(body.Name),
-		Mode:             store.TrunkMode(strings.TrimSpace(body.Mode)),
+		TrunkMode:        store.TrunkMode(strings.TrimSpace(body.TrunkMode)),
 		Profile:          body.Profile,
 		GatewayName:      body.GatewayName,
 		Proxy:            body.Proxy,
@@ -280,8 +280,8 @@ func trunkFromBody(domain string, body trunkBody, existing *store.Trunk) (store.
 		if trunk.RegisterPassword == "" {
 			trunk.RegisterPassword = existing.RegisterPassword
 		}
-		if body.Version != nil {
-			trunk.Version = *body.Version
+		if body.Revision != nil {
+			trunk.Revision = *body.Revision
 		}
 	}
 	if err := store.NormalizeTrunk(&trunk); err != nil {
@@ -294,7 +294,7 @@ func trunkResponseFrom(trunk store.Trunk) trunkResponse {
 	return trunkResponse{
 		Domain:              trunk.Domain,
 		Name:                trunk.Name,
-		Mode:                string(trunk.Mode),
+		TrunkMode:           string(trunk.TrunkMode),
 		Profile:             trunk.Profile,
 		GatewayName:         trunk.GatewayName,
 		Proxy:               trunk.Proxy,
@@ -311,7 +311,7 @@ func trunkResponseFrom(trunk store.Trunk) trunkResponse {
 		RetrySeconds:        trunk.RetrySeconds,
 		CodecPrefs:          trunk.CodecPrefs,
 		Enabled:             trunk.Enabled,
-		Version:             trunk.Version,
+		Revision:            trunk.Revision,
 		CreatedAt:           trunk.CreatedAt,
 		UpdatedAt:           trunk.UpdatedAt,
 	}
@@ -336,16 +336,16 @@ func (s *Server) handleTrunkState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := map[string]any{
-		"domain":  trunk.Domain,
-		"name":    trunk.Name,
-		"mode":    string(trunk.Mode),
-		"enabled": trunk.Enabled,
+		"domain":     trunk.Domain,
+		"name":       trunk.Name,
+		"trunk_mode": string(trunk.TrunkMode),
+		"enabled":    trunk.Enabled,
 	}
-	switch trunk.Mode {
+	switch trunk.TrunkMode {
 	case store.TrunkModeRemoteRegister:
 		result["register_user"] = trunk.RegisterUser
-		if s.extensions != nil {
-			info, err := s.extensions.Extension(r.Context(), domain, trunk.RegisterUser)
+		if s.deviceControl != nil {
+			info, err := s.deviceControl.Device(r.Context(), domain, trunk.RegisterUser)
 			if err != nil {
 				result["error"] = err.Error()
 			} else {
@@ -395,8 +395,8 @@ func (s *Server) writeTrunkError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusConflict, "TRUNK_IN_USE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrTrunkInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrVersionConflict):
-		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrRevisionConflict):
+		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, store.ErrDirectoryUserExists):
 		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

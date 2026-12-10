@@ -49,6 +49,9 @@ telephony:
   max_call_duration: 24h
   reconcile_interval: 30s
   reconcile_grace: 30s
+  # ACD 是否要求分机已有有效 SIP 注册。留空时默认 true；仅静态/不注册分机
+  # 的部署才需要显式设为 false。
+  # require_registration: true
   # SIP 边缘/注册推送。默认全部留空，保持 FS 本地注册模式。
   # 接入 Kamailio 时至少配置 gateway 或 address，并配置 push_token 或
   # allowed_cidrs，否则注册推送接口只允许本机回环访问。
@@ -65,8 +68,13 @@ telephony:
     allowed_cidrs: []
     headers:
       domain: "X-CC-Domain"
-      call_uuid: "X-CC-Call-UUID"
-      extension: "X-CC-Extension"
+      call_id: "X-CC-Call-ID"
+      device_number: "X-CC-Device-Number"
+
+acd:
+  # 域级等待人数上限，跨该域所有队列累计；0 表示不启用。
+  # 建议按 1.5~2 × 该域坐席数配置，例如 50 坐席可设为 100。
+  max_waiting_calls_per_domain: 0
 
 auth:
   jwt:
@@ -90,7 +98,7 @@ auth:
     # 可用 OPENCC_BOOTSTRAP_PASSWORD 覆盖
     password: "change-me-now"
     display_name: "Administrator"
-    extension: ""
+    primary_device_number: ""
 
 debug:
   enabled: false

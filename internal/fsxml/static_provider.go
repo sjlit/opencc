@@ -19,7 +19,7 @@ var sofiaProfileTemplate string
 // back to its local XML configuration.
 const DefaultDialplanContext = "opencc"
 
-// OutboundDialplanContext is used by registered extensions dialing external
+// OutboundDialplanContext is used by registered devices dialing external
 // numbers. The static default context transfers those calls here.
 const OutboundDialplanContext = "opencc_outbound"
 
@@ -33,7 +33,7 @@ type InboundRouteProvider interface {
 // DeviceProvider supplies the directory configuration stored in MySQL. It is
 // kept as a small interface so fsxml tests do not need a database.
 type DeviceProvider interface {
-	GetDevice(ctx context.Context, domain, extension string) (*store.Device, error)
+	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
 	CountDevices(ctx context.Context, domain string) (int64, error)
 }
@@ -198,7 +198,7 @@ func (p *StaticProvider) Configuration(ctx context.Context, name string) ([]byte
 	}
 	gateways := make([]string, 0, len(trunks))
 	for _, trunk := range trunks {
-		if trunk.Mode != store.TrunkModePeer && trunk.Mode != store.TrunkModeRegister {
+		if trunk.TrunkMode != store.TrunkModePeer && trunk.TrunkMode != store.TrunkModeRegister {
 			continue
 		}
 		gateways = append(gateways, gatewayXML(trunk))
@@ -240,7 +240,7 @@ func injectGateways(profile string, gateways []string) string {
 
 func gatewayXML(trunk store.Trunk) string {
 	register := "false"
-	if trunk.Mode == store.TrunkModeRegister {
+	if trunk.TrunkMode == store.TrunkModeRegister {
 		register = "true"
 	}
 	fromDomain := trunk.FromDomain
@@ -251,7 +251,7 @@ func gatewayXML(trunk store.Trunk) string {
 	if fromUser == "" {
 		fromUser = trunk.Username
 	}
-	if trunk.Mode == store.TrunkModePeer && trunk.CallerIDNumber != "" {
+	if trunk.TrunkMode == store.TrunkModePeer && trunk.CallerIDNumber != "" {
 		fromUser = trunk.CallerIDNumber
 	}
 	var b strings.Builder
@@ -260,7 +260,7 @@ func gatewayXML(trunk store.Trunk) string {
 	b.WriteString(`">`)
 	writeGatewayParam(&b, "proxy", trunk.Proxy)
 	writeGatewayParam(&b, "register", register)
-	if trunk.Mode == store.TrunkModeRegister {
+	if trunk.TrunkMode == store.TrunkModeRegister {
 		writeGatewayParam(&b, "username", trunk.Username)
 		writeGatewayParam(&b, "password", trunk.Password)
 		writeGatewayParam(&b, "from-domain", fromDomain)
@@ -338,14 +338,14 @@ func openccEntryDialplan(domain, flowID string, flowVersion int) string {
     <context name="opencc">
       <extension name="opencc_entry">
         <condition field="destination_number" expression="^.*$">
-          <action application="set" data="cc_call_uuid=${call_uuid}"/>
           <action application="set" data="cc_call_id=${call_uuid}"/>
           <action application="set" data="cc_domain=` + domain + `"/>
-          <action application="set" data="cc_primary=true"/>
-          <action application="set" data="cc_role=caller"/>
+          <action application="set" data="cc_direction=inbound"/>
+          <action application="set" data="cc_primary_leg=true"/>
+          <action application="set" data="cc_leg_role=caller"/>
           <action application="set" data="cc_flow_id=` + flowID + `"/>
           <action application="set" data="cc_flow_version=` + strconv.Itoa(flowVersion) + `"/>
-          <action application="export" data="cc_call_uuid=${call_uuid}"/>
+          <action application="export" data="cc_call_id=${call_uuid}"/>
           <action application="export" data="cc_domain=` + domain + `"/>
           <action application="answer"/>
           <action application="park"/>
@@ -396,7 +396,7 @@ func (p *StaticProvider) outboundDialplan(ctx context.Context, params map[string
 		callerName = callerNumber
 	}
 	endpoint := ""
-	if trunk.Mode == store.TrunkModeRemoteRegister {
+	if trunk.TrunkMode == store.TrunkModeRemoteRegister {
 		if trunk.RegisterUser == "" {
 			return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
 		}
@@ -426,6 +426,7 @@ func outboundDialplanXML(domain, routeName, trunkName, number, callerName, calle
       <extension name="opencc_outbound_entry">
         <condition field="destination_number" expression="^.*$">
           <action application="set" data="cc_domain=` + escapeXMLValue(domain) + `"/>
+          <action application="set" data="cc_direction=outbound"/>
           <action application="set" data="cc_outbound_route=` + escapeXMLValue(routeName) + `"/>
           <action application="set" data="cc_trunk=` + escapeXMLValue(trunkName) + `"/>
           <action application="set" data="cc_outbound_number=` + escapeXMLValue(number) + `"/>
@@ -447,6 +448,7 @@ func outboundHangupDialplan(cause string) string {
     <context name="` + OutboundDialplanContext + `">
       <extension name="opencc_outbound_entry">
         <condition field="destination_number" expression="^.*$">
+          <action application="set" data="cc_direction=outbound"/>
           <action application="hangup" data="` + escapeXMLValue(cause) + `"/>
         </condition>
       </extension>
@@ -522,6 +524,10 @@ type directoryUserConfig struct {
 	CallerIDName   string
 	CallerIDNumber string
 	CallTimeout    int
+	// DeviceNumber is set only for managed devices, never for remote-register
+	// trunks. It lets the telephony/CDR path attribute calls originated by a
+	// registered device without relying on dialplan-specific variables.
+	DeviceNumber string
 }
 
 func marshalDirectory(domain string, users []directoryUserConfig) ([]byte, error) {
@@ -553,10 +559,10 @@ func marshalDirectory(domain string, users []directoryUserConfig) ([]byte, error
 }
 
 func directoryUserXML(config directoryUserConfig) directoryUser {
-	extension := strings.TrimSpace(config.ID)
+	number := strings.TrimSpace(config.ID)
 	displayName := strings.TrimSpace(config.DisplayName)
 	if displayName == "" {
-		displayName = extension
+		displayName = number
 	}
 	callerName := strings.TrimSpace(config.CallerIDName)
 	if callerName == "" {
@@ -564,7 +570,7 @@ func directoryUserXML(config directoryUserConfig) directoryUser {
 	}
 	callerNumber := strings.TrimSpace(config.CallerIDNumber)
 	if callerNumber == "" {
-		callerNumber = extension
+		callerNumber = number
 	}
 	userContext := strings.TrimSpace(config.UserContext)
 	if userContext == "" {
@@ -574,36 +580,41 @@ func directoryUserXML(config directoryUserConfig) directoryUser {
 	if callTimeout <= 0 {
 		callTimeout = 30
 	}
+	variables := []directoryValue{
+		{Name: "toll_allow", Value: "domestic,international,local"},
+		{Name: "accountcode", Value: number},
+		{Name: "user_context", Value: userContext},
+		{Name: "effective_caller_id_name", Value: callerName},
+		{Name: "effective_caller_id_number", Value: callerNumber},
+		{Name: "outbound_caller_id_name", Value: "$${outbound_caller_name}"},
+		{Name: "outbound_caller_id_number", Value: "$${outbound_caller_id}"},
+		{Name: "callgroup", Value: "techsupport"},
+		{Name: "ring_timeout", Value: strconv.Itoa(callTimeout)},
+	}
+	if deviceNumber := strings.TrimSpace(config.DeviceNumber); deviceNumber != "" {
+		variables = append(variables, directoryValue{Name: "cc_device_number", Value: deviceNumber})
+	}
 	return directoryUser{
-		ID: extension,
+		ID: number,
 		Params: directoryParams{Param: []directoryValue{
 			{Name: "password", Value: config.Password},
 			{Name: "vm-password", Value: config.Password},
 		}},
-		Variables: directoryVariables{Variable: []directoryValue{
-			{Name: "toll_allow", Value: "domestic,international,local"},
-			{Name: "accountcode", Value: extension},
-			{Name: "user_context", Value: userContext},
-			{Name: "effective_caller_id_name", Value: callerName},
-			{Name: "effective_caller_id_number", Value: callerNumber},
-			{Name: "outbound_caller_id_name", Value: "$${outbound_caller_name}"},
-			{Name: "outbound_caller_id_number", Value: "$${outbound_caller_id}"},
-			{Name: "callgroup", Value: "techsupport"},
-			{Name: "ring_timeout", Value: strconv.Itoa(callTimeout)},
-		}},
+		Variables: directoryVariables{Variable: variables},
 	}
 }
 
 func directoryUserFromDevice(device store.Device) directoryUserConfig {
-	extension := strings.TrimSpace(device.Extension)
+	number := strings.TrimSpace(device.Number)
 	return directoryUserConfig{
-		ID:             extension,
+		ID:             number,
 		Password:       device.Password,
 		DisplayName:    device.DisplayName,
 		UserContext:    device.UserContext,
 		CallerIDName:   device.CallerIDName,
 		CallerIDNumber: device.CallerIDNumber,
 		CallTimeout:    device.CallTimeout,
+		DeviceNumber:   number,
 	}
 }
 

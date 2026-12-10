@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,10 +26,12 @@ type leg struct {
 	state          LegState
 	direction      string
 	domain         string
-	extension      string
-	role           string
-	trunk          string
-	gateway        string
+	deviceNumber   string
+	legRole        string
+	userID         uint64
+	username       string
+	trunkName      string
+	gatewayName    string
 	queueAttemptID string
 	queueName      string
 	recordingID    string
@@ -257,14 +260,15 @@ func (c *Call) handle(event *esl.Event) bool {
 	if event == nil {
 		return true
 	}
+	// Dialplan variables (notably cc_direction) can arrive after
+	// CHANNEL_CREATE, so refresh the metadata on every event.
+	c.updateMeta(event)
 	switch event.Name() {
 	case "CHANNEL_CREATE":
 		c.addLeg(event.UniqueID(), event, LegRinging)
-		c.updateMeta(event)
 	case "CHANNEL_ANSWER":
 		c.addLeg(event.UniqueID(), event, LegAnswered)
 		c.markAnswered(event.Timestamp())
-		c.updateMeta(event)
 	case "CHANNEL_BRIDGE":
 		for _, id := range bridgeLegs(event) {
 			c.addLeg(id, event, LegBridged)
@@ -298,7 +302,7 @@ func (c *Call) handle(event *esl.Event) bool {
 			return false
 		}
 	default:
-		c.logger.Debug("call event", "call_id", c.id(), "event", event.Name(), "leg", event.UniqueID())
+		c.logger.Debug("call event", "call_id", c.id(), "event", event.Name(), "leg_id", event.UniqueID())
 	}
 	c.recomputeState()
 	c.publishSnapshot()
@@ -310,7 +314,7 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 		return nil
 	}
 	// A CHANNEL_BRIDGE event carries the metadata of the leg that triggered
-	// it. Do not copy that leg's extension/role/domain onto the other leg.
+	// it. Do not copy that leg's device/role/domain onto the other leg.
 	self := event.UniqueID() == id
 	l, ok := c.legs[id]
 	if !ok {
@@ -336,17 +340,27 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 		if l.domain == "" {
 			l.domain = c.domain
 		}
-		if l.extension == "" {
-			l.extension = strings.TrimSpace(event.Get("variable_cc_extension"))
+		if l.deviceNumber == "" {
+			l.deviceNumber = strings.TrimSpace(event.Get("variable_cc_device_number"))
 		}
-		if l.role == "" {
-			l.role = strings.TrimSpace(event.Get("variable_cc_role"))
+		if l.legRole == "" {
+			l.legRole = strings.TrimSpace(event.Get("variable_cc_leg_role"))
 		}
-		if l.trunk == "" {
-			l.trunk = strings.TrimSpace(event.Get("variable_cc_trunk"))
+		if l.userID == 0 {
+			if raw := strings.TrimSpace(event.Get("variable_cc_user_id")); raw != "" {
+				if value, err := strconv.ParseUint(raw, 10, 64); err == nil {
+					l.userID = value
+				}
+			}
 		}
-		if l.gateway == "" {
-			l.gateway = strings.TrimSpace(event.Getter("variable_gateway_name", "variable_sip_gateway_name"))
+		if l.username == "" {
+			l.username = strings.TrimSpace(event.Get("variable_cc_username"))
+		}
+		if l.trunkName == "" {
+			l.trunkName = strings.TrimSpace(event.Get("variable_cc_trunk"))
+		}
+		if l.gatewayName == "" {
+			l.gatewayName = strings.TrimSpace(event.Getter("variable_gateway_name", "variable_sip_gateway_name"))
 		}
 		if l.queueAttemptID == "" {
 			l.queueAttemptID = strings.TrimSpace(event.Get("variable_cc_queue_attempt_id"))
@@ -363,7 +377,7 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 		return l
 	}
 
-	if !c.primaryEnded && !c.primaryExplicit && isTruthy(event.Get("variable_cc_primary")) {
+	if !c.primaryEnded && !c.primaryExplicit && isTruthy(event.Get("variable_cc_primary_leg")) {
 		c.primaryID = id
 		c.primaryExplicit = true
 		c.refreshPrimaryFlags()
@@ -545,7 +559,12 @@ func (c *Call) updateMeta(event *esl.Event) {
 	if c.domain == "" {
 		c.domain = BaseDomainFromEvent(event, "")
 	}
-	if c.direction == "" {
+	if business := strings.TrimSpace(event.Get("variable_cc_direction")); business != "" {
+		// Business direction is set explicitly by the opencc dialplan
+		// contexts. It may arrive after CHANNEL_CREATE, so it overrides the
+		// FreeSWITCH leg direction once present.
+		c.direction = business
+	} else if c.direction == "" {
 		c.direction = event.Get("Call-Direction")
 	}
 	if c.startedAt.IsZero() {
@@ -697,18 +716,18 @@ func (c *Call) publishSnapshot() {
 
 func (c *Call) buildSnapshot() *CallInfo {
 	info := &CallInfo{
-		ID:          c.key.ID,
-		Node:        c.key.Node,
-		State:       c.state.String(),
-		Caller:      c.caller,
-		Callee:      c.callee,
-		Domain:      c.domain,
-		Direction:   c.direction,
-		Legs:        int32(len(c.legs)),
-		ActiveLegs:  int32(c.activeLegCount()),
-		StartedAt:   c.startedAt,
-		HangupCause: c.hangupCause,
-		EndReason:   c.endReason,
+		CallID:         c.key.ID,
+		Node:           c.key.Node,
+		State:          c.state.String(),
+		Caller:         c.caller,
+		Callee:         c.callee,
+		Domain:         c.domain,
+		Direction:      c.direction,
+		LegCount:       int32(len(c.legs)),
+		ActiveLegCount: int32(c.activeLegCount()),
+		StartedAt:      c.startedAt,
+		HangupCause:    c.hangupCause,
+		EndReason:      c.endReason,
 	}
 	if !c.answeredAt.IsZero() {
 		at := c.answeredAt
@@ -719,23 +738,25 @@ func (c *Call) buildSnapshot() *CallInfo {
 		info.HangupAt = &at
 	}
 
-	info.LegDetails = make([]LegInfo, 0, len(c.legs))
+	info.Legs = make([]LegInfo, 0, len(c.legs))
 	for _, l := range c.legs {
 		li := LegInfo{
-			ID:             l.id,
+			LegID:          l.id,
 			State:          string(l.state),
 			Direction:      l.direction,
 			Domain:         l.domain,
-			Extension:      l.extension,
-			Role:           l.role,
-			Trunk:          l.trunk,
-			Gateway:        l.gateway,
+			DeviceNumber:   l.deviceNumber,
+			UserID:         l.userID,
+			Username:       l.username,
+			LegRole:        l.legRole,
+			TrunkName:      l.trunkName,
+			GatewayName:    l.gatewayName,
 			QueueAttemptID: l.queueAttemptID,
 			QueueName:      l.queueName,
 			RecordingID:    l.recordingID,
 			Primary:        l.primary,
 			Held:           l.held,
-			ForceClose:     l.forceClose,
+			ForceClosed:    l.forceClose,
 			StartedAt:      l.startedAt,
 			HangupCause:    l.hangupCause,
 		}
@@ -755,13 +776,13 @@ func (c *Call) buildSnapshot() *CallInfo {
 			at := l.destroyedAt
 			li.DestroyedAt = &at
 		}
-		info.LegDetails = append(info.LegDetails, li)
+		info.Legs = append(info.Legs, li)
 	}
-	sort.Slice(info.LegDetails, func(i, j int) bool {
-		if info.LegDetails[i].StartedAt.Equal(info.LegDetails[j].StartedAt) {
-			return info.LegDetails[i].ID < info.LegDetails[j].ID
+	sort.Slice(info.Legs, func(i, j int) bool {
+		if info.Legs[i].StartedAt.Equal(info.Legs[j].StartedAt) {
+			return info.Legs[i].LegID < info.Legs[j].LegID
 		}
-		return info.LegDetails[i].StartedAt.Before(info.LegDetails[j].StartedAt)
+		return info.Legs[i].StartedAt.Before(info.Legs[j].StartedAt)
 	})
 	return info
 }
@@ -771,10 +792,10 @@ func (c *Call) buildSnapshot() *CallInfo {
 func (c *Call) Snapshot() CallInfo {
 	info := c.snapshot.Load()
 	if info == nil {
-		return CallInfo{ID: c.key.ID, Node: c.key.Node}
+		return CallInfo{CallID: c.key.ID, Node: c.key.Node}
 	}
 	out := *info
-	out.LegDetails = append([]LegInfo(nil), info.LegDetails...)
+	out.Legs = append([]LegInfo(nil), info.Legs...)
 	return out
 }
 

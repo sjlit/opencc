@@ -20,7 +20,7 @@ type outboundRouteBody struct {
 	CallerIDMode   string  `json:"caller_id_mode"`
 	CallerIDNumber string  `json:"caller_id_number"`
 	Enabled        *bool   `json:"enabled"`
-	Version        *uint64 `json:"version"`
+	Revision       *uint64 `json:"revision"`
 }
 
 type outboundRouteResponse struct {
@@ -34,7 +34,7 @@ type outboundRouteResponse struct {
 	CallerIDMode   string    `json:"caller_id_mode"`
 	CallerIDNumber string    `json:"caller_id_number,omitempty"`
 	Enabled        bool      `json:"enabled"`
-	Version        uint64    `json:"version"`
+	Revision       uint64    `json:"revision"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
@@ -142,8 +142,8 @@ func (s *Server) handleOutboundRouteUpdate(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "name does not match path", requestID(r.Context()))
 		return
 	}
-	if body.Version == nil {
-		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
+	if body.Revision == nil {
+		writeError(w, http.StatusBadRequest, "REVISION_REQUIRED", "version is required", requestID(r.Context()))
 		return
 	}
 	route, err := outboundRouteFromBody(domain, body, existing)
@@ -188,7 +188,7 @@ func (s *Server) handleOutboundRouteDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "outbound_route_deleted",
+		"result": "outbound_route_deleted",
 		"domain": domain,
 		"name":   name,
 	})
@@ -223,8 +223,8 @@ func outboundRouteFromBody(domain string, body outboundRouteBody, existing *stor
 	}
 	if existing != nil {
 		route.Name = existing.Name
-		if body.Version != nil {
-			route.Version = *body.Version
+		if body.Revision != nil {
+			route.Revision = *body.Revision
 		}
 	}
 	if err := store.NormalizeOutboundRoute(&route); err != nil {
@@ -245,7 +245,7 @@ func outboundRouteResponseFrom(route store.OutboundRoute) outboundRouteResponse 
 		CallerIDMode:   route.CallerIDMode,
 		CallerIDNumber: route.CallerIDNumber,
 		Enabled:        route.Enabled,
-		Version:        route.Version,
+		Revision:       route.Revision,
 		CreatedAt:      route.CreatedAt,
 		UpdatedAt:      route.UpdatedAt,
 	}
@@ -264,8 +264,8 @@ func (s *Server) writeOutboundRouteError(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusConflict, "OUTBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrOutboundRouteInvalid), errors.Is(err, store.ErrTrunkInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrVersionConflict):
-		writeError(w, http.StatusConflict, "CONFIG_VERSION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrRevisionConflict):
+		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("outbound route store timeout", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusGatewayTimeout, "OUTBOUND_ROUTE_STORE_TIMEOUT", "outbound route store timed out", requestID(r.Context()))

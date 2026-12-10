@@ -65,7 +65,7 @@ func newAuthTestServer(svc AuthService) *Server {
 func TestLoginHandler(t *testing.T) {
 	user := &store.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
-		Role: store.UserRoleAgent, Extension: "1001", Enabled: true,
+		Role: store.UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true,
 	}
 	svc := &fakeAuthService{
 		user: user,

@@ -174,14 +174,14 @@ func (s *Service) Authenticate(ctx context.Context, rawToken string) (Principal,
 		return Principal{}, ErrTokenInvalid
 	}
 	return Principal{
-		UserID:      user.ID,
-		Username:    user.Username,
-		DisplayName: user.DisplayName,
-		Domain:      user.Domain,
-		Role:        user.Role,
-		Extension:   user.Extension,
-		Enabled:     user.Enabled,
-		SessionID:   session.ID,
+		UserID:              user.ID,
+		Username:            user.Username,
+		DisplayName:         user.DisplayName,
+		Domain:              user.Domain,
+		Role:                user.Role,
+		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
+		Enabled:             user.Enabled,
+		SessionID:           session.ID,
 	}, nil
 }
 

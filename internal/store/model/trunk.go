@@ -7,7 +7,7 @@ type Trunk struct {
 	ID               uint64    `gorm:"column:id;primaryKey"`
 	Domain           string    `gorm:"column:domain;size:64;not null;uniqueIndex:uk_trunks_domain_name,priority:1;index:idx_trunks_register_user,priority:1"`
 	Name             string    `gorm:"column:name;size:64;not null;uniqueIndex:uk_trunks_domain_name,priority:2"`
-	Mode             string    `gorm:"column:mode;size:32;not null;index:idx_trunks_mode,priority:1"`
+	TrunkMode        string    `gorm:"column:trunk_mode;size:32;not null;index:idx_trunks_mode,priority:1"`
 	Profile          string    `gorm:"column:profile;size:64;not null"`
 	GatewayName      string    `gorm:"column:gateway_name;size:64;not null"`
 	Proxy            string    `gorm:"column:proxy;size:255;not null"`
@@ -24,7 +24,7 @@ type Trunk struct {
 	RetrySeconds     int       `gorm:"column:retry_seconds;not null"`
 	CodecPrefs       string    `gorm:"column:codec_prefs;size:255;not null"`
 	Enabled          bool      `gorm:"column:enabled;not null;index:idx_trunks_mode,priority:2"`
-	Version          uint64    `gorm:"column:version;not null"`
+	Revision         uint64    `gorm:"column:revision;not null"`
 	CreatedAt        time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt        time.Time `gorm:"column:updated_at;not null"`
 }
