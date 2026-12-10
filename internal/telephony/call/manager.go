@@ -346,6 +346,14 @@ func (m *Manager) updateDevice(event *esl.Event, key CallKey) {
 	}
 	domain := DomainFromEvent(event, m.defaultDomain)
 	legRole := strings.TrimSpace(event.Get("variable_cc_leg_role"))
+	if _, managed := m.devices.UserByDevice(domain, deviceNumber); !managed {
+		if binding, ok := m.devices.Get(domain, deviceNumber); ok && binding.CallKey != key {
+			// Shared caller accounts and trunks can have many concurrent
+			// calls. Device control is one-call-per-device, so only the first
+			// call binds; later calls are ignored silently.
+			return
+		}
+	}
 	direction := event.Get("Call-Direction")
 	peer := event.Get("Caller-Caller-ID-Number")
 	if direction == "outbound" {
@@ -361,6 +369,19 @@ func (m *Manager) updateDevice(event *esl.Event, key CallKey) {
 		Peer:         peer,
 		StartedAt:    event.Timestamp(),
 	}); err != nil {
+		if errors.Is(err, ErrDeviceBusy) {
+			if _, managed := m.devices.UserByDevice(domain, deviceNumber); !managed {
+				// Shared caller accounts and trunks can have many concurrent
+				// calls; they are not one-call-per-device extensions.
+				m.logger.Debug("shared device already bound to another call",
+					"device_number", deviceNumber,
+					"domain", domain,
+					"call_id", key.ID,
+					"error", err,
+				)
+				return
+			}
+		}
 		m.logger.Warn("device binding rejected",
 			"device_number", deviceNumber,
 			"domain", domain,

@@ -381,8 +381,15 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 		},
 	})
 	if err != nil {
-		a.logger.Warn("queue enqueue failed", "call_id", a.key.ID, "node", node.ID,
-			"queue_name", queueName, "error", err)
+		if errors.Is(err, acd.ErrQueueFull) {
+			// Admission control is expected under load; the ACD overflow
+			// counter/metric already records it.
+			a.logger.Debug("queue enqueue rejected: queue full", "call_id", a.key.ID, "node", node.ID,
+				"queue_name", queueName)
+		} else {
+			a.logger.Warn("queue enqueue failed", "call_id", a.key.ID, "node", node.ID,
+				"queue_name", queueName, "error", err)
+		}
 		switch {
 		case errors.Is(err, acd.ErrQueueNotFound),
 			errors.Is(err, acd.ErrQueueUnavailable),

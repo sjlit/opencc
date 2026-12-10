@@ -44,6 +44,7 @@ var (
 	ErrInvalidArgument = types.ErrInvalidArgument
 	ErrCallNotFound    = types.ErrCallNotFound
 	ErrCallNotActive   = types.ErrCallNotActive
+	ErrDeviceBusy      = registry.ErrDeviceBusy
 	ErrNodeUnavailable = types.ErrNodeUnavailable
 	ErrNoActiveCall    = types.ErrNoActiveCall
 

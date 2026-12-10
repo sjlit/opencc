@@ -622,3 +622,21 @@ func TestCallUsesDirectionFromLateDialplanVariable(t *testing.T) {
 		t.Fatal("timeout waiting for close")
 	}
 }
+
+func TestCallerDeviceBindingKeepsFirstActiveCall(t *testing.T) {
+	mgr := NewManager(t.Context(), testLogger())
+	first := event("CHANNEL_CREATE", "leg-a", "call-binding-a")
+	first.Set("variable_cc_device_number", "2000")
+	first.Set("variable_cc_leg_role", "caller")
+	mgr.HandleEvent(first)
+
+	second := event("CHANNEL_CREATE", "leg-b", "call-binding-b")
+	second.Set("variable_cc_device_number", "2000")
+	second.Set("variable_cc_leg_role", "caller")
+	mgr.HandleEvent(second)
+
+	binding, ok := mgr.DeviceBinding(testDomain, "2000")
+	if !ok || binding.CallKey.ID != "call-binding-a" {
+		t.Fatalf("caller binding = %+v, ok=%v", binding, ok)
+	}
+}
