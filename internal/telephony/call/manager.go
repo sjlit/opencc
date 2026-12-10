@@ -149,6 +149,9 @@ func (m *Manager) sweepReservations(ctx context.Context) {
 			if removed := m.extensions.SweepExpiredReservations(); removed > 0 {
 				m.logger.Debug("expired extension reservations removed", "count", removed)
 			}
+			if removed := m.extensions.SweepExpiredRegistrations(time.Now()); removed > 0 {
+				m.logger.Debug("expired registrations removed", "count", removed)
+			}
 		}
 	}
 }

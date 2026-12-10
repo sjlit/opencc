@@ -162,38 +162,40 @@ type Deps struct {
 }
 
 type Server struct {
-	cfg             *config.Config
-	logger          *slog.Logger
-	nodes           *esl.NodeManager
-	calls           *telephony.Manager
-	service         telephony.CallService
-	extensions      telephony.ExtensionService
-	queues          QueueStore
-	acd             QueueReloader
-	queueStates     QueueStateProvider
-	devices         DeviceStore
-	cdr             CDRStore
-	flows           FlowStore
-	flowCache       FlowCache
-	inboundRoutes   InboundRouteStore
-	trunks          TrunkStore
-	outboundRoutes  OutboundRouteStore
-	monitors        MonitorService
-	configSnapshot  ConfigSnapshot
-	gatewayReloader GatewayReloader
-	fsxml           fsxml.Provider
-	store           *store.Store
-	authService     AuthService
-	users           UserStore
-	audit           AuditStore
-	auditCh         chan store.AuditLog
-	auditStop       chan struct{}
-	auditDone       chan struct{}
-	auditCloseOnce  sync.Once
-	loginLimiter    *rateLimiter
-	trustedProxies  []*net.IPNet
-	handler         http.Handler
-	startAt         time.Time
+	cfg              *config.Config
+	logger           *slog.Logger
+	nodes            *esl.NodeManager
+	calls            *telephony.Manager
+	service          telephony.CallService
+	extensions       telephony.ExtensionService
+	queues           QueueStore
+	acd              QueueReloader
+	queueStates      QueueStateProvider
+	devices          DeviceStore
+	cdr              CDRStore
+	flows            FlowStore
+	flowCache        FlowCache
+	inboundRoutes    InboundRouteStore
+	trunks           TrunkStore
+	outboundRoutes   OutboundRouteStore
+	monitors         MonitorService
+	configSnapshot   ConfigSnapshot
+	gatewayReloader  GatewayReloader
+	fsxml            fsxml.Provider
+	store            *store.Store
+	authService      AuthService
+	users            UserStore
+	audit            AuditStore
+	auditCh          chan store.AuditLog
+	auditStop        chan struct{}
+	auditDone        chan struct{}
+	auditCloseOnce   sync.Once
+	loginLimiter     *rateLimiter
+	trustedProxies   []*net.IPNet
+	edgeToken        string
+	edgeAllowedCIDRs []*net.IPNet
+	handler          http.Handler
+	startAt          time.Time
 }
 
 func New(deps Deps) *Server {
@@ -231,6 +233,8 @@ func New(deps Deps) *Server {
 	}
 	if s.cfg != nil {
 		s.trustedProxies = parseTrustedProxies(s.cfg.HTTP.TrustedProxies)
+		s.edgeToken = s.cfg.Telephony.Edge.PushToken
+		s.edgeAllowedCIDRs = parseTrustedProxies(s.cfg.Telephony.Edge.AllowedCIDRs)
 	}
 	s.handler = s.routes()
 	if s.audit != nil {
@@ -315,6 +319,7 @@ func (s *Server) routes() http.Handler {
 		AllowAll:     s.cfg.FSXML.AllowAll,
 		AllowedCIDRs: s.cfg.FSXML.AllowedCIDRs,
 	}))
+	public.Handle("POST /internal/sip/registrations", s.edgeAuth(http.HandlerFunc(s.handleEdgeRegistration)))
 
 	api := http.NewServeMux()
 	admin := s.requireRoles(store.UserRoleAdmin)

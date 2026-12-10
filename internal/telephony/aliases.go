@@ -8,6 +8,7 @@ import (
 	"github.com/sjlit/opencc/internal/telephony/call"
 	"github.com/sjlit/opencc/internal/telephony/control"
 	"github.com/sjlit/opencc/internal/telephony/domain"
+	"github.com/sjlit/opencc/internal/telephony/edge"
 	"github.com/sjlit/opencc/internal/telephony/media"
 	"github.com/sjlit/opencc/internal/telephony/monitor"
 	"github.com/sjlit/opencc/internal/telephony/registry"
@@ -47,6 +48,9 @@ type (
 
 	QueueMedia = media.QueueMedia
 
+	EdgeConfig  = edge.Config
+	EdgeHeaders = edge.HeaderNames
+
 	Manager        = call.Manager
 	ManagerOptions = call.ManagerOptions
 	Call           = call.Call
@@ -54,6 +58,7 @@ type (
 	Service          = control.Service
 	ServiceOptions   = control.ServiceOptions
 	ConnectManager   = control.ConnectManager
+	ConnectOption    = control.ConnectOption
 	ConnectRequest   = control.ConnectRequest
 	ConnectResult    = control.ConnectResult
 	OriginateRequest = control.OriginateRequest
@@ -64,6 +69,7 @@ type (
 	ExtensionService = control.ExtensionService
 
 	MonitorManager = monitor.MonitorManager
+	MonitorOption  = monitor.MonitorOption
 	MonitorRequest = monitor.MonitorRequest
 	MonitorState   = monitor.MonitorState
 	MonitorMode    = monitor.MonitorMode
@@ -106,6 +112,9 @@ const (
 )
 
 var (
+	DomainPattern    = types.DomainPattern
+	ExtensionPattern = types.ExtensionPattern
+
 	ErrInvalidArgument = types.ErrInvalidArgument
 	ErrCallNotFound    = types.ErrCallNotFound
 	ErrCallNotActive   = types.ErrCallNotActive
@@ -186,10 +195,18 @@ func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opt
 	return control.NewService(calls, nodes, logger, opts...)
 }
 
-func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *ConnectManager {
-	return control.NewConnectManager(ctx, calls, nodes, domains, logger)
+func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...ConnectOption) *ConnectManager {
+	return control.NewConnectManager(ctx, calls, nodes, domains, logger, opts...)
 }
 
-func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *MonitorManager {
-	return monitor.NewMonitorManager(calls, nodes, domains, logger)
+func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...MonitorOption) *MonitorManager {
+	return monitor.NewMonitorManager(calls, nodes, domains, logger, opts...)
+}
+
+func WithConnectEdge(cfg EdgeConfig) ConnectOption {
+	return control.WithConnectEdge(cfg)
+}
+
+func WithMonitorEdge(cfg EdgeConfig) MonitorOption {
+	return monitor.WithMonitorEdge(cfg)
 }

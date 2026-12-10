@@ -278,6 +278,27 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 重启恢复坐席登录状态，应新增 session/audit 表，并以 registry 为实时权威，
 不能反过来让 DB 状态参与路由。
 
+## SIP Edge / Kamailio
+
+默认模式下设备直接注册到 FreeSWITCH，`ConnectManager` / 监控使用
+`user/<ext>@<domain>`。当 `telephony.edge` 配置了 gateway 或 address 后，进入
+外部 SIP edge 模式：
+
+- 设备注册到 Kamailio 等 edge，不再出现在 FS 的 `show registrations`；
+- Kamailio 在 `REGISTER` 成功后调用 opencc 的内部接口
+  `POST /internal/sip/registrations` 推送注册/注销；
+- opencc 按 `expires` 过期注册；不执行周期性全量同步，因此进程重启后需要等待
+  分机下一次 REGISTER；
+- `ConnectManager`、监控和转接通过 `sofia/gateway/<edge>/<ext>` 或
+  `sofia/internal/sip:<ext>@<edge>` 叫醒分机；
+- 监控不再要求“班长注册在 target 所在 FS”。只要班长 leg 在 target 的 FS 上
+  创建、且该 FS 能到 edge，`eavesdrop` 就是同节点媒体操作；
+- `AgentAvailable` 在 edge 模式下要求存在未过期的注册；未注册坐席在队列状态中
+  计入 `not_ready`。
+
+这个模式把“坐席属于哪个 FS”变成“坐席属于哪个 edge”，ACD 仍然是单实例全局
+调度，不需要给队列成员增加节点亲和。
+
 ## 监听 / 耳语 / 强插
 
 监控是“一次额外的 supervisor 呼叫 + FreeSWITCH eavesdrop 媒体 bug”，不是修改

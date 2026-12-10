@@ -865,6 +865,10 @@ func (m *manager) QueueState(ctx context.Context, domain, name string) (QueueSta
 			state.Agents.Busy++
 			continue
 		}
+		if m.devices.RegistrationRequired() && info.State == telephony.AgentAvailable && !info.Registered {
+			state.Agents.NotReady++
+			continue
+		}
 		if m.devices.AgentAvailable(domain, member.Extension) {
 			state.Agents.Available++
 			continue

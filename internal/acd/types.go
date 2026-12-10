@@ -68,6 +68,7 @@ const (
 type QueueAgentCounts struct {
 	Total     int `json:"total"`
 	Available int `json:"available"`
+	NotReady  int `json:"not_ready"`
 	Paused    int `json:"paused"`
 	WrapUp    int `json:"wrap_up"`
 	Busy      int `json:"busy"`

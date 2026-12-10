@@ -9,12 +9,13 @@ import (
 )
 
 var (
-	ErrAgentNotFound    = errors.New("agent not found")
-	ErrAgentNotLoggedIn = errors.New("agent is not logged in")
-	ErrAgentPaused      = errors.New("agent is paused")
-	ErrAgentBusy        = errors.New("agent is busy")
-	ErrAgentCooldown    = errors.New("agent is cooling down")
-	ErrAgentWrapUp      = errors.New("agent is wrapping up")
+	ErrAgentNotFound      = errors.New("agent not found")
+	ErrAgentNotLoggedIn   = errors.New("agent is not logged in")
+	ErrAgentPaused        = errors.New("agent is paused")
+	ErrAgentBusy          = errors.New("agent is busy")
+	ErrAgentCooldown      = errors.New("agent is cooling down")
+	ErrAgentWrapUp        = errors.New("agent is wrapping up")
+	ErrAgentNotRegistered = errors.New("agent is not registered")
 )
 
 // AgentState is the business availability of a device used by ACD. It is
@@ -52,6 +53,8 @@ type AgentInfo struct {
 	Domain         string               `json:"domain"`
 	Extension      string               `json:"extension"`
 	State          AgentState           `json:"state"`
+	Registered     bool                 `json:"registered"`
+	Registrar      string               `json:"registrar,omitempty"`
 	PauseReason    string               `json:"pause_reason,omitempty"`
 	Since          time.Time            `json:"since"`
 	WrapUpUntil    *time.Time           `json:"wrap_up_until,omitempty"`
@@ -255,6 +258,9 @@ func (r *ExtensionRegistry) AgentAvailable(domain, extension string) bool {
 	now := time.Now()
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
+	if !r.registrationValidLocked(key, now) {
+		return false
+	}
 	agent := r.agents[key]
 	if agent == nil || agent.state != AgentAvailable {
 		return false
@@ -266,6 +272,24 @@ func (r *ExtensionRegistry) AgentAvailable(domain, extension string) bool {
 		if !binding.Reserved || now.Sub(binding.StartedAt) < extensionReservationTTL {
 			return false
 		}
+	}
+	return true
+}
+
+// registrationValidLocked reports whether the ACD may treat the extension as
+// reachable. Registration enforcement is opt-in so unit tests and the legacy
+// FreeSWITCH-local mode keep their historical behavior until the application
+// enables it.
+func (r *ExtensionRegistry) registrationValidLocked(key ExtensionKey, now time.Time) bool {
+	if !r.requireRegistration {
+		return true
+	}
+	reg, ok := r.registrations[key]
+	if !ok || !reg.Registered {
+		return false
+	}
+	if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
+		return false
 	}
 	return true
 }
@@ -301,6 +325,9 @@ func (r *ExtensionRegistry) TryAcquireForACD(domain, extension string, req Acqui
 		return AgentInfo{}, ErrAgentNotLoggedIn
 	case agent.state == AgentPaused:
 		return AgentInfo{}, ErrAgentPaused
+	}
+	if !r.registrationValidLocked(key, now) {
+		return AgentInfo{}, ErrAgentNotRegistered
 	}
 	if agent.assignment != nil {
 		return AgentInfo{}, ErrAgentBusy
@@ -431,6 +458,11 @@ func (r *ExtensionRegistry) agentInfoLocked(key ExtensionKey, now time.Time) Age
 		State:     agent.state,
 		Since:     agent.since,
 		Stats:     agent.stats,
+	}
+	if reg, ok := r.registrations[key]; ok && reg.Registered &&
+		(reg.ExpiresAt == nil || now.Before(*reg.ExpiresAt)) {
+		info.Registered = true
+		info.Registrar = reg.Node
 	}
 	if agent.pauseReason != "" {
 		info.PauseReason = agent.pauseReason

@@ -438,13 +438,20 @@ func TestMonitorStarDTMFEndsNormally(t *testing.T) {
 	})
 }
 
-func TestMonitorSupervisorRegisteredOnAnotherNode(t *testing.T) {
+func TestMonitorSupervisorRegisteredOnAnotherRegistrar(t *testing.T) {
 	h := newMonitorHarness(t)
 	h.createBridgedCall(t, "target-call", "1002")
-	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", Registration{Node: "fs2"})
+	// With an external registrar the registration source is not a FreeSWITCH
+	// node. Monitoring only requires the supervisor leg to be created on the
+	// target's node, which checkNode already enforces.
+	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", Registration{Node: "kamailio-1"})
 
-	if _, err := h.monitors.Start(h.ctx, testMonitorRequest("1002")); !errors.Is(err, ErrMonitorCrossNode) {
-		t.Fatalf("err = %v", err)
+	state, err := h.monitors.Start(h.ctx, testMonitorRequest("1002"))
+	if err != nil {
+		t.Fatalf("monitor should not reject a remote registrar: %v", err)
+	}
+	if state.Supervisor != "1001" || state.TargetCallID != "target-call" {
+		t.Fatalf("unexpected monitor state: %+v", state)
 	}
 }
 

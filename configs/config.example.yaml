@@ -49,6 +49,24 @@ telephony:
   max_call_duration: 24h
   reconcile_interval: 30s
   reconcile_grace: 30s
+  # SIP 边缘/注册推送。默认全部留空，保持 FS 本地注册模式。
+  # 接入 Kamailio 时至少配置 gateway 或 address，并配置 push_token 或
+  # allowed_cidrs，否则注册推送接口只允许本机回环访问。
+  edge:
+    # FS 叫醒分机时走 edge gateway，例如 sofia/gateway/edge/<ext>。
+    gateway: ""
+    # 或者直接指定 edge 地址，例如 kamailio.example.com:5060。
+    address: ""
+    # 可选；留空时使用目标分机所属 domain。
+    invite_domain: ""
+    # Kamailio 调用 /internal/sip/registrations 时携带的 Bearer token。
+    push_token: ""
+    # Kamailio 源地址/CIDR；与 push_token 至少配置一个。
+    allowed_cidrs: []
+    headers:
+      domain: "X-CC-Domain"
+      call_uuid: "X-CC-Call-UUID"
+      extension: "X-CC-Extension"
 
 auth:
   jwt:

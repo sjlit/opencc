@@ -132,6 +132,7 @@ type ExtensionRegistry struct {
 	// reconciliation query that started before an unregister cannot resurrect
 	// the registration with stale query data.
 	registrationCleared map[ExtensionKey]time.Time
+	requireRegistration bool
 }
 
 const registrationTombstoneTTL = 10 * time.Minute
@@ -144,6 +145,29 @@ func NewExtensionRegistry() *ExtensionRegistry {
 		registrations:       make(map[ExtensionKey]Registration),
 		registrationCleared: make(map[ExtensionKey]time.Time),
 	}
+}
+
+// SetRequireRegistration makes ACD availability depend on a live SIP
+// registration. It is enabled by the application when an external registrar
+// or edge is configured; the zero value keeps the legacy behavior for tests.
+func (r *ExtensionRegistry) SetRequireRegistration(required bool) {
+	if r == nil {
+		return
+	}
+	r.mutex.Lock()
+	r.requireRegistration = required
+	r.mutex.Unlock()
+}
+
+// RegistrationRequired reports whether ACD availability requires a live SIP
+// registration.
+func (r *ExtensionRegistry) RegistrationRequired() bool {
+	if r == nil {
+		return false
+	}
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	return r.requireRegistration
 }
 
 // Bind associates an extension with a leg. Re-binding the same call and leg is
@@ -368,6 +392,25 @@ func (r *ExtensionRegistry) ClearRegistration(domain, extension string) {
 	r.registrationCleared[key] = now
 	r.pruneRegistrationClearedLocked(now)
 	r.mutex.Unlock()
+}
+
+// SweepExpiredRegistrations removes registrations whose expiry has passed.
+// Agent availability already checks expiry lazily; the sweep keeps the
+// registry from retaining dead entries indefinitely.
+func (r *ExtensionRegistry) SweepExpiredRegistrations(now time.Time) int {
+	if r == nil {
+		return 0
+	}
+	removed := 0
+	r.mutex.Lock()
+	for key, reg := range r.registrations {
+		if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
+			delete(r.registrations, key)
+			removed++
+		}
+	}
+	r.mutex.Unlock()
+	return removed
 }
 
 func (r *ExtensionRegistry) pruneRegistrationClearedLocked(now time.Time) {
