@@ -20,6 +20,7 @@ func cleanupCDRTest(t *testing.T, st *Store, node string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, statement := range []string{
+		"DELETE FROM cdr_queue_attempts WHERE node = ?",
 		"DELETE FROM cdr_flows WHERE fs_node = ?",
 		"DELETE FROM cdr_legs WHERE node = ?",
 		"DELETE FROM cdr_calls WHERE node = ?",
@@ -112,6 +113,136 @@ func TestCDRCallUpsertAndQuery(t *testing.T) {
 	}
 	if _, err = repo.GetCall(ctx, domain, node, "missing"); !errors.Is(err, ErrCDRNotFound) {
 		t.Fatalf("expected not found, got %v", err)
+	}
+}
+
+func TestCDRQueueAttemptUpsertKeepsFinalState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	call := cdr.CallRecord{
+		Node:       node,
+		CallUUID:   "queue-call",
+		Domain:     domain,
+		Status:     "completed",
+		StartEpoch: 1700000000,
+	}
+	if err := repo.UpsertCall(ctx, call, nil); err != nil {
+		t.Fatal(err)
+	}
+	attempt := cdr.QueueAttemptRecord{
+		ID:                  "attempt-1",
+		Domain:              domain,
+		Node:                node,
+		CallUUID:            "queue-call",
+		Queue:               "support",
+		EnqueueEpoch:        1700000001,
+		MaxWaitSeconds:      120,
+		ServiceLevelSeconds: 20,
+		Result:              "in_progress",
+	}
+	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	attempt.DequeueEpoch = 1700000013
+	attempt.WaitSeconds = 12
+	attempt.Result = "answered"
+	attempt.AnsweredLegUUID = "leg-agent"
+	attempt.Final = true
+	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+
+	// A delayed in-progress update must not overwrite the final result.
+	attempt.Result = "in_progress"
+	attempt.Final = false
+	attempt.WaitSeconds = 0
+	if err := repo.UpsertQueueAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := repo.GetCall(ctx, domain, node, "queue-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.QueueAttempts) != 1 {
+		t.Fatalf("queue attempts = %d, want 1", len(detail.QueueAttempts))
+	}
+	got := detail.QueueAttempts[0]
+	if got.Result != "answered" || !got.Final || got.AnsweredLegUUID != "leg-agent" {
+		t.Fatalf("unexpected queue attempt: %+v", got)
+	}
+	if detail.Call.QueueWaitSeconds != 12 {
+		t.Fatalf("call queue wait = %d, want 12", detail.Call.QueueWaitSeconds)
+	}
+	attempts, total, err := repo.ListQueueAttempts(ctx, CDRQueueAttemptFilter{
+		Domain: domain,
+		Node:   node,
+		Queue:  "support",
+		Result: "answered",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(attempts) != 1 || attempts[0].WaitSeconds != 12 {
+		t.Fatalf("unexpected queue attempt list: total=%d attempts=%+v", total, attempts)
+	}
+	calls, _, err := repo.ListCalls(ctx, CDRCallFilter{Domain: domain, Node: node})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0].QueueWaitSeconds != 12 {
+		t.Fatalf("unexpected call queue summary: %+v", calls)
+	}
+}
+
+func TestCDRLegRecordingIDIsNotOverwrittenBySnapshots(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
+
+	call := cdr.CallRecord{
+		Node:       node,
+		CallUUID:   "record-call",
+		Domain:     domain,
+		Status:     "in_progress",
+		StartEpoch: 1700000000,
+	}
+	legs := []cdr.LegRecord{{
+		Node:        node,
+		CallUUID:    "record-call",
+		LegUUID:     "record-leg",
+		Domain:      domain,
+		Role:        "agent",
+		RecordingID: "rec-1",
+		Status:      "bridged",
+	}}
+	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateLegRecording(ctx, node, "record-leg", "rec-2"); err != nil {
+		t.Fatal(err)
+	}
+	legs[0].RecordingID = ""
+	legs[0].Status = "ended"
+	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := repo.GetCall(ctx, domain, node, "record-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Legs) != 1 || detail.Legs[0].RecordingID != "rec-2" {
+		t.Fatalf("recording id regressed: %+v", detail.Legs)
 	}
 }
 

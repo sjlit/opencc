@@ -21,3 +21,10 @@ func nullableString(value string) *string {
 	copy := value
 	return &copy
 }
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}

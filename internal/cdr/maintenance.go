@@ -26,6 +26,12 @@ type ChannelLister interface {
 	Channels(ctx context.Context, node string) (uuids []string, ok bool)
 }
 
+// QueueAttemptMaintenanceRepository marks queue attempts that never received a
+// terminal update. It is optional so existing maintenance fakes keep working.
+type QueueAttemptMaintenanceRepository interface {
+	MarkStaleQueueAttempts(ctx context.Context, before, at int64) (int64, error)
+}
+
 type JanitorOptions struct {
 	Repository MaintenanceRepository
 	Channels   ChannelLister
@@ -117,6 +123,14 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 	}
 	now := j.now()
 	before := now.Add(-j.staleAfter).Unix()
+	if queueRepo, ok := j.repo.(QueueAttemptMaintenanceRepository); ok {
+		marked, err := queueRepo.MarkStaleQueueAttempts(ctx, before, now.Unix())
+		if err != nil {
+			j.logger.Warn("cdr queue attempt janitor failed", "error", err)
+		} else if marked > 0 {
+			j.logger.Info("cdr queue attempt janitor finished", "marked", marked)
+		}
+	}
 	stale, err := j.repo.ListStaleCalls(ctx, before, j.batchSize)
 	if err != nil {
 		return result, err

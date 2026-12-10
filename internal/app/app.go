@@ -24,22 +24,24 @@ import (
 )
 
 type App struct {
-	cfg             *config.Config
-	logger          *slog.Logger
-	store           *store.Store
-	nodes           *esl.NodeManager
-	calls           *telephony.Manager
-	flow            *ivr.Manager
-	connect         *telephony.ConnectManager
-	monitors        *telephony.MonitorManager
-	acdMgr          acd.Manager
-	cdrWriter       *cdr.Writer
-	flowWriter      *cdr.FlowWriter
-	janitor         *cdr.Janitor
-	snapshots       *store.SnapshotManager
-	gatewayReloader *GatewayReloader
-	api             *httpapi.Server
-	auth            *auth.Service
+	cfg                *config.Config
+	logger             *slog.Logger
+	store              *store.Store
+	nodes              *esl.NodeManager
+	calls              *telephony.Manager
+	flow               *ivr.Manager
+	connect            *telephony.ConnectManager
+	monitors           *telephony.MonitorManager
+	recording          *telephony.RecordingManager
+	acdMgr             acd.Manager
+	cdrWriter          *cdr.Writer
+	queueAttemptWriter *cdr.QueueAttemptWriter
+	flowWriter         *cdr.FlowWriter
+	janitor            *cdr.Janitor
+	snapshots          *store.SnapshotManager
+	gatewayReloader    *GatewayReloader
+	api                *httpapi.Server
+	auth               *auth.Service
 
 	loops   sync.WaitGroup
 	callsWG sync.WaitGroup
@@ -115,6 +117,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		MaxPendingRecords: cfg.CDR.Writer.MaxPendingRecords,
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
 	})
+	queueAttemptWriter := cdr.NewQueueAttemptWriter(cdrStore, logger, cdr.QueueAttemptWriterOptions{
+		QueueSize:         cfg.CDR.Writer.QueueSize,
+		BatchSize:         cfg.CDR.Writer.BatchSize,
+		FlushInterval:     cfg.CDR.Writer.FlushInterval.Duration,
+		WriteTimeout:      cfg.CDR.Writer.WriteTimeout.Duration,
+		MaxPendingRecords: cfg.CDR.Writer.MaxPendingRecords,
+		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
+	})
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
 		Repository: cdrStore,
@@ -177,10 +187,23 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
 	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger, telephony.WithMonitorEdge(edgeConfig))
+	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
+		Enabled: cfg.Recording.Enabled,
+		Root:    cfg.Recording.Root,
+		OnRecording: func(key telephony.CallKey, agentLeg, recordingID string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := cdrStore.UpdateLegRecording(ctx, key.Node, agentLeg, recordingID); err != nil {
+				logger.Warn("persist recording id failed",
+					"call_id", key.ID, "leg", agentLeg, "error", err)
+			}
+		},
+	})
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueProvider(st.Queues()),
 		acd.WithQueueMedia(queueMedia),
+		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
 	)
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
@@ -193,6 +216,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	calls.AddEventSink(connect)
 	calls.AddEventSink(acdMgr)
 	calls.AddEventSink(monitors)
+	calls.AddEventSink(recordingMgr)
 	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
 		Domains: domains,
 		Connect: connect,
@@ -225,22 +249,24 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 
 	app := &App{
-		cfg:             cfg,
-		logger:          logger,
-		store:           st,
-		nodes:           nodes,
-		calls:           calls,
-		flow:            flow,
-		connect:         connect,
-		monitors:        monitors,
-		acdMgr:          acdMgr,
-		cdrWriter:       cdrWriter,
-		flowWriter:      flowWriter,
-		janitor:         janitor,
-		snapshots:       snapshots,
-		gatewayReloader: gatewayReloader,
-		api:             api,
-		auth:            authService,
+		cfg:                cfg,
+		logger:             logger,
+		store:              st,
+		nodes:              nodes,
+		calls:              calls,
+		flow:               flow,
+		connect:            connect,
+		monitors:           monitors,
+		recording:          recordingMgr,
+		acdMgr:             acdMgr,
+		cdrWriter:          cdrWriter,
+		queueAttemptWriter: queueAttemptWriter,
+		flowWriter:         flowWriter,
+		janitor:            janitor,
+		snapshots:          snapshots,
+		gatewayReloader:    gatewayReloader,
+		api:                api,
+		auth:               authService,
 	}
 	// A failed config snapshot reload may have missed derived state (gateway
 	// configuration and ACD queue definitions). Re-apply it once the snapshot
@@ -258,6 +284,9 @@ func (a *App) Run(ctx context.Context) error {
 
 	if a.cdrWriter != nil {
 		a.cdrWriter.Start()
+	}
+	if a.queueAttemptWriter != nil {
+		a.queueAttemptWriter.Start()
 	}
 	if a.flowWriter != nil {
 		a.flowWriter.Start()
@@ -513,6 +542,9 @@ func (a *App) close() {
 	if a.monitors != nil {
 		a.monitors.Close()
 	}
+	if a.recording != nil {
+		a.recording.Close()
+	}
 	if a.flow != nil {
 		a.flow.Close()
 	}
@@ -544,6 +576,13 @@ func (a *App) close() {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		if err := a.flowWriter.Close(flushCtx); err != nil {
 			a.logger.Warn("flow cdr flush failed", "error", err)
+		}
+		cancel()
+	}
+	if a.queueAttemptWriter != nil {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := a.queueAttemptWriter.Close(flushCtx); err != nil {
+			a.logger.Warn("queue attempt cdr flush failed", "error", err)
 		}
 		cancel()
 	}

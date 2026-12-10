@@ -21,20 +21,26 @@ import (
 var ErrInboxFull = errors.New("call inbox is full")
 
 type leg struct {
-	id          string
-	state       LegState
-	direction   string
-	domain      string
-	extension   string
-	role        string
-	primary     bool
-	held        bool
-	forceClose  bool
-	startedAt   time.Time
-	answeredAt  time.Time
-	hangupAt    time.Time
-	destroyedAt time.Time
-	hangupCause string
+	id             string
+	state          LegState
+	direction      string
+	domain         string
+	extension      string
+	role           string
+	trunk          string
+	gateway        string
+	queueAttemptID string
+	queueName      string
+	recordingID    string
+	primary        bool
+	held           bool
+	forceClose     bool
+	startedAt      time.Time
+	answeredAt     time.Time
+	bridgedAt      time.Time
+	hangupAt       time.Time
+	destroyedAt    time.Time
+	hangupCause    string
 }
 
 // Call is a per-call state machine. All mutable fields are owned by the run
@@ -188,6 +194,17 @@ func (c *Call) SetHeld(legID string, held bool) error {
 	return c.Send(event)
 }
 
+// SetRecording attaches the current recording ID to an agent leg. It uses the
+// actor mailbox so the leg snapshot remains the single source of truth for CDR.
+func (c *Call) SetRecording(legID, recordingID string) error {
+	event := esl.NewEvent()
+	event.Node = c.key.Node
+	event.Set("Event-Name", "CC_SET_RECORDING")
+	event.Set("Unique-ID", legID)
+	event.Set("Recording-ID", recordingID)
+	return c.Send(event)
+}
+
 func (c *Call) Send(event *esl.Event) error {
 	select {
 	case <-c.ctx.Done():
@@ -267,6 +284,8 @@ func (c *Call) handle(event *esl.Event) bool {
 		}
 	case "CC_SET_HELD":
 		c.setHeld(event.UniqueID(), isTruthy(event.Get("Held")))
+	case "CC_SET_RECORDING":
+		c.setRecording(event.UniqueID(), event.Get("Recording-ID"))
 	case "CHANNEL_DESTROY":
 		id := event.UniqueID()
 		c.removeLeg(id, event.Timestamp(), event.Get("Hangup-Cause"))
@@ -323,6 +342,21 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 		if l.role == "" {
 			l.role = strings.TrimSpace(event.Get("variable_cc_role"))
 		}
+		if l.trunk == "" {
+			l.trunk = strings.TrimSpace(event.Get("variable_cc_trunk"))
+		}
+		if l.gateway == "" {
+			l.gateway = strings.TrimSpace(event.Getter("variable_gateway_name", "variable_sip_gateway_name"))
+		}
+		if l.queueAttemptID == "" {
+			l.queueAttemptID = strings.TrimSpace(event.Get("variable_cc_queue_attempt_id"))
+		}
+		if l.queueName == "" {
+			l.queueName = strings.TrimSpace(event.Get("variable_cc_queue_name"))
+		}
+		if l.recordingID == "" {
+			l.recordingID = strings.TrimSpace(event.Get("variable_cc_recording_id"))
+		}
 	}
 
 	if l.state == LegEnded {
@@ -344,6 +378,9 @@ func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
 		if l.answeredAt.IsZero() {
 			l.answeredAt = event.Timestamp()
 		}
+	}
+	if state == LegBridged && l.bridgedAt.IsZero() {
+		l.bridgedAt = event.Timestamp()
 	}
 	if state == LegEnded {
 		if l.hangupAt.IsZero() {
@@ -548,6 +585,17 @@ func (c *Call) setHeld(id string, held bool) {
 	l.held = held
 }
 
+func (c *Call) setRecording(id, recordingID string) {
+	if id == "" {
+		return
+	}
+	l, ok := c.legs[id]
+	if !ok {
+		return
+	}
+	l.recordingID = strings.TrimSpace(recordingID)
+}
+
 func (c *Call) armCloseTimer(d time.Duration) {
 	if c.timer != nil {
 		c.timer.Stop()
@@ -674,21 +722,30 @@ func (c *Call) buildSnapshot() *CallInfo {
 	info.LegDetails = make([]LegInfo, 0, len(c.legs))
 	for _, l := range c.legs {
 		li := LegInfo{
-			ID:          l.id,
-			State:       string(l.state),
-			Direction:   l.direction,
-			Domain:      l.domain,
-			Extension:   l.extension,
-			Role:        l.role,
-			Primary:     l.primary,
-			Held:        l.held,
-			ForceClose:  l.forceClose,
-			StartedAt:   l.startedAt,
-			HangupCause: l.hangupCause,
+			ID:             l.id,
+			State:          string(l.state),
+			Direction:      l.direction,
+			Domain:         l.domain,
+			Extension:      l.extension,
+			Role:           l.role,
+			Trunk:          l.trunk,
+			Gateway:        l.gateway,
+			QueueAttemptID: l.queueAttemptID,
+			QueueName:      l.queueName,
+			RecordingID:    l.recordingID,
+			Primary:        l.primary,
+			Held:           l.held,
+			ForceClose:     l.forceClose,
+			StartedAt:      l.startedAt,
+			HangupCause:    l.hangupCause,
 		}
 		if !l.answeredAt.IsZero() {
 			at := l.answeredAt
 			li.AnsweredAt = &at
+		}
+		if !l.bridgedAt.IsZero() {
+			at := l.bridgedAt
+			li.BridgedAt = &at
 		}
 		if !l.hangupAt.IsZero() {
 			at := l.hangupAt

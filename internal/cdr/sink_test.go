@@ -86,6 +86,99 @@ func TestFromCallInfoPrefersAgentDevice(t *testing.T) {
 	}
 }
 
+func TestFromCallInfoAgentTimeline(t *testing.T) {
+	start := time.Unix(1700000000, 0)
+	systemAnswer := start.Add(1 * time.Second)
+	firstAnswer := start.Add(10 * time.Second)
+	firstBridge := start.Add(11 * time.Second)
+	firstHangup := start.Add(30 * time.Second)
+	secondAnswer := start.Add(35 * time.Second)
+	secondBridge := start.Add(36 * time.Second)
+	secondHangup := start.Add(50 * time.Second)
+	callHangup := start.Add(50 * time.Second)
+
+	info := telephony.CallInfo{
+		ID:         "call-agent",
+		Node:       "fs1",
+		State:      telephony.StateEnded.String(),
+		Domain:     "example.com",
+		Direction:  "inbound",
+		Caller:     "1000",
+		Callee:     "2000",
+		StartedAt:  start,
+		AnsweredAt: &systemAnswer,
+		HangupAt:   &callHangup,
+		LegDetails: []telephony.LegInfo{
+			{
+				ID:          "leg-caller",
+				State:       string(telephony.LegEnded),
+				Role:        "caller",
+				Extension:   "1000",
+				Primary:     true,
+				StartedAt:   start,
+				AnsweredAt:  &systemAnswer,
+				HangupAt:    &callHangup,
+				HangupCause: "NORMAL_CLEARING",
+			},
+			{
+				ID:             "leg-agent-a",
+				State:          string(telephony.LegEnded),
+				Role:           "agent",
+				Extension:      "2000",
+				QueueAttemptID: "attempt-1",
+				QueueName:      "support",
+				RecordingID:    "rec-a",
+				StartedAt:      start.Add(5 * time.Second),
+				AnsweredAt:     &firstAnswer,
+				BridgedAt:      &firstBridge,
+				HangupAt:       &firstHangup,
+				HangupCause:    "NORMAL_CLEARING",
+			},
+			{
+				ID:             "leg-agent-b",
+				State:          string(telephony.LegEnded),
+				Role:           "agent",
+				Extension:      "2001",
+				QueueAttemptID: "attempt-2",
+				QueueName:      "vip",
+				RecordingID:    "rec-b",
+				StartedAt:      start.Add(31 * time.Second),
+				AnsweredAt:     &secondAnswer,
+				BridgedAt:      &secondBridge,
+				HangupAt:       &secondHangup,
+				HangupCause:    "NORMAL_CLEARING",
+			},
+		},
+	}
+
+	record := FromCallInfo(info)
+	if record.Call.FirstAgentAnswerEpoch != firstAnswer.Unix() {
+		t.Fatalf("first agent answer = %d, want %d", record.Call.FirstAgentAnswerEpoch, firstAnswer.Unix())
+	}
+	if record.Call.LastAgent != "2001" || record.Call.LastQueue != "vip" {
+		t.Fatalf("last agent/queue = %q/%q", record.Call.LastAgent, record.Call.LastQueue)
+	}
+	wantTalk := int64((firstHangup.Sub(firstBridge) + secondHangup.Sub(secondBridge)) / time.Second)
+	if record.Call.AgentTalkSeconds != wantTalk {
+		t.Fatalf("agent talk = %d, want %d", record.Call.AgentTalkSeconds, wantTalk)
+	}
+	if record.Call.TransferCount != 1 {
+		t.Fatalf("transfer count = %d, want 1", record.Call.TransferCount)
+	}
+	if record.Call.BillSeconds != int64(callHangup.Sub(systemAnswer)/time.Second) {
+		t.Fatalf("bill seconds = %d", record.Call.BillSeconds)
+	}
+	if len(record.Legs) != 3 {
+		t.Fatalf("legs = %d, want 3", len(record.Legs))
+	}
+	if record.Legs[1].QueueAttemptID != "attempt-1" || record.Legs[1].RecordingID != "rec-a" {
+		t.Fatalf("unexpected agent leg: %+v", record.Legs[1])
+	}
+	if record.Legs[1].BridgedEpoch != firstBridge.Unix() || record.Legs[1].BillSeconds != int64(firstHangup.Sub(firstAnswer)/time.Second) {
+		t.Fatalf("unexpected agent timings: %+v", record.Legs[1])
+	}
+}
+
 func TestFromCallInfoShutdownStatus(t *testing.T) {
 	info := telephony.CallInfo{
 		ID:        "call-1",

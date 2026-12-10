@@ -11,6 +11,7 @@ import (
 	"github.com/sjlit/opencc/internal/telephony/edge"
 	"github.com/sjlit/opencc/internal/telephony/media"
 	"github.com/sjlit/opencc/internal/telephony/monitor"
+	"github.com/sjlit/opencc/internal/telephony/recording"
 	"github.com/sjlit/opencc/internal/telephony/registry"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
@@ -67,6 +68,9 @@ type (
 	TransferRequest  = control.TransferRequest
 	CallService      = control.CallService
 	ExtensionService = control.ExtensionService
+
+	RecordingManager = recording.Manager
+	RecordingOptions = recording.Options
 
 	MonitorManager = monitor.MonitorManager
 	MonitorOption  = monitor.MonitorOption
@@ -201,6 +205,15 @@ func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManag
 
 func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...MonitorOption) *MonitorManager {
 	return monitor.NewMonitorManager(calls, nodes, domains, logger, opts...)
+}
+
+func NewRecordingManager(
+	calls *Manager,
+	nodes *esl.NodeManager,
+	logger *slog.Logger,
+	opts ...RecordingOptions,
+) *RecordingManager {
+	return recording.NewManager(calls, nodes, logger, opts...)
 }
 
 func WithConnectEdge(cfg EdgeConfig) ConnectOption {

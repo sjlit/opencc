@@ -16,7 +16,10 @@ domain，统一使用 JWT 登录账号绑定的 domain。业务控制优先使�
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
 （`tts_commandline` + 模板）；流程 CRUD/reload 和 inbound route 已接入，
 分机 SIP 注册状态、设备 CRUD、动态 directory、trunk/outbound route、动态
-`sofia.conf` gateway、配置快照和队列实时状态 API 已接入。
+`sofia.conf` gateway、配置快照和队列实时状态 API 已接入。CDR 已扩展为
+`cdr_calls` + `cdr_legs` + `cdr_queue_attempts` + `cdr_flows`，主单区分系统
+应答和首次坐席应答，leg 记录 role/queue/recording id；坐席 bridge 录音已接入，
+默认关闭，录音文件按约定路径存放。
 
 domain 与 node 的关系：
 

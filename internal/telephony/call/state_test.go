@@ -101,6 +101,25 @@ func TestCallEndReasonUsesLaterCause(t *testing.T) {
 	}
 }
 
+func TestCallRecordingEventUpdatesLeg(t *testing.T) {
+	ctx := t.Context()
+	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-record"}, testDomain, time.Now(), testLogger(), nil, nil, time.Second, 0)
+	call.start()
+
+	if err := call.Send(eventOnNode("CHANNEL_CREATE", "leg-a", "call-record", "fs1")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		return len(call.Snapshot().LegDetails) == 1
+	})
+	if err := call.SetRecording("leg-a", "rec-1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		return call.Snapshot().LegDetails[0].RecordingID == "rec-1"
+	})
+}
+
 func TestCallHeldEventsUpdateLeg(t *testing.T) {
 	ctx := t.Context()
 	call := newCall(ctx, CallKey{Node: "fs1", ID: "call-held"}, testDomain, time.Now(), testLogger(), nil, nil, time.Second, 0)

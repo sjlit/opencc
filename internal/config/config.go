@@ -205,6 +205,13 @@ type Metrics struct {
 	AllowedCIDRs []string `yaml:"allowed_cidrs"`
 }
 
+// Recording configures agent-conversation recording. The root must be visible
+// to the API process; use a shared mount or object-storage uploader.
+type Recording struct {
+	Enabled bool   `yaml:"enabled"`
+	Root    string `yaml:"root"`
+}
+
 type Config struct {
 	HTTP       HTTP       `yaml:"http"`
 	Log        Log        `yaml:"log"`
@@ -216,6 +223,7 @@ type Config struct {
 	FSXML      FSXML      `yaml:"fsxml"`
 	Metrics    Metrics    `yaml:"metrics"`
 	CDR        CDR        `yaml:"cdr"`
+	Recording  Recording  `yaml:"recording"`
 }
 
 func Default() *Config {
@@ -442,6 +450,13 @@ func (c *Config) Validate() error {
 	}
 	if err := validateCDRWriter(&c.CDR.Writer); err != nil {
 		return err
+	}
+	c.Recording.Root = strings.TrimSpace(c.Recording.Root)
+	if c.Recording.Enabled && c.Recording.Root == "" {
+		return fmt.Errorf("recording.root is required when recording.enabled is true")
+	}
+	if strings.ContainsAny(c.Recording.Root, "\"\r\n") {
+		return fmt.Errorf("recording.root must not contain quotes or newlines")
 	}
 	c.Telephony.DefaultDomain = normalizeDomain(c.Telephony.DefaultDomain)
 	if c.Telephony.DefaultDomain == "" {

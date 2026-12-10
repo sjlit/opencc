@@ -103,20 +103,26 @@ type CallEventSink interface {
 }
 
 type LegInfo struct {
-	ID          string     `json:"id"`
-	State       string     `json:"state"`
-	Direction   string     `json:"direction,omitempty"`
-	Domain      string     `json:"domain,omitempty"`
-	Extension   string     `json:"extension,omitempty"`
-	Role        string     `json:"role,omitempty"`
-	Primary     bool       `json:"primary,omitempty"`
-	Held        bool       `json:"held,omitempty"`
-	ForceClose  bool       `json:"force_close,omitempty"`
-	StartedAt   time.Time  `json:"started_at"`
-	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
-	HangupAt    *time.Time `json:"hangup_at,omitempty"`
-	DestroyedAt *time.Time `json:"destroyed_at,omitempty"`
-	HangupCause string     `json:"hangup_cause,omitempty"`
+	ID             string     `json:"id"`
+	State          string     `json:"state"`
+	Direction      string     `json:"direction,omitempty"`
+	Domain         string     `json:"domain,omitempty"`
+	Extension      string     `json:"extension,omitempty"`
+	Role           string     `json:"role,omitempty"`
+	Trunk          string     `json:"trunk,omitempty"`
+	Gateway        string     `json:"gateway,omitempty"`
+	QueueAttemptID string     `json:"queue_attempt_id,omitempty"`
+	QueueName      string     `json:"queue_name,omitempty"`
+	RecordingID    string     `json:"recording_id,omitempty"`
+	Primary        bool       `json:"primary,omitempty"`
+	Held           bool       `json:"held,omitempty"`
+	ForceClose     bool       `json:"force_close,omitempty"`
+	StartedAt      time.Time  `json:"started_at"`
+	AnsweredAt     *time.Time `json:"answered_at,omitempty"`
+	BridgedAt      *time.Time `json:"bridged_at,omitempty"`
+	HangupAt       *time.Time `json:"hangup_at,omitempty"`
+	DestroyedAt    *time.Time `json:"destroyed_at,omitempty"`
+	HangupCause    string     `json:"hangup_cause,omitempty"`
 }
 
 // CallInfo is an immutable point-in-time snapshot of a Call.

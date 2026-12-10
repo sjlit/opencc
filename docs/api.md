@@ -1233,6 +1233,7 @@ Content-Type: application/json
 ```http
 GET /api/v1/cdr/calls
 GET /api/v1/cdr/calls/{call_uuid}
+GET /api/v1/cdr/queue-attempts
 ```
 
 列表过滤：
@@ -1240,6 +1241,14 @@ GET /api/v1/cdr/calls/{call_uuid}
 - `node`、`caller`、`callee`、`device`、`status`、`direction`：精确匹配；
 - `from`、`to`：RFC3339 或 unix 秒，按 `start_epoch` 过滤，包含边界；
 - `limit` 默认 50、最大 500；`offset` 默认 0。
+
+队列明细过滤：
+
+- `node`、`queue`、`result`：精确匹配；
+- `from`、`to`：按 `enqueue_epoch` 过滤；
+- 分页参数与 calls 列表一致；
+- `result` 取值：`in_progress`、`answered`、`abandoned`、`timeout`、
+  `overflow`、`canceled`、`error`、`interrupted`。
 
 ```json
 {
@@ -1252,11 +1261,18 @@ GET /api/v1/cdr/calls/{call_uuid}
       "caller": "15626585645",
       "callee": "9999",
       "device": "15625229038",
+      "last_agent": "15625229038",
+      "last_queue": "support",
       "status": "completed",
+      "end_reason": "normal",
       "started_at": "2026-12-08T21:50:50+08:00",
       "answered_at": "2026-12-08T21:50:50+08:00",
+      "first_agent_answered_at": "2026-12-08T21:50:53+08:00",
       "hangup_at": "2026-12-08T21:50:58+08:00",
       "bill_seconds": 8,
+      "agent_talk_seconds": 5,
+      "queue_wait_seconds": 3,
+      "transfer_count": 0,
       "hangup_cause": "NORMAL_CLEARING",
       "interrupted": false,
       "created_at": "2026-12-08T21:50:50.47+08:00",
@@ -1272,10 +1288,15 @@ GET /api/v1/cdr/calls/{call_uuid}
 详情在列表字段之外返回：
 
 - `call`：通话主记录；
-- `legs`：leg 列表；
+- `legs`：leg 列表，包含 `role`、`trunk`、`gateway`、`queue_attempt_id`、
+  `queue`、`recording_id`、`bridged_at`、`bill_seconds`；
+- `queue_attempts`：每次排队的等待时长、结果和最终接听 leg；
 - `flows`：IVR 节点执行记录，`arguments` 为 JSON 时返回对象。
 
-`device` 取坐席优先的 leg 分机：ACD 呼叫为坐席分机，外呼为发起分机。
+`device` 保留为“第一个坐席 leg 的分机”；`last_agent` 是最后一次接听坐席，
+`last_queue` 是最后一次排队队列。`answer_at` 是系统/运营商应答时间，
+`first_agent_answered_at` 才是首次坐席应答时间；`bill_seconds` 按系统应答到挂断
+计算，`agent_talk_seconds` 按坐席 bridge 到挂断累计。
 
 错误码：
 
@@ -1289,7 +1310,32 @@ GET /api/v1/cdr/calls/{call_uuid}
 `cdr.stale_after`（默认 `2h`）和 `cdr.janitor_interval`（默认 `5m`）控制
 超时未结束记录（`initiated/ringing/answered/bridged/ending`）的清理：后台任务先用
 ESL `show channels` 核对通话是否真实存在，确认不存在才标记为 `interrupted`，
-`hangup_cause=stale_cleanup`。任一项为 0 关闭。
+`hangup_cause=stale_cleanup`。任一项为 0 关闭。超过阈值的未完成
+`cdr_queue_attempts` 会标记为 `result=interrupted`、`final=true`。
+
+## 录音
+
+录音默认关闭，配置在 `recording`：
+
+```yaml
+recording:
+  enabled: true
+  root: "/var/lib/opencc/recordings"
+```
+
+行为：
+
+- 只为 opencc `ConnectManager` 建立的坐席 bridge 录音，从 `CHANNEL_BRIDGE`
+  开始，`CHANNEL_UNBRIDGE`、转接或 agent leg 挂断时停止；
+- 实际对 caller leg 执行 `uuid_record ... start/stop`，录音文件包含双方音频；
+- `recording_id` 写在 agent leg 的 `cdr_legs.recording_id` 上；
+- 文件路径为
+  `{root}/{domain}/{node}/{YYYYMMDD}/{call_uuid}/{recording_id}.wav`，
+  其中 domain/node/call_uuid 会做路径安全处理；
+- 录音元数据不落库；列表用 `recording_id` 判断是否有录音，文件是否存在、
+  时长、格式和清理由外部存储负责；
+- `mode=dialplan` 的 `uuid_transfer`、外部 dialplan bridge 和普通
+  `POST /calls` 不保证录音；这类转接不会产生新的 agent leg，第一版不拆分。
 
 ## FreeSWITCH XML
 

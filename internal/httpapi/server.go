@@ -48,6 +48,10 @@ type DeviceStore interface {
 type CDRStore interface {
 	ListCalls(ctx context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error)
 	GetCall(ctx context.Context, domain, node, callUUID string) (*store.CDRCallDetail, error)
+	ListQueueAttempts(
+		ctx context.Context,
+		filter store.CDRQueueAttemptFilter,
+	) ([]store.CDRQueueAttempt, int64, error)
 }
 
 // FlowStore is the persistence surface used by the flow CRUD API.
@@ -386,6 +390,7 @@ func (s *Server) routes() http.Handler {
 	// Operational reads and call/monitor control are available to supervisors.
 	api.HandleFunc("GET /api/v1/cdr/calls", supervisor(s.handleCDRCalls))
 	api.HandleFunc("GET /api/v1/cdr/calls/{call_uuid}", supervisor(s.handleCDRCall))
+	api.HandleFunc("GET /api/v1/cdr/queue-attempts", supervisor(s.handleCDRQueueAttempts))
 	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
 	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
 	api.HandleFunc("GET /api/v1/queues/{name}/state", supervisor(s.handleQueueState))

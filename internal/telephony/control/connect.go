@@ -253,7 +253,7 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		}
 	}
 	m.edge.ApplyCallUUID(vars, req.CallKey.ID)
-	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain", "cc_connect_id")
+	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain", "cc_connect_id", "cc_queue_attempt_id", "cc_queue_name")
 
 	command := buildOriginateCommand(vars, endpoint)
 	m.logger.Debug("connect originate", "call_id", req.CallKey.ID, "connect_id", connectID, "command", command)

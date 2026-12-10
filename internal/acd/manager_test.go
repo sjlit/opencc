@@ -78,14 +78,32 @@ func (p *fakeQueueProvider) ListQueues(_ context.Context, domain string) ([]Queu
 	return result, nil
 }
 
+type collectingQueueAttemptSink struct {
+	mutex    sync.Mutex
+	attempts []QueueAttempt
+}
+
+func (s *collectingQueueAttemptSink) EnqueueQueueAttempt(attempt QueueAttempt) {
+	s.mutex.Lock()
+	s.attempts = append(s.attempts, attempt)
+	s.mutex.Unlock()
+}
+
+func (s *collectingQueueAttemptSink) all() []QueueAttempt {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return append([]QueueAttempt(nil), s.attempts...)
+}
+
 type queueHarness struct {
-	server   *fake.Server
-	calls    *telephony.Manager
-	connect  *telephony.ConnectManager
-	acd      Manager
-	provider *fakeQueueProvider
-	ctx      context.Context
-	cancel   context.CancelFunc
+	server      *fake.Server
+	calls       *telephony.Manager
+	connect     *telephony.ConnectManager
+	acd         Manager
+	provider    *fakeQueueProvider
+	attemptSink *collectingQueueAttemptSink
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	mutex    sync.Mutex
 	apiCmds  []string
@@ -125,10 +143,12 @@ func newQueueHarness(t *testing.T) *queueHarness {
 	domains := telephony.NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"})
 	h.connect = telephony.NewConnectManager(h.ctx, h.calls, nodes, domains, logger)
 	h.provider = newFakeQueueProvider()
+	h.attemptSink = &collectingQueueAttemptSink{}
 	media := telephony.NewQueueMedia(nodes, logger)
 	h.acd = NewManager(h.ctx, h.calls, h.connect, logger,
 		WithQueueProvider(h.provider),
 		WithQueueMedia(media),
+		WithQueueAttemptSink(h.attemptSink),
 	)
 	h.calls.SetEventSink(h.connect)
 	h.calls.AddEventSink(h.acd)
@@ -305,6 +325,65 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 		mgr.mutex.Lock()
 		defer mgr.mutex.Unlock()
 		return len(mgr.waiters) == 0
+	})
+}
+
+func TestQueueAttemptLifecycle(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:     2 * time.Second,
+		RingTimeout: time.Second,
+		Members:     enabledMembers("1001"),
+	})
+	h.login(t, "1001")
+	h.createCaller(t, "call-attempt", "caller-leg")
+	done := make(chan error, 1)
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:   telephony.CallKey{Node: "fs1", ID: "call-attempt"},
+		CallerLeg: "caller-leg",
+		Domain:    "ssa.dialme.cn",
+		Queue:     "support",
+		OnDone:    func(err error) { done <- err },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		for _, attempt := range h.attemptSink.all() {
+			if attempt.Result == QueueAttemptInProgress && attempt.ID != "" {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_queue_attempt_id=") })
+	command := h.bgapi()
+	if !strings.Contains(command, "cc_queue_name=support") {
+		t.Fatalf("queue name missing from originate: %s", command)
+	}
+	match := connectIDPattern.FindStringSubmatch(command)
+	if len(match) != 2 {
+		t.Fatalf("connect id missing from command: %s", command)
+	}
+	h.answerAgent(t, "call-attempt", "agent-leg", "1001", match[1])
+	waitFor(t, time.Second, func() bool {
+		return slices.Contains(h.apiCommands(), "uuid_bridge caller-leg agent-leg")
+	})
+	h.bridge("call-attempt", "caller-leg", "agent-leg")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("queue connect failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queue OnDone not called")
+	}
+	waitFor(t, time.Second, func() bool {
+		for _, attempt := range h.attemptSink.all() {
+			if attempt.Final && attempt.Result == QueueAttemptAnswered {
+				return attempt.AnsweredLeg == "agent-leg" && attempt.Wait >= 0
+			}
+		}
+		return false
 	})
 }
 

@@ -86,6 +86,44 @@ type QueueStats struct {
 	Overflow  uint64 `json:"overflow"`
 }
 
+// QueueAttemptResult is the terminal outcome of one queue wait.
+type QueueAttemptResult string
+
+const (
+	QueueAttemptInProgress QueueAttemptResult = "in_progress"
+	QueueAttemptAnswered   QueueAttemptResult = "answered"
+	QueueAttemptAbandoned  QueueAttemptResult = "abandoned"
+	QueueAttemptTimeout    QueueAttemptResult = "timeout"
+	QueueAttemptOverflow   QueueAttemptResult = "overflow"
+	QueueAttemptCanceled   QueueAttemptResult = "canceled"
+	QueueAttemptError      QueueAttemptResult = "error"
+)
+
+// QueueAttempt is one queue entry. EnqueuedAt/DequeuedAt and Wait are filled
+// by the ACD manager; the sink must be non-blocking because it is called from
+// queue state transitions.
+type QueueAttempt struct {
+	ID           string
+	Domain       string
+	Node         string
+	CallUUID     string
+	Queue        string
+	EnqueuedAt   time.Time
+	DequeuedAt   time.Time
+	Wait         time.Duration
+	MaxWait      time.Duration
+	ServiceLevel time.Duration
+	Result       QueueAttemptResult
+	AnsweredLeg  string
+	Final        bool
+}
+
+// QueueAttemptSink receives queue attempt lifecycle events. Implementations
+// must not block.
+type QueueAttemptSink interface {
+	EnqueueQueueAttempt(attempt QueueAttempt)
+}
+
 // QueueState is the live state snapshot returned by the queue state API.
 type QueueState struct {
 	Domain             string           `json:"domain"`

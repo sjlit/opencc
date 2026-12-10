@@ -27,6 +27,7 @@ var autoMigrateModels = []any{
 	&model.Flow{},
 	&model.CDRCall{},
 	&model.CDRLeg{},
+	&model.CDRQueueAttempt{},
 	&model.CDRFlow{},
 }
 

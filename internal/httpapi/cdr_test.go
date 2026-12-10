@@ -16,15 +16,18 @@ import (
 )
 
 type fakeCDRStore struct {
-	calls      []store.CDRCall
-	total      int64
-	detail     *store.CDRCallDetail
-	listErr    error
-	getErr     error
-	lastFilter store.CDRCallFilter
-	lastDomain string
-	lastNode   string
-	lastUUID   string
+	calls           []store.CDRCall
+	total           int64
+	detail          *store.CDRCallDetail
+	attempts        []store.CDRQueueAttempt
+	attemptsTotal   int64
+	listErr         error
+	getErr          error
+	lastFilter      store.CDRCallFilter
+	lastQueueFilter store.CDRQueueAttemptFilter
+	lastDomain      string
+	lastNode        string
+	lastUUID        string
 }
 
 func (f *fakeCDRStore) ListCalls(_ context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error) {
@@ -43,6 +46,17 @@ func (f *fakeCDRStore) GetCall(_ context.Context, domain, node, callUUID string)
 		return nil, f.getErr
 	}
 	return f.detail, nil
+}
+
+func (f *fakeCDRStore) ListQueueAttempts(
+	_ context.Context,
+	filter store.CDRQueueAttemptFilter,
+) ([]store.CDRQueueAttempt, int64, error) {
+	f.lastQueueFilter = filter
+	if f.listErr != nil {
+		return nil, 0, f.listErr
+	}
+	return f.attempts, f.attemptsTotal, nil
 }
 
 func newCDRTestServer(cdr CDRStore) *Server {
@@ -117,6 +131,46 @@ func TestCDRListAPI(t *testing.T) {
 	}
 }
 
+func TestCDRQueueAttemptsAPI(t *testing.T) {
+	storeFake := &fakeCDRStore{
+		attemptsTotal: 1,
+		attempts: []store.CDRQueueAttempt{{
+			ID:           "attempt-1",
+			Domain:       "ssa.dialme.cn",
+			Node:         "fs1",
+			CallUUID:     "call-1",
+			Queue:        "support",
+			EnqueueEpoch: 1700000001,
+			DequeueEpoch: 1700000011,
+			WaitSeconds:  10,
+			Result:       "answered",
+			Final:        true,
+		}},
+	}
+	s := newCDRTestServer(storeFake)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, cdrRequest(http.MethodGet,
+		"/api/v1/cdr/queue-attempts?queue=support&result=answered&limit=10"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items []cdrQueueAttemptResponse `json:"items"`
+		Total int64                     `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Total != 1 || len(body.Items) != 1 || body.Items[0].WaitSeconds != 10 {
+		t.Fatalf("unexpected body: %+v", body)
+	}
+	if storeFake.lastQueueFilter.Domain != "ssa.dialme.cn" ||
+		storeFake.lastQueueFilter.Queue != "support" ||
+		storeFake.lastQueueFilter.Result != "answered" {
+		t.Fatalf("unexpected filter: %+v", storeFake.lastQueueFilter)
+	}
+}
+
 func TestCDRListAPIRejectsInvalidInput(t *testing.T) {
 	s := newCDRTestServer(&fakeCDRStore{})
 	cases := []string{
@@ -147,12 +201,29 @@ func TestCDRDetailAPI(t *testing.T) {
 			UpdatedAt:  created,
 		},
 		Legs: []store.CDRLeg{{
-			Node:      "fs1",
-			LegUUID:   "leg-1",
-			Device:    "1001",
-			Status:    "ended",
-			CreatedAt: created,
-			UpdatedAt: created,
+			Node:           "fs1",
+			LegUUID:        "leg-1",
+			Device:         "1001",
+			Role:           "agent",
+			QueueAttemptID: "attempt-1",
+			RecordingID:    "rec-1",
+			Status:         "ended",
+			CreatedAt:      created,
+			UpdatedAt:      created,
+		}},
+		QueueAttempts: []store.CDRQueueAttempt{{
+			ID:           "attempt-1",
+			Domain:       "ssa.dialme.cn",
+			Node:         "fs1",
+			CallUUID:     "call-1",
+			Queue:        "support",
+			EnqueueEpoch: 1700000001,
+			DequeueEpoch: 1700000011,
+			WaitSeconds:  10,
+			Result:       "answered",
+			Final:        true,
+			CreatedAt:    created,
+			UpdatedAt:    created,
 		}},
 		Flows: []store.CDRFlow{{
 			FSNode:    "fs1",
@@ -176,14 +247,22 @@ func TestCDRDetailAPI(t *testing.T) {
 		Call struct {
 			CallUUID string `json:"call_uuid"`
 		} `json:"call"`
-		Legs  []cdrLegResponse  `json:"legs"`
-		Flows []cdrFlowResponse `json:"flows"`
+		Legs          []cdrLegResponse          `json:"legs"`
+		QueueAttempts []cdrQueueAttemptResponse `json:"queue_attempts"`
+		Flows         []cdrFlowResponse         `json:"flows"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Call.CallUUID != "call-1" || len(body.Legs) != 1 || len(body.Flows) != 1 {
+	if body.Call.CallUUID != "call-1" || len(body.Legs) != 1 ||
+		len(body.QueueAttempts) != 1 || len(body.Flows) != 1 {
 		t.Fatalf("unexpected detail: %+v", body)
+	}
+	if body.QueueAttempts[0].Result != "answered" || body.QueueAttempts[0].WaitSeconds != 10 {
+		t.Fatalf("unexpected queue attempt: %+v", body.QueueAttempts[0])
+	}
+	if body.Legs[0].RecordingID != "rec-1" || body.Legs[0].Role != "agent" {
+		t.Fatalf("unexpected leg: %+v", body.Legs[0])
 	}
 	if storeFake.lastNode != "fs1" || storeFake.lastUUID != "call-1" {
 		t.Fatalf("unexpected lookup: %+v", storeFake)

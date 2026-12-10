@@ -12,6 +12,7 @@ import (
 
 const (
 	defaultCDRQueueSize     = 4096
+	defaultCDRFinalSize     = 1024
 	defaultCDRBatchSize     = 100
 	defaultCDRFlushInterval = time.Second
 	defaultCDRWriteTimeout  = 5 * time.Second
@@ -42,9 +43,10 @@ type Writer struct {
 	repo   Repository
 	logger *slog.Logger
 
-	queue chan Record
-	stop  chan struct{}
-	done  chan struct{}
+	queue      chan Record
+	finalQueue chan Record
+	stop       chan struct{}
+	done       chan struct{}
 
 	stopOnce sync.Once
 	started  atomic.Bool
@@ -121,6 +123,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 		repo:          repo,
 		logger:        logger,
 		queue:         make(chan Record, opts.QueueSize),
+		finalQueue:    make(chan Record, defaultCDRFinalSize),
 		stop:          make(chan struct{}),
 		done:          make(chan struct{}),
 		batchSize:     opts.BatchSize,
@@ -147,6 +150,15 @@ func (w *Writer) Enqueue(record Record) {
 		w.logger.Warn("cdr record without call uuid dropped", "node", record.Call.Node)
 		return
 	}
+	if record.Final {
+		select {
+		case w.finalQueue <- record:
+			w.enqueued.Add(1)
+			w.enqueuedMetric.Add(1)
+			return
+		default:
+		}
+	}
 	select {
 	case w.queue <- record:
 		w.enqueued.Add(1)
@@ -155,7 +167,7 @@ func (w *Writer) Enqueue(record Record) {
 		w.dropped.Add(1)
 		w.droppedMetric.Add(1)
 		w.logger.Warn("cdr queue full, record dropped",
-			"node", record.Call.Node, "call_id", record.Call.CallUUID)
+			"node", record.Call.Node, "call_id", record.Call.CallUUID, "final", record.Final)
 	}
 }
 
@@ -204,6 +216,11 @@ func (w *Writer) run() {
 
 	for {
 		select {
+		case record := <-w.finalQueue:
+			w.storePending(pending, record)
+			if len(pending) >= w.batchSize {
+				flush(false)
+			}
 		case record := <-w.queue:
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
@@ -273,6 +290,15 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 }
 
 func (w *Writer) drain(pending map[string]Record) {
+drainFinal:
+	for {
+		select {
+		case record := <-w.finalQueue:
+			w.storePending(pending, record)
+		default:
+			break drainFinal
+		}
+	}
 	for {
 		select {
 		case record := <-w.queue:

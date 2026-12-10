@@ -231,9 +231,11 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - `internal/telephony/call`：Call actor、`Manager`、事件路由和 CDR 快照；
 - `internal/telephony/control`：`Service`、`ExtensionService`、`ConnectManager`；
 - `internal/telephony/monitor`：监控会话、DTMF 模式和 supervisor 生命周期；
+- `internal/telephony/recording`：坐席 bridge 录音、`uuid_record` 生命周期和
+  recording id 回写；
 - `internal/telephony/media`：队列 MOH/TTS 的 ESL 命令封装。
 
-依赖方向固定为 `facade -> call/control/monitor -> types/registry/domain -> esl`，
+依赖方向固定为 `facade -> call/control/monitor/recording -> types/registry/domain -> esl`，
 子包之间没有反向依赖。外部包（`acd`、`ivr`、`httpapi`、`app`）仍然只导入
 `internal/telephony`，不需要跟随内部拆分调整 import。
 
@@ -331,13 +333,15 @@ Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInf
 按 `{node, call_uuid}` 合并同一通话的最新快照，批量 upsert `cdr_calls` 和
 `cdr_legs`；写失败时保留未成功的记录并退避重试，不阻塞 Call 关闭。
 `cdr.writer` 可调整队列长度、批量大小、flush 间隔、写超时、待写上限和单次
-flush 记录数；省略时使用内置默认值。
+flush 记录数；省略时使用内置默认值。ACD 的排队生命周期由独立的
+`cdr.QueueAttemptWriter` 异步写入 `cdr_queue_attempts`，final 记录走独立入口，
+避免被中间状态挤掉。
 
 关闭顺序固定为：
 
 ```text
 停止事件接入
-  → 关闭 Monitor / Flow / ACD / Connect
+  → 关闭 Monitor / Recording / Flow / ACD / Connect
   → 关闭所有 Call Actor（此时 ESL 节点仍然连接，forceHangup 才能生效）
   → 关闭 ESL 节点
   → 刷新 CDR
@@ -355,14 +359,35 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，进程重启后至少
 保留已写入的部分。
 
-查询通过 `GET /api/v1/cdr/calls` 和 `/cdr/calls/{call_uuid}` 提供，
-支持时间、号码、设备、状态过滤和分页；`device` 优先取坐席 leg 的分机。
+`cdr_queue_attempts` 记录每次排队：ACD 在入队时生成 `queue_attempt_id`，
+通过 `cc_queue_attempt_id` 注入 agent leg；同一 attempt 内 A 未接、B 接听
+仍是一条排队记录，`answered_leg_uuid` 指向最终接听的 agent leg。重新入队是
+新的 attempt。`queue_wait_seconds` 由 final attempt 汇总回 `cdr_calls`，
+详情查询也会按 attempt 重新计算，避免 summary 与明细不一致。
+
+`cdr_legs` 增加 `role`、`trunk`、`gateway`、`queue_attempt_id`、`queue`、
+`recording_id`、`bridged_epoch` 和按 leg 的 `bill_seconds`。`answer_epoch` 仍是系统/运营商
+应答时间；`first_agent_answer_epoch` 才是首次坐席应答。`agent_talk_seconds`
+按 agent leg 的 `bridged_at` 到挂断累计，`transfer_count` 是已接听 agent leg
+数减一，主单同时冗余 `last_agent/last_queue`。
+
+录音只覆盖 opencc `ConnectManager` 建立的 agent bridge：`RecordingManager`
+监听 `CHANNEL_BRIDGE`，在 caller leg 上执行 `uuid_record start`，把
+`recording_id` 通过 `CC_SET_RECORDING` 写回 agent leg；`CHANNEL_UNBRIDGE`、
+转接或挂断时执行 stop。录音元数据不落库，文件路径由
+`{root}/{domain}/{node}/{date}/{call_uuid}/{recording_id}.wav` 约定，
+保留和清理由外部存储负责。
+
+查询通过 `GET /api/v1/cdr/calls`、`/cdr/calls/{call_uuid}` 和
+`GET /api/v1/cdr/queue-attempts` 提供，支持时间、号码、设备、队列、
+状态过滤和分页；`device` 保留首个坐席 leg，`last_agent` 表示最后接听坐席。
 
 `cdr.Janitor` 定期扫描超过 `cdr.stale_after` 的未结束记录（`initiated`、`ringing`、
 `answered`、`bridged`、`ending`）。标记前
 先用 ESL `show channels` 核对 `call_uuid` 是否仍真实存在；节点不可用或查询
 失败时整轮跳过，不把失败的查询当成空通道列表。确认不存在后才标记
-`interrupted` / `stale_cleanup`，不删除记录。
+`interrupted` / `stale_cleanup`，不删除记录。超过阈值的未 final
+`cdr_queue_attempts` 会标记为 `interrupted`，避免重启后留下永久进行中。
 
 `store.Open` 在 MySQL 下会把 session `time_zone` 对齐到 Go 的本地时区，避免
 `CURRENT_TIMESTAMP`/`DATETIME` 与 DSN `loc=Local` 不一致导致 API 时间偏差。

@@ -43,6 +43,29 @@ func (r *CDRRepository) ListStaleCalls(ctx context.Context, before int64, limit 
 
 // MarkCallInterrupted closes one stale call and its still-open legs. It
 // reports false when the call was already finalized by a concurrent writer.
+// MarkStaleQueueAttempts closes queue attempts that never received a terminal
+// update. Calls are process-local, so an attempt older than stale_after cannot
+// still be waiting after a restart.
+func (r *CDRRepository) MarkStaleQueueAttempts(
+	ctx context.Context,
+	before, at int64,
+) (int64, error) {
+	result := r.db.WithContext(ctx).
+		Model(&model.CDRQueueAttempt{}).
+		Where("final = ? AND enqueue_epoch < ?", false, before).
+		Updates(map[string]any{
+			"result":        "interrupted",
+			"final":         true,
+			"dequeue_epoch": at,
+			"wait_seconds":  gorm.Expr("? - enqueue_epoch", at),
+			"updated_at":    time.Now(),
+		})
+	if result.Error != nil {
+		return 0, fmt.Errorf("mark stale cdr queue attempts: %w", result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
 func (r *CDRRepository) MarkCallInterrupted(ctx context.Context, node, callUUID string, at int64, cause string) (bool, error) {
 	marked := false
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

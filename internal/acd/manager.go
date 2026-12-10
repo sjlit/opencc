@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/telephony"
@@ -49,6 +51,7 @@ type agentKey struct {
 
 type waiter struct {
 	id               uint64
+	attemptID        string
 	req              Request
 	deadline         time.Time
 	timer            *time.Timer
@@ -61,7 +64,12 @@ type waiter struct {
 	attempts         int
 	retryDelay       time.Duration
 	ringTimeout      time.Duration
+	maxWait          time.Duration
+	serviceLevel     time.Duration
 	wrapUp           time.Duration
+	attemptResult    QueueAttemptResult
+	answeredLeg      string
+	dequeuedAt       time.Time
 	moh              string
 	ttsEngine        string
 	ttsVoice         string
@@ -107,6 +115,7 @@ type manager struct {
 	wg          sync.WaitGroup
 	nextID      uint64
 	provider    QueueProvider
+	attemptSink QueueAttemptSink
 	media       QueueMedia
 	mediaCmds   chan mediaCommand
 	mediaMutex  sync.Mutex
@@ -136,6 +145,14 @@ type Option func(*manager)
 func WithQueueProvider(provider QueueProvider) Option {
 	return func(m *manager) {
 		m.provider = provider
+	}
+}
+
+// WithQueueAttemptSink records queue attempt lifecycle events. The sink runs
+// outside the queue lock and must be non-blocking.
+func WithQueueAttemptSink(sink QueueAttemptSink) Option {
+	return func(m *manager) {
+		m.attemptSink = sink
 	}
 }
 
@@ -726,22 +743,39 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	req.MaxWait = maxWait
 	if def.MaxWaiting > 0 && len(qs.waiters) >= def.MaxWaiting {
 		m.mutex.Unlock()
+		m.emitQueueAttempt(QueueAttempt{
+			ID:           uuid.NewString(),
+			Domain:       domain,
+			Node:         req.CallKey.Node,
+			CallUUID:     req.CallKey.ID,
+			Queue:        queueName,
+			EnqueuedAt:   time.Now(),
+			DequeuedAt:   time.Now(),
+			MaxWait:      maxWait,
+			ServiceLevel: def.ServiceLevel,
+			Result:       QueueAttemptOverflow,
+			Final:        true,
+		})
 		return nil, ErrQueueFull
 	}
 	m.nextID++
+	enqueuedAt := time.Now()
 	w := &waiter{
 		id:               m.nextID,
+		attemptID:        uuid.NewString(),
 		req:              req,
-		deadline:         time.Now().Add(maxWait),
+		deadline:         enqueuedAt.Add(maxWait),
 		queued:           true,
 		retryDelay:       def.RetryDelay,
 		wrapUp:           def.WrapUp,
+		maxWait:          maxWait,
+		serviceLevel:     def.ServiceLevel,
 		moh:              queueMediaSound(def.MOH),
 		ttsEngine:        def.TTSEngine,
 		ttsVoice:         def.TTSVoice,
 		announceTemplate: def.AnnounceTemplate,
 		announceInterval: def.AnnounceInterval,
-		enqueuedAt:       time.Now(),
+		enqueuedAt:       enqueuedAt,
 		stats:            &qs.stats,
 	}
 	m.waiters[w.id] = w
@@ -752,6 +786,7 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	// mohActive and enqueues its stop after this start.
 	m.startMedia(w)
 	m.mutex.Unlock()
+	m.emitQueueAttemptStarted(w)
 	m.scheduleAnnounce(w)
 	metrics.Counter("acd_offered_total", map[string]string{"domain": domain, "queue": queueName}).Add(1)
 	m.logger.Info("queue enqueued",
@@ -922,6 +957,7 @@ func (m *manager) takeQueueWaitersLocked(qk queueKey) []canceledQueueWaiter {
 
 func (m *manager) finishQueueWaiters(canceled []canceledQueueWaiter, err error) {
 	for _, item := range canceled {
+		item.w.attemptResult = queueAttemptResult(err)
 		m.cancelTimer(item.w)
 		m.stopWaitingMedia(item.w, true)
 		if item.hadAgent {
@@ -939,7 +975,14 @@ func (m *manager) finishWaiter(w *waiter, err error) {
 		return
 	}
 	w.once.Do(func() {
+		if w.dequeuedAt.IsZero() {
+			w.dequeuedAt = time.Now()
+		}
+		if w.attemptResult == "" {
+			w.attemptResult = queueAttemptResult(err)
+		}
 		m.recordWaiterResult(w, err)
+		m.emitQueueAttemptFinished(w)
 		if w.req.OnDone != nil {
 			w.req.OnDone(err)
 		}
@@ -971,6 +1014,70 @@ func (m *manager) recordWaiterResult(w *waiter, err error) {
 	if metricName != "" {
 		metrics.Counter(metricName, labels).Add(1)
 	}
+}
+
+func queueAttemptResult(err error) QueueAttemptResult {
+	switch {
+	case err == nil:
+		return QueueAttemptAnswered
+	case errors.Is(err, ErrQueueTimeout):
+		return QueueAttemptTimeout
+	case errors.Is(err, ErrQueueCanceled):
+		return QueueAttemptAbandoned
+	case errors.Is(err, ErrQueueUnavailable), errors.Is(err, ErrQueueFull), errors.Is(err, ErrQueueNotFound):
+		return QueueAttemptOverflow
+	default:
+		return QueueAttemptError
+	}
+}
+
+func (m *manager) emitQueueAttempt(attempt QueueAttempt) {
+	if m == nil || m.attemptSink == nil || attempt.ID == "" {
+		return
+	}
+	m.attemptSink.EnqueueQueueAttempt(attempt)
+}
+
+func (m *manager) emitQueueAttemptStarted(w *waiter) {
+	if w == nil {
+		return
+	}
+	m.emitQueueAttempt(QueueAttempt{
+		ID:           w.attemptID,
+		Domain:       w.req.Domain,
+		Node:         w.req.CallKey.Node,
+		CallUUID:     w.req.CallKey.ID,
+		Queue:        w.req.Queue,
+		EnqueuedAt:   w.enqueuedAt,
+		MaxWait:      w.maxWait,
+		ServiceLevel: w.serviceLevel,
+		Result:       QueueAttemptInProgress,
+	})
+}
+
+func (m *manager) emitQueueAttemptFinished(w *waiter) {
+	if w == nil || w.attemptID == "" {
+		return
+	}
+	wait := w.dequeuedAt.Sub(w.enqueuedAt)
+	if wait < 0 {
+		wait = 0
+	}
+	m.emitQueueAttempt(QueueAttempt{
+		ID:           w.attemptID,
+		Domain:       w.req.Domain,
+		Node:         w.req.CallKey.Node,
+		CallUUID:     w.req.CallKey.ID,
+		Queue:        w.req.Queue,
+		EnqueuedAt:   w.enqueuedAt,
+		DequeuedAt:   w.dequeuedAt,
+		Wait:         wait,
+		MaxWait:      w.maxWait,
+		ServiceLevel: w.serviceLevel,
+		Result:       w.attemptResult,
+		AnsweredLeg:  w.answeredLeg,
+		Final:        true,
+	})
 }
 
 func (m *manager) queueDefinition(ctx context.Context, qk queueKey) (*QueueDefinition, error) {
@@ -1032,6 +1139,7 @@ func (m *manager) CallClosed(key telephony.CallKey) {
 		}
 		w.done = true
 		w.canceled = true
+		w.attemptResult = QueueAttemptAbandoned
 		hadAgent := w.hasAgent
 		w.hasAgent = false
 		m.removeWaiterLocked(w)
@@ -1088,6 +1196,7 @@ func (m *manager) Close() {
 	for id, w := range m.waiters {
 		w.done = true
 		w.canceled = true
+		w.attemptResult = QueueAttemptCanceled
 		hadAgent := w.hasAgent
 		w.hasAgent = false
 		finished = append(finished, closedWaiter{w: w, hadAgent: hadAgent})
@@ -1190,6 +1299,7 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			m.devices.ReleaseOffer(w.req.Domain, agent.Extension, w.req.CallKey, 0, false)
 			w.hasAgent = false
 			w.done = true
+			w.attemptResult = QueueAttemptTimeout
 			m.removeWaiterLocked(w)
 			delete(m.waiters, w.id)
 			m.mutex.Unlock()
@@ -1211,6 +1321,10 @@ func (m *manager) dispatchLoop(qk queueKey) {
 			Timeout:         timeout,
 			Role:            "agent",
 			PreReserved:     true,
+			Vars: map[string]string{
+				"cc_queue_attempt_id": w.attemptID,
+				"cc_queue_name":       w.req.Queue,
+			},
 			OnAnswered: func(_ telephony.ConnectResult) {
 				// Stop MOH and any active TTS before uuid_bridge. On bridge
 				// failure the error path restarts waiting media.
@@ -1294,6 +1408,7 @@ func (m *manager) connectDone(w *waiter, agent agentKey, result telephony.Connec
 		}
 		if time.Now().After(w.deadline) {
 			w.done = true
+			w.attemptResult = QueueAttemptTimeout
 			m.removeWaiterLocked(w)
 			delete(m.waiters, w.id)
 			m.mutex.Unlock()
@@ -1323,6 +1438,9 @@ func (m *manager) connectDone(w *waiter, agent agentKey, result telephony.Connec
 	w.done = true
 	w.hasAgent = false
 	w.queued = false
+	w.attemptResult = QueueAttemptAnswered
+	w.answeredLeg = result.TargetLeg
+	w.dequeuedAt = time.Now()
 	m.removeWaiterLocked(w)
 	delete(m.waiters, w.id)
 	m.mutex.Unlock()
@@ -1526,6 +1644,7 @@ func (m *manager) cancel(id uint64) {
 	}
 	w.done = true
 	w.canceled = true
+	w.attemptResult = QueueAttemptCanceled
 	hadAgent := w.hasAgent
 	agent := w.agent
 	w.hasAgent = false

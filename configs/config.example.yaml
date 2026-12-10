@@ -106,6 +106,12 @@ metrics:
   allow_all: false
   allowed_cidrs: []
 
+recording:
+  # 仅录制 opencc ConnectManager 建立的坐席通话；录音 id 写入 cdr_legs。
+  # root 必须是 API 进程可读的共享目录（NFS/对象存储挂载），否则只能看到 id。
+  enabled: false
+  root: "/var/lib/opencc/recordings"
+
 cdr:
   # 超过该时长仍为 in_progress 的记录进入清理流程；清理前会用 ESL 核对通道。
   stale_after: 2h
