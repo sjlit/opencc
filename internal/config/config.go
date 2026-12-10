@@ -8,13 +8,18 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-var domainPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
+var (
+	domainPattern      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
+	edgeGatewayPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	edgeHeaderPattern  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+)
 
 func normalizeDomain(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
@@ -99,11 +104,39 @@ type Telephony struct {
 	MaxCallDuration    Duration `yaml:"max_call_duration"`
 	ReconcileInterval  Duration `yaml:"reconcile_interval"`
 	ReconcileGrace     Duration `yaml:"reconcile_grace"`
+	Edge               Edge     `yaml:"edge"`
 }
 
 type Domain struct {
 	Name  string   `yaml:"name"`
 	Nodes []string `yaml:"nodes"`
+}
+
+// Edge describes how FreeSWITCH reaches endpoints that register through an
+// external SIP edge (for example Kamailio). When Gateway and Address are both
+// empty, opencc keeps the original user/<extension>@<domain> behavior.
+type Edge struct {
+	Gateway      string      `yaml:"gateway"`
+	Address      string      `yaml:"address"`
+	InviteDomain string      `yaml:"invite_domain"`
+	PushToken    string      `yaml:"push_token"`
+	AllowedCIDRs []string    `yaml:"allowed_cidrs"`
+	Headers      EdgeHeaders `yaml:"headers"`
+}
+
+type EdgeHeaders struct {
+	Domain    string `yaml:"domain"`
+	CallUUID  string `yaml:"call_uuid"`
+	Extension string `yaml:"extension"`
+}
+
+// Enabled reports whether any edge integration is configured. It is evaluated
+// after defaults are applied.
+func (e Edge) Enabled() bool {
+	return strings.TrimSpace(e.Gateway) != "" ||
+		strings.TrimSpace(e.Address) != "" ||
+		strings.TrimSpace(e.PushToken) != "" ||
+		len(e.AllowedCIDRs) > 0
 }
 
 type Auth struct {
@@ -417,6 +450,9 @@ func (c *Config) Validate() error {
 	if !domainPattern.MatchString(c.Telephony.DefaultDomain) {
 		return fmt.Errorf("telephony.default_domain is invalid")
 	}
+	if err := validateEdge(&c.Telephony.Edge); err != nil {
+		return err
+	}
 
 	seen := make(map[string]struct{}, len(c.FreeSWITCH.Nodes))
 	nodeNames := make(map[string]struct{}, len(c.FreeSWITCH.Nodes))
@@ -535,6 +571,81 @@ func validateCDRWriter(w *CDRWriter) error {
 	}
 	if w.MaxFlushRecords > w.MaxPendingRecords {
 		return fmt.Errorf("cdr.writer.max_flush_records must not exceed max_pending_records")
+	}
+	return nil
+}
+
+// validateEdge normalizes the optional SIP edge configuration. The default is
+// disabled, which keeps the existing FreeSWITCH-local registration model.
+func validateEdge(e *Edge) error {
+	if e == nil {
+		return nil
+	}
+	e.Gateway = strings.TrimSpace(e.Gateway)
+	e.Address = strings.TrimSpace(e.Address)
+	e.InviteDomain = normalizeDomain(e.InviteDomain)
+	e.PushToken = strings.TrimSpace(e.PushToken)
+
+	if e.Gateway != "" && e.Address != "" {
+		return fmt.Errorf("telephony.edge.gateway and telephony.edge.address are mutually exclusive")
+	}
+	if (e.PushToken != "" || len(e.AllowedCIDRs) > 0) && e.Gateway == "" && e.Address == "" {
+		return fmt.Errorf("telephony.edge.gateway or address is required when registration push is configured")
+	}
+	if e.Gateway != "" && !edgeGatewayPattern.MatchString(e.Gateway) {
+		return fmt.Errorf("telephony.edge.gateway is invalid")
+	}
+	if e.Address != "" {
+		host, port, err := net.SplitHostPort(e.Address)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return fmt.Errorf("telephony.edge.address must be host:port")
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber <= 0 || portNumber > 65535 {
+			return fmt.Errorf("telephony.edge.address has an invalid port")
+		}
+	}
+	if e.InviteDomain != "" && !domainPattern.MatchString(e.InviteDomain) {
+		return fmt.Errorf("telephony.edge.invite_domain is invalid")
+	}
+
+	for i, raw := range e.AllowedCIDRs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return fmt.Errorf("telephony.edge.allowed_cidrs[%d] must not be empty", i)
+		}
+		if _, _, err := net.ParseCIDR(raw); err != nil {
+			if ip := net.ParseIP(raw); ip == nil {
+				return fmt.Errorf("invalid telephony.edge.allowed_cidrs entry %q", raw)
+			}
+		}
+		e.AllowedCIDRs[i] = raw
+	}
+
+	if e.Headers.Domain == "" {
+		e.Headers.Domain = "X-CC-Domain"
+	}
+	if e.Headers.CallUUID == "" {
+		e.Headers.CallUUID = "X-CC-Call-UUID"
+	}
+	if e.Headers.Extension == "" {
+		e.Headers.Extension = "X-CC-Extension"
+	}
+	for name, value := range map[string]string{
+		"headers.domain":    e.Headers.Domain,
+		"headers.call_uuid": e.Headers.CallUUID,
+		"headers.extension": e.Headers.Extension,
+	} {
+		if !edgeHeaderPattern.MatchString(value) {
+			return fmt.Errorf("telephony.edge.%s is invalid", name)
+		}
+	}
+
+	// The registration push endpoint is internal but still writes runtime
+	// state. When edge integration is configured, never leave it open to the
+	// world: default to loopback when no token/CIDR was supplied.
+	if e.Enabled() && e.PushToken == "" && len(e.AllowedCIDRs) == 0 {
+		e.AllowedCIDRs = []string{"127.0.0.1/32", "::1/128"}
 	}
 	return nil
 }

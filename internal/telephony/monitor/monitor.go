@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/telephony/edge"
 )
 
 // MonitorMode is the initial media mode of an eavesdrop session.
@@ -63,7 +64,7 @@ var (
 	ErrMonitorTargetHeld       = errors.New("monitor target call is held")
 	ErrMonitorSupervisorBusy   = errors.New("supervisor is busy")
 	ErrMonitorSupervisorTarget = errors.New("supervisor is the monitored target")
-	ErrMonitorCrossNode        = errors.New("supervisor and target must be on the same node")
+	ErrMonitorCrossNode        = errors.New("target node is not allowed for this domain")
 	ErrMonitorDTMFDisabled     = errors.New("dtmf monitor control is disabled")
 )
 
@@ -121,6 +122,7 @@ type MonitorManager struct {
 	calls   *Manager
 	nodes   *esl.NodeManager
 	domains *DomainRouter
+	edge    edge.Config
 	logger  *slog.Logger
 
 	mutex        sync.Mutex
@@ -130,11 +132,21 @@ type MonitorManager struct {
 	closed       bool
 }
 
-func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *MonitorManager {
+type MonitorOption func(*MonitorManager)
+
+// WithMonitorEdge configures how the supervisor leg reaches an endpoint that
+// registers through an external SIP edge.
+func WithMonitorEdge(cfg edge.Config) MonitorOption {
+	return func(m *MonitorManager) {
+		m.edge = cfg
+	}
+}
+
+func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...MonitorOption) *MonitorManager {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &MonitorManager{
+	m := &MonitorManager{
 		calls:        calls,
 		nodes:        nodes,
 		domains:      domains,
@@ -143,6 +155,10 @@ func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRo
 		byTarget:     make(map[CallKey]string),
 		bySupervisor: make(map[ExtensionKey]string),
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 // Run expires monitor sessions that never produced a usable supervisor call.
@@ -272,10 +288,6 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 			return MonitorState{}, err
 		}
 	}
-	if registration, ok := m.calls.Devices().Registration(domain, supervisor); ok &&
-		registration.Node != "" && registration.Node != target.node {
-		return MonitorState{}, ErrMonitorCrossNode
-	}
 
 	mode := req.Mode
 	switch mode {
@@ -366,7 +378,7 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 	session.reserved = true
 	m.mutex.Unlock()
 
-	command := buildMonitorOriginate(session, target, mode, whisperTo, req.DTMFControl, timeout)
+	command := buildMonitorOriginate(session, target, mode, whisperTo, req.DTMFControl, timeout, m.edge)
 	node, ok := m.nodes.Get(target.node)
 	if !ok || !node.Connected() {
 		m.failStart(session, ErrNodeUnavailable)
@@ -730,7 +742,7 @@ func (m *MonitorManager) checkNode(domain, node string) error {
 	return nil
 }
 
-func buildMonitorOriginate(session *monitorSession, target monitorTarget, mode MonitorMode, whisperTo WhisperTarget, dtmf bool, timeout time.Duration) string {
+func buildMonitorOriginate(session *monitorSession, target monitorTarget, mode MonitorMode, whisperTo WhisperTarget, dtmf bool, timeout time.Duration, edgeCfg edge.Config) string {
 	vars := map[string]string{
 		"origination_uuid":             session.state.ID,
 		"origination_caller_id_name":   "supervisor",
@@ -766,6 +778,14 @@ func buildMonitorOriginate(session *monitorSession, target monitorTarget, mode M
 	vars["eavesdrop_whisper_aleg"] = strconv.FormatBool(whisperAleg)
 	vars["eavesdrop_whisper_bleg"] = strconv.FormatBool(whisperBleg)
 
+	endpoint, edgeVars := edgeCfg.UserEndpoint(session.state.Domain, session.state.Supervisor)
+	for key, value := range edgeVars {
+		if _, ok := vars[key]; !ok {
+			vars[key] = value
+		}
+	}
+	edgeCfg.ApplyCallUUID(vars, session.state.ID)
+
 	keys := make([]string, 0, len(vars))
 	for key := range vars {
 		keys = append(keys, key)
@@ -781,10 +801,8 @@ func buildMonitorOriginate(session *monitorSession, target monitorTarget, mode M
 		command.WriteByte('=')
 		command.WriteString(vars[key])
 	}
-	command.WriteString("}user/")
-	command.WriteString(session.state.Supervisor)
-	command.WriteByte('@')
-	command.WriteString(session.state.Domain)
+	command.WriteString("}")
+	command.WriteString(endpoint)
 	command.WriteString(" &eavesdrop(")
 	command.WriteString(target.leg)
 	command.WriteByte(')')

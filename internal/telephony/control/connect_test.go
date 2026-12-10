@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
+	"github.com/sjlit/opencc/internal/telephony/edge"
 )
 
 type connectHarness struct {
@@ -119,6 +120,38 @@ func TestServiceTransferExtensionUsesConnect(t *testing.T) {
 	}
 	if !strings.Contains(h.bgapi(), "user/1002@ssa.dialme.cn") {
 		t.Fatalf("unexpected originate command: %s", h.bgapi())
+	}
+}
+
+func TestConnectUsesEdgeGateway(t *testing.T) {
+	h := newConnectHarness(t)
+	h.connect.Close()
+	h.connect = NewConnectManager(h.ctx, h.calls, h.nodes,
+		NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}), testLogger(),
+		WithConnectEdge(edge.Config{Gateway: "edge"}))
+	t.Cleanup(h.connect.Close)
+	h.calls.SetEventSink(h.connect)
+	h.createSource(t, "call-edge")
+
+	if _, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:         CallKey{Node: "fs1", ID: "call-edge"},
+		SourceLeg:       "leg-a",
+		TargetDomain:    "ssa.dialme.cn",
+		TargetExtension: "1002",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	command := h.bgapi()
+	for _, fragment := range []string{
+		"sofia/gateway/edge/1002",
+		"sip_invite_domain=ssa.dialme.cn",
+		"sip_h_X-CC-Domain=ssa.dialme.cn",
+		"sip_h_X-CC-Extension=1002",
+		"sip_h_X-CC-Call-UUID=call-edge",
+	} {
+		if !strings.Contains(command, fragment) {
+			t.Fatalf("originate command missing %q:\n%s", fragment, command)
+		}
 	}
 }
 

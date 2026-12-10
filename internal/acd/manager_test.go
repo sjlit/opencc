@@ -386,6 +386,38 @@ func TestQueueStateCountsAgentStates(t *testing.T) {
 	}
 }
 
+func TestQueueStateCountsNotReadyAgents(t *testing.T) {
+	h := newQueueHarness(t)
+	h.calls.Devices().SetRequireRegistration(true)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:     2 * time.Second,
+		RingTimeout: time.Second,
+		Members:     enabledMembers("1001"),
+	})
+	h.login(t, "1001")
+
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Agents.NotReady != 1 || state.Agents.Available != 0 {
+		t.Fatalf("unexpected not-ready state: %+v", state.Agents)
+	}
+
+	expires := time.Now().Add(time.Minute)
+	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", telephony.Registration{
+		Node:      "kamailio-1",
+		ExpiresAt: &expires,
+	})
+	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Agents.Available != 1 || state.Agents.NotReady != 0 {
+		t.Fatalf("unexpected registered state: %+v", state.Agents)
+	}
+}
+
 func TestQueueStateReturnsNotFound(t *testing.T) {
 	h := newQueueHarness(t)
 	if _, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "missing"); !errors.Is(err, ErrQueueNotFound) {

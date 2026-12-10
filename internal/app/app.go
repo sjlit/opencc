@@ -162,8 +162,21 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Sink:               cdr.NewSink(cdrWriter),
 		ForceHangup:        forceHangup,
 	})
-	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger)
-	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger)
+	edgeConfig := telephony.EdgeConfig{
+		Gateway:      cfg.Telephony.Edge.Gateway,
+		Address:      cfg.Telephony.Edge.Address,
+		InviteDomain: cfg.Telephony.Edge.InviteDomain,
+		Headers: telephony.EdgeHeaders{
+			Domain:    cfg.Telephony.Edge.Headers.Domain,
+			CallUUID:  cfg.Telephony.Edge.Headers.CallUUID,
+			Extension: cfg.Telephony.Edge.Headers.Extension,
+		},
+	}
+	if cfg.Telephony.Edge.Enabled() {
+		calls.Devices().SetRequireRegistration(true)
+	}
+	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
+	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger, telephony.WithMonitorEdge(edgeConfig))
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueProvider(st.Queues()),

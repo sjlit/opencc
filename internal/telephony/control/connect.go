@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/telephony/edge"
 )
 
 const (
@@ -86,6 +87,7 @@ type ConnectManager struct {
 	calls   *Manager
 	nodes   *esl.NodeManager
 	domains *DomainRouter
+	edge    edge.Config
 	logger  *slog.Logger
 
 	mutex   sync.Mutex
@@ -95,14 +97,24 @@ type ConnectManager struct {
 	byCall  map[CallKey]map[string]struct{}
 }
 
-func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger) *ConnectManager {
+type ConnectOption func(*ConnectManager)
+
+// WithConnectEdge configures how FreeSWITCH reaches endpoints that register
+// through an external SIP edge. An empty config keeps user/<ext>@<domain>.
+func WithConnectEdge(cfg edge.Config) ConnectOption {
+	return func(m *ConnectManager) {
+		m.edge = cfg
+	}
+}
+
+func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...ConnectOption) *ConnectManager {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return &ConnectManager{
+	m := &ConnectManager{
 		ctx:     ctx,
 		calls:   calls,
 		nodes:   nodes,
@@ -112,6 +124,10 @@ func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManag
 		byLeg:   make(map[LegKey]string),
 		byCall:  make(map[CallKey]map[string]struct{}),
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (ConnectResult, error) {
@@ -230,9 +246,16 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if timeout > 0 {
 		vars["originate_timeout"] = strconv.Itoa(int(timeout.Seconds()))
 	}
+	endpoint, edgeVars := m.edge.UserEndpoint(domain, target)
+	for key, value := range edgeVars {
+		if _, ok := vars[key]; !ok {
+			vars[key] = value
+		}
+	}
+	m.edge.ApplyCallUUID(vars, req.CallKey.ID)
 	addExportVars(vars, "cc_call_uuid", "cc_call_id", "cc_domain", "cc_connect_id")
 
-	command := buildOriginateCommand(vars, "user/"+target+"@"+domain)
+	command := buildOriginateCommand(vars, endpoint)
 	m.logger.Debug("connect originate", "call_id", req.CallKey.ID, "connect_id", connectID, "command", command)
 	jobID, err := node.BGAPI(ctx, command)
 	if err != nil {

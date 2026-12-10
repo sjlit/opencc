@@ -176,6 +176,41 @@ GET /readyz
 
 `/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。
 
+## 内部注册推送（SIP edge / Kamailio）
+
+当分机注册在外部 SIP edge（例如 Kamailio）时，edge 在 `REGISTER` 成功后调用：
+
+```http
+POST /internal/sip/registrations
+Authorization: Bearer <telephony.edge.push_token>
+Content-Type: application/json
+```
+
+也支持用 `X-OpenCC-Edge-Token: <token>` 传递同一个 token。
+
+```json
+{
+  "event": "register",
+  "domain": "tenant-a.com",
+  "extension": "1001",
+  "contact": "sip:1001@203.0.113.10:5060",
+  "received": "203.0.113.10:5060",
+  "user_agent": "MicroSIP/3.21.3",
+  "profile": "edge",
+  "registrar": "kamailio-1",
+  "expires": 300
+}
+```
+
+- `event`：`register` / `unregister` / `expire`；
+- `expires <= 0` 等同注销；
+- `unregister` / `expire` 只需要 `domain` 和 `extension`；
+- 成功返回 `204 No Content`；
+- 鉴权使用 `telephony.edge.push_token` 或 `telephony.edge.allowed_cidrs`，两者都未配置时接口拒绝所有请求；
+- 注册状态按 `expires` 惰性过期；不提供周期性全量同步。opencc 重启后，分机在下次 REGISTER 前显示为未注册，ACD 不会分配。
+
+当 `telephony.edge.gateway` 或 `telephony.edge.address` 配置后，ACD/监控/转接的坐席 leg 会走 edge，而不是 `user/<ext>@<domain>`。
+
 ## 系统
 
 ```http

@@ -221,6 +221,54 @@ func TestValidateCDRWriter(t *testing.T) {
 	}
 }
 
+func TestValidateEdge(t *testing.T) {
+	base := func() *Config {
+		cfg := Default()
+		cfg.Database.DSN = "dsn"
+		cfg.Auth.JWT.Secret = testJWTSecret
+		cfg.FreeSWITCH.AllowNoNodes = true
+		return cfg
+	}
+
+	cfg := base()
+	cfg.Telephony.Edge.Gateway = "edge"
+	cfg.Telephony.Edge.Address = "kamailio:5060"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected gateway/address conflict")
+	}
+
+	cfg = base()
+	cfg.Telephony.Edge.Address = "kamailio"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected address without port error")
+	}
+
+	cfg = base()
+	cfg.Telephony.Edge.PushToken = "secret"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected edge route error for push-only config")
+	}
+
+	cfg = base()
+	cfg.Telephony.Edge.Gateway = "edge"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Telephony.Edge.Headers.Domain != "X-CC-Domain" {
+		t.Fatalf("domain header = %q", cfg.Telephony.Edge.Headers.Domain)
+	}
+	if len(cfg.Telephony.Edge.AllowedCIDRs) != 2 {
+		t.Fatalf("expected loopback defaults, got %v", cfg.Telephony.Edge.AllowedCIDRs)
+	}
+
+	cfg = base()
+	cfg.Telephony.Edge.Gateway = "edge"
+	cfg.Telephony.Edge.AllowedCIDRs = []string{"not-a-cidr"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid CIDR error")
+	}
+}
+
 func TestValidateBootstrap(t *testing.T) {
 	cfg := Default()
 	cfg.Database.DSN = "dsn"
