@@ -414,3 +414,165 @@ timeout -s INT 300 scripts/run-sipp-caller-queue.sh
 - 坐席 UAS 在 30 秒超时后主动 BYE，并处理 caller 提前 BYE 的情况；
 - 该场景数据按约定保留，不自动清理 queue/route/users/devices；
 - 测试结束可以停止 UAS；注册和 agent login 属于运行时状态，复用前重新注册并登录。
+
+## 异常与流程场景（P0）
+
+这些场景用于验证“呼叫接不通/提前挂断/坐席异常”等路径。默认仍然复用
+`sipp-inbound` 队列和 18100~18149 坐席设备。
+
+### 队列超时
+
+把所有坐席 logout 或 pause，临时把队列等待时间调短：
+
+```bash
+# 先 GET /api/v1/queues/sipp-inbound，删除响应里的 domain 后修改
+# max_wait_seconds，再 PUT 回去；测试后恢复 180。
+SIPP_BIN=/usr/bin/sipp SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' \
+SIPP_CALLS=3 SIPP_CONCURRENCY=3 SIPP_RATE=3 \
+SIPP_OUT_DIR=/tmp/opencc-caller-timeout \
+scripts/run-sipp-caller-queue.sh
+```
+
+预期：
+
+- caller 收到排队放音，`max_wait_seconds` 到点后收到 BYE；
+- `cdr_queue_attempts.result = timeout`；
+- `QueueState.Stats.Timeout` 增加，结束后 `show channels count = 0`。
+
+### 主叫排队中放弃
+
+`caller-abandon.xml` 在收到 200 后 3 秒主动发 BYE：
+
+```bash
+SIPP_SCENARIO=test/sipp/caller-abandon.xml \
+SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' \
+SIPP_CALLS=3 SIPP_CONCURRENCY=3 SIPP_RATE=3 \
+SIPP_OUT_DIR=/tmp/opencc-caller-abandon \
+scripts/run-sipp-caller-queue.sh
+```
+
+预期：`cdr_queue_attempts.result = abandoned`，不产生 answered，waiting/assigned 立即回落。
+只登录 18100 并运行 `noanswer` UAS 时，同一个场景可以覆盖“坐席振铃期间主叫挂断”。
+
+### 坐席振铃超时 / 拒绝 / 慢接听
+
+用 mixed fleet 指定每个坐席的行为：
+
+```bash
+# 18100 一直不接，18101 正常接听，验证 15s 振铃超时后重试到下一个坐席
+SIPP_AGENTS='18100=noanswer,18101=answer' \
+SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-retry \
+scripts/run-sipp-agent-uas-mixed.sh
+
+# 18100 直接 486，18101 正常接听
+SIPP_AGENTS='18100=reject,18101=answer' \
+SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-reject \
+scripts/run-sipp-agent-uas-mixed.sh
+
+# 18100 振铃 12 秒后接听（默认 ring_timeout=15s）
+SIPP_AGENTS='18100=slow,18101=answer' \
+SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-slow \
+scripts/run-sipp-agent-uas-mixed.sh
+```
+
+预期：
+
+- noanswer：约 15 秒后该坐席收到 CANCEL，队列立即改派下一个可用坐席；
+- reject：约 1 秒内收到 486，队列改派下一个坐席；
+- slow：12 秒内接听成功，不触发 ring timeout；
+- 日志出现 `queue agent failed` / `connect failed`，但 caller 最终 answered；
+- 失败坐席进入短时间 cool-down，不会被连续重试；
+- 结束后 `show channels count = 0`。
+
+### DTMF IVR 菜单
+
+新建 `9998` 入口和 `menu-inbound` flow（菜单节点参数：`sound`、`min`、`max`、
+`tries`、`timeout_ms`、`store_variable`、`digit_timeout_ms`、`regexp`）。
+FreeSWITCH `default.xml` 需要把 9998 转入 opencc context，例如：
+
+```xml
+<extension name="opencc_test">
+  <condition field="destination_number" expression="^999[789]$">
+    <action application="transfer" data="${destination_number} XML opencc"/>
+  </condition>
+</extension>
+```
+
+`caller-info-dtmf.xml` 在收到 200 后用 SIP INFO 发送 `Signal=1`：
+
+```bash
+SIPP_SCENARIO=test/sipp/caller-info-dtmf.xml \
+SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' \
+SIPP_CALLS=1 SIPP_CONCURRENCY=1 SIPP_RATE=1 \
+SIPP_OUT_DIR=/tmp/opencc-caller-dtmf \
+scripts/run-sipp-caller-queue.sh
+```
+
+预期：`flow started ... flow_id=menu-inbound`，菜单节点 result=1，随后进入队列；
+按 9 使用 `caller-info-dtmf-9.xml`，应直接 hangup、不产生 queue enqueue；
+不发按键使用 `caller-menu-timeout.xml`，菜单 result=@timeout 后 hangup。
+
+> `play_pcap_audio` / `play_dtmf` 需要 raw socket（root 或 CAP_NET_RAW）。
+> 本机没有 root 时使用 SIP INFO；如果 FreeSWITCH profile 关闭了 INFO DTMF，
+> 需要在 profile 中启用或改用有 CAP_NET_RAW 的 SIPp。
+
+### 通话控制 API
+
+`agent-call-control.xml` 作为被叫，处理 hold/unhold 两次 re-INVITE，然后等待 API 挂断：
+
+```bash
+SIPP_AGENTS='18101=control' \
+SIPP_UAS_CALLS=5 SIPP_OUT_DIR=/tmp/opencc-uas-control \
+scripts/run-sipp-agent-uas-mixed.sh
+```
+
+然后：
+
+```bash
+call_id=$(curl -s -X POST http://127.0.0.1:32180/api/v1/calls \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"endpoint":"user/18101","device_number":"18101","leg_role":"agent","timeout_seconds":20}' \
+  | jq -r .call_id)
+
+curl -X POST .../calls/$call_id/hold
+curl -X POST .../calls/$call_id/unhold
+curl -X POST .../calls/$call_id/mute
+curl -X POST .../calls/$call_id/unmute
+curl -X POST .../calls/$call_id/hangup
+```
+
+预期：hold/unhold 各产生一次 re-INVITE，`LegInfo.Held` 在 1/0 之间变化，
+mute/unmute 走 `uuid_audio`，hangup 后 channels 归零。
+设备级转接必须显式指定 `"transfer_mode":"device"`：
+
+```bash
+curl -X POST .../calls/$call_id/transfer \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"18100","transfer_mode":"device"}'
+```
+
+不指定时走 dialplan；`opencc` context 没有普通分机 extension，目标可能无法接通。
+
+### 混合异常压测
+
+13 个正常接听、1 个 486、1 个 noanswer，外加一部分 caller 排队中放弃：
+
+```bash
+SIPP_AGENTS='18100=answer,...,18112=answer,18113=reject,18114=noanswer' \
+SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-mixed \
+scripts/run-sipp-agent-uas-mixed.sh
+
+# 正常 caller
+SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' SIPP_CALLER_PORT=5200 \
+SIPP_CALLS=24 SIPP_CONCURRENCY=20 SIPP_RATE=4 \
+SIPP_OUT_DIR=/tmp/opencc-mixed-normal scripts/run-sipp-caller-queue.sh &
+
+# 排队中放弃的 caller，使用另一个本地端口
+SIPP_SCENARIO=test/sipp/caller-abandon.xml \
+SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' SIPP_CALLER_PORT=5201 \
+SIPP_CALLS=6 SIPP_CONCURRENCY=6 SIPP_RATE=1 \
+SIPP_OUT_DIR=/tmp/opencc-mixed-abandon scripts/run-sipp-caller-queue.sh &
+```
+
+预期：answered/abandoned 都有，waiting 最终归零，无 stuck assignment，
+所有 caller 都有终态，CDR attempts 与 QueueState 一致。

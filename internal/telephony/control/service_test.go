@@ -231,7 +231,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 	defer mutex.Unlock()
 	wantCommands := []string{
 		"uuid_hold leg-a",
-		"uuid_hold leg-a off",
+		"uuid_hold off leg-a",
 		"uuid_audio leg-a start read mute",
 		"uuid_audio leg-a stop",
 		"uuid_transfer leg-a -both 2000 XML default",

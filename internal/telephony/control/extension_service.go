@@ -362,7 +362,7 @@ func (s *Service) UnholdDevice(ctx context.Context, domain, number string) (Devi
 		if leg == nil || leg.State == string(LegEnded) {
 			return ErrCallNotActive
 		}
-		if _, err := node.API(ctx, "uuid_hold "+leg.LegID+" off"); err != nil {
+		if _, err := node.API(ctx, "uuid_hold off "+leg.LegID); err != nil {
 			return fmt.Errorf("unhold: %w", err)
 		}
 		s.setHeld(binding.CallKey, leg.LegID, false)

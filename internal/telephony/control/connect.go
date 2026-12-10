@@ -694,9 +694,25 @@ func (m *ConnectManager) hangupLeg(nodeName, legID, cause string) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectCommandTimeout)
 	defer cancel()
 	if err := node.Hangup(ctx, legID, cause); err != nil {
+		if isGoneLegError(err) {
+			// The target leg often disappears first (agent reject, CANCEL,
+			// caller hangup). Cleanup must not turn that race into a warning.
+			m.logger.Debug("connect hangup skipped for gone leg",
+				"node", nodeName, "leg_id", legID, "error", err)
+			return
+		}
 		m.logger.Warn("connect hangup failed",
 			"node", nodeName, "leg_id", legID, "error", err)
 	}
+}
+
+func isGoneLegError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "no such channel") ||
+		strings.Contains(message, "invalid session id")
 }
 
 func (m *ConnectManager) removePending(connectID, reason string) {

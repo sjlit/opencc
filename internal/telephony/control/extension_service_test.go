@@ -180,9 +180,9 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 	wantAPI := []string{
 		"uuid_answer leg-a",
 		"uuid_hold leg-b",
-		"uuid_hold leg-b off",
+		"uuid_hold off leg-b",
 		"uuid_hold leg-a",
-		"uuid_hold leg-a off",
+		"uuid_hold off leg-a",
 		"uuid_audio leg-a start read mute",
 		"uuid_audio leg-a stop",
 		"uuid_transfer leg-b 2000 XML default",

@@ -13,6 +13,7 @@
 #   SIPP_RTP_PORT_MIN    RTP range start (default: 24000)
 #   SIPP_RTP_PORT_MAX    RTP range end (default: 24999)
 #   SIPP_OUT_DIR         output directory (default: /tmp/opencc-sipp-caller)
+#   SIPP_SCENARIO        caller scenario (default: test/sipp/caller-uac.xml)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -28,11 +29,12 @@ SIPP_RATE="${SIPP_RATE:-10}"
 SIPP_RTP_PORT_MIN="${SIPP_RTP_PORT_MIN:-24000}"
 SIPP_RTP_PORT_MAX="${SIPP_RTP_PORT_MAX:-24999}"
 SIPP_OUT_DIR="${SIPP_OUT_DIR:-/tmp/opencc-sipp-caller}"
+SIPP_SCENARIO="${SIPP_SCENARIO:-test/sipp/caller-uac.xml}"
 
 mkdir -p "$SIPP_OUT_DIR"
 
 exec "$SIPP_BIN" \
-  -sf test/sipp/caller-uac.xml "$SIPP_TARGET" \
+  -sf "$SIPP_SCENARIO" "$SIPP_TARGET" \
   -i "$SIPP_LOCAL_IP" -p "$SIPP_CALLER_PORT" \
   -s "$SIPP_CALLER" -au "$SIPP_CALLER" -ap "${SIPP_CALLER_PASSWORD:?set SIPP_CALLER_PASSWORD}" \
   -m "$SIPP_CALLS" -l "$SIPP_CONCURRENCY" -r "$SIPP_RATE" \

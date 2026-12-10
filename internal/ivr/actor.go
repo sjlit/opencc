@@ -67,7 +67,7 @@ func newActor(manager *Manager, key telephony.CallKey, domain, legID string, cli
 		queue:   queue,
 		ctx:     ctx,
 		cancel:  cancel,
-		inbox:   make(chan actorMessage, 128),
+		inbox:   make(chan actorMessage, 1024),
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
 		vars:    make(map[string]string),
@@ -102,7 +102,7 @@ func (a *Actor) failAndHangup(cause string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := a.client.Hangup(ctx, a.legID, cause); err != nil {
+		if _, err := a.client.API(ctx, "uuid_kill "+a.legID+" "+normalizeHangupCause(cause)); err != nil {
 			a.logger.Warn("flow overflow hangup failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
 		}
 	}()
@@ -190,6 +190,7 @@ func (a *Actor) executeNode(node *Node) (string, bool) {
 		return a.transfer(node)
 	case "hangup":
 		cause := argString(node.Arguments, "cause", "NORMAL_CLEARING")
+		a.logger.Debug("flow hangup", "call_id", a.key.ID, "node", node.ID, "leg_id", a.legID, "cause", cause)
 		a.hangup(cause)
 		return ResultHangup, true
 	default:
@@ -405,37 +406,50 @@ func (a *Actor) queueCall(node *Node) (string, bool) {
 	}
 	timer := time.NewTimer(wait + 5*time.Second)
 	defer timer.Stop()
-	select {
-	case <-a.stop:
-		handle.Cancel()
-		return ResultHangup, true
-	case <-a.ctx.Done():
-		handle.Cancel()
-		return ResultHangup, true
-	case <-timer.C:
-		handle.Cancel()
-		a.logger.Warn("queue node timeout", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
-		return ResultTimeout, false
-	case err := <-done:
-		switch {
-		case err == nil:
-			a.logger.Info("queue connected", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
-			return ResultSuccess, true
-		case errors.Is(err, acd.ErrQueueTimeout):
-			a.logger.Info("queue timed out", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
-			return ResultTimeout, false
-		case errors.Is(err, acd.ErrQueueFull),
-			errors.Is(err, acd.ErrQueueUnavailable),
-			errors.Is(err, acd.ErrQueueNotFound):
-			a.logger.Warn("queue overflow", "call_id", a.key.ID, "node", node.ID,
-				"queue_name", queueName, "error", err)
-			return ResultOverflow, false
-		case errors.Is(err, acd.ErrQueueCanceled):
+	for {
+		select {
+		case <-a.stop:
+			handle.Cancel()
 			return ResultHangup, true
-		default:
-			a.logger.Warn("queue failed", "call_id", a.key.ID, "node", node.ID,
-				"queue_name", queueName, "error", err)
-			return ResultError, false
+		case <-a.ctx.Done():
+			handle.Cancel()
+			return ResultHangup, true
+		case <-timer.C:
+			handle.Cancel()
+			a.logger.Warn("queue node timeout", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
+			return ResultTimeout, false
+		case msg := <-a.inbox:
+			// Queue media restarts continuously while the caller waits. Keep
+			// draining call events so a long wait cannot overflow the actor
+			// inbox; only hangup matters here.
+			if msg.event == nil {
+				continue
+			}
+			if isHangupEvent(msg.event) && msg.event.UniqueID() == a.legID {
+				handle.Cancel()
+				return ResultHangup, true
+			}
+		case err := <-done:
+			switch {
+			case err == nil:
+				a.logger.Info("queue connected", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
+				return ResultSuccess, true
+			case errors.Is(err, acd.ErrQueueTimeout):
+				a.logger.Info("queue timed out", "call_id", a.key.ID, "node", node.ID, "queue_name", queueName)
+				return ResultTimeout, false
+			case errors.Is(err, acd.ErrQueueFull),
+				errors.Is(err, acd.ErrQueueUnavailable),
+				errors.Is(err, acd.ErrQueueNotFound):
+				a.logger.Warn("queue overflow", "call_id", a.key.ID, "node", node.ID,
+					"queue_name", queueName, "error", err)
+				return ResultOverflow, false
+			case errors.Is(err, acd.ErrQueueCanceled):
+				return ResultHangup, true
+			default:
+				a.logger.Warn("queue failed", "call_id", a.key.ID, "node", node.ID,
+					"queue_name", queueName, "error", err)
+				return ResultError, false
+			}
 		}
 	}
 }
@@ -505,12 +519,22 @@ func (a *Actor) setToken() (string, bool) {
 }
 
 func (a *Actor) hangup(cause string) {
-	if strings.TrimSpace(cause) == "" {
-		cause = "NORMAL_CLEARING"
-	}
-	if err := a.client.Hangup(a.ctx, a.legID, cause); err != nil {
+	cause = normalizeHangupCause(cause)
+	if _, err := a.client.API(a.ctx, "uuid_kill "+a.legID+" "+cause); err != nil {
 		a.logger.Warn("flow hangup failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
+		return
 	}
+	a.logger.Debug("flow hangup sent", "call_id", a.key.ID, "leg_id", a.legID, "cause", cause)
+}
+
+var hangupCausePattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+func normalizeHangupCause(cause string) string {
+	cause = strings.TrimSpace(cause)
+	if cause == "" || !hangupCausePattern.MatchString(cause) {
+		return "NORMAL_CLEARING"
+	}
+	return cause
 }
 
 var (

@@ -411,7 +411,7 @@ func (s *Service) Hold(ctx context.Context, key CallKey) error {
 
 func (s *Service) Unhold(ctx context.Context, key CallKey) error {
 	return s.simpleControl(ctx, key, "unhold", func(leg *LegInfo) string {
-		return "uuid_hold " + leg.LegID + " off"
+		return "uuid_hold off " + leg.LegID
 	})
 }
 
