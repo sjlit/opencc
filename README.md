@@ -51,18 +51,49 @@ domain 与 node 的关系：
 
 ESL 重连处理：
 
-- 每次 ESL reader 重连都会立即查询该节点的 `show channels as json`，并绕过
-  `telephony.reconcile_grace` 做一次强制对账；不再等待 30 秒周期任务；
-- 本地 Call 的 leg 不在远端 channel 列表中时，以 `NODE_RECONNECT` 原因关闭，
-  不向重启后的 FreeSWITCH 发 `uuid_kill`；
-- FreeSWITCH 重启窗口内创建、但 opencc 从未收到 `CHANNEL_CREATE` 的通道由
-  `freeswitch.reconnect.orphan_policy` 处理：
-  - `alert`：只记录日志和指标；
-  - `hangup`：挂断这些孤儿通道，原因 `ORPHAN_RECOVERY`；
-  - `ignore`：忽略；
-- `orphan_lookback` / `orphan_settle` 用来吸收事件丢失和节点间时钟偏差；
-  `orphan_settle` 最小 1s（`created_epoch` 只有秒级精度），重连后新建的通道
-  不会被误杀。
+每次 ESL reader 重连都会立即查询该节点的 `show channels as json`，并绕过
+`telephony.reconcile_grace` 做一次强制对账，不等待 30 秒周期任务：
+
+- 本地 Call 的 active leg 在远端不存在时，合成 `CHANNEL_DESTROY`；由本次重连
+  清理关闭的 Call 记为 `NODE_RECONNECT`（如果 primary 在断线前已经正常结束，
+  可能保留原结束原因）；
+- 对已经消失的 leg 不再发送 `uuid_kill`；仍然存在、且仍属于本地 Call 的
+  channel 不会因为这次重连被挂断；
+- 该节点的 SIP 注册随后重新同步。
+
+断线窗口内产生的孤儿通道：
+
+如果某个 channel 在 ESL 断线期间创建，且不属于本地任何 Call 的 leg，
+opencc 无法为它恢复 Flow/ACD，由 `freeswitch.reconnect.orphan_policy` 处理：
+
+- `alert`：只记录日志和指标；
+- `hangup`：挂断这些孤儿通道，原因 `ORPHAN_RECOVERY`；
+- `ignore`：忽略。
+
+注意：这里的“断线窗口”是**任意 ESL 断线窗口**，不区分 opencc 网络抖动和
+FreeSWITCH 重启。也就是说，opencc 网络抖动期间进入 FS、但 opencc 没收到
+`CHANNEL_CREATE` 的呼叫也会被视为孤儿；如果只希望在 FreeSWITCH 重启时清理，
+需要额外的实例身份判断（例如 `Core-UUID`）或人工操作。
+
+时间窗口：
+
+- `orphan_lookback`：从断线前最后一次事件向前回看，吸收事件丢失；
+- `orphan_settle`：重连前的静默窗口，最小 `1s`（`created_epoch` 只有秒级
+  精度）；重连后新建的 channel 不会被误杀。
+
+```yaml
+freeswitch:
+  reconnect:
+    orphan_policy: alert   # alert | hangup | ignore
+    orphan_lookback: 5s
+    orphan_settle: 2s      # 最小 1s
+```
+
+上述清理只在 **ESL reader 重连** 时执行：
+
+- opencc 首次启动或崩溃后重启时，不会自动清理 FreeSWITCH 上已有的通道；
+- 启动阶段只同步 SIP 注册；
+- 如果需要在崩溃重启后清理存量/孤儿通道，应额外增加启动清理策略或人工处理。
 
 ## 技术栈
 
