@@ -290,3 +290,120 @@ func TestFlowSummaryHelper(t *testing.T) {
 		t.Fatalf("summary = %+v, err=%v", items, err)
 	}
 }
+
+const lintErrorFlowBody = `{
+  "flow_id":"lintbad",
+  "name":"lint bad",
+  "start":"start",
+  "nodes":[
+    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"play"}]},
+    {"id":"play","runnable":"playback","arguments":{"sound":"spec/welcome.wav"},"transitions":[{"result":"@success","next":"hangup"}]},
+    {"id":"hangup","runnable":"hangup"}
+  ]
+}`
+
+func TestFlowCreateRejectsLintError(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", lintErrorFlowBody)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FLOW_INVALID") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "NO_ERROR_EDGE") {
+		t.Fatalf("body %s does not contain lint error code", rec.Body.String())
+	}
+}
+
+func TestFlowCreateReturnsWarnings(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"warnings"`) ||
+		!strings.Contains(rec.Body.String(), "NO_FALLBACK") {
+		t.Fatalf("body %s does not contain NO_FALLBACK warning", rec.Body.String())
+	}
+}
+
+func TestFlowCreateAcceptsFallback(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	body := strings.Replace(lintErrorFlowBody, `"start":"start",`, `"start":"start","fallback":"hangup",`, 1)
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "NO_FALLBACK") {
+		t.Fatalf("body %s still contains NO_FALLBACK warning", rec.Body.String())
+	}
+}
+
+func TestFlowValidateAPIWithBody(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/lintbad/validate", lintErrorFlowBody)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"valid":false`) || !strings.Contains(body, "NO_ERROR_EDGE") {
+		t.Fatalf("unexpected body %s", body)
+	}
+	if !strings.Contains(body, "NO_FALLBACK") {
+		t.Fatalf("body %s does not contain NO_FALLBACK warning", body)
+	}
+}
+
+func TestFlowValidateAPIStoredVersion(t *testing.T) {
+	flowStore := newFakeFlowStore()
+	s := newFlowTestServer(flowStore, &fakeFlowCache{})
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/validate", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("validate status %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"valid":true`) || !strings.Contains(body, "NO_FALLBACK") {
+		t.Fatalf("unexpected body %s", body)
+	}
+}
+
+func TestFlowValidateAPIRejectsMismatchedFlowID(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/other/validate", testFlowBody)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(Deps{
+		Config:    cfg,
+		Logger:    logger,
+		Flows:     newFakeFlowStore(),
+		FlowCache: &fakeFlowCache{},
+		Queues:    newFakeQueueStore(),
+	})
+	body := `{
+	  "flow_id":"q","name":"q","start":"start",
+	  "nodes":[
+	    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
+	    {"id":"queue","runnable":"queue","transitions":[{"result":"@error","next":"hangup"}]},
+	    {"id":"hangup","runnable":"hangup"}
+	  ]
+	}`
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/q/validate", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	out := rec.Body.String()
+	if !strings.Contains(out, "MISSING_QUEUE_NAME") {
+		t.Fatalf("body %s does not contain MISSING_QUEUE_NAME", out)
+	}
+	if strings.Contains(out, "QUEUE_NOT_FOUND") {
+		t.Fatalf("body %s contains spurious QUEUE_NOT_FOUND", out)
+	}
+}

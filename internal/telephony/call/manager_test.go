@@ -476,6 +476,98 @@ func TestManagerReconcileRespectsGrace(t *testing.T) {
 	}
 }
 
+func TestManagerReconcileNowClosesStaleCallWithoutForceHangup(t *testing.T) {
+	ctx := t.Context()
+	forced := make(chan CallInfo, 1)
+	sink := &recordingSink{}
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{
+		ReconcileGrace: time.Hour,
+		Sink:           sink,
+		ForceHangup: func(info CallInfo) {
+			for _, leg := range info.Legs {
+				if leg.ForceClosed {
+					forced <- info
+					return
+				}
+			}
+		},
+	})
+	defer mgr.Close()
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-reconnect"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	call, ok := mgr.Get(CallKey{ID: "call-reconnect"})
+	if !ok {
+		t.Fatal("call not found")
+	}
+	if call.CreatedAt().IsZero() {
+		t.Fatal("call createdAt is zero")
+	}
+	waitFor(t, time.Second, func() bool { return call.Snapshot().LegCount == 1 })
+
+	endedAt := time.Now()
+	removed := mgr.ReconcileNodeWithOptions("", map[string]struct{}{}, ReconcileOptions{
+		Cause:         "NODE_RECONNECT",
+		Force:         true,
+		CreatedBefore: time.Now().Add(time.Second),
+		EndedAt:       endedAt,
+	})
+	if removed != 1 {
+		t.Fatalf("reconciled calls = %d, want 1", removed)
+	}
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 0 })
+
+	select {
+	case info := <-forced:
+		t.Fatalf("force hangup should be skipped on node reconnect: %+v", info)
+	default:
+	}
+	waitFor(t, time.Second, func() bool {
+		_, closed := sink.stats()
+		return closed > 0
+	})
+	sink.mutex.Lock()
+	final := sink.closed[len(sink.closed)-1]
+	sink.mutex.Unlock()
+	if final.EndReason != "node_reconnect" {
+		t.Fatalf("end reason = %q, want node_reconnect", final.EndReason)
+	}
+	if final.HangupCause != "NODE_RECONNECT" {
+		t.Fatalf("hangup cause = %q, want NODE_RECONNECT", final.HangupCause)
+	}
+	for _, leg := range final.Legs {
+		if leg.LegID == "leg-a" && leg.ForceClosed {
+			t.Fatalf("stale leg was marked force-closed: %+v", leg)
+		}
+	}
+}
+
+func TestManagerReconcileNowKeepsCallsCreatedAfterCutoff(t *testing.T) {
+	ctx := t.Context()
+	mgr := NewManager(ctx, testLogger(), ManagerOptions{ReconcileGrace: time.Hour})
+	defer mgr.Close()
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-a", "call-new"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	call, ok := mgr.Get(CallKey{ID: "call-new"})
+	if !ok {
+		t.Fatal("call not found")
+	}
+
+	removed := mgr.ReconcileNodeWithOptions("", map[string]struct{}{}, ReconcileOptions{
+		Cause:         "NODE_RECONNECT",
+		Force:         true,
+		CreatedBefore: call.CreatedAt(),
+		EndedAt:       time.Now(),
+	})
+	if removed != 0 {
+		t.Fatalf("reconciled calls = %d, want 0", removed)
+	}
+	if mgr.Count() != 1 {
+		t.Fatal("call created at the cutoff was closed")
+	}
+}
+
 func TestManagerMaxCallDuration(t *testing.T) {
 	ctx := t.Context()
 	mgr := NewManager(ctx, testLogger(), ManagerOptions{
@@ -638,5 +730,42 @@ func TestCallerDeviceBindingKeepsFirstActiveCall(t *testing.T) {
 	binding, ok := mgr.DeviceBinding(testDomain, "2000")
 	if !ok || binding.CallKey.ID != "call-binding-a" {
 		t.Fatalf("caller binding = %+v, ok=%v", binding, ok)
+	}
+}
+
+type closeOrderSink struct {
+	order chan<- string
+	name  string
+}
+
+func (s closeOrderSink) CallEvent(CallKey, *esl.Event) {}
+func (s closeOrderSink) CallClosed(CallKey) {
+	s.order <- s.name + "-base"
+}
+
+type closeOrderReasonSink struct {
+	closeOrderSink
+}
+
+func (s closeOrderReasonSink) CallClosedWithReason(CallKey, string) {
+	s.order <- s.name + "-reason"
+}
+
+func TestManagerNotifiesReasonSinkBeforeBaseSinks(t *testing.T) {
+	ctx := t.Context()
+	order := make(chan string, 2)
+	mgr := NewManager(ctx, testLogger())
+	defer mgr.Close()
+	mgr.SetEventSink(closeOrderSink{order: order, name: "flow"})
+	mgr.AddEventSink(closeOrderReasonSink{closeOrderSink{order: order, name: "acd"}})
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-order", "call-order"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-order", "call-order"))
+
+	first := <-order
+	second := <-order
+	if first != "acd-reason" || second != "flow-base" {
+		t.Fatalf("close order = [%s %s], want [acd-reason flow-base]", first, second)
 	}
 }

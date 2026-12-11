@@ -351,6 +351,8 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 		Node:         node,
 		CallID:       "call-1",
 		ExecID:       "exec-1",
+		FlowID:       "support",
+		FlowVersion:  3,
 		FlowNodeID:   "menu",
 		Title:        "menu",
 		Runnable:     "menu",
@@ -377,6 +379,9 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 	}
 	if detail.Flows[0].Result != "2" || detail.Flows[0].EndedEpoch != 1700000002 {
 		t.Fatalf("unexpected flow: %+v", detail.Flows[0])
+	}
+	if detail.Flows[0].FlowID != "support" || detail.Flows[0].FlowVersion != 3 {
+		t.Fatalf("unexpected flow metadata: %+v", detail.Flows[0])
 	}
 
 	// The same node can legitimately run again with a new execution id.

@@ -182,7 +182,15 @@ GET /healthz
 GET /readyz
 ```
 
-`/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。
+`/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。它不代表：
+
+- 某个 domain 对应的所有节点都可用；
+- 配置快照不是 stale；
+- CDR / 审计 writer 没有积压；
+- edge 模式下注册状态完整。
+
+当前只支持维护窗口重启，不提供优雅下线，也不接管启动前已存在的通话；
+部署边界见 `docs/deployment-boundaries.md`。
 
 ## 内部注册推送（SIP edge / Kamailio）
 
@@ -218,6 +226,11 @@ Content-Type: application/json
 - 注册状态按 `expires` 惰性过期；不提供周期性全量同步。opencc 重启后，分机在下次 REGISTER 前显示为未注册，ACD 不会分配。
 
 当 `telephony.edge.gateway` 或 `telephony.edge.address` 配置后，ACD/监控/转接的坐席 leg 会走 edge，而不是 `user/<ext>@<domain>`。
+
+注意：edge 注册推送 + ACD 当前属于联调能力，不是生产承诺。推送的
+`registrar`（例如 `kamailio-1`）与 ACD 分配使用的 FreeSWITCH node 名不是同一
+命名空间；启用前必须确认节点亲和语义。多节点方案的正式方向是 Kamailio 前置
+负责注册与节点选择（见 `docs/deployment-boundaries.md`）。
 
 ## 系统
 
@@ -490,6 +503,7 @@ POST   /api/v1/flows/{flow_id}/versions
 PUT    /api/v1/flows/{flow_id}/versions/{version}/enabled
 DELETE /api/v1/flows/{flow_id}/versions/{version}
 POST   /api/v1/flows/{flow_id}/reload
+POST   /api/v1/flows/{flow_id}/validate
 ```
 
 创建流程：
@@ -500,10 +514,13 @@ POST /api/v1/flows
   "flow_id": "support",
   "name": "support ivr",
   "start": "start",
+  "fallback": "apology",
   "nodes": [
     {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
     {"id":"queue","runnable":"queue","arguments":{"queue_name":"support"},
-     "transitions":[{"result":"@timeout","next":"hangup"}]},
+     "transitions":[{"result":"@timeout","next":"apology"},{"result":"@error","next":"apology"}]},
+    {"id":"apology","runnable":"playback","arguments":{"sound":"spec/busy.wav"},
+     "transitions":[{"result":"@success","next":"hangup"},{"result":"@error","next":"hangup"}]},
     {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
   ]
 }
@@ -516,14 +533,51 @@ POST /api/v1/flows
 - 写操作成功后立即清缓存，新通话生效；进行中的 FlowActor 固定使用已加载版本；
 - `POST .../reload` 用于手工改库后强制清缓存；
 - 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
+- 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回。
+
+发布校验失败示例：
+
+```json
+{
+  "code": "FLOW_INVALID",
+  "message": "flow is invalid: play: NO_ERROR_EDGE: node can fail but has no @error transition and the flow has no fallback",
+  "request_id": "..."
+}
+```
+
+dry-run 校验：
+
+```http
+POST /api/v1/flows/{flow_id}/validate
+POST /api/v1/flows/{flow_id}/validate?version=2
+```
+
+- 带 JSON body 时校验提交的定义，不落库；
+- 不带 body 时校验已存储版本，默认最新 enabled 版本；
+- 始终返回 `200`（存储错误除外）：
+
+```json
+{
+  "flow_id": "support",
+  "valid": false,
+  "errors": [
+    {"node_id": "play", "code": "NO_ERROR_EDGE", "message": "..."}
+  ],
+  "warnings": [
+    {"node_id": "", "code": "NO_FALLBACK", "message": "..."}
+  ]
+}
+```
 
 流程错误码：
 
 - `404 FLOW_NOT_FOUND`：流程或版本不存在；
 - `409 FLOW_EXISTS`：同 domain 下 flow_id 已存在；
-- `400 FLOW_INVALID`：节点、目标、runnable 或 queue_name 参数非法；
+- `400 FLOW_INVALID`：结构/参数/lint 校验失败；
 - `503 FLOW_STORE_UNAVAILABLE`：流程存储未配置；
 - `500 FLOW_STORE_ERROR`：数据库或内部错误。
+
+节点参数、fallback 语义和 lint 规则见 `docs/flows.md`。
 
 ## 队列管理
 
@@ -616,7 +670,8 @@ GET /api/v1/queues/{name}/state
     "answered": 5,
     "abandoned": 1,
     "timeout": 2,
-    "overflow": 1
+    "overflow": 1,
+    "node_restart": 0
   }
 }
 ```
@@ -625,7 +680,7 @@ GET /api/v1/queues/{name}/state
 - `max_waiting_calls` 是当前生效的等待上限（`0` 自动值解析后的结果；`-1` 表示不限制）；
 - `assigned_agents` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
 - `agents.total` 只统计 enabled 的队列成员；`available` 表示当前可被 ACD 分配；
-- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；
+- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；
 - `longest_wait_seconds` 是当前 waiting_calls 中最长等待秒数。
 
 队列错误码：
@@ -1258,7 +1313,7 @@ GET /api/v1/cdr/queue-attempts
 - `from`、`to`：按 `enqueued_epoch` 过滤；
 - 分页参数与 calls 列表一致；
 - `result` 取值：`in_progress`、`answered`、`abandoned`、`timeout`、
-  `overflow`、`canceled`、`unavailable`、`error`、`interrupted`。
+  `overflow`、`canceled`、`unavailable`、`node_restart`、`error`、`interrupted`。
 
 ```json
 {
@@ -1303,7 +1358,8 @@ GET /api/v1/cdr/queue-attempts
   `gateway_name`、`queue_attempt_id`、`queue_name`、`recording_id`、
   `bridged_at`、`bill_seconds`；
 - `queue_attempts`：每次排队的等待时长、结果和最终接听 leg；
-- `flows`：IVR 节点执行记录，`arguments` 为 JSON 时返回对象。
+- `flows`：IVR 节点执行记录，包含 `flow_id`、`flow_version`、`flow_node_id`、
+  `runnable`、`result`；`arguments` 为 JSON 时返回对象。
 
 `last_agent_user_id` 是最后一次接听坐席的用户 ID，`last_agent_device_number` 是对应设备；
 `last_queue_name` 是最后一次排队队列。`answered_at` 是系统/运营商应答时间，

@@ -75,11 +75,12 @@ type QueueAgentCounts struct {
 
 // QueueStats are process-lifetime counters for one queue.
 type QueueStats struct {
-	Enqueued  uint64 `json:"enqueued"`
-	Answered  uint64 `json:"answered"`
-	Abandoned uint64 `json:"abandoned"`
-	Timeout   uint64 `json:"timeout"`
-	Overflow  uint64 `json:"overflow"`
+	Enqueued    uint64 `json:"enqueued"`
+	Answered    uint64 `json:"answered"`
+	Abandoned   uint64 `json:"abandoned"`
+	Timeout     uint64 `json:"timeout"`
+	Overflow    uint64 `json:"overflow"`
+	NodeRestart uint64 `json:"node_restart"`
 }
 
 // QueueAttemptResult is the terminal outcome of one queue wait.
@@ -93,6 +94,7 @@ const (
 	QueueAttemptOverflow    QueueAttemptResult = "overflow"
 	QueueAttemptCanceled    QueueAttemptResult = "canceled"
 	QueueAttemptUnavailable QueueAttemptResult = "unavailable"
+	QueueAttemptNodeRestart QueueAttemptResult = "node_restart"
 	QueueAttemptError       QueueAttemptResult = "error"
 )
 
@@ -154,4 +156,6 @@ type Manager interface {
 	ReloadQueue(ctx context.Context, domain, name string) error
 	Close()
 	telephony.CallEventSink
+	CallClosedWithReason(key telephony.CallKey, reason string)
+	MarkNodeRestartCalls(calls map[telephony.CallKey]struct{})
 }

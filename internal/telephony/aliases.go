@@ -19,14 +19,15 @@ import (
 // Value types and shared errors are defined in the subpackages and re-exported
 // here so existing callers keep using internal/telephony.
 type (
-	State         = types.State
-	LegState      = types.LegState
-	CallKey       = types.CallKey
-	LegKey        = types.LegKey
-	CallSink      = types.CallSink
-	CallEventSink = types.CallEventSink
-	LegInfo       = types.LegInfo
-	CallInfo      = types.CallInfo
+	State                = types.State
+	LegState             = types.LegState
+	CallKey              = types.CallKey
+	LegKey               = types.LegKey
+	CallSink             = types.CallSink
+	CallEventSink        = types.CallEventSink
+	CallClosedReasonSink = types.CallClosedReasonSink
+	LegInfo              = types.LegInfo
+	CallInfo             = types.CallInfo
 
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
@@ -52,9 +53,10 @@ type (
 	EdgeConfig  = edge.Config
 	EdgeHeaders = edge.HeaderNames
 
-	Manager        = call.Manager
-	ManagerOptions = call.ManagerOptions
-	Call           = call.Call
+	Manager          = call.Manager
+	ManagerOptions   = call.ManagerOptions
+	Call             = call.Call
+	ReconcileOptions = call.ReconcileOptions
 
 	Service          = control.Service
 	ServiceOptions   = control.ServiceOptions

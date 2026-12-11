@@ -100,10 +100,12 @@ park
 - 节点执行前先设置 `cc_flow_exec=<uuid>`，再发 ESL 命令；事件按 token 匹配；
 - FlowActor 不保存 Call 的权威状态，只保存流程变量和当前节点；
 - Flow 节点定义使用 JSON，存数据库 `flows`，按 `flow_id + version` 加载并缓存；
-- 播放/DTMF 结果通过 ESL 事件回到 FlowActor，失败/超时要走 error/timeout 边；
-- 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `cdr_flows`；
-- `transfer` 节点目前仍是 `uuid_transfer`，结束 Flow 但不挂断通话；接入
-  `ConnectManager` 的分机目标模式是后续工作。
+- 播放/DTMF 结果通过 ESL 事件回到 FlowActor；发布时 `Lint` 要求失败节点有
+  error 边或 flow 级 fallback，运行时未匹配结果进入 fallback；
+- 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `cdr_flows`，包含
+  `flow_id/flow_version`；
+- `transfer` 节点支持 `ConnectManager` 分机目标（originate+bridge）和
+  `uuid_transfer` dialplan 模式；device 模式的目标无应答回退仍属于阶段 B。
 
 ## ACD
 
@@ -120,6 +122,7 @@ park
 - 队列定义和成员存数据库 `queues`/`queue_members`，按 `domain + name` 严格隔离；
   flow 节点只引用队列名；
 - 当前按单 FS/数据库 directory 设计；设备注册在 Kamailio 时的 endpoint 路由后续扩展；
+  多节点不是当前生产边界（见 `docs/deployment-boundaries.md`）；
 - 无应答、忙、超时会释放 assignment 并设置冷却，caller 继续排队到 max_wait；
 - 入呼路由由 opencc 的 IVR/ACD 控制，不由静态 dialplan 直接 bridge 分机；
 - 多实例部署前不引入 Redis/NATS，先保持单进程队列；
@@ -132,17 +135,21 @@ park
 - 基础链路已实现：`CallSink` → `cdr.Writer` → `store.CDRRepository`；
 - Call 每次发布快照都会非阻塞投递，writer 按 `{node, call_uuid}` 合并；
 - `cdr_calls` 记录 owner domain，`cdr_legs` 记录每个 leg 的 domain；
-- `cdr_flows` 记录 `domain + fs_node`；
+- `cdr_flows` 记录 `domain + fs_node + flow_id/flow_version`；
 - 进行中的通话在开始/状态更新阶段就会落库，进程重启后保留已写入部分；
 - 失败记录保留在内存中退避重试，不阻塞 Call 关闭；
 - 进程退出时按“停止事件接入 → 关闭 Call Actor → 刷 CDR → 关闭 DB”的顺序收尾；
-- 待补：启动时接管 FreeSWITCH 上已存在的通话、录制文件关联、指标。
+  这不是优雅下线：仍活跃的通话会被挂断；
+- 启动时接管 FreeSWITCH 上已存在的通话：当前版本明确不支持；只支持维护窗口
+  重启，启动阶段只同步 SIP 注册（见 `docs/deployment-boundaries.md`）；
+- 录制文件关联、指标仍待补。
 
 ## 失败与背压
 
 - Call mailbox 满：丢弃事件并记录 warn，不能阻塞 Manager；
 - ESL 心跳超时：主动断开 reader 并重连；
-- 节点重连后通过 `show channels` 对账，清掉幽灵 Call；
+- 节点重连后通过 `show channels` 对账，清掉幽灵 Call；只做存在性对账和孤儿
+  清理，不重建断线期间的 ANSWER/BRIDGE/HOLD 状态；
 - 查询失败不能当成“没有通话”；
 - 所有新失败路径都必须有日志；上线前再补 metrics。
 
@@ -151,4 +158,4 @@ park
 - IVR 是否需要独立的 flow 执行 goroutine，还是复用 Call Actor；
 - ACD 队列的持久化粒度；
 - CDR 批量大小和重试上限；
-- 多节点 Call 查询是否统一改成 `{node}/{id}` 路径。
+- 多节点 Call 查询是否统一改成 `{node}/{id}` 路径（多节点不是当前生产边界）。

@@ -137,6 +137,7 @@ type manager struct {
 	queues                   map[queueKey]*queueState
 	dispatching              map[queueKey]bool
 	dirty                    map[queueKey]bool
+	restartCalls             map[telephony.CallKey]time.Time
 
 	reloadMutex sync.Mutex
 	dirtyQueues map[queueKey]queueReloadState
@@ -228,18 +229,19 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 		devices = calls.Devices()
 	}
 	m := &manager{
-		ctx:         mgrCtx,
-		cancelRun:   cancel,
-		calls:       calls,
-		devices:     devices,
-		connect:     connect,
-		logger:      logger,
-		stop:        make(chan struct{}),
-		waiters:     make(map[uint64]*waiter),
-		queues:      make(map[queueKey]*queueState),
-		dispatching: make(map[queueKey]bool),
-		dirty:       make(map[queueKey]bool),
-		dirtyQueues: make(map[queueKey]queueReloadState),
+		ctx:          mgrCtx,
+		cancelRun:    cancel,
+		calls:        calls,
+		devices:      devices,
+		connect:      connect,
+		logger:       logger,
+		stop:         make(chan struct{}),
+		waiters:      make(map[uint64]*waiter),
+		queues:       make(map[queueKey]*queueState),
+		dispatching:  make(map[queueKey]bool),
+		dirty:        make(map[queueKey]bool),
+		restartCalls: make(map[telephony.CallKey]time.Time),
+		dirtyQueues:  make(map[queueKey]queueReloadState),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -1112,18 +1114,25 @@ func (m *manager) recordWaiterResult(w *waiter, err error) {
 	}
 	labels := map[string]string{"domain": w.req.Domain, "queue_name": w.req.QueueName}
 	metricName := ""
+	result := w.attemptResult
+	if result == "" {
+		result = queueAttemptResult(err)
+	}
 	m.mutex.Lock()
-	switch {
-	case err == nil:
+	switch result {
+	case QueueAttemptAnswered:
 		w.stats.Answered++
 		metricName = "acd_answered_total"
-	case errors.Is(err, ErrQueueTimeout):
+	case QueueAttemptTimeout:
 		w.stats.Timeout++
 		metricName = "acd_timeout_total"
-	case errors.Is(err, ErrQueueCanceled):
+	case QueueAttemptNodeRestart:
+		w.stats.NodeRestart++
+		metricName = "acd_node_restart_total"
+	case QueueAttemptAbandoned, QueueAttemptCanceled:
 		w.stats.Abandoned++
 		metricName = "acd_abandoned_total"
-	case errors.Is(err, ErrQueueUnavailable):
+	case QueueAttemptOverflow, QueueAttemptUnavailable:
 		w.stats.Overflow++
 		metricName = "acd_overflow_total"
 		labels["reason"] = "queue_unavailable"
@@ -1298,6 +1307,54 @@ func (m *manager) callerHungUp(key telephony.CallKey, legID string) {
 }
 
 func (m *manager) CallClosed(key telephony.CallKey) {
+	m.callClosed(key, "")
+}
+
+// CallClosedWithReason implements telephony.CallClosedReasonSink. A node
+// reconnect is a platform event, not a caller abandonment; keeping it separate
+// avoids inflating the queue abandon rate and CDR queue-attempt result.
+func (m *manager) CallClosedWithReason(key telephony.CallKey, reason string) {
+	m.callClosed(key, reason)
+}
+
+// MarkNodeRestartCalls tells ACD which Calls are being closed by an ESL
+// reconnect. FlowActor shutdown can call Handle.Cancel before
+// CallClosedWithReason is delivered, so this explicit marker prevents that
+// cancellation from being recorded as a caller abandon.
+func (m *manager) MarkNodeRestartCalls(calls map[telephony.CallKey]struct{}) {
+	if len(calls) == 0 {
+		return
+	}
+	now := time.Now()
+	m.mutex.Lock()
+	if m.restartCalls == nil {
+		m.restartCalls = make(map[telephony.CallKey]time.Time)
+	}
+	for key := range calls {
+		m.restartCalls[key] = now
+	}
+	for key, at := range m.restartCalls {
+		if now.Sub(at) > 5*time.Minute {
+			delete(m.restartCalls, key)
+		}
+	}
+	m.mutex.Unlock()
+}
+
+func (m *manager) isNodeRestartWaiterLocked(w *waiter) bool {
+	if w == nil {
+		return false
+	}
+	_, ok := m.restartCalls[w.req.CallKey]
+	return ok
+}
+
+func (m *manager) callClosed(key telephony.CallKey, reason string) {
+	attemptResult := QueueAttemptAbandoned
+	switch reason {
+	case "node_reconnect", "fs_restart":
+		attemptResult = QueueAttemptNodeRestart
+	}
 	type canceled struct {
 		w        *waiter
 		hadAgent bool
@@ -1310,13 +1367,17 @@ func (m *manager) CallClosed(key telephony.CallKey) {
 		}
 		w.done = true
 		w.canceled = true
-		w.attemptResult = QueueAttemptAbandoned
+		w.attemptResult = attemptResult
+		if m.isNodeRestartWaiterLocked(w) {
+			w.attemptResult = QueueAttemptNodeRestart
+		}
 		hadAgent := w.hasAgent
 		w.hasAgent = false
 		m.removeWaiterLocked(w)
 		delete(m.waiters, id)
 		finished = append(finished, canceled{w: w, hadAgent: hadAgent})
 	}
+	delete(m.restartCalls, key)
 	keys := make([]queueKey, 0, len(m.queues))
 	for qk, qs := range m.queues {
 		if len(qs.waiters) > 0 {
@@ -1892,6 +1953,10 @@ func (m *manager) cancel(id uint64) {
 	w.done = true
 	w.canceled = true
 	w.attemptResult = QueueAttemptCanceled
+	if m.isNodeRestartWaiterLocked(w) {
+		w.attemptResult = QueueAttemptNodeRestart
+	}
+	delete(m.restartCalls, w.req.CallKey)
 	hadAgent := w.hasAgent
 	agent := w.agent
 	w.hasAgent = false

@@ -6,6 +6,12 @@
 > `cc_device_number` are current). See `docs/glossary.md` and
 > `docs/migration-user-device.md`. Some historical sections below are retained
 > for the Call/CDR design; field names may lag.
+>
+> **Deployment boundaries:** production support is defined by
+> `docs/deployment-boundaries.md`. In short: one opencc + one FreeSWITCH node
+> is the supported production shape, restarts happen in a maintenance window,
+> ESL reconnect only does existence reconciliation, and multi-node media is a
+> future Kamailio-fronted design.
 
 ## 目标
 
@@ -69,7 +75,8 @@ Call 的身份是 `{node, call_uuid}`。`cc_call_id` 是业务字段；内部 Ca
 
 domain 是业务隔离边界，node 是 FreeSWITCH 运行实例。两者不是一一对应：
 
-- 一个 domain 可以配置多个 node；
+- 配置上一个 domain 可以跨多个 node，但当前生产边界是单 node；多 node 直连
+  仅用于开发/测试，ACD、监控、转接不承诺跨节点；
 - 一个 node 可以服务多个 domain；
 - 分机身份是 `{domain, extension}`；
 - 一个 Call 只属于一个 node，但同一节点上的 leg 可以属于不同 domain；
@@ -279,7 +286,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
 - 坐席应答/取消时会取消 TTS 定时器并发送无条件停止媒体命令，避免 TTS 进入 bridge；
 - 当前按单 FS/数据库 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
-  设备注册在 Kamailio 时的 endpoint 路由后续扩展；
+  设备注册在 Kamailio 时的 endpoint 路由后续扩展；多节点不属于当前生产边界
+  （见 `docs/deployment-boundaries.md`）；
 - 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
@@ -313,6 +321,15 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 这个模式把“坐席属于哪个 FS”变成“坐席属于哪个 edge”，ACD 仍然是单实例全局
 调度，不需要给队列成员增加节点亲和。
 
+注意：edge 注册推送 + ACD 当前属于**联调能力**，不是生产承诺
+（见 `docs/deployment-boundaries.md`）：
+
+- opencc 重启后注册状态只存在内存中，需要等待分机下一次 REGISTER；
+- 注册推送里的 `registrar`（例如 `kamailio-1`）与 ACD 分配使用的 FreeSWITCH
+  node 名不是同一命名空间，启用前必须确认节点亲和语义；
+- 多节点方案的正式方向是 Kamailio 前置负责注册与节点选择，opencc 仍只做
+  单节点媒体控制。
+
 ## 监听 / 耳语 / 强插
 
 监控是“一次额外的 supervisor 呼叫 + FreeSWITCH eavesdrop 媒体 bug”，不是修改
@@ -337,7 +354,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 目标 leg 挂断/销毁/unbridge 时主动 `uuid_kill` supervisor；supervisor 挂断
   只结束监控，不影响目标通话；
 - 监控会话不落独立表；结束后在内存保留 10 分钟供 API 查询，进程重启后状态丢失；
-- 只支持同一 FS 节点；跨节点需要媒体中继，暂不实现。
+- 只支持同一 FS 节点；跨节点需要媒体中继，不属于当前范围
+  （见 `docs/deployment-boundaries.md`）。
 
 ## CDR
 
@@ -364,12 +382,17 @@ flush 记录数；省略时使用内置默认值。ACD 的排队生命周期由�
 关闭过程中的等待都有上限：后台循环 5s、Call Actor 与 forceHangup 10s、
 审计排空 5s。超时只记录告警，不阻塞进程退出。
 
+注意：这是进程退出的清理顺序，不是优雅下线。Call Actor 关闭时仍活跃的 leg 会
+被标记 `force_close` 并挂断，因此重启会中断正在进行的通话；启动时也不会接管
+FreeSWITCH 上已有的通话。当前只支持维护窗口重启，详见
+`docs/deployment-boundaries.md`。
+
 `cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
 leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在一起。
-`cdr_flows` 记录 `domain`、`fs_node` 和每次节点执行的 `exec_id`；唯一键
-`{fs_node, exec_id}` 保证 Writer 重试不会重复插入，同一节点在流程中循环执行
-仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，进程重启后至少
-保留已写入的部分。
+`cdr_flows` 记录 `domain`、`fs_node`、`flow_id`、`flow_version` 和每次节点执行的
+`exec_id`；唯一键 `{fs_node, exec_id}` 保证 Writer 重试不会重复插入，同一节点
+在流程中循环执行仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，
+进程重启后至少保留已写入的部分。
 
 `cdr_queue_attempts` 记录每次排队：ACD 在入队时生成 `queue_attempt_id`，
 通过 `cc_queue_attempt_id` 注入 agent leg；同一 attempt 内 A 未接、B 接听
@@ -462,7 +485,11 @@ Manager
   FlowActor 继续使用已加载的 `*Flow`；
 - 真机验证节点为 start/playback/menu/getdigit/condition/assignment/sleep/
   queue/transfer/hangup；
-- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、fs_node。
+- 流程发布前执行 typed `Validate` + `Lint`，支持 flow 级 fallback 和
+  `POST /flows/{id}/validate` dry-run；
+- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、
+  fs_node、flow_id/version；节点执行计数、耗时和 fallback 次数通过
+  `/metrics` 暴露。
 
 ## 动态配置与 trunk
 
@@ -500,6 +527,17 @@ Manager
 - 周期对账：每 `telephony.reconcile_interval` 查询一次节点上的
   `show channels`，本地存在但远端已不存在的 leg 会被合成 DESTROY；
   查询失败或解析失败时不做任何清理；
+- ESL 重连对账：reader 重连后立即查询一次 `show channels`，绕过
+  `reconcile_grace` 强制关闭重连前创建、远端已不存在的 Call，原因记为
+  `NODE_RECONNECT`，不会向重启后的 FreeSWITCH 发送 `uuid_kill`；
+- ESL 重连孤儿清理：断线窗口内创建、且本地没有任何 leg 引用的 channel 由
+  `freeswitch.reconnect.orphan_policy` 处理；`hangup` 会以
+  `ORPHAN_RECOVERY` 挂断，重连后新建的通道不会被误杀；
+- ESL 重连不重建状态：只做通道存在性对账和孤儿清理，不回放断线期间的
+  `CHANNEL_ANSWER` / `CHANNEL_BRIDGE` / `CHANNEL_UNBRIDGE` / hold 事件；
+  存活通话的本地状态可能滞后到下一个事件；
+- 启动不接管存量通话：启动阶段只同步 SIP 注册；崩溃重启后 FreeSWITCH 上的
+  存量通话处于 opencc 失管状态；
 - primary leg HANGUP_COMPLETE 后 Call 进入 ending；所有 leg 结束后关闭，
   `telephony.primary_hangup_grace` 内没有 DESTROY 则兜底关闭；
 - 通话超过 `telephony.max_call_duration` 后强制关闭，end reason 为
@@ -539,3 +577,10 @@ Manager
 - 阶段 2：metrics 已接入（`/metrics`），继续补验收；
 - 阶段 3：CDR 查询、录音/清理、场景测试与对账；
 - 阶段 4：outbound route/trunk、配置版本/审计、reloadxml 策略。
+
+以下能力不在当前版本范围内，需要单独设计（见 `docs/deployment-boundaries.md`）：
+
+- 优雅下线 / drain 与启动接管存量通话；
+- ESL 事件回放或精确状态重建；
+- 跨节点 ACD、监控、转接与媒体中继（后续 Kamailio 前置方案）；
+- 多 opencc 实例 active-active。

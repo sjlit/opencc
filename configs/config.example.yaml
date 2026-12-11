@@ -30,6 +30,16 @@ freeswitch:
   heartbeat_timeout: 60s
   reconnect_min: 1s
   reconnect_max: 10s
+  # ESL 重连后的孤儿通道策略：
+  # alert  = 只记录日志和指标；
+  # hangup = 挂断“断线窗口内创建且 opencc 从未跟踪到”的通道；
+  # ignore = 完全忽略。
+  # 旧 Call 的清理不依赖该开关：重连后会对 show channels 做一次强制对账。
+  reconnect:
+    orphan_policy: alert
+    orphan_lookback: 5s
+    # FreeSWITCH 的 created_epoch 只有秒级精度，settle 最小 1s。
+    orphan_settle: 2s
   allow_no_nodes: false
   nodes:
     - name: fs1
@@ -40,6 +50,8 @@ telephony:
   default_domain: "default"
   # 多 domain 时配置 domain -> 可用节点；default_domain 必须是列表中的一项。
   # 留空 domains 表示单 domain 模式，所有节点通用。
+  # 注意：生产支持边界是单 FreeSWITCH 节点（见 docs/deployment-boundaries.md）。
+  # 多节点直连仅用于开发/测试；后续多节点由 Kamailio 前置方案处理。
   # domains:
   #   - name: "a.example.com"
   #     nodes: ["fs1", "fs2"]

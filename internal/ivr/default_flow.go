@@ -5,10 +5,11 @@ package ivr
 // correlation be validated against a real FreeSWITCH first.
 func DefaultFlow() *Flow {
 	return &Flow{
-		ID:      "default",
-		Name:    "default smoke flow",
-		Version: 1,
-		Start:   "start",
+		ID:       "default",
+		Name:     "default smoke flow",
+		Version:  1,
+		Start:    "start",
+		Fallback: "hangup",
 		Nodes: []Node{
 			{
 				ID:          "start",

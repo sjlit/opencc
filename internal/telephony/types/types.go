@@ -102,6 +102,14 @@ type CallEventSink interface {
 	CallClosed(key CallKey)
 }
 
+// CallClosedReasonSink is an optional extension for sinks that need the final
+// Call end reason. It lets ACD distinguish a node reconnect from a caller
+// hangup without changing the base CallEventSink contract.
+type CallClosedReasonSink interface {
+	CallEventSink
+	CallClosedWithReason(key CallKey, reason string)
+}
+
 // LegInfo is the snapshot of one call leg. DeviceNumber and UserID are empty
 // for legs that do not belong to an internal device (trunks, IVR legs, etc.).
 type LegInfo struct {
