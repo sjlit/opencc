@@ -182,7 +182,15 @@ GET /healthz
 GET /readyz
 ```
 
-`/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。
+`/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。它不代表：
+
+- 某个 domain 对应的所有节点都可用；
+- 配置快照不是 stale；
+- CDR / 审计 writer 没有积压；
+- edge 模式下注册状态完整。
+
+当前只支持维护窗口重启，不提供优雅下线，也不接管启动前已存在的通话；
+部署边界见 `docs/deployment-boundaries.md`。
 
 ## 内部注册推送（SIP edge / Kamailio）
 
@@ -218,6 +226,11 @@ Content-Type: application/json
 - 注册状态按 `expires` 惰性过期；不提供周期性全量同步。opencc 重启后，分机在下次 REGISTER 前显示为未注册，ACD 不会分配。
 
 当 `telephony.edge.gateway` 或 `telephony.edge.address` 配置后，ACD/监控/转接的坐席 leg 会走 edge，而不是 `user/<ext>@<domain>`。
+
+注意：edge 注册推送 + ACD 当前属于联调能力，不是生产承诺。推送的
+`registrar`（例如 `kamailio-1`）与 ACD 分配使用的 FreeSWITCH node 名不是同一
+命名空间；启用前必须确认节点亲和语义。多节点方案的正式方向是 Kamailio 前置
+负责注册与节点选择（见 `docs/deployment-boundaries.md`）。
 
 ## 系统
 

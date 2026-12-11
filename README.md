@@ -23,9 +23,14 @@ domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 应答和首次坐席应答，leg 记录 role/queue/recording id；坐席 bridge 录音已接入，
 默认关闭，录音文件按约定路径存放。
 
+> 当前生产支持边界见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)：
+> 推荐部署形态是单 opencc + 单 FreeSWITCH 节点；只支持维护窗口重启；
+> ESL 重连只做存在性对账和孤儿清理；多节点由后续 Kamailio 前置方案处理。
+
 domain 与 node 的关系：
 
-- 一个 domain 可以跨多个 FreeSWITCH 节点；
+- 配置上一个 domain 可以跨多个 FreeSWITCH 节点，但当前生产边界是单节点；
+  多节点直连仅用于开发/测试，ACD、监控、转接不承诺跨节点；
 - 一个 Call 只在一台 FreeSWITCH 上；
 - 当前禁止跨 domain 转接；
 - 未配置 `telephony.domains` 时为单 domain 模式，所有节点通用。
@@ -52,7 +57,9 @@ domain 与 node 的关系：
 ESL 重连处理：
 
 每次 ESL reader 重连都会立即查询该节点的 `show channels as json`，并绕过
-`telephony.reconcile_grace` 做一次强制对账，不等待 30 秒周期任务：
+`telephony.reconcile_grace` 做一次强制对账，不等待 30 秒周期任务。重连只做
+“存在性对账 + 孤儿清理”，不会回放断线期间丢失的 ANSWER/BRIDGE/UNBRIDGE/HOLD
+事件（详见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)）：
 
 - 本地 Call 的 active leg 在远端不存在时，合成 `CHANNEL_DESTROY`；由本次重连
   清理关闭的 Call 记为 `NODE_RECONNECT`（如果 primary 在断线前已经正常结束，
@@ -94,6 +101,14 @@ freeswitch:
 - opencc 首次启动或崩溃后重启时，不会自动清理 FreeSWITCH 上已有的通道；
 - 启动阶段只同步 SIP 注册；
 - 如果需要在崩溃重启后清理存量/孤儿通道，应额外增加启动清理策略或人工处理。
+
+重启与升级：
+
+当前版本只支持 **维护窗口重启**：收到 SIGTERM/SIGINT 后会关闭 Call Actor，
+仍活跃的 leg 会被标记 `force_close` 并向 FreeSWITCH 发送挂断，正在进行的
+通话会中断；ACD 等待者、坐席登录状态、监控会话和内存统计都会丢失。
+启动时不会接管 FreeSWITCH 上已经存在的通话。不提供优雅下线或滚动升级，
+详见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)。
 
 ## 技术栈
 

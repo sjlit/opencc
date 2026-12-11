@@ -50,6 +50,8 @@ telephony:
   default_domain: "default"
   # 多 domain 时配置 domain -> 可用节点；default_domain 必须是列表中的一项。
   # 留空 domains 表示单 domain 模式，所有节点通用。
+  # 注意：生产支持边界是单 FreeSWITCH 节点（见 docs/deployment-boundaries.md）。
+  # 多节点直连仅用于开发/测试；后续多节点由 Kamailio 前置方案处理。
   # domains:
   #   - name: "a.example.com"
   #     nodes: ["fs1", "fs2"]
