@@ -2,13 +2,17 @@ package app
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // registrationSyncLoop seeds the in-memory registry from FreeSWITCH after an
-// opencc restart, then re-reconciles a node whenever its ESL reader reconnects.
+// opencc restart, then reconciles a node whenever its ESL reader reconnects.
 // Registration events only arrive on the next REGISTER, so without this the API
 // can report every device as unregistered after an outage.
 func (a *App) registrationSyncLoop(ctx context.Context) {
@@ -24,10 +28,197 @@ func (a *App) registrationSyncLoop(ctx context.Context) {
 			if node == "" {
 				continue
 			}
-			a.logger.Info("esl reconnected, reconciling registrations", "node", node)
+			a.logger.Info("esl reconnected, reconciling node", "node", node)
+			a.reconcileNodeAfterReconnect(ctx, node)
 			a.reconcileNodeRegistrations(ctx, node)
 		}
 	}
+}
+
+// reconcileNodeAfterReconnect runs the call-side cleanup before registration
+// sync. It deliberately does not need to distinguish an opencc-side reconnect
+// from a FreeSWITCH restart: if FreeSWITCH restarted, all old channels are
+// absent and are closed; if only ESL reconnected, live channels remain and are
+// left alone. Channels created during the blind window are handled by the
+// orphan policy because opencc never saw their CHANNEL_CREATE events.
+func (a *App) reconcileNodeAfterReconnect(ctx context.Context, nodeName string) {
+	if a == nil || a.calls == nil || a.nodes == nil {
+		return
+	}
+	client, ok := a.nodes.Get(nodeName)
+	if !ok || !client.Connected() {
+		return
+	}
+	stats := client.Stats()
+	connectedAt := stats.ConnectedAt
+	if connectedAt.IsZero() {
+		connectedAt = time.Now()
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	channels, err := client.Channels(queryCtx)
+	cancel()
+	if err != nil {
+		a.logger.Warn("reconnect channel listing failed; skip call cleanup",
+			"node", nodeName, "error", err)
+		return
+	}
+
+	live := make(map[string]struct{}, len(channels))
+	for _, channel := range channels {
+		if channel.UUID != "" {
+			live[channel.UUID] = struct{}{}
+		}
+	}
+	endedAt := stats.DisconnectedAt
+	if endedAt.IsZero() {
+		endedAt = stats.LastEventBeforeDisconnect
+	}
+	if endedAt.IsZero() {
+		endedAt = stats.LastEventAt
+	}
+	if endedAt.IsZero() {
+		endedAt = connectedAt
+	}
+	removed := a.calls.ReconcileNodeWithOptions(nodeName, live, telephony.ReconcileOptions{
+		Cause:         "NODE_RECONNECT",
+		Force:         true,
+		CreatedBefore: connectedAt,
+		EndedAt:       endedAt,
+	})
+	metrics.Counter("node_reconnect_total", map[string]string{"node": nodeName}).Add(1)
+	if removed > 0 {
+		metrics.Counter("node_reconnect_reconciled_calls_total", map[string]string{"node": nodeName}).Add(uint64(removed))
+		a.logger.Info("reconnect cleanup closed stale calls", "node", nodeName, "calls", removed)
+	}
+	a.cleanupOrphanChannels(ctx, nodeName, client, channels, stats, connectedAt)
+}
+
+// cleanupOrphanChannels handles channels that appeared while opencc was not
+// connected. They have no local Call, so there is no FlowActor/ACD state to
+// clean up; the configured policy decides whether they are only logged or
+// actively hung up. The time window is bounded on both sides to avoid killing
+// calls that were created after the new ESL connection was established.
+func (a *App) cleanupOrphanChannels(
+	ctx context.Context,
+	nodeName string,
+	client *esl.Client,
+	channels []esl.ChannelInfo,
+	stats esl.Stats,
+	connectedAt time.Time,
+) {
+	if a == nil || a.calls == nil || a.cfg == nil || client == nil {
+		return
+	}
+	policy := a.cfg.FreeSWITCH.Reconnect.OrphanPolicy
+	if policy == "" || policy == config.OrphanPolicyIgnore {
+		return
+	}
+	disconnectedAt := stats.LastEventBeforeDisconnect
+	if disconnectedAt.IsZero() {
+		disconnectedAt = stats.LastEventAt
+	}
+	if disconnectedAt.IsZero() {
+		disconnectedAt = stats.DisconnectedAt
+	}
+	if disconnectedAt.IsZero() || connectedAt.IsZero() {
+		return
+	}
+	lookback := a.cfg.FreeSWITCH.Reconnect.OrphanLookback.Duration
+	settle := a.cfg.FreeSWITCH.Reconnect.OrphanSettle.Duration
+	lower := disconnectedAt.Add(-lookback)
+	upper := connectedAt.Add(-settle)
+	if !lower.Before(upper) {
+		return
+	}
+
+	localLegs := make(map[string]struct{})
+	for _, info := range a.calls.Snapshots("", nodeName) {
+		for _, leg := range info.Legs {
+			if leg.LegID != "" {
+				localLegs[leg.LegID] = struct{}{}
+			}
+		}
+	}
+	orphans := selectOrphanChannels(channels, localLegs, lower, upper)
+	if len(orphans) == 0 {
+		return
+	}
+	if policy == config.OrphanPolicyAlert {
+		metrics.Counter("node_orphan_channels_total", map[string]string{"node": nodeName, "action": "alert"}).Add(uint64(len(orphans)))
+		for _, channel := range orphans {
+			a.logger.Warn("orphan channel detected after reconnect",
+				"node", nodeName,
+				"channel_uuid", channel.UUID,
+				"created_epoch", channel.CreatedEpoch,
+				"policy", policy,
+			)
+		}
+		return
+	}
+	if policy != config.OrphanPolicyHangup {
+		return
+	}
+	for _, channel := range orphans {
+		hangupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := client.Hangup(hangupCtx, channel.UUID, "ORPHAN_RECOVERY")
+		cancel()
+		if err != nil {
+			if isGoneChannelError(err) {
+				metrics.Counter("node_orphan_channels_total", map[string]string{"node": nodeName, "action": "already_gone"}).Add(1)
+				a.logger.Debug("orphan channel already gone",
+					"node", nodeName,
+					"channel_uuid", channel.UUID,
+				)
+				continue
+			}
+			metrics.Counter("node_orphan_channels_total", map[string]string{"node": nodeName, "action": "error"}).Add(1)
+			a.logger.Warn("orphan channel hangup failed",
+				"node", nodeName,
+				"channel_uuid", channel.UUID,
+				"created_epoch", channel.CreatedEpoch,
+				"error", err,
+			)
+			continue
+		}
+		metrics.Counter("node_orphan_channels_total", map[string]string{"node": nodeName, "action": "hangup"}).Add(1)
+		a.logger.Info("orphan channel hung up after reconnect",
+			"node", nodeName,
+			"channel_uuid", channel.UUID,
+			"created_epoch", channel.CreatedEpoch,
+		)
+	}
+}
+
+// selectOrphanChannels is deliberately pure so the time-window and local-leg
+// filtering can be tested without a live ESL connection.
+func selectOrphanChannels(channels []esl.ChannelInfo, localLegs map[string]struct{}, lower, upper time.Time) []esl.ChannelInfo {
+	if len(channels) == 0 || !lower.Before(upper) {
+		return nil
+	}
+	orphans := make([]esl.ChannelInfo, 0)
+	for _, channel := range channels {
+		if channel.UUID == "" || channel.CreatedEpoch <= 0 {
+			continue
+		}
+		if _, ok := localLegs[channel.UUID]; ok {
+			continue
+		}
+		created := time.Unix(channel.CreatedEpoch, 0)
+		if created.Before(lower) || !created.Before(upper) {
+			continue
+		}
+		orphans = append(orphans, channel)
+	}
+	return orphans
+}
+
+func isGoneChannelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "invalid session id") ||
+		strings.Contains(message, "no such channel")
 }
 
 const (

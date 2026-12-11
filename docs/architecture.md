@@ -500,6 +500,12 @@ Manager
 - 周期对账：每 `telephony.reconcile_interval` 查询一次节点上的
   `show channels`，本地存在但远端已不存在的 leg 会被合成 DESTROY；
   查询失败或解析失败时不做任何清理；
+- ESL 重连对账：reader 重连后立即查询一次 `show channels`，绕过
+  `reconcile_grace` 强制关闭重连前创建、远端已不存在的 Call，原因记为
+  `NODE_RECONNECT`，不会向重启后的 FreeSWITCH 发送 `uuid_kill`；
+- ESL 重连孤儿清理：断线窗口内创建、且本地没有任何 leg 引用的 channel 由
+  `freeswitch.reconnect.orphan_policy` 处理；`hangup` 会以
+  `ORPHAN_RECOVERY` 挂断，重连后新建的通道不会被误杀；
 - primary leg HANGUP_COMPLETE 后 Call 进入 ending；所有 leg 结束后关闭，
   `telephony.primary_hangup_grace` 内没有 DESTROY 则兜底关闭；
 - 通话超过 `telephony.max_call_duration` 后强制关闭，end reason 为

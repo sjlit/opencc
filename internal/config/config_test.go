@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 const testJWTSecret = "test-secret-at-least-32-bytes-long!!"
@@ -49,6 +50,50 @@ freeswitch:
 	}
 	if cfg.Telephony.DefaultDomain != "default" {
 		t.Fatalf("unexpected default domain %q", cfg.Telephony.DefaultDomain)
+	}
+	if cfg.FreeSWITCH.Reconnect.OrphanPolicy != OrphanPolicyAlert {
+		t.Fatalf("unexpected orphan policy %q", cfg.FreeSWITCH.Reconnect.OrphanPolicy)
+	}
+	if cfg.FreeSWITCH.Reconnect.OrphanLookback.Duration == 0 ||
+		cfg.FreeSWITCH.Reconnect.OrphanSettle.Duration == 0 {
+		t.Fatalf("reconnect defaults not applied: %+v", cfg.FreeSWITCH.Reconnect)
+	}
+}
+
+func TestValidateReconnectOrphanPolicy(t *testing.T) {
+	base := func() *Config {
+		cfg := Default()
+		cfg.Database.DSN = "dsn"
+		cfg.Auth.JWT.Secret = testJWTSecret
+		cfg.FreeSWITCH.AllowNoNodes = true
+		return cfg
+	}
+
+	cfg := base()
+	cfg.FreeSWITCH.Reconnect.OrphanPolicy = "hangup"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("hangup policy rejected: %v", err)
+	}
+	if cfg.FreeSWITCH.Reconnect.OrphanPolicy != OrphanPolicyHangup {
+		t.Fatalf("policy = %q", cfg.FreeSWITCH.Reconnect.OrphanPolicy)
+	}
+
+	cfg = base()
+	cfg.FreeSWITCH.Reconnect.OrphanPolicy = "unknown"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected invalid orphan policy error")
+	}
+
+	cfg = base()
+	cfg.FreeSWITCH.Reconnect.OrphanLookback = Duration{Duration: -time.Second}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected negative orphan_lookback error")
+	}
+
+	cfg = base()
+	cfg.FreeSWITCH.Reconnect.OrphanSettle = Duration{Duration: -time.Second}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected negative orphan_settle error")
 	}
 }
 

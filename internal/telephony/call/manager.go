@@ -652,13 +652,45 @@ func (m *Manager) mapLegsLocked(event *esl.Event, key CallKey) {
 	}
 }
 
+// ReconcileOptions customizes one node reconciliation pass.
+type ReconcileOptions struct {
+	// Cause is written to synthetic CHANNEL_DESTROY events. Defaults to
+	// RECONCILE.
+	Cause string
+	// Force skips reconcileGrace. It is used immediately after an ESL
+	// reconnect where waiting 30 seconds would leave stale calls visible.
+	Force bool
+	// CreatedBefore, when non-zero, limits cleanup to Calls created before
+	// this time. This prevents a reconnect cleanup from closing calls created
+	// after the new connection was established.
+	CreatedBefore time.Time
+	// EndedAt is the synthetic leg hangup time. Defaults to time.Now().
+	EndedAt time.Time
+}
+
 // ReconcileNode closes legs that no longer exist on the node. liveLegs must
 // come from a successful channel listing; callers must not pass an empty set
 // after a failed query.
 func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
+	return m.ReconcileNodeWithOptions(node, liveLegs, ReconcileOptions{})
+}
+
+// ReconcileNodeWithOptions is ReconcileNode with explicit cleanup semantics.
+// It is used on ESL reconnect to close calls that belonged to a dead
+// FreeSWITCH instance without sending uuid_kill to the replacement instance.
+func (m *Manager) ReconcileNodeWithOptions(node string, liveLegs map[string]struct{}, opts ReconcileOptions) int {
 	type target struct {
 		call *Call
 		info CallInfo
+	}
+
+	cause := strings.TrimSpace(opts.Cause)
+	if cause == "" {
+		cause = "RECONCILE"
+	}
+	endedAt := opts.EndedAt
+	if endedAt.IsZero() {
+		endedAt = time.Now()
 	}
 
 	m.mutex.RLock()
@@ -667,8 +699,11 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 		if key.Node != node {
 			continue
 		}
+		if !opts.CreatedBefore.IsZero() && !call.CreatedAt().Before(opts.CreatedBefore) {
+			continue
+		}
 		info := call.Snapshot()
-		if info.StartedAt.IsZero() || time.Since(info.StartedAt) < m.reconcileGrace {
+		if !opts.Force && (info.StartedAt.IsZero() || time.Since(info.StartedAt) < m.reconcileGrace) {
 			continue
 		}
 		targets = append(targets, target{call: call, info: info})
@@ -682,7 +717,7 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 			if leg.State == string(LegEnded) {
 				continue
 			}
-			if !leg.StartedAt.IsZero() && time.Since(leg.StartedAt) < m.reconcileGrace {
+			if !opts.Force && !leg.StartedAt.IsZero() && time.Since(leg.StartedAt) < m.reconcileGrace {
 				continue
 			}
 			if _, ok := liveLegs[leg.LegID]; ok {
@@ -692,16 +727,20 @@ func (m *Manager) ReconcileNode(node string, liveLegs map[string]struct{}) int {
 			event.Node = node
 			event.Set("Event-Name", "CHANNEL_DESTROY")
 			event.Set("Unique-ID", leg.LegID)
-			event.Set("Hangup-Cause", "RECONCILE")
+			event.Set("Hangup-Cause", cause)
+			event.Set("Event-Date-Timestamp", strconv.FormatInt(endedAt.UnixMicro(), 10))
 			if err := item.call.Send(event); err != nil {
 				m.logger.Warn("reconcile event send failed",
 					"call_id", item.call.ID(), "node", node, "leg_id", leg.LegID, "error", err)
+				if opts.Force {
+					item.call.ForceCloseWithoutHangup(strings.ToLower(cause))
+				}
 				continue
 			}
 			m.devices.ReleaseLeg(LegKey{Node: node, ID: leg.LegID})
 			m.notifyCallEvent(item.call.Key(), event)
 			m.logger.Info("reconcile: closing missing leg",
-				"call_id", item.call.ID(), "node", node, "leg_id", leg.LegID)
+				"call_id", item.call.ID(), "node", node, "leg_id", leg.LegID, "cause", cause)
 			sent = true
 		}
 		if sent {

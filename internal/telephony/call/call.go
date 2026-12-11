@@ -62,6 +62,7 @@ type Call struct {
 	callee      string
 	domain      string
 	direction   string
+	createdAt   time.Time
 	startedAt   time.Time
 	answeredAt  time.Time
 	hangupAt    time.Time
@@ -81,6 +82,10 @@ type Call struct {
 	forceReason atomic.Value
 	forceOnce   sync.Once
 	endReason   string
+	// skipForceHangup is set when the FreeSWITCH instance is known to be gone
+	// (for example after an ESL reconnect that found no live channels).
+	// Closing such a call must not send uuid_kill to the new instance.
+	skipForceHangup atomic.Bool
 
 	closeOnce sync.Once
 	onClose   func(*Call, CallInfo)
@@ -109,6 +114,7 @@ func newCall(ctx context.Context, key CallKey, domain string, startedAt time.Tim
 		cancel:      cancel,
 		state:       StateInitiated,
 		domain:      NormalizeDomain(domain),
+		createdAt:   time.Now(),
 		startedAt:   startedAt,
 		legs:        make(map[string]*leg),
 		closeGrace:  closeGrace,
@@ -149,6 +155,25 @@ func (c *Call) ForceClose(reason string) {
 	})
 	c.signalClose()
 }
+
+// ForceCloseWithoutHangup closes the local Call without marking active legs as
+// force-closed. It is used when FreeSWITCH has restarted and the old channel
+// UUIDs no longer exist; sending uuid_kill would only produce noisy errors.
+func (c *Call) ForceCloseWithoutHangup(reason string) {
+	c.skipForceHangup.Store(true)
+	if reason != "" {
+		c.forceReason.Store(reason)
+	}
+	c.forceOnce.Do(func() {
+		metrics.Counter("call_force_closed_total", map[string]string{"reason": reason}).Add(1)
+	})
+	c.signalClose()
+}
+
+// CreatedAt is the local opencc creation time. It is deliberately not the
+// FreeSWITCH event timestamp: reconnect cleanup uses it to distinguish calls
+// that existed before a reconnect from calls created afterwards.
+func (c *Call) CreatedAt() time.Time { return c.createdAt }
 
 func (c *Call) Key() CallKey { return c.key }
 func (c *Call) ID() string   { return c.key.ID }
@@ -634,6 +659,14 @@ func (c *Call) close() {
 
 		now := time.Now()
 		forced := c.forcedClose.Load()
+		skipHangup := c.skipForceHangup.Load()
+		forceCause := "FORCED_CLOSE"
+		if skipHangup {
+			forceCause = "NODE_RECONNECT"
+			if reason, _ := c.forceReason.Load().(string); reason != "" {
+				forceCause = strings.ToUpper(reason)
+			}
+		}
 		if forced {
 			c.endReason = "max_duration"
 			if c.hangupCause == "" {
@@ -648,7 +681,7 @@ func (c *Call) close() {
 			}
 			remaining++
 			l.state = LegEnded
-			l.forceClose = true
+			l.forceClose = !skipHangup
 			if l.hangupAt.IsZero() {
 				l.hangupAt = now
 			}
@@ -656,16 +689,16 @@ func (c *Call) close() {
 				l.destroyedAt = now
 			}
 			if l.hangupCause == "" {
-				l.hangupCause = "FORCED_CLOSE"
+				l.hangupCause = forceCause
 			}
 		}
 		if remaining > 0 {
 			if c.hangupCause == "" {
-				c.hangupCause = "FORCED_CLOSE"
+				c.hangupCause = forceCause
 			}
-			// A graceful close with live legs is a forced timeout. Shutdown
-			// and max-duration keep their explicit reasons.
-			if !forced && c.endReason != "shutdown" {
+			// A graceful close with live legs is a forced timeout. Shutdown,
+			// max-duration and node-reconnect keep their explicit reasons.
+			if !forced && !skipHangup && c.endReason != "shutdown" {
 				c.endReason = "timeout"
 			}
 		}
@@ -815,6 +848,10 @@ func normalizeEndReason(cause string) string {
 		return "canceled"
 	case "ALLOTTED_TIMEOUT", "RECOVERY_ON_TIMER_EXPIRE":
 		return "timeout"
+	case "NODE_RECONNECT", "FS_RESTART":
+		return "node_reconnect"
+	case "ORPHAN_RECOVERY":
+		return "orphan_recovery"
 	default:
 		return "failed"
 	}

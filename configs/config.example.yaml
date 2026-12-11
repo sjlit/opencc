@@ -30,6 +30,15 @@ freeswitch:
   heartbeat_timeout: 60s
   reconnect_min: 1s
   reconnect_max: 10s
+  # ESL 重连后的孤儿通道策略：
+  # alert  = 只记录日志和指标；
+  # hangup = 挂断“断线窗口内创建且 opencc 从未跟踪到”的通道；
+  # ignore = 完全忽略。
+  # 旧 Call 的清理不依赖该开关：重连后会对 show channels 做一次强制对账。
+  reconnect:
+    orphan_policy: alert
+    orphan_lookback: 5s
+    orphan_settle: 2s
   allow_no_nodes: false
   nodes:
     - name: fs1

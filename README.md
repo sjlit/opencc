@@ -49,6 +49,20 @@ domain 与 node 的关系：
   `metrics.allow_all: true`（仅内网）；
 - 配置使用严格 YAML 解析，拼错的配置项会直接启动失败。
 
+ESL 重连处理：
+
+- 每次 ESL reader 重连都会立即查询该节点的 `show channels as json`，并绕过
+  `telephony.reconcile_grace` 做一次强制对账；不再等待 30 秒周期任务；
+- 本地 Call 的 leg 不在远端 channel 列表中时，以 `NODE_RECONNECT` 原因关闭，
+  不向重启后的 FreeSWITCH 发 `uuid_kill`；
+- FreeSWITCH 重启窗口内创建、但 opencc 从未收到 `CHANNEL_CREATE` 的通道由
+  `freeswitch.reconnect.orphan_policy` 处理：
+  - `alert`：只记录日志和指标；
+  - `hangup`：挂断这些孤儿通道，原因 `ORPHAN_RECOVERY`；
+  - `ignore`：忽略；
+- `orphan_lookback` / `orphan_settle` 用来吸收事件丢失和节点间时钟偏差；
+  重连后新建的通道不会被误杀。
+
 ## 技术栈
 
 - Go 1.27.1

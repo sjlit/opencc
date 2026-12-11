@@ -52,9 +52,10 @@ type (
 	EdgeConfig  = edge.Config
 	EdgeHeaders = edge.HeaderNames
 
-	Manager        = call.Manager
-	ManagerOptions = call.ManagerOptions
-	Call           = call.Call
+	Manager          = call.Manager
+	ManagerOptions   = call.ManagerOptions
+	Call             = call.Call
+	ReconcileOptions = call.ReconcileOptions
 
 	Service          = control.Service
 	ServiceOptions   = control.ServiceOptions

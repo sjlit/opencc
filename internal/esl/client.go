@@ -37,12 +37,15 @@ var defaultSubscriptions = []string{
 }
 
 type Stats struct {
-	Name           string    `json:"name"`
-	Addr           string    `json:"addr"`
-	Connected      bool      `json:"connected"`
-	WriterCount    int       `json:"writer_count"`
-	LastEventAt    time.Time `json:"last_event_at"`
-	ReconnectCount int64     `json:"reconnect_count"`
+	Name                      string    `json:"name"`
+	Addr                      string    `json:"addr"`
+	Connected                 bool      `json:"connected"`
+	WriterCount               int       `json:"writer_count"`
+	LastEventAt               time.Time `json:"last_event_at"`
+	LastEventBeforeDisconnect time.Time `json:"last_event_before_disconnect"`
+	ConnectedAt               time.Time `json:"connected_at"`
+	DisconnectedAt            time.Time `json:"disconnected_at"`
+	ReconnectCount            int64     `json:"reconnect_count"`
 }
 
 type Client struct {
@@ -58,10 +61,13 @@ type Client struct {
 	reader    *connection
 	connected atomic.Bool
 
-	lastEvent      atomic.Int64
-	lastHeartbeat  atomic.Int64
-	reconnectCount atomic.Int64
-	writerCount    atomic.Int32
+	lastEvent                 atomic.Int64
+	lastHeartbeat             atomic.Int64
+	lastEventBeforeDisconnect atomic.Int64
+	connectedAt               atomic.Int64
+	disconnectedAt            atomic.Int64
+	reconnectCount            atomic.Int64
+	writerCount               atomic.Int32
 
 	reconnectMutex sync.Mutex
 	reconnecting   bool
@@ -162,13 +168,31 @@ func (c *Client) Stats() Stats {
 	if last > 0 {
 		lastAt = time.Unix(0, last)
 	}
+	beforeDisconnect := c.lastEventBeforeDisconnect.Load()
+	var lastBeforeDisconnect time.Time
+	if beforeDisconnect > 0 {
+		lastBeforeDisconnect = time.Unix(0, beforeDisconnect)
+	}
+	connected := c.connectedAt.Load()
+	var connectedAt time.Time
+	if connected > 0 {
+		connectedAt = time.Unix(0, connected)
+	}
+	disconnected := c.disconnectedAt.Load()
+	var disconnectedAt time.Time
+	if disconnected > 0 {
+		disconnectedAt = time.Unix(0, disconnected)
+	}
 	return Stats{
-		Name:           c.opts.Name,
-		Addr:           c.opts.Addr,
-		Connected:      c.connected.Load(),
-		WriterCount:    int(c.writerCount.Load()),
-		LastEventAt:    lastAt,
-		ReconnectCount: c.reconnectCount.Load(),
+		Name:                      c.opts.Name,
+		Addr:                      c.opts.Addr,
+		Connected:                 c.connected.Load(),
+		WriterCount:               int(c.writerCount.Load()),
+		LastEventAt:               lastAt,
+		LastEventBeforeDisconnect: lastBeforeDisconnect,
+		ConnectedAt:               connectedAt,
+		DisconnectedAt:            disconnectedAt,
+		ReconnectCount:            c.reconnectCount.Load(),
 	}
 }
 
@@ -229,6 +253,7 @@ func (c *Client) connectReader() error {
 	old := c.reader
 	c.reader = conn
 	c.connected.Store(true)
+	c.connectedAt.Store(time.Now().UnixNano())
 	c.lastEvent.Store(time.Now().UnixNano())
 	// A new reader must not inherit the previous connection's heartbeat
 	// timestamp, or the watchdog would reconnect immediately until the first
@@ -296,6 +321,10 @@ func (c *Client) readerDown(conn *connection) {
 	}
 	c.reader = nil
 	c.connected.Store(false)
+	c.disconnectedAt.Store(time.Now().UnixNano())
+	if last := c.lastEvent.Load(); last > 0 {
+		c.lastEventBeforeDisconnect.Store(last)
+	}
 	c.mutex.Unlock()
 	_ = conn.close()
 	if c.closed.Load() || c.ctx.Err() != nil {
