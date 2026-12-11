@@ -504,6 +504,12 @@ func (c *Config) Validate() error {
 	if c.FreeSWITCH.Reconnect.OrphanSettle.Duration == 0 {
 		c.FreeSWITCH.Reconnect.OrphanSettle = Duration{2 * time.Second}
 	}
+	// ChannelInfo.CreatedEpoch is second-precision. A settle shorter than one
+	// second can make a channel created after reconnect look like it was
+	// created before the cutoff. Keep the cleanup window conservative.
+	if c.FreeSWITCH.Reconnect.OrphanSettle.Duration < time.Second {
+		return fmt.Errorf("freeswitch.reconnect.orphan_settle must be at least 1s")
+	}
 	if c.Telephony.PrimaryHangupGrace.Duration < 0 ||
 		c.Telephony.MaxCallDuration.Duration < 0 ||
 		c.Telephony.ReconcileInterval.Duration < 0 ||

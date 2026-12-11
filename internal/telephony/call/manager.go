@@ -306,8 +306,20 @@ func (m *Manager) notifyCallEvent(key CallKey, event *esl.Event) {
 	}
 }
 
-func (m *Manager) notifyCallClosed(key CallKey) {
-	for _, sink := range m.eventSinksRef() {
+func (m *Manager) notifyCallClosed(key CallKey, reason string) {
+	sinks := m.eventSinksRef()
+	// Notify reason-aware sinks first. ACD needs the final reason before
+	// FlowActor shutdown calls Handle.Cancel, otherwise the queue attempt is
+	// recorded as canceled instead of node_restart.
+	for _, sink := range sinks {
+		if reasonSink, ok := sink.(CallClosedReasonSink); ok {
+			m.invokeSink(sink, func() { reasonSink.CallClosedWithReason(key, reason) })
+		}
+	}
+	for _, sink := range sinks {
+		if _, ok := sink.(CallClosedReasonSink); ok {
+			continue
+		}
 		m.invokeSink(sink, func() { sink.CallClosed(key) })
 	}
 }
@@ -766,7 +778,7 @@ func (m *Manager) onCallClosed(call *Call, info CallInfo) {
 	m.pruneClosedLocked()
 	m.mutex.Unlock()
 	m.devices.ReleaseCall(key)
-	m.notifyCallClosed(key)
+	m.notifyCallClosed(key, info.EndReason)
 	if m.forceHangup != nil {
 		m.forceWG.Add(1)
 		go func() {

@@ -1286,3 +1286,87 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 		t.Fatalf("support overflow = %d, want 1", state.Stats.Overflow)
 	}
 }
+
+func TestQueueNodeReconnectMarksAttemptNodeRestart(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait: 5 * time.Second,
+		Members: nil,
+	})
+	h.createCaller(t, "call-node-restart", "leg-node-restart")
+	done := make(chan error, 1)
+	if _, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-node-restart"},
+		CallerLegID: "leg-node-restart",
+		Domain:      "ssa.dialme.cn",
+		QueueName:   "support",
+		OnDone:      func(err error) { done <- err },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, func() bool {
+		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		return err == nil && state.WaitingCalls == 1
+	})
+
+	h.acd.CallClosedWithReason(telephony.CallKey{Node: "fs1", ID: "call-node-restart"}, "node_reconnect")
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrQueueCanceled) {
+			t.Fatalf("queue result = %v, want ErrQueueCanceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter was not canceled after node restart")
+	}
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.WaitingCalls != 0 || state.Stats.NodeRestart != 1 || state.Stats.Abandoned != 0 {
+		t.Fatalf("unexpected queue state after node restart: %+v", state)
+	}
+	found := false
+	for _, attempt := range h.attemptSink.all() {
+		if attempt.Finished && attempt.Result == QueueAttemptNodeRestart {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("queue attempt did not record node_restart: %+v", h.attemptSink.all())
+	}
+}
+
+func TestQueueNodeRestartMarkerSurvivesHandleCancel(t *testing.T) {
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait: 5 * time.Second,
+		Members: nil,
+	})
+	h.createCaller(t, "call-node-cancel", "leg-node-cancel")
+	handle, err := h.acd.Enqueue(h.ctx, Request{
+		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-node-cancel"},
+		CallerLegID: "leg-node-cancel",
+		Domain:      "ssa.dialme.cn",
+		QueueName:   "support",
+		OnDone:      func(error) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.acd.MarkNodeRestartCalls(map[telephony.CallKey]struct{}{
+		{Node: "fs1", ID: "call-node-cancel"}: {},
+	})
+	handle.Cancel()
+
+	waitFor(t, time.Second, func() bool {
+		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		return err == nil && state.WaitingCalls == 0
+	})
+	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Stats.NodeRestart != 1 || state.Stats.Abandoned != 0 {
+		t.Fatalf("unexpected stats after handle cancel: %+v", state.Stats)
+	}
+}

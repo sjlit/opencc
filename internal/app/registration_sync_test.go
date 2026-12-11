@@ -306,3 +306,69 @@ func TestIsGoneChannelError(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileNodeAfterReconnectRetriesChannelListing(t *testing.T) {
+	server, err := fake.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	var attempts atomic.Int32
+	server.APIHandler = func(command string) (string, error) {
+		if command == "show channels as json" {
+			if attempts.Add(1) == 1 {
+				return "", fmt.Errorf("temporary channel query failure")
+			}
+			return `{"row_count":0}`, nil
+		}
+		return "OK", nil
+	}
+
+	ctx := t.Context()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	previousDelay := reconnectChannelQueryRetryDelay
+	reconnectChannelQueryRetryDelay = time.Millisecond
+	t.Cleanup(func() { reconnectChannelQueryRetryDelay = previousDelay })
+	client := esl.NewClient(esl.Options{
+		Name: "fs1", Addr: server.Addr(), Password: "test",
+		EventBuffer: 8, WriterPool: 1, CommandTimeout: time.Second, Logger: logger,
+	})
+	if err = client.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	calls := telephony.NewManager(ctx, logger)
+	defer calls.Close()
+	app := &App{cfg: config.Default(), logger: logger, calls: calls, nodes: nil}
+	channels, err := app.queryNodeChannelsWithRetry(ctx, client)
+	if err != nil {
+		t.Fatalf("channel query retry failed: %v", err)
+	}
+	if len(channels) != 0 {
+		t.Fatalf("channels = %d, want 0", len(channels))
+	}
+	if attempts.Load() < 2 {
+		t.Fatalf("attempts = %d, want at least 2", attempts.Load())
+	}
+}
+
+func TestStaleCallKeysMarksOnlyCallsWithMissingActiveLegs(t *testing.T) {
+	calls := []telephony.CallInfo{
+		{CallID: "missing", Node: "fs1", Legs: []telephony.LegInfo{{LegID: "missing-leg", State: string(telephony.LegBridged)}}},
+		{CallID: "live", Node: "fs1", Legs: []telephony.LegInfo{{LegID: "live-leg", State: string(telephony.LegBridged)}}},
+		{CallID: "partial", Node: "fs1", Legs: []telephony.LegInfo{
+			{LegID: "missing-leg-2", State: string(telephony.LegBridged)},
+			{LegID: "live-leg-2", State: string(telephony.LegBridged)},
+		}},
+		{CallID: "ended", Node: "fs1", Legs: []telephony.LegInfo{{LegID: "ended-leg", State: string(telephony.LegEnded)}}},
+	}
+	stale := staleCallKeys(calls, map[string]struct{}{"live-leg": {}, "live-leg-2": {}})
+	if len(stale) != 1 {
+		t.Fatalf("stale = %v, want only missing", stale)
+	}
+	if _, ok := stale[telephony.CallKey{Node: "fs1", ID: "missing"}]; !ok {
+		t.Fatalf("missing call not marked: %v", stale)
+	}
+}

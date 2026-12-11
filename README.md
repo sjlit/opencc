@@ -61,7 +61,8 @@ ESL 重连处理：
   - `hangup`：挂断这些孤儿通道，原因 `ORPHAN_RECOVERY`；
   - `ignore`：忽略；
 - `orphan_lookback` / `orphan_settle` 用来吸收事件丢失和节点间时钟偏差；
-  重连后新建的通道不会被误杀。
+  `orphan_settle` 最小 1s（`created_epoch` 只有秒级精度），重连后新建的通道
+  不会被误杀。
 
 ## 技术栈
 

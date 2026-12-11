@@ -38,6 +38,7 @@ freeswitch:
   reconnect:
     orphan_policy: alert
     orphan_lookback: 5s
+    # FreeSWITCH 的 created_epoch 只有秒级精度，settle 最小 1s。
     orphan_settle: 2s
   allow_no_nodes: false
   nodes:

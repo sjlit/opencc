@@ -7,14 +7,15 @@ import (
 )
 
 type (
-	State         = types.State
-	LegState      = types.LegState
-	CallKey       = types.CallKey
-	LegKey        = types.LegKey
-	CallSink      = types.CallSink
-	CallEventSink = types.CallEventSink
-	LegInfo       = types.LegInfo
-	CallInfo      = types.CallInfo
+	State                = types.State
+	LegState             = types.LegState
+	CallKey              = types.CallKey
+	LegKey               = types.LegKey
+	CallSink             = types.CallSink
+	CallEventSink        = types.CallEventSink
+	CallClosedReasonSink = types.CallClosedReasonSink
+	LegInfo              = types.LegInfo
+	CallInfo             = types.CallInfo
 
 	DeviceRegistry = registry.DeviceRegistry
 	DeviceBinding  = registry.DeviceBinding

@@ -616,7 +616,8 @@ GET /api/v1/queues/{name}/state
     "answered": 5,
     "abandoned": 1,
     "timeout": 2,
-    "overflow": 1
+    "overflow": 1,
+    "node_restart": 0
   }
 }
 ```
@@ -625,7 +626,7 @@ GET /api/v1/queues/{name}/state
 - `max_waiting_calls` 是当前生效的等待上限（`0` 自动值解析后的结果；`-1` 表示不限制）；
 - `assigned_agents` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
 - `agents.total` 只统计 enabled 的队列成员；`available` 表示当前可被 ACD 分配；
-- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；
+- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；
 - `longest_wait_seconds` 是当前 waiting_calls 中最长等待秒数。
 
 队列错误码：
@@ -1258,7 +1259,7 @@ GET /api/v1/cdr/queue-attempts
 - `from`、`to`：按 `enqueued_epoch` 过滤；
 - 分页参数与 calls 列表一致；
 - `result` 取值：`in_progress`、`answered`、`abandoned`、`timeout`、
-  `overflow`、`canceled`、`unavailable`、`error`、`interrupted`。
+  `overflow`、`canceled`、`unavailable`、`node_restart`、`error`、`interrupted`。
 
 ```json
 {

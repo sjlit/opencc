@@ -732,3 +732,40 @@ func TestCallerDeviceBindingKeepsFirstActiveCall(t *testing.T) {
 		t.Fatalf("caller binding = %+v, ok=%v", binding, ok)
 	}
 }
+
+type closeOrderSink struct {
+	order chan<- string
+	name  string
+}
+
+func (s closeOrderSink) CallEvent(CallKey, *esl.Event) {}
+func (s closeOrderSink) CallClosed(CallKey) {
+	s.order <- s.name + "-base"
+}
+
+type closeOrderReasonSink struct {
+	closeOrderSink
+}
+
+func (s closeOrderReasonSink) CallClosedWithReason(CallKey, string) {
+	s.order <- s.name + "-reason"
+}
+
+func TestManagerNotifiesReasonSinkBeforeBaseSinks(t *testing.T) {
+	ctx := t.Context()
+	order := make(chan string, 2)
+	mgr := NewManager(ctx, testLogger())
+	defer mgr.Close()
+	mgr.SetEventSink(closeOrderSink{order: order, name: "flow"})
+	mgr.AddEventSink(closeOrderReasonSink{closeOrderSink{order: order, name: "acd"}})
+
+	mgr.HandleEvent(event("CHANNEL_CREATE", "leg-order", "call-order"))
+	waitFor(t, time.Second, func() bool { return mgr.Count() == 1 })
+	mgr.HandleEvent(event("CHANNEL_DESTROY", "leg-order", "call-order"))
+
+	first := <-order
+	second := <-order
+	if first != "acd-reason" || second != "flow-base" {
+		t.Fatalf("close order = [%s %s], want [acd-reason flow-base]", first, second)
+	}
+}

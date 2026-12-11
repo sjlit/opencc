@@ -91,6 +91,12 @@ func TestValidateReconnectOrphanPolicy(t *testing.T) {
 	}
 
 	cfg = base()
+	cfg.FreeSWITCH.Reconnect.OrphanSettle = Duration{Duration: 500 * time.Millisecond}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected orphan_settle below 1s error")
+	}
+
+	cfg = base()
 	cfg.FreeSWITCH.Reconnect.OrphanSettle = Duration{Duration: -time.Second}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected negative orphan_settle error")

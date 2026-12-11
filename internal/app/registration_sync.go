@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -54,10 +55,9 @@ func (a *App) reconcileNodeAfterReconnect(ctx context.Context, nodeName string) 
 	if connectedAt.IsZero() {
 		connectedAt = time.Now()
 	}
-	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	channels, err := client.Channels(queryCtx)
-	cancel()
+	channels, err := a.queryNodeChannelsWithRetry(ctx, client)
 	if err != nil {
+		metrics.Counter("node_reconnect_channel_query_failures_total", map[string]string{"node": nodeName}).Add(1)
 		a.logger.Warn("reconnect channel listing failed; skip call cleanup",
 			"node", nodeName, "error", err)
 		return
@@ -79,6 +79,13 @@ func (a *App) reconcileNodeAfterReconnect(ctx context.Context, nodeName string) 
 	if endedAt.IsZero() {
 		endedAt = connectedAt
 	}
+	if a.acdMgr != nil {
+		// Mark before synthetic DESTROY events reach FlowActor; its shutdown
+		// can cancel queue handles before CallClosedWithReason arrives.
+		// Only calls with missing channels are marked; a live queue call that
+		// survived a transient reconnect keeps its normal abandon semantics.
+		a.acdMgr.MarkNodeRestartCalls(staleCallKeys(a.calls.Snapshots("", nodeName), live))
+	}
 	removed := a.calls.ReconcileNodeWithOptions(nodeName, live, telephony.ReconcileOptions{
 		Cause:         "NODE_RECONNECT",
 		Force:         true,
@@ -91,6 +98,42 @@ func (a *App) reconcileNodeAfterReconnect(ctx context.Context, nodeName string) 
 		a.logger.Info("reconnect cleanup closed stale calls", "node", nodeName, "calls", removed)
 	}
 	a.cleanupOrphanChannels(ctx, nodeName, client, channels, stats, connectedAt)
+}
+
+const reconnectChannelQueryAttempts = 3
+
+var reconnectChannelQueryRetryDelay = 500 * time.Millisecond
+
+// queryNodeChannelsWithRetry retries a transient channel listing failure. A
+// reader reconnect often races the writer-pool reset, so a single API timeout
+// must not permanently skip stale-call and orphan cleanup for this reconnect.
+func (a *App) queryNodeChannelsWithRetry(ctx context.Context, client *esl.Client) ([]esl.ChannelInfo, error) {
+	if client == nil {
+		return nil, errors.New("esl client is nil")
+	}
+	delay := reconnectChannelQueryRetryDelay
+	var lastErr error
+	for attempt := 1; attempt <= reconnectChannelQueryAttempts; attempt++ {
+		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		channels, err := client.Channels(queryCtx)
+		cancel()
+		if err == nil {
+			return channels, nil
+		}
+		lastErr = err
+		if attempt == reconnectChannelQueryAttempts {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		if delay < 2*time.Second {
+			delay *= 2
+		}
+	}
+	return nil, lastErr
 }
 
 // cleanupOrphanChannels handles channels that appeared while opencc was not
@@ -125,6 +168,11 @@ func (a *App) cleanupOrphanChannels(
 	}
 	lookback := a.cfg.FreeSWITCH.Reconnect.OrphanLookback.Duration
 	settle := a.cfg.FreeSWITCH.Reconnect.OrphanSettle.Duration
+	if settle < time.Second {
+		// ChannelInfo.CreatedEpoch is second-precision. Never use a window
+		// narrower than one second even if a caller skipped config.Validate.
+		settle = time.Second
+	}
 	lower := disconnectedAt.Add(-lookback)
 	upper := connectedAt.Add(-settle)
 	if !lower.Before(upper) {
@@ -219,6 +267,34 @@ func isGoneChannelError(err error) bool {
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "invalid session id") ||
 		strings.Contains(message, "no such channel")
+}
+
+// staleCallKeys returns local Calls whose active legs are all missing from the
+// current channel list. These calls are the ones reconnect cleanup is about to
+// close; ACD uses the set to distinguish node restart from caller abandonment
+// even if FlowActor cancels its queue handle first. Calls with at least one
+// live leg are intentionally left out so a surviving queue call keeps normal
+// abandon semantics.
+func staleCallKeys(calls []telephony.CallInfo, live map[string]struct{}) map[telephony.CallKey]struct{} {
+	result := make(map[telephony.CallKey]struct{})
+	for _, info := range calls {
+		hasActive := false
+		allMissing := true
+		for _, leg := range info.Legs {
+			if leg.State == string(telephony.LegEnded) {
+				continue
+			}
+			hasActive = true
+			if _, ok := live[leg.LegID]; ok {
+				allMissing = false
+				break
+			}
+		}
+		if hasActive && allMissing {
+			result[telephony.CallKey{Node: info.Node, ID: info.CallID}] = struct{}{}
+		}
+	}
+	return result
 }
 
 const (
