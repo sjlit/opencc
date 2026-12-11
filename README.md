@@ -16,7 +16,8 @@ domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 `telephony.DeviceRegistry` 持有。队列定义和成员
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
-（`tts_commandline` + 模板）；流程 CRUD/reload 和 inbound route 已接入，
+（`tts_commandline` + 模板）；流程 CRUD/reload/validate（typed lint + fallback）
+和 inbound route 已接入，
 分机 SIP 注册状态、设备 CRUD、动态 directory、trunk/outbound route、动态
 `sofia.conf` gateway、配置快照和队列实时状态 API 已接入。CDR 已扩展为
 `cdr_calls` + `cdr_legs` + `cdr_queue_attempts` + `cdr_flows`，主单区分系统

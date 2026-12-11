@@ -2,24 +2,10 @@ package ivr
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 )
 
 var ErrFlowNotFound = errors.New("flow not found")
-
-var knownRunables = map[string]struct{}{
-	"start":      {},
-	"playback":   {},
-	"menu":       {},
-	"getdigit":   {},
-	"condition":  {},
-	"assignment": {},
-	"sleep":      {},
-	"transfer":   {},
-	"hangup":     {},
-	"queue":      {},
-}
 
 const (
 	ResultSuccess  = "@success"
@@ -44,6 +30,14 @@ func (f *Flow) StartNode() *Node {
 	return &f.Nodes[0]
 }
 
+// FallbackNode returns the flow-level fallback node, if configured.
+func (f *Flow) FallbackNode() *Node {
+	if f == nil || f.Fallback == "" {
+		return nil
+	}
+	return f.Node(f.Fallback)
+}
+
 func (f *Flow) Node(id string) *Node {
 	if f == nil {
 		return nil
@@ -56,48 +50,15 @@ func (f *Flow) Node(id string) *Node {
 	return nil
 }
 
+// Validate checks the runtime-safe contract of a flow. It is intentionally
+// stricter about types and required arguments than the old structural check,
+// but it does not apply publish-time policy (see Lint).
 func (f *Flow) Validate() error {
-	if f == nil || len(f.Nodes) == 0 {
-		return fmt.Errorf("flow has no nodes")
+	issues := f.validateStructure()
+	if len(issues) == 0 {
+		return nil
 	}
-	if f.Start != "" && f.Node(f.Start) == nil {
-		return fmt.Errorf("flow start node %q not found", f.Start)
-	}
-	seen := make(map[string]struct{}, len(f.Nodes))
-	for i := range f.Nodes {
-		node := &f.Nodes[i]
-		if node.ID == "" {
-			return fmt.Errorf("flow node at index %d has no id", i)
-		}
-		if _, ok := seen[node.ID]; ok {
-			return fmt.Errorf("duplicate flow node %q", node.ID)
-		}
-		seen[node.ID] = struct{}{}
-	}
-	for i := range f.Nodes {
-		node := &f.Nodes[i]
-		if node.Runnable == "" {
-			return fmt.Errorf("flow node %q has no runnable", node.ID)
-		}
-		if _, ok := knownRunables[node.Runnable]; !ok {
-			return fmt.Errorf("flow node %q has unknown runnable %q", node.ID, node.Runnable)
-		}
-		if node.Runnable == "queue" {
-			value, ok := node.Arguments["queue_name"]
-			if !ok || strings.TrimSpace(fmt.Sprint(value)) == "" {
-				return fmt.Errorf("flow node %q queue is required", node.ID)
-			}
-		}
-		for _, next := range node.Transitions {
-			if strings.TrimSpace(next.Result) == "" {
-				return fmt.Errorf("flow node %q has empty next result", node.ID)
-			}
-			if f.Node(next.Next) == nil {
-				return fmt.Errorf("flow node %q references missing target %q", node.ID, next.Next)
-			}
-		}
-	}
-	return nil
+	return &ValidationError{Issues: issues}
 }
 
 func (f *Flow) Next(current *Node, result string) (*Node, bool) {
@@ -124,4 +85,19 @@ func (f *Flow) Next(current *Node, result string) (*Node, bool) {
 		}
 	}
 	return nil, false
+}
+
+// resultLabel bounds the metric label cardinality. DTMF results are chosen by
+// the caller and must not become Prometheus series; the raw value is still
+// stored in cdr_flows.result.
+func resultLabel(result string) string {
+	result = strings.TrimSpace(result)
+	switch result {
+	case ResultSuccess, ResultError, ResultTimeout, ResultOverflow, ResultHangup:
+		return result
+	}
+	if result == "" {
+		return "unknown"
+	}
+	return "input"
 }

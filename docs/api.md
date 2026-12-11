@@ -503,6 +503,7 @@ POST   /api/v1/flows/{flow_id}/versions
 PUT    /api/v1/flows/{flow_id}/versions/{version}/enabled
 DELETE /api/v1/flows/{flow_id}/versions/{version}
 POST   /api/v1/flows/{flow_id}/reload
+POST   /api/v1/flows/{flow_id}/validate
 ```
 
 创建流程：
@@ -513,10 +514,13 @@ POST /api/v1/flows
   "flow_id": "support",
   "name": "support ivr",
   "start": "start",
+  "fallback": "apology",
   "nodes": [
     {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
     {"id":"queue","runnable":"queue","arguments":{"queue_name":"support"},
-     "transitions":[{"result":"@timeout","next":"hangup"}]},
+     "transitions":[{"result":"@timeout","next":"apology"},{"result":"@error","next":"apology"}]},
+    {"id":"apology","runnable":"playback","arguments":{"sound":"spec/busy.wav"},
+     "transitions":[{"result":"@success","next":"hangup"},{"result":"@error","next":"hangup"}]},
     {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
   ]
 }
@@ -529,14 +533,51 @@ POST /api/v1/flows
 - 写操作成功后立即清缓存，新通话生效；进行中的 FlowActor 固定使用已加载版本；
 - `POST .../reload` 用于手工改库后强制清缓存；
 - 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
+- 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回。
+
+发布校验失败示例：
+
+```json
+{
+  "code": "FLOW_INVALID",
+  "message": "flow is invalid: play: NO_ERROR_EDGE: node can fail but has no @error transition and the flow has no fallback",
+  "request_id": "..."
+}
+```
+
+dry-run 校验：
+
+```http
+POST /api/v1/flows/{flow_id}/validate
+POST /api/v1/flows/{flow_id}/validate?version=2
+```
+
+- 带 JSON body 时校验提交的定义，不落库；
+- 不带 body 时校验已存储版本，默认最新 enabled 版本；
+- 始终返回 `200`（存储错误除外）：
+
+```json
+{
+  "flow_id": "support",
+  "valid": false,
+  "errors": [
+    {"node_id": "play", "code": "NO_ERROR_EDGE", "message": "..."}
+  ],
+  "warnings": [
+    {"node_id": "", "code": "NO_FALLBACK", "message": "..."}
+  ]
+}
+```
 
 流程错误码：
 
 - `404 FLOW_NOT_FOUND`：流程或版本不存在；
 - `409 FLOW_EXISTS`：同 domain 下 flow_id 已存在；
-- `400 FLOW_INVALID`：节点、目标、runnable 或 queue_name 参数非法；
+- `400 FLOW_INVALID`：结构/参数/lint 校验失败；
 - `503 FLOW_STORE_UNAVAILABLE`：流程存储未配置；
 - `500 FLOW_STORE_ERROR`：数据库或内部错误。
+
+节点参数、fallback 语义和 lint 规则见 `docs/flows.md`。
 
 ## 队列管理
 
@@ -1317,7 +1358,8 @@ GET /api/v1/cdr/queue-attempts
   `gateway_name`、`queue_attempt_id`、`queue_name`、`recording_id`、
   `bridged_at`、`bill_seconds`；
 - `queue_attempts`：每次排队的等待时长、结果和最终接听 leg；
-- `flows`：IVR 节点执行记录，`arguments` 为 JSON 时返回对象。
+- `flows`：IVR 节点执行记录，包含 `flow_id`、`flow_version`、`flow_node_id`、
+  `runnable`、`result`；`arguments` 为 JSON 时返回对象。
 
 `last_agent_user_id` 是最后一次接听坐席的用户 ID，`last_agent_device_number` 是对应设备；
 `last_queue_name` 是最后一次排队队列。`answered_at` 是系统/运营商应答时间，

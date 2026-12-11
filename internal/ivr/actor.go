@@ -50,6 +50,8 @@ type Actor struct {
 
 	stopOnce sync.Once
 	vars     map[string]string
+	// execute is a test seam; production always uses executeNode.
+	execute func(*Node) (string, bool)
 }
 
 func newActor(manager *Manager, key telephony.CallKey, domain, legID string, client *esl.Client, flow *Flow, logger *slog.Logger, sink FlowSink, connect ConnectService, queue QueueService) *Actor {
@@ -99,6 +101,9 @@ func (a *Actor) Send(event *esl.Event) {
 
 func (a *Actor) failAndHangup(cause string) {
 	a.Stop()
+	if a.client == nil {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -113,23 +118,37 @@ func (a *Actor) run() {
 	defer a.manager.actorDone(a.key, a)
 	defer a.cancel()
 
+	if a.execute == nil {
+		a.execute = a.executeNode
+	}
 	node := a.flow.StartNode()
 	if node == nil {
 		a.logger.Warn("flow has no start node", "call_id", a.key.ID, "flow_id", a.flow.ID)
+		a.recordFlowCompleted("no_start")
 		a.hangup("NORMAL_CLEARING")
 		return
 	}
 	steps := 0
+	fallbackUsed := false
 	for node != nil {
 		if steps >= maxFlowSteps {
 			a.logger.Warn("flow exceeded max steps", "call_id", a.key.ID, "flow_id", a.flow.ID, "steps", steps)
-			a.hangup("NORMAL_CLEARING")
+			if fallback, ok := a.routeFallback(&fallbackUsed, "max_steps"); ok {
+				node = fallback
+				steps = 0
+				continue
+			}
+			a.recordFlowCompleted("max_steps")
+			a.hangup(a.failureCause(fallbackUsed))
 			return
 		}
 		nodeStart := time.Now()
-		result, stop := a.executeNode(node)
+		result, stop := a.execute(node)
+		elapsed := time.Since(nodeStart)
 		a.recordNode(node, result, nodeStart)
+		recordNodeMetric(a.domain, a.flow, node, result, elapsed)
 		if stop {
+			a.recordFlowCompleted("finished")
 			return
 		}
 		next, ok := a.flow.Next(node, result)
@@ -142,12 +161,51 @@ func (a *Actor) run() {
 		)
 		if !ok {
 			a.logger.Warn("flow has no route", "call_id", a.key.ID, "flow_id", a.flow.ID, "node", node.ID, "result", result)
-			a.hangup("NORMAL_CLEARING")
+			if fallback, ok := a.routeFallback(&fallbackUsed, "no_route"); ok {
+				node = fallback
+				steps = 0
+				continue
+			}
+			if fallbackUsed {
+				a.recordFlowCompleted("fallback_failed")
+			} else {
+				a.recordFlowCompleted("no_route")
+			}
+			a.hangup(a.failureCause(fallbackUsed))
 			return
 		}
 		node = next
 		steps++
 	}
+	a.recordFlowCompleted("completed")
+}
+
+// routeFallback enters the flow-level fallback at most once. It returns false
+// when there is no fallback or it was already used.
+func (a *Actor) routeFallback(used *bool, reason string) (*Node, bool) {
+	if used == nil || *used {
+		return nil, false
+	}
+	fallback := a.flow.FallbackNode()
+	if fallback == nil {
+		return nil, false
+	}
+	*used = true
+	a.logger.Info("flow fallback", "call_id", a.key.ID, "flow_id", a.flow.ID,
+		"reason", reason, "node", fallback.ID)
+	recordFlowFallbackMetric(a.domain, a.flow, reason)
+	return fallback, true
+}
+
+func (a *Actor) failureCause(fallbackUsed bool) string {
+	if fallbackUsed {
+		return "FLOW_FALLBACK_FAILED"
+	}
+	return "NORMAL_CLEARING"
+}
+
+func (a *Actor) recordFlowCompleted(result string) {
+	recordFlowCompletedMetric(a.domain, a.flow, result)
 }
 
 func (a *Actor) recordNode(node *Node, result string, start time.Time) {
@@ -160,6 +218,8 @@ func (a *Actor) recordNode(node *Node, result string, start time.Time) {
 		Node:         a.key.Node,
 		CallID:       a.key.ID,
 		ExecID:       uuid.NewString(),
+		FlowID:       a.flow.ID,
+		FlowVersion:  a.flow.Version,
 		FlowNodeID:   node.ID,
 		Title:        node.Title,
 		Runnable:     node.Runnable,
@@ -203,6 +263,10 @@ func (a *Actor) playback(node *Node) (string, bool) {
 	sound := a.expand(argString(node.Arguments, "sound", ""))
 	if sound == "" {
 		a.logger.Warn("playback node missing sound", "call_id", a.key.ID, "node", node.ID)
+		return ResultError, false
+	}
+	if err := validateSoundValue(sound); err != nil {
+		a.logger.Warn("playback node invalid sound", "call_id", a.key.ID, "node", node.ID, "error", err)
 		return ResultError, false
 	}
 	token, ok := a.setToken()
@@ -253,34 +317,23 @@ func (a *Actor) playback(node *Node) (string, bool) {
 }
 
 func (a *Actor) getDigits(node *Node) (string, bool) {
-	sound := a.expand(argString(node.Arguments, "sound", ""))
-	if sound == "" {
-		a.logger.Warn("digit node missing sound", "call_id", a.key.ID, "node", node.ID)
+	args, err := a.buildDigitArgs(node)
+	if err != nil {
+		a.logger.Warn("digit node invalid arguments", "call_id", a.key.ID, "node", node.ID, "error", err)
 		return ResultError, false
 	}
-	storeVar := argString(node.Arguments, "store_variable", "result")
-	args := fmt.Sprintf("%d %d %d %d %s %s %s %s %s %d %s",
-		argInt(node.Arguments, "min", 1),
-		argInt(node.Arguments, "max", 1),
-		argInt(node.Arguments, "tries", 1),
-		argInt(node.Arguments, "timeout_ms", 5000),
-		argString(node.Arguments, "terminator", "#"),
-		sound,
-		a.expand(argString(node.Arguments, "invalid_sound", "silence_stream://250")),
-		storeVar,
-		argString(node.Arguments, "regexp", `\d+`),
-		argInt(node.Arguments, "digit_timeout_ms", 5000),
-		argString(node.Arguments, "transfer_on_failure", ""),
-	)
 	token, ok := a.setToken()
 	if !ok {
 		return ResultError, false
 	}
-	if err := a.client.Execute(a.ctx, a.legID, "play_and_get_digits", args); err != nil {
+	if err := a.client.Execute(a.ctx, a.legID, "play_and_get_digits", args.String()); err != nil {
 		a.logger.Warn("play_and_get_digits command failed", "call_id", a.key.ID, "node", node.ID, "error", err)
 		return ResultError, false
 	}
 	timeout := durationArg(node.Arguments, "node_timeout_seconds", defaultDigitTimeout)
+	if timeout <= 0 {
+		timeout = defaultDigitTimeout
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
@@ -305,14 +358,106 @@ func (a *Actor) getDigits(node *Node) (string, bool) {
 			if msg.event.Name() != "CHANNEL_EXECUTE_COMPLETE" || msg.event.Get("Application") != "play_and_get_digits" {
 				continue
 			}
-			digits := msg.event.Get("variable_" + storeVar)
+			digits := msg.event.Get("variable_" + args.StoreVariable)
 			if digits == "" {
 				return ResultTimeout, false
 			}
-			a.vars[storeVar] = digits
+			a.vars[args.StoreVariable] = digits
 			return digits, false
 		}
 	}
+}
+
+type digitArgs struct {
+	Min               int
+	Max               int
+	Tries             int
+	TimeoutMS         int
+	DigitTimeoutMS    int
+	Terminator        string
+	Sound             string
+	InvalidSound      string
+	StoreVariable     string
+	Regexp            string
+	TransferOnFailure string
+}
+
+func (d digitArgs) String() string {
+	return fmt.Sprintf("%d %d %d %d %s %s %s %s %s %d %s",
+		d.Min, d.Max, d.Tries, d.TimeoutMS, d.Terminator, d.Sound,
+		d.InvalidSound, d.StoreVariable, d.Regexp, d.DigitTimeoutMS,
+		d.TransferOnFailure,
+	)
+}
+
+// buildDigitArgs validates every positional argument before it reaches ESL.
+// An empty or malformed value would shift the remaining arguments.
+func (a *Actor) buildDigitArgs(node *Node) (digitArgs, error) {
+	args := digitArgs{
+		Min:               argInt(node.Arguments, "min", 1),
+		Max:               argInt(node.Arguments, "max", 1),
+		Tries:             argInt(node.Arguments, "tries", 1),
+		TimeoutMS:         argInt(node.Arguments, "timeout_ms", 5000),
+		DigitTimeoutMS:    argInt(node.Arguments, "digit_timeout_ms", 5000),
+		Terminator:        strings.TrimSpace(argString(node.Arguments, "terminator", "#")),
+		Sound:             strings.TrimSpace(a.expand(argString(node.Arguments, "sound", ""))),
+		InvalidSound:      strings.TrimSpace(a.expand(argString(node.Arguments, "invalid_sound", "silence_stream://250"))),
+		StoreVariable:     strings.TrimSpace(argString(node.Arguments, "store_variable", "result")),
+		Regexp:            strings.TrimSpace(argString(node.Arguments, "regexp", `\d+`)),
+		TransferOnFailure: strings.TrimSpace(argString(node.Arguments, "transfer_on_failure", "")),
+	}
+	if args.Sound == "" {
+		return args, fmt.Errorf("sound is required")
+	}
+	if err := validateSoundValue(args.Sound); err != nil {
+		return args, fmt.Errorf("sound %w", err)
+	}
+	if args.InvalidSound == "" {
+		args.InvalidSound = "silence_stream://250"
+	}
+	if err := validateSoundValue(args.InvalidSound); err != nil {
+		return args, fmt.Errorf("invalid_sound %w", err)
+	}
+	if args.StoreVariable == "" {
+		args.StoreVariable = "result"
+	}
+	if err := validateVariableName(args.StoreVariable); err != nil {
+		return args, fmt.Errorf("store_variable %w", err)
+	}
+	if args.Min < 1 || args.Min > 32 {
+		return args, fmt.Errorf("min must be between 1 and 32")
+	}
+	if args.Max < 1 || args.Max > 32 {
+		return args, fmt.Errorf("max must be between 1 and 32")
+	}
+	if args.Min > args.Max {
+		return args, fmt.Errorf("min must not exceed max")
+	}
+	if args.Tries < 1 || args.Tries > 10 {
+		return args, fmt.Errorf("tries must be between 1 and 10")
+	}
+	if args.TimeoutMS < 1000 || args.TimeoutMS > 60000 {
+		return args, fmt.Errorf("timeout_ms must be between 1000 and 60000")
+	}
+	if args.DigitTimeoutMS < 1000 || args.DigitTimeoutMS > 60000 {
+		return args, fmt.Errorf("digit_timeout_ms must be between 1000 and 60000")
+	}
+	if args.Terminator == "" {
+		args.Terminator = "#"
+	}
+	if !terminatorPattern.MatchString(args.Terminator) {
+		return args, fmt.Errorf("terminator must contain only digits, * and # (1-8 characters)")
+	}
+	if args.Regexp == "" {
+		args.Regexp = `\d+`
+	}
+	if err := validateRegexpValue(args.Regexp); err != nil {
+		return args, fmt.Errorf("regexp %w", err)
+	}
+	if args.TransferOnFailure != "" && !deviceTarget.MatchString(args.TransferOnFailure) {
+		return args, fmt.Errorf("transfer_on_failure is not a valid device number")
+	}
+	return args, nil
 }
 
 func (a *Actor) condition(node *Node) (string, bool) {
@@ -343,13 +488,24 @@ func (a *Actor) sleep(node *Node) (string, bool) {
 	}
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
-	select {
-	case <-a.stop:
-		return ResultHangup, true
-	case <-a.ctx.Done():
-		return ResultHangup, true
-	case <-timer.C:
-		return ResultSuccess, false
+	for {
+		select {
+		case <-a.stop:
+			return ResultHangup, true
+		case <-a.ctx.Done():
+			return ResultHangup, true
+		case <-timer.C:
+			return ResultSuccess, false
+		case msg := <-a.inbox:
+			// A long sleep must not let the actor inbox overflow. Drop events
+			// that cannot affect the sleep; only this leg hanging up matters.
+			if msg.event == nil {
+				continue
+			}
+			if isHangupEvent(msg.event) && msg.event.UniqueID() == a.legID {
+				return ResultHangup, true
+			}
+		}
 	}
 }
 
@@ -510,6 +666,9 @@ func (a *Actor) transfer(node *Node) (string, bool) {
 }
 
 func (a *Actor) setToken() (string, bool) {
+	if a.client == nil {
+		return "", false
+	}
 	token := uuid.NewString()
 	if _, err := a.client.API(a.ctx, "uuid_setvar "+a.legID+" cc_flow_exec "+token); err != nil {
 		a.logger.Warn("set flow token failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
@@ -520,6 +679,9 @@ func (a *Actor) setToken() (string, bool) {
 
 func (a *Actor) hangup(cause string) {
 	cause = normalizeHangupCause(cause)
+	if a.client == nil {
+		return
+	}
 	if _, err := a.client.API(a.ctx, "uuid_kill "+a.legID+" "+cause); err != nil {
 		a.logger.Warn("flow hangup failed", "call_id", a.key.ID, "leg_id", a.legID, "error", err)
 		return

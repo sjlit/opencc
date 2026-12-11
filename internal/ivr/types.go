@@ -16,12 +16,13 @@ type Node struct {
 }
 
 type Flow struct {
-	ID      string `json:"id"`
-	Domain  string `json:"domain,omitempty"`
-	Name    string `json:"name"`
-	Version int    `json:"version"`
-	Start   string `json:"start"`
-	Nodes   []Node `json:"nodes"`
+	ID       string `json:"id"`
+	Domain   string `json:"domain,omitempty"`
+	Name     string `json:"name"`
+	Version  int    `json:"version"`
+	Start    string `json:"start"`
+	Fallback string `json:"fallback,omitempty"`
+	Nodes    []Node `json:"nodes"`
 }
 
 type Engine interface {

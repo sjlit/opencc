@@ -389,10 +389,10 @@ FreeSWITCH 上已有的通话。当前只支持维护窗口重启，详见
 
 `cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
 leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在一起。
-`cdr_flows` 记录 `domain`、`fs_node` 和每次节点执行的 `exec_id`；唯一键
-`{fs_node, exec_id}` 保证 Writer 重试不会重复插入，同一节点在流程中循环执行
-仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，进程重启后至少
-保留已写入的部分。
+`cdr_flows` 记录 `domain`、`fs_node`、`flow_id`、`flow_version` 和每次节点执行的
+`exec_id`；唯一键 `{fs_node, exec_id}` 保证 Writer 重试不会重复插入，同一节点
+在流程中循环执行仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，
+进程重启后至少保留已写入的部分。
 
 `cdr_queue_attempts` 记录每次排队：ACD 在入队时生成 `queue_attempt_id`，
 通过 `cc_queue_attempt_id` 注入 agent leg；同一 attempt 内 A 未接、B 接听
@@ -485,7 +485,11 @@ Manager
   FlowActor 继续使用已加载的 `*Flow`；
 - 真机验证节点为 start/playback/menu/getdigit/condition/assignment/sleep/
   queue/transfer/hangup；
-- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、fs_node。
+- 流程发布前执行 typed `Validate` + `Lint`，支持 flow 级 fallback 和
+  `POST /flows/{id}/validate` dry-run；
+- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、
+  fs_node、flow_id/version；节点执行计数、耗时和 fallback 次数通过
+  `/metrics` 暴露。
 
 ## 动态配置与 trunk
 

@@ -131,6 +131,8 @@ type CDRQueueAttempt struct {
 
 type CDRFlow struct {
 	Node         string
+	FlowID       string
+	FlowVersion  int
 	FlowNodeID   string
 	Title        string
 	Runnable     string
@@ -488,6 +490,8 @@ func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callID stri
 	for _, row := range rows {
 		flows = append(flows, CDRFlow{
 			Node:         row.Node,
+			FlowID:       row.FlowID,
+			FlowVersion:  row.FlowVersion,
 			FlowNodeID:   row.FlowNodeID,
 			Title:        row.Title,
 			Runnable:     row.Runnable,

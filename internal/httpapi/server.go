@@ -383,6 +383,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("PUT /api/v1/flows/{flow_id}/versions/{version}/enabled", admin(s.handleFlowVersionEnabled))
 	api.HandleFunc("DELETE /api/v1/flows/{flow_id}/versions/{version}", admin(s.handleFlowVersionDelete))
 	api.HandleFunc("POST /api/v1/flows/{flow_id}/reload", admin(s.handleFlowReload))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/validate", admin(s.handleFlowValidate))
 	api.HandleFunc("POST /api/v1/queues", admin(s.handleQueueCreate))
 	api.HandleFunc("PUT /api/v1/queues/{name}", admin(s.handleQueueUpdate))
 	api.HandleFunc("DELETE /api/v1/queues/{name}", admin(s.handleQueueDelete))

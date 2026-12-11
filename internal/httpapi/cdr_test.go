@@ -226,13 +226,15 @@ func TestCDRDetailAPI(t *testing.T) {
 			UpdatedAt:     created,
 		}},
 		Flows: []store.CDRFlow{{
-			Node:       "fs1",
-			FlowNodeID: "start",
-			Title:      "start",
-			Runnable:   "start",
-			Arguments:  `{"seconds":5}`,
-			Result:     "success",
-			CreatedAt:  created,
+			Node:        "fs1",
+			FlowID:      "support",
+			FlowVersion: 2,
+			FlowNodeID:  "start",
+			Title:       "start",
+			Runnable:    "start",
+			Arguments:   `{"seconds":5}`,
+			Result:      "success",
+			CreatedAt:   created,
 		}},
 	}}
 	s := newCDRTestServer(storeFake)
@@ -257,6 +259,9 @@ func TestCDRDetailAPI(t *testing.T) {
 	if body.Call.CallID != "call-1" || len(body.Legs) != 1 ||
 		len(body.QueueAttempts) != 1 || len(body.Flows) != 1 {
 		t.Fatalf("unexpected detail: %+v", body)
+	}
+	if body.Flows[0].FlowID != "support" || body.Flows[0].FlowVersion != 2 {
+		t.Fatalf("unexpected flow metadata: %+v", body.Flows[0])
 	}
 	if body.QueueAttempts[0].Result != "answered" || body.QueueAttempts[0].WaitSeconds != 10 {
 		t.Fatalf("unexpected queue attempt: %+v", body.QueueAttempts[0])

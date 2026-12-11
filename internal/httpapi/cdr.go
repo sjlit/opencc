@@ -95,15 +95,17 @@ type cdrQueueAttemptResponse struct {
 }
 
 type cdrFlowResponse struct {
-	Node       string `json:"node"`
-	FlowNodeID string `json:"flow_node_id"`
-	Title      string `json:"title,omitempty"`
-	Runnable   string `json:"runnable,omitempty"`
-	Arguments  any    `json:"arguments,omitempty"`
-	Result     string `json:"result,omitempty"`
-	Error      string `json:"error,omitempty"`
-	StartedAt  string `json:"started_at,omitempty"`
-	EndedAt    string `json:"ended_at,omitempty"`
+	Node        string `json:"node"`
+	FlowID      string `json:"flow_id,omitempty"`
+	FlowVersion int    `json:"flow_version,omitempty"`
+	FlowNodeID  string `json:"flow_node_id"`
+	Title       string `json:"title,omitempty"`
+	Runnable    string `json:"runnable,omitempty"`
+	Arguments   any    `json:"arguments,omitempty"`
+	Result      string `json:"result,omitempty"`
+	Error       string `json:"error,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
 }
 
 func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
@@ -424,15 +426,17 @@ func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptR
 
 func cdrFlowResponseFrom(flow store.CDRFlow) cdrFlowResponse {
 	return cdrFlowResponse{
-		Node:       flow.Node,
-		FlowNodeID: flow.FlowNodeID,
-		Title:      flow.Title,
-		Runnable:   flow.Runnable,
-		Arguments:  rawJSONOrString(flow.Arguments),
-		Result:     flow.Result,
-		Error:      flow.Error,
-		StartedAt:  cdrTime(flow.StartedEpoch),
-		EndedAt:    cdrTime(flow.EndedEpoch),
+		Node:        flow.Node,
+		FlowID:      flow.FlowID,
+		FlowVersion: flow.FlowVersion,
+		FlowNodeID:  flow.FlowNodeID,
+		Title:       flow.Title,
+		Runnable:    flow.Runnable,
+		Arguments:   rawJSONOrString(flow.Arguments),
+		Result:      flow.Result,
+		Error:       flow.Error,
+		StartedAt:   cdrTime(flow.StartedEpoch),
+		EndedAt:     cdrTime(flow.EndedEpoch),
 	}
 }
 
