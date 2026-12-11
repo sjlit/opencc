@@ -512,9 +512,35 @@ scripts/run-sipp-caller-queue.sh
 按 9 使用 `caller-info-dtmf-9.xml`，应直接 hangup、不产生 queue enqueue；
 不发按键使用 `caller-menu-timeout.xml`，菜单 result=@timeout 后 hangup。
 
-> `play_pcap_audio` / `play_dtmf` 需要 raw socket（root 或 CAP_NET_RAW）。
-> 本机没有 root 时使用 SIP INFO；如果 FreeSWITCH profile 关闭了 INFO DTMF，
-> 需要在 profile 中启用或改用有 CAP_NET_RAW 的 SIPp。
+### RFC2833 DTMF（需要 CAP_NET_RAW）
+
+`play_dtmf` 通过 raw socket 发送 RFC2833 RTP 事件，需要 root 或 capability：
+
+```bash
+sudo setcap cap_net_raw+ep /usr/bin/sipp
+getcap /usr/bin/sipp
+# /usr/bin/sipp cap_net_raw=ep
+```
+
+然后：
+
+```bash
+SIPP_SCENARIO=test/sipp/caller-dtmf-rfc2833.xml \
+SIPP_CALLER=18200 SIPP_CALLER_PASSWORD='Pwd#18200' \
+SIPP_CALLS=1 SIPP_CONCURRENCY=1 SIPP_RATE=1 \
+SIPP_OUT_DIR=/tmp/opencc-caller-rfc2833 \
+scripts/run-sipp-caller-queue.sh
+```
+
+按 9 使用 `caller-dtmf-rfc2833-9.xml`。
+
+> 本机 SIPp 3.7.2 的 `play_dtmf` 实际固定使用 telephone-event payload type 96，
+> 即使第三个参数写成 101 也一样。SDP 必须 offer `a=rtpmap:96 telephone-event/8000`，
+> 否则 FreeSWITCH 会按 101 协商、忽略 96 事件。抓包确认事件包 payload 以
+> `01 0a ...`（digit 1）或 `09 ...`（digit 9）开头。
+>
+> 没有 CAP_NET_RAW 时使用 SIP INFO 场景（`caller-info-dtmf*.xml`）。
+> 如果 FreeSWITCH profile 关闭了 INFO DTMF，需要在 profile 中启用。
 
 ### 通话控制 API
 
