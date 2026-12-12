@@ -15,7 +15,7 @@ import (
 )
 
 type FlowProvider interface {
-	LoadFlow(ctx context.Context, domain, flowID string, version int) (*Flow, error)
+	LoadFlow(ctx context.Context, domain, flowID string, version int) (*FlowDef, error)
 }
 
 type FlowSink interface {
@@ -24,6 +24,8 @@ type FlowSink interface {
 
 type ConnectService interface {
 	Connect(ctx context.Context, req telephony.ConnectRequest) (telephony.ConnectResult, error)
+	// CancelCall abandons a connect that is still pending.
+	CancelCall(key telephony.CallKey)
 }
 
 type QueueService interface {
@@ -75,10 +77,14 @@ type Manager struct {
 	queue         QueueService
 	defaultDomain string
 
-	mutex     sync.Mutex
-	actors    map[telephony.CallKey]*Actor
-	starting  map[telephony.CallKey]struct{}
-	closed    bool
+	mutex    sync.Mutex
+	actors   map[telephony.CallKey]*Actor
+	starting map[telephony.CallKey]struct{}
+	// handoff records, per call, the flow binding that handed the call off
+	// to a queue or a dialplan and then ended.
+	handoff map[telephony.CallKey]string
+	closed  bool
+
 	flowMutex sync.RWMutex
 	flows     map[flowKey]*Flow
 }
@@ -100,6 +106,7 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 		logger:   logger,
 		actors:   make(map[telephony.CallKey]*Actor),
 		starting: make(map[telephony.CallKey]struct{}),
+		handoff:  make(map[telephony.CallKey]string),
 		flows:    make(map[flowKey]*Flow),
 	}
 	for _, opt := range opts {
@@ -122,6 +129,12 @@ func (m *Manager) CallEvent(key telephony.CallKey, event *esl.Event) {
 	}
 	actor := m.actors[key]
 	if event.Name() == "CHANNEL_PARK" && actor == nil {
+		if m.handoff[key] == parkBinding(event) {
+			// The flow handed this call off and ended. The same binding
+			// parking again must not start it from the beginning.
+			m.mutex.Unlock()
+			return
+		}
 		if event.Get("variable_cc_flow_id") == "" {
 			m.mutex.Unlock()
 			return
@@ -146,11 +159,41 @@ func (m *Manager) CallEvent(key telephony.CallKey, event *esl.Event) {
 func (m *Manager) CallClosed(key telephony.CallKey) {
 	m.mutex.Lock()
 	delete(m.starting, key)
+	delete(m.handoff, key)
 	actor := m.actors[key]
 	delete(m.actors, key)
 	m.mutex.Unlock()
 	if actor != nil {
-		actor.Stop()
+		actor.StopForCallEnd()
+	}
+}
+
+// markHandoff records that a flow gave the call away and ended.
+func (m *Manager) markHandoff(key telephony.CallKey, binding string) {
+	m.mutex.Lock()
+	m.handoff[key] = binding
+	m.mutex.Unlock()
+}
+
+// forceCloseCall force-closes the call when legID is still up. The call's own
+// teardown then hangs up its legs and records reason as the end reason.
+func (m *Manager) forceCloseCall(key telephony.CallKey, legID, reason string) {
+	if m.calls == nil {
+		return
+	}
+	call, ok := m.calls.Get(key)
+	if !ok {
+		return
+	}
+	info := call.Snapshot()
+	if info.State == telephony.StateEnded.String() {
+		return
+	}
+	for _, leg := range info.Legs {
+		if leg.LegID == legID && leg.State != string(telephony.LegEnded) {
+			call.ForceClose(reason)
+			return
+		}
 	}
 }
 
@@ -175,10 +218,6 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		m.failStart(key, park.UniqueID(), "node unavailable")
 		return
 	}
-	if _, ok := m.calls.Get(key); !ok {
-		m.failStart(key, park.UniqueID(), "call closed while starting flow")
-		return
-	}
 	version, _ := strconv.Atoi(park.Get("variable_cc_flow_version"))
 	flow, err := m.loadFlow(domain, flowID, version)
 	if err != nil {
@@ -189,7 +228,14 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		m.failStart(key, park.UniqueID(), "call closed while loading flow")
 		return
 	}
-	actor := newActor(m, key, domain, park.UniqueID(), node, flow, m.logger, m.flowSink, m.connect, m.queue)
+	leg := flowLeg{
+		key:     key,
+		call:    callAttributes(park, key.ID, domain),
+		legID:   park.UniqueID(),
+		binding: parkBinding(park),
+		client:  node,
+	}
+	actor := newActor(m, leg, flow)
 	m.mutex.Lock()
 	if m.closed {
 		m.mutex.Unlock()
@@ -199,9 +245,27 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 	m.actors[key] = actor
 	m.mutex.Unlock()
 	actor.Start()
-	m.logger.Info("flow started", "call_id", key.ID, "domain", domain, "node", key.Node, "leg_id", park.UniqueID(), "flow_id", flow.ID, "version", flow.Version)
+	m.logger.Info("flow started", "call_id", key.ID, "domain", domain, "node", key.Node,
+		"leg_id", leg.legID, "flow_id", flow.ID, "version", flow.Version)
 }
 
+// parkBinding identifies the flow a park event selects.
+func parkBinding(event *esl.Event) string {
+	return event.Get("variable_cc_flow_id") + "@" + event.Get("variable_cc_flow_version")
+}
+
+func callAttributes(park *esl.Event, id, domain string) CallAttributes {
+	return CallAttributes{
+		ID:           id,
+		Domain:       domain,
+		CallerNumber: park.Getter("Caller-Caller-Id-Number", "variable_caller_id_number"),
+		CallerName:   park.Getter("Caller-Caller-Id-Name", "variable_caller_id_name"),
+		Destination:  park.Getter("Caller-Destination-Number", "variable_destination_number"),
+	}
+}
+
+// loadFlow returns the compiled flow for a domain. Running actors keep their
+// compiled flow; only new calls load again.
 func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	domain = telephony.NormalizeDomain(domain)
 	if domain == "" {
@@ -216,37 +280,36 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	}
 
 	var (
-		flow   *Flow
+		def    *FlowDef
 		err    error
 		loaded bool
 	)
 	if m.provider != nil {
-		flow, err = m.provider.LoadFlow(m.ctx, domain, flowID, version)
-		loaded = err == nil && flow != nil
+		def, err = m.provider.LoadFlow(m.ctx, domain, flowID, version)
+		loaded = err == nil && def != nil
 	}
 	if err != nil {
-		if flowID == "default" {
-			m.logger.Warn("load default flow failed, using built-in fallback", "domain", domain, "flow_id", flowID, "version", version, "error", err)
-			flow = DefaultFlow()
-		} else {
+		if flowID != "default" {
 			return nil, err
 		}
+		m.logger.Warn("load default flow failed, using built-in fallback", "domain", domain,
+			"flow_id", flowID, "version", version, "error", err)
 	}
-	if flow == nil {
-		if flowID == "default" {
-			flow = DefaultFlow()
-		} else {
+	if !loaded {
+		if flowID != "default" {
 			return nil, ErrFlowNotFound
 		}
+		def = DefaultFlow()
 	}
-	if flow.ID == "" {
-		flow.ID = flowID
+	if def.ID == "" {
+		def.ID = flowID
 	}
-	if flow.Domain == "" {
-		flow.Domain = domain
+	if def.Domain == "" {
+		def.Domain = domain
 	}
-	if err := flow.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid flow %s: %w", flowID, err)
+	flow, lint := Compile(def)
+	if flow == nil {
+		return nil, fmt.Errorf("invalid flow %s: %w", flowID, &ValidationError{Issues: lint.Errors})
 	}
 	if !loaded {
 		// Do not cache a built-in fallback. A transient database failure must
@@ -335,6 +398,7 @@ func (m *Manager) Close() {
 	}
 	m.actors = make(map[telephony.CallKey]*Actor)
 	m.starting = make(map[telephony.CallKey]struct{})
+	m.handoff = make(map[telephony.CallKey]string)
 	m.mutex.Unlock()
 	for _, actor := range actors {
 		actor.Stop()

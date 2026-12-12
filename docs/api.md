@@ -513,10 +513,9 @@ POST /api/v1/flows
 {
   "flow_id": "support",
   "name": "support ivr",
-  "start": "start",
+  "start": "queue",
   "fallback": "apology",
   "nodes": [
-    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
     {"id":"queue","runnable":"queue","arguments":{"queue_name":"support"},
      "transitions":[{"result":"@timeout","next":"apology"},{"result":"@error","next":"apology"}]},
     {"id":"apology","runnable":"playback","arguments":{"sound":"spec/busy.wav"},
@@ -525,6 +524,8 @@ POST /api/v1/flows
   ]
 }
 ```
+
+`@overflow` 没有专用边时按失败结果处理：有 `@error` 边走 `@error`，否则走流程的 `fallback`。
 
 - 初始版本为 `version=1`；新版本用 `POST .../versions` 自动递增；
 - `GET /flows/{flow_id}` 默认返回最新 enabled 版本，`?version=N` 查指定版本；

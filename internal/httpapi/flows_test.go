@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -38,7 +39,7 @@ func newFakeFlowStore() *fakeFlowStore {
 
 func flowStoreKey(domain, flowID string) string { return domain + "/" + flowID }
 
-func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.Flow) (*store.FlowVersion, error) {
+func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.FlowDef) (*store.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flow.ID)
@@ -56,7 +57,7 @@ func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.Fl
 	return &item, nil
 }
 
-func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow ivr.Flow) (*store.FlowVersion, error) {
+func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	versions := f.flows[flowStoreKey(domain, flowID)]
@@ -188,9 +189,8 @@ func flowRequest(t *testing.T, s *Server, method, path, body string) *httptest.R
 const testFlowBody = `{
   "flow_id":"support",
   "name":"support ivr",
-  "start":"start",
+  "start":"hangup",
   "nodes":[
-    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"hangup"}]},
     {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
   ]
 }`
@@ -221,9 +221,8 @@ func TestFlowCRUDAPI(t *testing.T) {
 
 	versionBody := `{
 	  "name":"support ivr v2",
-	  "start":"start",
+	  "start":"hangup",
 	  "nodes":[
-	    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"hangup"}]},
 	    {"id":"hangup","runnable":"hangup"}
 	  ]
 	}`
@@ -262,7 +261,7 @@ func TestFlowCRUDAPI(t *testing.T) {
 
 func TestFlowAPIRejectsInvalidFlow(t *testing.T) {
 	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
-	body := `{"flow_id":"bad","name":"bad","nodes":[{"id":"start","runnable":"not-a-node"}]}`
+	body := `{"flow_id":"bad","name":"bad","start":"play","nodes":[{"id":"play","runnable":"not-a-node"}]}`
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FLOW_INVALID") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -279,9 +278,9 @@ func TestFlowAPINotFound(t *testing.T) {
 
 func TestFlowSummaryHelper(t *testing.T) {
 	store := newFakeFlowStore()
-	if _, err := store.CreateFlow(context.Background(), "example.com", ivr.Flow{
-		ID: "x", Name: "x", Start: "start",
-		Nodes: []ivr.Node{{ID: "start", Runnable: "start"}},
+	if _, err := store.CreateFlow(context.Background(), "example.com", ivr.FlowDef{
+		ID: "x", Name: "x", Start: "hangup",
+		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -294,9 +293,8 @@ func TestFlowSummaryHelper(t *testing.T) {
 const lintErrorFlowBody = `{
   "flow_id":"lintbad",
   "name":"lint bad",
-  "start":"start",
+  "start":"play",
   "nodes":[
-    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"play"}]},
     {"id":"play","runnable":"playback","arguments":{"sound":"spec/welcome.wav"},"transitions":[{"result":"@success","next":"hangup"}]},
     {"id":"hangup","runnable":"hangup"}
   ]
@@ -327,7 +325,7 @@ func TestFlowCreateReturnsWarnings(t *testing.T) {
 
 func TestFlowCreateAcceptsFallback(t *testing.T) {
 	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
-	body := strings.Replace(lintErrorFlowBody, `"start":"start",`, `"start":"start","fallback":"hangup",`, 1)
+	body := strings.Replace(lintErrorFlowBody, `"start":"play",`, `"start":"play","fallback":"hangup",`, 1)
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -388,9 +386,8 @@ func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 		Queues:    newFakeQueueStore(),
 	})
 	body := `{
-	  "flow_id":"q","name":"q","start":"start",
+	  "flow_id":"q","name":"q","start":"queue",
 	  "nodes":[
-	    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
 	    {"id":"queue","runnable":"queue","transitions":[{"result":"@error","next":"hangup"}]},
 	    {"id":"hangup","runnable":"hangup"}
 	  ]
@@ -402,6 +399,54 @@ func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	out := rec.Body.String()
 	if !strings.Contains(out, "MISSING_QUEUE_NAME") {
 		t.Fatalf("body %s does not contain MISSING_QUEUE_NAME", out)
+	}
+	if strings.Contains(out, "QUEUE_NOT_FOUND") {
+		t.Fatalf("body %s contains spurious QUEUE_NOT_FOUND", out)
+	}
+}
+
+func TestFlowValidateAPIReportsTooManyNodesOnce(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	nodes := make([]string, 0, ivr.MaxFlowNodes+1)
+	for i := 0; i <= ivr.MaxFlowNodes; i++ {
+		nodes = append(nodes, fmt.Sprintf(`{"id":"n%d","runnable":"hangup"}`, i))
+	}
+	body := fmt.Sprintf(`{"flow_id":"big","name":"big","start":"n0","nodes":[%s]}`,
+		strings.Join(nodes, ","))
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/big/validate", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := strings.Count(rec.Body.String(), `"TOO_MANY_NODES"`); got != 1 {
+		t.Fatalf("TOO_MANY_NODES reported %d times, want 1", got)
+	}
+}
+
+func TestFlowValidateAPIMalformedQueueNameHasNoSpuriousNotFound(t *testing.T) {
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(Deps{
+		Config:    cfg,
+		Logger:    logger,
+		Flows:     newFakeFlowStore(),
+		FlowCache: &fakeFlowCache{},
+		Queues:    newFakeQueueStore(),
+	})
+	body := `{
+	  "flow_id":"q","name":"q","start":"queue",
+	  "nodes":[
+	    {"id":"queue","runnable":"queue","arguments":{"queue_name":"support team"},
+	     "transitions":[{"result":"@error","next":"hangup"}]},
+	    {"id":"hangup","runnable":"hangup"}
+	  ]
+	}`
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/q/validate", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	out := rec.Body.String()
+	if !strings.Contains(out, "INVALID_QUEUE_NAME") {
+		t.Fatalf("body %s does not contain INVALID_QUEUE_NAME", out)
 	}
 	if strings.Contains(out, "QUEUE_NOT_FOUND") {
 		t.Fatalf("body %s contains spurious QUEUE_NOT_FOUND", out)

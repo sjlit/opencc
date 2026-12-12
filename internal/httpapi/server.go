@@ -59,8 +59,8 @@ type FlowStore interface {
 	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
 	ListFlowVersions(ctx context.Context, domain, flowID string) ([]store.FlowVersionInfo, error)
 	LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*store.FlowVersion, error)
-	CreateFlow(ctx context.Context, domain string, flow ivr.Flow) (*store.FlowVersion, error)
-	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.Flow) (*store.FlowVersion, error)
+	CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*store.FlowVersion, error)
+	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error)
 	SetFlowVersionEnabled(ctx context.Context, domain, flowID string, version int, enabled bool) error
 }
 

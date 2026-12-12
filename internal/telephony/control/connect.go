@@ -19,7 +19,8 @@ import (
 
 const (
 	defaultConnectTimeout = 30 * time.Second
-	maxConnectTimeout     = 55 * time.Second
+	// MaxConnectTimeout is the longest connect a caller may request.
+	MaxConnectTimeout     = 55 * time.Second
 	connectCommandTimeout = 5 * time.Second
 	bridgeFallbackDelay   = 100 * time.Millisecond
 	bridgeRetryDelay      = 500 * time.Millisecond
@@ -32,6 +33,10 @@ var (
 	ErrConnectTimeout     = errors.New("connect timeout")
 	ErrConnectFailed      = errors.New("connect failed")
 	ErrConnectCanceled    = errors.New("connect canceled")
+	// ErrConnectTargetNoAnswer and ErrConnectTargetBusy say why the target
+	// leg went away before the bridge.
+	ErrConnectTargetNoAnswer = errors.New("connect target did not answer")
+	ErrConnectTargetBusy     = errors.New("connect target is busy")
 )
 
 // ConnectRequest asks opencc to originate a target device and bridge it to
@@ -188,8 +193,8 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if timeout <= 0 {
 		timeout = defaultConnectTimeout
 	}
-	if timeout > maxConnectTimeout {
-		return ConnectResult{}, fmt.Errorf("%w: connect timeout must be <= %s", ErrInvalidArgument, maxConnectTimeout)
+	if timeout > MaxConnectTimeout {
+		return ConnectResult{}, fmt.Errorf("%w: connect timeout must be <= %s", ErrInvalidArgument, MaxConnectTimeout)
 	}
 	node, ok := m.nodes.Get(req.CallKey.Node)
 	if !ok || !node.Connected() {
@@ -378,7 +383,7 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 			m.removePendingLocked(pending)
 			m.mutex.Unlock()
 			m.cancelTimer(pending)
-			m.cleanup(pending, "target hangup")
+			m.cleanupHungUp(pending, event)
 			return
 		}
 		m.mutex.Unlock()
@@ -621,16 +626,43 @@ func (m *ConnectManager) fail(connectID, reason string) {
 }
 
 func (m *ConnectManager) cleanup(pending *pendingConnect, reason string) {
-	m.cleanupWith(pending, reason, false)
+	m.finish(pending, reason, connectFailure(reason), false)
 }
 
 // cleanupSync is the shutdown variant: it hangs up the target leg before
 // returning so the node clients can be closed safely afterwards.
 func (m *ConnectManager) cleanupSync(pending *pendingConnect, reason string) {
-	m.cleanupWith(pending, reason, true)
+	m.finish(pending, reason, connectFailure(reason), true)
 }
 
-func (m *ConnectManager) cleanupWith(pending *pendingConnect, reason string, syncHangup bool) {
+// cleanupHungUp reports a leg that hung up before the bridge. A busy target is
+// told apart from an unanswered one by its hangup cause.
+func (m *ConnectManager) cleanupHungUp(pending *pendingConnect, event *esl.Event) {
+	if event.UniqueID() == pending.sourceLeg {
+		m.finish(pending, "source hangup", ErrConnectCanceled, false)
+		return
+	}
+	failure := error(ErrConnectTargetNoAnswer)
+	if event.Get("Hangup-Cause") == "USER_BUSY" {
+		failure = ErrConnectTargetBusy
+	}
+	m.finish(pending, "target hangup", failure, false)
+}
+
+// connectFailure classifies a reason for giving up on a connect.
+func connectFailure(reason string) error {
+	switch reason {
+	case "timeout":
+		return ErrConnectTimeout
+	case "canceled":
+		return ErrConnectCanceled
+	}
+	return ErrConnectFailed
+}
+
+// finish tears down a pending connect and reports the failure. Every failure
+// wraps ErrConnectFailed; failure says which kind it is.
+func (m *ConnectManager) finish(pending *pendingConnect, reason string, failure error, syncHangup bool) {
 	if pending == nil {
 		return
 	}
@@ -649,7 +681,11 @@ func (m *ConnectManager) cleanupWith(pending *pendingConnect, reason string, syn
 		"target_leg", pending.targetLeg,
 		"reason", reason,
 	)
-	m.notify(pending, fmt.Errorf("%w: %s", ErrConnectFailed, reason))
+	err := fmt.Errorf("%w: %s", ErrConnectFailed, reason)
+	if failure != ErrConnectFailed {
+		err = fmt.Errorf("%w: %w: %s", ErrConnectFailed, failure, reason)
+	}
+	m.notify(pending, err)
 }
 
 func (m *ConnectManager) notify(pending *pendingConnect, err error) {

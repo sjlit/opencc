@@ -29,8 +29,7 @@ TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
 
 curl -X POST http://127.0.0.1:32180/api/v1/flows \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"flow_id":"sipp-test","name":"sipp signaling test","start":"start","nodes":[
-    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"sleep"}]},
+  -d '{"flow_id":"sipp-test","name":"sipp signaling test","start":"sleep","nodes":[
     {"id":"sleep","runnable":"sleep","arguments":{"seconds":15},"transitions":[{"result":"@success","next":"hangup"}]},
     {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}]}'
 
@@ -332,11 +331,9 @@ SIPp agent UAS 18100..18149:5100..5149
 {
   "flow_id": "queue-inbound",
   "name": "inbound queue test",
-  "start": "start",
+  "start": "queue",
   "nodes": [
-    {"id":"start","runnable":"start","transitions":[{"result":"@success","next":"queue"}]},
     {"id":"queue","runnable":"queue","arguments":{"queue_name":"sipp-inbound"},"transitions":[
-      {"result":"@success","next":"hangup"},
       {"result":"@timeout","next":"hangup"},
       {"result":"@overflow","next":"hangup"},
       {"result":"@error","next":"hangup"}]},
@@ -486,8 +483,32 @@ scripts/run-sipp-agent-uas-mixed.sh
 
 ### DTMF IVR 菜单
 
-新建 `9998` 入口和 `menu-inbound` flow（菜单节点参数：`sound`、`min`、`max`、
-`tries`、`timeout_ms`、`store_variable`、`digit_timeout_ms`、`regexp`）。
+新建 `9998` 入口和 `menu-inbound` flow：
+
+```json
+{
+  "flow_id": "menu-inbound",
+  "name": "inbound menu test",
+  "start": "menu",
+  "nodes": [
+    {"id":"menu","runnable":"input",
+     "arguments":{"sound":"silence_stream://1000","min":1,"max":1,"tries":3,"timeout_ms":5000},
+     "transitions":[
+       {"result":"1","next":"queue"},
+       {"result":"9","next":"hangup"},
+       {"result":"@timeout","next":"hangup"},
+       {"result":"@invalid","next":"hangup"},
+       {"result":"@error","next":"hangup"}]},
+    {"id":"queue","runnable":"queue","arguments":{"queue_name":"sipp-inbound"},"transitions":[
+      {"result":"@timeout","next":"hangup"},
+      {"result":"@overflow","next":"hangup"},
+      {"result":"@error","next":"hangup"}]},
+    {"id":"hangup","runnable":"hangup","arguments":{"cause":"NORMAL_CLEARING"}}
+  ]
+}
+```
+
+按 `1` 进队列，按 `9` 直接挂断；三次都不按键（约 15 秒）走 `@timeout` 挂断。
 FreeSWITCH `default.xml` 需要把 9998 转入 opencc context，例如：
 
 ```xml

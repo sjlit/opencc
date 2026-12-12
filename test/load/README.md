@@ -72,7 +72,7 @@ OPENCC_LOADTEST_DSN='...' make cdr-loadtest
 ## 测试做了什么
 
 - `TestP217SimpleCalls`
-  - 创建/复用 `p217-simple` flow：`start -> sleep 5s -> hangup`
+  - 创建/复用 `p217-simple` flow：`sleep 5s -> hangup`
   - 临时覆盖 inbound route `9999`，结束后恢复原路由
   - 通过 `POST /api/v1/calls` 发起 `loopback/9999` 呼叫
   - 检查 HTTP 接受率、最大活跃呼叫、主动等待 active calls/channels 归零

@@ -18,8 +18,9 @@ func TestFlowLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if flow.ID != "default" || flow.StartNode() == nil {
-		t.Fatalf("unexpected flow: %+v", flow)
+	compiled, lint := ivr.Compile(flow)
+	if compiled == nil || !lint.Valid() || compiled.Start() == nil {
+		t.Fatalf("seeded default flow does not compile: %+v, errors=%v", flow, lint.Errors)
 	}
 	if flow.Version != 1 {
 		t.Fatalf("flow version = %d, want 1", flow.Version)
@@ -53,9 +54,9 @@ func TestFlowCRUD(t *testing.T) {
 		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ? AND flow_id = ?", domain, flowID)
 	})
 
-	flow := ivr.Flow{
-		ID: flowID, Name: "crud v1", Start: "start",
-		Nodes: []ivr.Node{{ID: "start", Runnable: "start"}},
+	flow := ivr.FlowDef{
+		ID: flowID, Name: "crud v1", Start: "hangup",
+		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	}
 	first, err := st.Flows().CreateFlow(ctx, domain, flow)
 	if err != nil {
@@ -68,9 +69,9 @@ func TestFlowCRUD(t *testing.T) {
 		t.Fatalf("expected ErrFlowExists, got %v", err)
 	}
 
-	second, err := st.Flows().CreateFlowVersion(ctx, domain, flowID, ivr.Flow{
-		Name: "crud v2", Start: "start",
-		Nodes: []ivr.Node{{ID: "start", Runnable: "start"}},
+	second, err := st.Flows().CreateFlowVersion(ctx, domain, flowID, ivr.FlowDef{
+		Name: "crud v2", Start: "hangup",
+		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	})
 	if err != nil {
 		t.Fatal(err)

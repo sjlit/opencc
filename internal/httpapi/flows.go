@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,14 +18,12 @@ import (
 
 var flowIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-const maxFlowNodes = 500
-
 type flowBody struct {
-	FlowID   string     `json:"flow_id"`
-	Name     string     `json:"name"`
-	Start    string     `json:"start"`
-	Fallback string     `json:"fallback"`
-	Nodes    []ivr.Node `json:"nodes"`
+	FlowID   string        `json:"flow_id"`
+	Name     string        `json:"name"`
+	Start    string        `json:"start"`
+	Fallback string        `json:"fallback"`
+	Nodes    []ivr.NodeDef `json:"nodes"`
 }
 
 type flowEnabledBody struct {
@@ -37,7 +36,7 @@ type flowResponse struct {
 	Name       string      `json:"name"`
 	Version    int         `json:"version"`
 	Enabled    bool        `json:"enabled"`
-	Definition ivr.Flow    `json:"definition"`
+	Definition ivr.FlowDef `json:"definition"`
 	Warnings   []ivr.Issue `json:"warnings,omitempty"`
 	CreatedAt  time.Time   `json:"created_at"`
 	UpdatedAt  time.Time   `json:"updated_at"`
@@ -116,30 +115,58 @@ func (s *Server) handleFlow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, flowResponseFrom(*item))
 }
 
-func (s *Server) validateFlowQueues(ctx context.Context, domain string, flow ivr.Flow) error {
+type queueRef struct {
+	nodeID string
+	name   string
+}
+
+// queueRefs lists the queue nodes whose queue can be checked. A missing or
+// malformed name is already a compile error; a templated name is only known
+// while the flow runs.
+func queueRefs(def *ivr.FlowDef) []queueRef {
+	var refs []queueRef
+	for _, node := range def.Nodes {
+		if node.Runnable != "queue" || len(node.Arguments) == 0 {
+			continue
+		}
+		var args struct {
+			QueueName string `json:"queue_name"`
+		}
+		if json.Unmarshal(node.Arguments, &args) != nil {
+			continue
+		}
+		name := strings.TrimSpace(args.QueueName)
+		// A templated or malformed name is a compile error or only known at
+		// runtime; it cannot be looked up here.
+		if name == "" || strings.Contains(name, "${") || !acd.ValidQueueName(name) {
+			continue
+		}
+		refs = append(refs, queueRef{nodeID: node.ID, name: name})
+	}
+	return refs
+}
+
+// compileFlow compiles a definition, then adds the findings that need the
+// store: every queue a flow names must exist in its domain.
+func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDef) (ivr.LintResult, error) {
+	_, lint := ivr.Compile(def)
 	if s.queues == nil {
-		return nil
+		return lint, nil
 	}
-	for _, node := range flow.Nodes {
-		if node.Runnable != "queue" {
-			continue
-		}
-		value, ok := node.Arguments["queue_name"]
-		name, ok := value.(string)
-		if !ok || strings.TrimSpace(name) == "" {
-			// Structural validation already reports the missing/invalid
-			// queue_name; do not turn nil into "<nil>" here.
-			continue
-		}
-		name = strings.TrimSpace(name)
-		if _, err := s.queues.LoadQueue(ctx, domain, name); err != nil {
+	for _, ref := range queueRefs(def) {
+		if _, err := s.queues.LoadQueue(ctx, domain, ref.name); err != nil {
 			if errors.Is(err, acd.ErrQueueNotFound) {
-				return fmt.Errorf("%w: queue %q not found", store.ErrFlowInvalid, name)
+				lint.Errors = append(lint.Errors, ivr.Issue{
+					NodeID:  ref.nodeID,
+					Code:    "QUEUE_NOT_FOUND",
+					Message: fmt.Sprintf("queue %q not found", ref.name),
+				})
+				continue
 			}
-			return err
+			return lint, err
 		}
 	}
-	return nil
+	return lint, nil
 }
 
 func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
@@ -161,12 +188,8 @@ func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "flow_id is required", requestID(r.Context()))
 		return
 	}
-	flow, lint, err := flowFromBody(domain, flowID, body, true)
+	flow, lint, err := s.flowFromBody(r.Context(), domain, flowID, body, true)
 	if err != nil {
-		s.writeFlowError(w, r, err)
-		return
-	}
-	if err := s.validateFlowQueues(r.Context(), domain, flow); err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
@@ -262,12 +285,8 @@ func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "flow_id does not match path", requestID(r.Context()))
 		return
 	}
-	flow, lint, err := flowFromBody(domain, flowID, body, false)
+	flow, lint, err := s.flowFromBody(r.Context(), domain, flowID, body, false)
 	if err != nil {
-		s.writeFlowError(w, r, err)
-		return
-	}
-	if err := s.validateFlowQueues(r.Context(), domain, flow); err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
@@ -392,7 +411,7 @@ func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid flow_id", requestID(r.Context()))
 		return
 	}
-	var flow ivr.Flow
+	var def ivr.FlowDef
 	if r.ContentLength == 0 {
 		version, ok := flowVersionQuery(w, r)
 		if !ok {
@@ -403,7 +422,7 @@ func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 			s.writeFlowError(w, r, err)
 			return
 		}
-		flow = item.Definition
+		def = item.Definition
 	} else {
 		var body flowBody
 		if err := decodeJSONBody(w, r, &body); err != nil {
@@ -414,7 +433,7 @@ func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "flow_id does not match path", requestID(r.Context()))
 			return
 		}
-		flow = ivr.Flow{
+		def = ivr.FlowDef{
 			ID:       flowID,
 			Domain:   domain,
 			Name:     strings.TrimSpace(body.Name),
@@ -423,38 +442,13 @@ func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 			Nodes:    body.Nodes,
 		}
 	}
-	result := flow.Lint()
-	if len(flow.Name) > 128 {
+	result, err := s.compileFlow(r.Context(), domain, &def)
+	if err != nil {
+		s.writeFlowError(w, r, err)
+		return
+	}
+	if len(def.Name) > 128 {
 		result.Errors = append(result.Errors, ivr.Issue{Code: "NAME_TOO_LONG", Message: "name is too long"})
-	}
-	if len(flow.Nodes) > maxFlowNodes {
-		result.Errors = append(result.Errors, ivr.Issue{Code: "TOO_MANY_NODES", Message: "too many nodes"})
-	}
-	if s.queues != nil {
-		for _, node := range flow.Nodes {
-			if node.Runnable != "queue" {
-				continue
-			}
-			value, ok := node.Arguments["queue_name"]
-			name, ok := value.(string)
-			if !ok || strings.TrimSpace(name) == "" {
-				// Lint already reports MISSING_QUEUE_NAME/INVALID_QUEUE_NAME.
-				continue
-			}
-			name = strings.TrimSpace(name)
-			if _, err := s.queues.LoadQueue(r.Context(), domain, name); err != nil {
-				if errors.Is(err, acd.ErrQueueNotFound) {
-					result.Errors = append(result.Errors, ivr.Issue{
-						NodeID:  node.ID,
-						Code:    "QUEUE_NOT_FOUND",
-						Message: fmt.Sprintf("queue %q not found", name),
-					})
-					continue
-				}
-				s.writeFlowError(w, r, err)
-				return
-			}
-		}
 	}
 	if result.Errors == nil {
 		result.Errors = []ivr.Issue{}
@@ -492,24 +486,24 @@ func flowVersionPath(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return version, true
 }
 
-func flowFromBody(domain, flowID string, body flowBody, requireName bool) (ivr.Flow, ivr.LintResult, error) {
+func (s *Server) flowFromBody(ctx context.Context, domain, flowID string, body flowBody, requireName bool) (ivr.FlowDef, ivr.LintResult, error) {
 	if !flowIDPattern.MatchString(flowID) {
-		return ivr.Flow{}, ivr.LintResult{}, fmt.Errorf("%w: invalid flow_id", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: invalid flow_id", store.ErrFlowInvalid)
 	}
 	name := strings.TrimSpace(body.Name)
 	if requireName && name == "" {
-		return ivr.Flow{}, ivr.LintResult{}, fmt.Errorf("%w: name is required", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: name is required", store.ErrFlowInvalid)
 	}
 	if len(name) > 128 {
-		return ivr.Flow{}, ivr.LintResult{}, fmt.Errorf("%w: name is too long", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: name is too long", store.ErrFlowInvalid)
 	}
 	if len(body.Nodes) == 0 {
-		return ivr.Flow{}, ivr.LintResult{}, fmt.Errorf("%w: nodes are required", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: nodes are required", store.ErrFlowInvalid)
 	}
-	if len(body.Nodes) > maxFlowNodes {
-		return ivr.Flow{}, ivr.LintResult{}, fmt.Errorf("%w: too many nodes", store.ErrFlowInvalid)
+	if len(body.Nodes) > ivr.MaxFlowNodes {
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: too many nodes", store.ErrFlowInvalid)
 	}
-	flow := ivr.Flow{
+	def := ivr.FlowDef{
 		ID:       flowID,
 		Domain:   domain,
 		Name:     name,
@@ -517,11 +511,14 @@ func flowFromBody(domain, flowID string, body flowBody, requireName bool) (ivr.F
 		Fallback: strings.TrimSpace(body.Fallback),
 		Nodes:    body.Nodes,
 	}
-	lint := flow.Lint()
-	if !lint.Valid() {
-		return flow, lint, fmt.Errorf("%w: %v", store.ErrFlowInvalid, &ivr.ValidationError{Issues: lint.Errors})
+	lint, err := s.compileFlow(ctx, domain, &def)
+	if err != nil {
+		return def, lint, err
 	}
-	return flow, lint, nil
+	if !lint.Valid() {
+		return def, lint, fmt.Errorf("%w: %v", store.ErrFlowInvalid, &ivr.ValidationError{Issues: lint.Errors})
+	}
+	return def, lint, nil
 }
 
 func flowResponseFrom(item store.FlowVersion) flowResponse {

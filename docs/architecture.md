@@ -277,7 +277,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
   flow 节点只引用队列名，修改成员不需要改 flow；
 - 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
-  deadline；队列删除/禁用会释放等待者并走 `@overflow`；
+  deadline；队列删除/禁用会释放等待者，flow 走 `@error`（只有队列满才是
+  `@overflow`）；
 - `GET /api/v1/queues/{name}/state` 返回实时快照：waiting、最长
   等待、assigned、坐席状态计数和 offered/answered/abandoned/timeout/overflow
   计数；计数是进程内累计，重启后归零；
@@ -472,24 +473,32 @@ Manager
        └─ ConnectManager（originate + bridge）
 ```
 
-- `CHANNEL_PARK` 且 `cc_flow_id` 非空时创建 FlowActor；
+- `CHANNEL_PARK` 且 `cc_flow_id` 非空时创建 FlowActor；流程把通话交给队列或
+  dialplan 之后，同一个 `flow_id@version` 再 park 不会重新启动；
 - FlowActor 独立于 Call Actor，Call Actor 不执行媒介应用；
-- 节点执行前设置 `cc_flow_exec=<uuid>`，再发送 ESL 命令；
-- 事件必须带匹配的 `cc_flow_exec` 才被当前节点接受，迟到事件丢弃；
-- 节点超时、挂断、FlowManager 关闭都会取消当前节点；
-- mailbox 满时停止 FlowActor，不做静默丢弃；
+- 节点类型在 `internal/ivr` 里各自注册（`kind_*.go`）：参数、结果和执行放在
+  一起，编译和运行都从注册表取；
+- 发布和加载共用 `Compile`：解码每个节点的参数，按节点能产生的结果检查每条
+  边，有 error 的流程不能发布，加载时也视为不可用；
+- 节点执行前设置 `cc_flow_exec=<uuid>`，再发送 ESL 命令；只接受带当前
+  `cc_flow_exec` 的完成事件，上一个应用迟到的完成事件不会被当成本次的；
+- 每个媒体节点都有看门狗，到点先打断 FreeSWITCH 上的应用、等它的完成事件，
+  再返回结果；
+- 主叫挂断、FlowManager 关闭都会取消当前节点；收件箱满时丢事件并计数，
+  挂断事件除外，不停止 FlowActor；
 - 流程定义存储在数据库 `flows`，按 `domain + flow_id + version` 加载并缓存；
   `cc_flow_version=0` 取最新 enabled 版本；启动 seed 会写入 `default` domain
   的 `default` v1；
 - 流程 CRUD 写入后调用 `ivr.Manager.InvalidateFlow`，新通话重新加载；运行中的
   FlowActor 继续使用已加载的 `*Flow`；
-- 真机验证节点为 start/playback/menu/getdigit/condition/assignment/sleep/
-  queue/transfer/hangup；
-- 流程发布前执行 typed `Validate` + `Lint`，支持 flow 级 fallback 和
-  `POST /flows/{id}/validate` dry-run；
+- 节点为 playback/input/condition/assignment/sleep/queue/transfer/hangup，均在
+  FreeSWITCH 1.10.10 上用真实 SIP 或 loopback 通话验证过；
+- `POST /flows/{id}/validate` 是发布前 dry-run，支持 flow 级 fallback；
 - 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、
   fs_node、flow_id/version；节点执行计数、耗时和 fallback 次数通过
   `/metrics` 暴露。
+
+定义格式、结果路由、编译规则和各节点的行为见 `docs/flows.md`。
 
 ## 动态配置与 trunk
 

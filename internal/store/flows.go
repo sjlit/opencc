@@ -43,7 +43,7 @@ type FlowVersionInfo struct {
 
 type FlowVersion struct {
 	FlowVersionInfo
-	Definition ivr.Flow
+	Definition ivr.FlowDef
 }
 
 type FlowRepository struct {
@@ -54,11 +54,20 @@ func (s *Store) Flows() *FlowRepository {
 	return &FlowRepository{db: s.db}
 }
 
+// checkFlow rejects a definition that does not compile. It is the same check
+// the runtime applies when it loads a flow.
+func checkFlow(def *ivr.FlowDef) error {
+	if _, lint := ivr.Compile(def); !lint.Valid() {
+		return fmt.Errorf("%w: %v", ErrFlowInvalid, &ivr.ValidationError{Issues: lint.Errors})
+	}
+	return nil
+}
+
 // LoadFlow loads one enabled flow version for a domain. When a
 // domain-specific default flow does not exist, it falls back to the default
 // domain so every domain can share the seeded flow without duplicating rows.
 // Non-default flow IDs never cross domains.
-func (r *FlowRepository) LoadFlow(ctx context.Context, domain, flowID string, version int) (*ivr.Flow, error) {
+func (r *FlowRepository) LoadFlow(ctx context.Context, domain, flowID string, version int) (*ivr.FlowDef, error) {
 	if flowID == "" {
 		return nil, ivr.ErrFlowNotFound
 	}
@@ -73,7 +82,7 @@ func (r *FlowRepository) LoadFlow(ctx context.Context, domain, flowID string, ve
 	return flow, nil
 }
 
-func (r *FlowRepository) loadFlowRow(ctx context.Context, domain, flowID string, version int) (*ivr.Flow, error) {
+func (r *FlowRepository) loadFlowRow(ctx context.Context, domain, flowID string, version int) (*ivr.FlowDef, error) {
 	query := r.db.WithContext(ctx).
 		Where("domain = ? AND flow_id = ? AND enabled = ?", domain, flowID, true)
 	if version > 0 {
@@ -86,7 +95,7 @@ func (r *FlowRepository) loadFlowRow(ctx context.Context, domain, flowID string,
 		}
 		return nil, fmt.Errorf("load flow %s/%s: %w", domain, flowID, err)
 	}
-	var flow ivr.Flow
+	var flow ivr.FlowDef
 	if err := json.Unmarshal([]byte(row.Definition), &flow); err != nil {
 		return nil, fmt.Errorf("decode flow %s/%s: %w", domain, flowID, err)
 	}
@@ -209,15 +218,15 @@ func (r *FlowRepository) ListFlowVersions(ctx context.Context, domain, flowID st
 	return result, nil
 }
 
-func (r *FlowRepository) CreateFlow(ctx context.Context, domain string, flow ivr.Flow) (*FlowVersion, error) {
+func (r *FlowRepository) CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*FlowVersion, error) {
 	domain = normalizeFlowDomain(domain)
 	flow.Domain = domain
 	flow.Version = 1
 	if flow.ID == "" {
 		return nil, fmt.Errorf("%w: flow id is required", ErrFlowInvalid)
 	}
-	if err := flow.Validate(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrFlowInvalid, err)
+	if err := checkFlow(&flow); err != nil {
+		return nil, err
 	}
 	definition, err := json.Marshal(flow)
 	if err != nil {
@@ -240,7 +249,7 @@ func (r *FlowRepository) CreateFlow(ctx context.Context, domain string, flow ivr
 	return r.LoadFlowVersion(ctx, domain, flow.ID, flow.Version)
 }
 
-func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.Flow) (*FlowVersion, error) {
+func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*FlowVersion, error) {
 	domain = normalizeFlowDomain(domain)
 	if flowID == "" {
 		return nil, ivr.ErrFlowNotFound
@@ -266,8 +275,8 @@ func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID s
 			if flow.Name == "" {
 				flow.Name = latest.Name
 			}
-			if err := flow.Validate(); err != nil {
-				return fmt.Errorf("%w: %v", ErrFlowInvalid, err)
+			if err := checkFlow(&flow); err != nil {
+				return err
 			}
 			definition, err := json.Marshal(flow)
 			if err != nil {

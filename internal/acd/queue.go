@@ -26,6 +26,11 @@ const (
 	maxQueueWaitingCalls = 10000
 )
 
+// ValidQueueName reports whether name can identify a queue.
+func ValidQueueName(name string) bool {
+	return queueNamePattern.MatchString(strings.TrimSpace(name))
+}
+
 // NormalizeQueueDefinition applies defaults, validates values and normalizes
 // members. It is shared by the DB loader, the HTTP API and the ACD scheduler so
 // there is only one interpretation of queue configuration.
@@ -53,8 +58,8 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	if def.MaxWait <= 0 {
 		def.MaxWait = defaultMaxWait
 	}
-	if def.MaxWait > maxQueueWait {
-		def.MaxWait = maxQueueWait
+	if def.MaxWait > MaxQueueWait {
+		def.MaxWait = MaxQueueWait
 	}
 	if def.RingTimeout <= 0 {
 		def.RingTimeout = defaultRingTimeout

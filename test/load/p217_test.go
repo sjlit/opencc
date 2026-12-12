@@ -27,7 +27,6 @@ func TestP217SimpleCalls(t *testing.T) {
 	client.waitChannelsZero(ctx, t, cfg.node, 10*time.Second)
 
 	if err := client.ensureFlow(ctx, cfg.domain, "p217-simple", "p217 simple load", []flowNode{
-		{ID: "start", Runable: "start", Nexts: []flowNext{{Result: "@success", Target: "sleep"}}},
 		{ID: "sleep", Runable: "sleep", Args: map[string]any{"seconds": 5}, Nexts: []flowNext{{Result: "@success", Target: "hangup"}}},
 		{ID: "hangup", Runable: "hangup", Args: map[string]any{"cause": "NORMAL_CLEARING"}},
 	}); err != nil {
@@ -141,9 +140,7 @@ func TestP217QueueAgentBusy(t *testing.T) {
 	}()
 
 	if err := client.ensureFlow(ctx, cfg.domain, "p217-queue", "p217 queue load", []flowNode{
-		{ID: "start", Runable: "start", Nexts: []flowNext{{Result: "@success", Target: "queue"}}},
 		{ID: "queue", Runable: "queue", Args: map[string]any{"queue_name": "p217-support"}, Nexts: []flowNext{
-			{Result: "@success", Target: "hangup"},
 			{Result: "@timeout", Target: "hangup"},
 			{Result: "@overflow", Target: "hangup"},
 			{Result: "@error", Target: "hangup"},

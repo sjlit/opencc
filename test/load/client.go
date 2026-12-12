@@ -372,20 +372,23 @@ type flowDefinition struct {
 	Nodes  []flowNode `json:"nodes"`
 }
 
+// ensureFlow makes sure the domain runs exactly this definition. A stored
+// flow is reused only when it already matches: one that differs, or one the
+// engine no longer accepts, gets a new version instead of being run as it is.
 func (c *apiClient) ensureFlow(ctx context.Context, domain, flowID, name string, nodes []flowNode) error {
-	// Reuse the existing test flow so repeated runs do not accumulate versions.
 	status, data, err := c.do(ctx, http.MethodGet, "/api/v1/flows/"+flowID, nil)
 	if err != nil {
 		return err
 	}
-	if status == http.StatusOK {
+	if status == http.StatusOK && isDefinition(data, nodes) {
 		return nil
 	}
-	if status != http.StatusNotFound {
+	if status != http.StatusOK && status != http.StatusNotFound {
 		return fmt.Errorf("get flow %s: HTTP %d %s", flowID, status, truncate(data))
 	}
 
-	body := flowDefinition{FlowID: flowID, Name: name, Start: "start", Nodes: nodes}
+	// The first node is where the flow starts.
+	body := flowDefinition{FlowID: flowID, Name: name, Start: nodes[0].ID, Nodes: nodes}
 	status, data, err = c.do(ctx, http.MethodPost, "/api/v1/flows", body)
 	if err != nil {
 		return err
@@ -404,6 +407,27 @@ func (c *apiClient) ensureFlow(ctx context.Context, domain, flowID, name string,
 		return fmt.Errorf("create flow version %s: HTTP %d %s", flowID, status, truncate(data))
 	}
 	return nil
+}
+
+// isDefinition reports whether the stored flow already is this definition.
+func isDefinition(stored []byte, nodes []flowNode) bool {
+	var flow struct {
+		Definition flowDefinition `json:"definition"`
+	}
+	if err := json.Unmarshal(stored, &flow); err != nil {
+		return false
+	}
+	// Arguments come back as generic JSON; comparing the encoded forms keeps
+	// a number written as 5 equal to the 5 that was sent.
+	want, err := json.Marshal(flowDefinition{Start: nodes[0].ID, Nodes: nodes})
+	if err != nil {
+		return false
+	}
+	have, err := json.Marshal(flowDefinition{Start: flow.Definition.Start, Nodes: flow.Definition.Nodes})
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(want, have)
 }
 
 type inboundRoute struct {

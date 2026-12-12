@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
@@ -42,4 +43,31 @@ func recordFlowFallbackMetric(domain string, flow *Flow, reason string) {
 	labels := flowMetricLabels(domain, flow)
 	labels["reason"] = reason
 	metrics.Counter("ivr_flow_fallback_total", labels).Add(1)
+}
+
+// fixedResults are the results whose spelling the engine defines.
+var fixedResults = map[string]bool{
+	ResultSuccess:  true,
+	ResultError:    true,
+	ResultTimeout:  true,
+	ResultInvalid:  true,
+	ResultOverflow: true,
+	ResultNoAnswer: true,
+	ResultBusy:     true,
+	ResultTrue:     true,
+	ResultFalse:    true,
+	ResultHangup:   true,
+}
+
+// resultLabel bounds the metric label cardinality. A value the caller chose
+// must not become a Prometheus series; it is still stored in cdr_flows.result.
+func resultLabel(result string) string {
+	result = strings.TrimSpace(result)
+	switch {
+	case fixedResults[result]:
+		return result
+	case result == "":
+		return "unknown"
+	}
+	return "input"
 }

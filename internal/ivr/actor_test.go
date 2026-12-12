@@ -1,310 +1,902 @@
 package ivr
 
 import (
-	"context"
+	"bytes"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
-	"github.com/sjlit/opencc/internal/cdr"
-	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
-func TestNormalizeHangupCause(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"", "NORMAL_CLEARING"},
-		{"NORMAL_CLEARING", "NORMAL_CLEARING"},
-		{"USER_BUSY", "USER_BUSY"},
-		{" NORMAL_CLEARING ", "NORMAL_CLEARING"},
-		{"NORMAL CLEARING", "NORMAL_CLEARING"},
-		{"NORMAL_CLEARING;uuid_kill x", "NORMAL_CLEARING"},
-	}
-	for _, tt := range tests {
-		if got := normalizeHangupCause(tt.input); got != tt.want {
-			t.Errorf("normalizeHangupCause(%q) = %q, want %q", tt.input, got, tt.want)
+// playbackFlow plays a.wav, then b.wav, and ends the call. Every outcome of
+// a playback leads on, so a test decides what each playback reports.
+const playbackFlow = `{
+ "id":"t","name":"t","version":1,"start":"a",
+ "nodes":[
+  {"id":"a","runnable":"playback","arguments":{"sound":"spec/a.wav"},
+   "transitions":[{"result":"@success","next":"b"},{"result":"@timeout","next":"b"},{"result":"@error","next":"b"}]},
+  {"id":"b","runnable":"playback","arguments":{"sound":"spec/b.wav"},
+   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+  {"id":"bye","runnable":"hangup"}]}`
+
+// menuFlow routes each outcome of an input node to a hangup with its own
+// cause, so the command FreeSWITCH received tells where the flow went.
+const menuFlow = `{
+ "id":"t","name":"t","version":1,"start":"menu",
+ "nodes":[
+  {"id":"menu","runnable":"input","arguments":{"sound":"spec/menu.wav","min":1,"max":4},
+   "transitions":[
+    {"result":"1","next":"pressed"},{"result":"@success","next":"other"},
+    {"result":"@timeout","next":"silent"},{"result":"@invalid","next":"wrong"},{"result":"@error","next":"failed"}]},
+  {"id":"pressed","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+  {"id":"other","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+  {"id":"silent","runnable":"hangup","arguments":{"cause":"CALL_REJECTED"}},
+  {"id":"wrong","runnable":"hangup","arguments":{"cause":"EXCHANGE_ROUTING_ERROR"}},
+  {"id":"failed","runnable":"hangup","arguments":{"cause":"SERVICE_UNAVAILABLE"}}]}`
+
+const queueFlow = `{
+ "id":"t","name":"t","version":1,"start":"q",
+ "nodes":[
+  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+   "transitions":[{"result":"@timeout","next":"silent"},{"result":"@overflow","next":"full"},{"result":"@error","next":"failed"}]},
+  {"id":"silent","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+  {"id":"full","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+  {"id":"failed","runnable":"hangup","arguments":{"cause":"CALL_REJECTED"}}]}`
+
+const transferFlow = `{
+ "id":"t","name":"t","version":1,"start":"x",
+ "nodes":[
+  {"id":"x","runnable":"transfer","arguments":{"target":"1002","transfer_mode":"device"},
+   "transitions":[{"result":"@no_answer","next":"silent"},{"result":"@busy","next":"busy"},{"result":"@error","next":"failed"}]},
+  {"id":"silent","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+  {"id":"busy","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+  {"id":"failed","runnable":"hangup","arguments":{"cause":"CALL_REJECTED"}}]}`
+
+// swap replaces a package setting for the duration of the test.
+func swap[T any](t *testing.T, target *T, value T) {
+	t.Helper()
+	previous := *target
+	*target = value
+	t.Cleanup(func() { *target = previous })
+}
+
+// apiIndex returns the position of the nth command that starts with prefix,
+// counting from zero, or -1.
+func apiIndex(commands []string, prefix string, nth int) int {
+	for i, command := range commands {
+		if strings.HasPrefix(command, prefix) {
+			if nth == 0 {
+				return i
+			}
+			nth--
 		}
 	}
+	return -1
 }
 
-type fakeQueueHandle struct {
-	canceled bool
-}
-
-func (h *fakeQueueHandle) Cancel() { h.canceled = true }
-
-type fakeQueueService struct {
-	handle   *fakeQueueHandle
-	enqueued chan struct{}
-}
-
-func (q *fakeQueueService) Enqueue(context.Context, acd.Request) (acd.Handle, error) {
-	close(q.enqueued)
-	return q.handle, nil
-}
-
-func TestQueueCallDrainsEventsAndStopsOnHangup(t *testing.T) {
-	queue := &fakeQueueService{
-		handle:   &fakeQueueHandle{},
-		enqueued: make(chan struct{}),
+// assertResults waits for the flow to end and compares the recorded results.
+func assertResults(t *testing.T, h *flowHarness, want string) {
+	t.Helper()
+	h.awaitIdle()
+	if got := h.results(); got != want {
+		t.Fatalf("results = %q, want %q", got, want)
 	}
-	manager := &Manager{ctx: context.Background()}
-	actor := newActor(manager, telephony.CallKey{ID: "call-1", Node: "fs1"},
-		"example.com", "leg-1", nil, &Flow{ID: "flow-1"}, testManagerLogger(), nil, nil, queue)
-	node := &Node{ID: "queue", Runnable: "queue", Arguments: map[string]any{"queue_name": "q"}}
+}
 
-	result := make(chan string, 1)
-	go func() {
-		got, _ := actor.queueCall(node)
-		result <- got
-	}()
-	<-queue.enqueued
+// completedCount is how often flows ended with result.
+func completedCount(flow *Flow, result string) uint64 {
+	return metrics.Counter("ivr_flow_completed_total", map[string]string{
+		"domain": testDomain, "flow_id": flow.ID, "flow_version": strconv.Itoa(flow.Version), "result": result,
+	}).Load()
+}
 
-	// A playback event must be consumed without ending the wait.
-	playback := esl.NewEvent()
-	playback.Set("Event-Name", "PLAYBACK_STOP")
-	actor.Send(playback)
-	select {
-	case got := <-result:
-		t.Fatalf("queueCall returned %q after playback event", got)
-	case <-time.After(50 * time.Millisecond):
+func TestPlaybackPlayedToTheEndRoutesSuccess(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, playbackFlow))
+	h.awaitApp("playback spec/a.wav")
+	h.playbackDone()
+	h.awaitApp("playback spec/b.wav")
+	h.playbackDone()
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+	assertResults(t, h, "a:@success b:@success bye:@hangup")
+}
+
+func TestPlaybackFailureRoutesError(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"a",
+	 "nodes":[
+	  {"id":"a","runnable":"playback","arguments":{"sound":"spec/missing.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"sorry"},{"result":"@error","next":"sorry"}]},
+	  {"id":"sorry","runnable":"playback","arguments":{"sound":"spec/sorry.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.awaitApp("playback spec/missing.wav")
+	// No PLAYBACK_STOP, and a response other than FILE PLAYED.
+	h.playbackFailed("FILE NOT FOUND")
+	h.awaitApp("playback spec/sorry.wav")
+	h.playbackDone()
+	assertResults(t, h, "a:@error sorry:@success bye:@hangup")
+}
+
+func TestPlaybackWatchdogBreaksTheAppBeforeTheNextNode(t *testing.T) {
+	flow := mustCompile(t, playbackFlow)
+	flow.Node("a").Args.(*playbackArgs).TimeoutS = Seconds(80 * time.Millisecond)
+	h := newFlowHarness(t)
+	h.call(flow)
+	h.awaitApp("playback spec/a.wav")
+	// Nothing reports the end of a.wav. The watchdog breaks it, and the
+	// completion FreeSWITCH then emits is consumed before b starts.
+	h.awaitApp("playback spec/b.wav")
+	apis := h.apiCommands()
+	breakAt := slices.Index(apis, "uuid_break leg-1 all")
+	nextAt := apiIndex(apis, "uuid_setvar "+testLeg+" "+execTokenVariable+" ", 1)
+	if breakAt < 0 || nextAt < 0 || breakAt > nextAt {
+		t.Fatalf("b started before a was broken: %q", apis)
 	}
+	h.playbackDone()
+	assertResults(t, h, "a:@timeout b:@success bye:@hangup")
+}
 
-	// An agent leg hanging up must not cancel the caller's queue wait.
-	agentHangup := esl.NewEvent()
-	agentHangup.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
-	agentHangup.Set("Unique-ID", "agent-leg")
-	actor.Send(agentHangup)
-	select {
-	case got := <-result:
-		t.Fatalf("queueCall returned %q after agent hangup", got)
-	case <-time.After(50 * time.Millisecond):
+func TestPlaybackWatchdogWaitsAgainForAMissingCompletion(t *testing.T) {
+	flow := mustCompile(t, playbackFlow)
+	flow.Node("a").Args.(*playbackArgs).TimeoutS = Seconds(60 * time.Millisecond)
+	swap(t, &completionGrace, 150*time.Millisecond)
+	h := newFlowHarness(t)
+	h.holdBreak = true
+	h.call(flow)
+	h.awaitApp("playback spec/a.wav")
+	stale := h.token()
+	// The break produced no completion in time. The next node breaks again
+	// and keeps waiting under the old token before it sets its own.
+	h.tWait(func() bool { return h.countAPI("uuid_break leg-1 all") >= 2 })
+	if nextAt := apiIndex(h.apiCommands(), "uuid_setvar "+testLeg+" "+execTokenVariable+" ", 1); nextAt >= 0 {
+		t.Fatal("b started while a's completion was still outstanding")
 	}
+	h.emitPlaybackStop(stale, "break")
+	h.emitComplete("playback", stale, nil)
+	h.awaitApp("playback spec/b.wav")
+	h.playbackDone()
+	assertResults(t, h, "a:@timeout b:@success bye:@hangup")
+}
 
-	hangup := esl.NewEvent()
-	hangup.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
-	hangup.Set("Unique-ID", "leg-1")
-	actor.Send(hangup)
-	select {
-	case got := <-result:
-		if got != ResultHangup {
-			t.Fatalf("queueCall result = %q, want %q", got, ResultHangup)
+func TestPlaybackWatchdogMovesOnWhenNoCompletionEverArrives(t *testing.T) {
+	flow := mustCompile(t, playbackFlow)
+	flow.Node("a").Args.(*playbackArgs).TimeoutS = Seconds(60 * time.Millisecond)
+	swap(t, &completionGrace, 40*time.Millisecond)
+	h := newFlowHarness(t)
+	h.holdBreak = true
+	h.call(flow)
+	// Two grace periods pass; the flow must not be stuck on them.
+	h.awaitApp("playback spec/b.wav")
+	h.playbackDone()
+	assertResults(t, h, "a:@timeout b:@success bye:@hangup")
+}
+
+func TestLateCompletionOfAnEarlierNodeIsIgnored(t *testing.T) {
+	flow := mustCompile(t, playbackFlow)
+	flow.Node("a").Args.(*playbackArgs).TimeoutS = Seconds(200 * time.Millisecond)
+	swap(t, &completionGrace, 40*time.Millisecond)
+	h := newFlowHarness(t)
+	h.holdBreak = true
+	h.call(flow)
+	h.awaitApp("playback spec/a.wav")
+	stale := h.token()
+	h.awaitApp("playback spec/b.wav")
+	// a's completion finally shows up, still carrying a's token.
+	h.emitPlaybackStop(stale, "break")
+	h.emitComplete("playback", stale, nil)
+	time.Sleep(150 * time.Millisecond)
+	if got := h.countHangups(); got != 0 {
+		t.Fatalf("b ended on a's late completion: %d hangup commands", got)
+	}
+	h.playbackDone()
+	assertResults(t, h, "a:@timeout b:@success bye:@hangup")
+}
+
+func TestPlaybackCommandFailureRoutesError(t *testing.T) {
+	t.Run("token cannot be set", func(t *testing.T) {
+		h := newFlowHarness(t)
+		h.fail("uuid_setvar", errFakeCommand)
+		h.call(mustCompile(t, playbackFlow))
+		assertResults(t, h, "a:@error b:@error bye:@hangup")
+		if got := h.countAPI("uuid_break"); got != 0 {
+			t.Fatalf("nothing was started, but %d breaks were sent", got)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("queueCall did not stop after hangup")
-	}
-	if !queue.handle.canceled {
-		t.Fatal("queue handle was not canceled")
-	}
-}
+	})
 
-func newTestActor(flow *Flow) *Actor {
-	manager := &Manager{ctx: context.Background()}
-	return newActor(manager, telephony.CallKey{ID: "call-1", Node: "fs1"},
-		"example.com", "leg-1", nil, flow, testManagerLogger(), nil, nil, nil)
-}
-
-func TestSleepDrainsInboxAndStopsOnOwnHangup(t *testing.T) {
-	actor := newTestActor(&Flow{ID: "flow-1"})
-	node := &Node{ID: "sleep", Runnable: "sleep", Arguments: map[string]any{"seconds": 5}}
-
-	result := make(chan string, 1)
-	go func() {
-		got, _ := actor.sleep(node)
-		result <- got
-	}()
-
-	// Give sleep time to enter its select loop, then flood it with unrelated
-	// events. A sleeping actor must keep draining so a long sleep cannot fill
-	// the inbox.
-	time.Sleep(20 * time.Millisecond)
-	for range 100 {
-		event := esl.NewEvent()
-		event.Set("Event-Name", "PLAYBACK_STOP")
-		actor.Send(event)
-	}
-	deadline := time.Now().Add(time.Second)
-	for len(actor.inbox) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("inbox still has %d events after sleep drained", len(actor.inbox))
+	t.Run("app refused", func(t *testing.T) {
+		h := newFlowHarness(t)
+		h.rejectApps()
+		started := time.Now()
+		h.call(mustCompile(t, playbackFlow))
+		assertResults(t, h, "a:@error b:@error bye:@hangup")
+		// The generic break is still sent, and the flow does not sit out a
+		// grace period it has no completion to wait for.
+		if got := h.countAPI("uuid_break leg-1 all"); got != 2 {
+			t.Fatalf("breaks = %d, want 2", got)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-
-	// Another leg hanging up must not end this leg's sleep.
-	agentHangup := esl.NewEvent()
-	agentHangup.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
-	agentHangup.Set("Unique-ID", "agent-leg")
-	actor.Send(agentHangup)
-	select {
-	case got := <-result:
-		t.Fatalf("sleep returned %q after another leg hung up", got)
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	hangup := esl.NewEvent()
-	hangup.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
-	hangup.Set("Unique-ID", "leg-1")
-	actor.Send(hangup)
-	select {
-	case got := <-result:
-		if got != ResultHangup {
-			t.Fatalf("sleep result = %q, want %q", got, ResultHangup)
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("refused apps cost %s", elapsed)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("sleep did not stop after own hangup")
-	}
+	})
 }
 
-func TestBuildDigitArgsValidation(t *testing.T) {
-	actor := &Actor{vars: map[string]string{"prompt": "spec/welcome.wav"}}
-	valid := &Node{ID: "menu", Runnable: "menu", Arguments: map[string]any{
-		"sound":            "${prompt}",
-		"min":              1,
-		"max":              2,
-		"tries":            2,
-		"timeout_ms":       5000,
-		"digit_timeout_ms": 3000,
-		"terminator":       "#",
-		"store_variable":   "choice",
-		"regexp":           "[12]",
-	}}
-	args, err := actor.buildDigitArgs(valid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if args.Sound != "spec/welcome.wav" || args.StoreVariable != "choice" || args.Regexp != "[12]" {
-		t.Fatalf("unexpected args: %+v", args)
-	}
-	if args.String() != "1 2 2 5000 # spec/welcome.wav silence_stream://250 choice [12] 3000 " {
-		t.Fatalf("unexpected ESL args: %q", args.String())
-	}
-
+func TestInputRoutesTheDigitsAndTheFailures(t *testing.T) {
+	const app = `play_and_get_digits 1 4 1 5000 # spec/menu.wav silence_stream://250 result ^(?:\d+)$ 5000`
 	cases := []struct {
-		name  string
-		patch map[string]any
+		name, readResult, digits, cause, results string
 	}{
-		{"missing sound", map[string]any{"sound": ""}},
-		{"sound with space", map[string]any{"sound": "spec/welcome.wav extra"}},
-		{"bad store variable", map[string]any{"store_variable": "bad-name"}},
-		{"bad regexp", map[string]any{"regexp": "("}},
-		{"regexp with space", map[string]any{"regexp": "1 2"}},
-		{"min out of range", map[string]any{"min": 0}},
-		{"min above max", map[string]any{"min": 3, "max": 2}},
-		{"tries out of range", map[string]any{"tries": 0}},
-		{"timeout too small", map[string]any{"timeout_ms": 100}},
-		{"digit timeout too large", map[string]any{"digit_timeout_ms": 70000}},
-		{"bad terminator", map[string]any{"terminator": "abc"}},
-		{"bad transfer target", map[string]any{"transfer_on_failure": "1001 1002"}},
+		{"a key with an edge", "success", "1", "USER_BUSY", "menu:1 pressed:@hangup"},
+		{"a value without an edge", "success", "4821", "NO_ANSWER", "menu:4821 other:@hangup"},
+		// read_result is "failure" when no digits were collected in time.
+		{"no input", "failure", "", "CALL_REJECTED", "menu:@timeout silent:@hangup"},
+		// read_result stays "success" when the regexp fails; the variable is unset.
+		{"a value outside the regexp", "success", "", "EXCHANGE_ROUTING_ERROR", "menu:@invalid wrong:@hangup"},
 	}
-	for _, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			arguments := map[string]any{}
-			for key, value := range valid.Arguments {
-				arguments[key] = value
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFlowHarness(t)
+			h.call(mustCompile(t, menuFlow))
+			h.awaitApp(app)
+			h.inputDone(tc.readResult, tc.digits)
+			h.awaitAPI(hangupCommand(tc.cause))
+			assertResults(t, h, tc.results)
+		})
+	}
+}
+
+func TestInputWatchdogDiscardsTheFillerDigits(t *testing.T) {
+	flow := mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input",
+	   "arguments":{"sound":"spec/menu.wav","min":4,"max":4,"timeout_seconds":1},
+	   "transitions":[{"result":"@success","next":"leaked"},{"result":"@timeout","next":"check"},
+	    {"result":"@invalid","next":"check"},{"result":"@error","next":"check"}]},
+	  {"id":"check","runnable":"assignment","arguments":{"variable":"seen","value":"${result}"},
+	   "transitions":[{"result":"@success","next":"leaked"},{"result":"@error","next":"silent"}]},
+	  {"id":"leaked","runnable":"hangup","arguments":{"cause":"SERVICE_UNAVAILABLE"}},
+	  {"id":"silent","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`)
+	flow.Node("menu").Args.(*inputArgs).TimeoutS = Seconds(80 * time.Millisecond)
+	h := newFlowHarness(t)
+	h.call(flow)
+	h.awaitApp(`play_and_get_digits 4 4 1 5000 # spec/menu.wav silence_stream://250 result ^(?:\d+)$ 5000`)
+	// With a terminator configured, reaching min does not end the
+	// collection; the filler ends with the terminator so that it does.
+	h.awaitAPI("uuid_recv_dtmf leg-1 0000#")
+	h.awaitAPI(hangupCommand("NO_ANSWER"))
+	// The filler digits completed the collection, but as far as the flow is
+	// concerned nothing was entered.
+	assertResults(t, h, "menu:@timeout check:@error silent:@hangup")
+}
+
+func TestInputWatchdogFillerIsMinDigitsAndTheTerminator(t *testing.T) {
+	flow := mustCompile(t, menuFlow)
+	flow.Node("menu").Args.(*inputArgs).TimeoutS = Seconds(80 * time.Millisecond)
+	h := newFlowHarness(t)
+	h.call(flow)
+	h.awaitAPI("uuid_recv_dtmf leg-1 0#")
+	assertResults(t, h, "menu:@timeout silent:@hangup")
+}
+
+func TestInputWatchdogRepeatsTheAbortBeforeTheNextNode(t *testing.T) {
+	flow := mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input","arguments":{"sound":"spec/menu.wav","min":2,"max":4},
+	   "transitions":[{"result":"@success","next":"play"},{"result":"@timeout","next":"play"},
+	    {"result":"@invalid","next":"play"},{"result":"@error","next":"play"}]},
+	  {"id":"play","runnable":"playback","arguments":{"sound":"spec/a.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	flow.Node("menu").Args.(*inputArgs).TimeoutS = Seconds(80 * time.Millisecond)
+	swap(t, &completionGrace, 40*time.Millisecond)
+	h := newFlowHarness(t)
+	h.holdDigits = 1 // the first filler is lost
+	h.call(flow)
+	// The next node sends the filler again before it starts, and the
+	// completion it produces is consumed there.
+	h.awaitApp("playback spec/a.wav")
+	if got := h.countAPI("uuid_recv_dtmf leg-1 00#"); got != 2 {
+		t.Fatalf("filler sent %d times, want 2", got)
+	}
+	h.playbackDone()
+	assertResults(t, h, "menu:@timeout play:@success bye:@hangup")
+}
+
+func TestCallerHangupEndsTheFlowWithoutAHangupCommand(t *testing.T) {
+	h := newFlowHarness(t)
+	flow := mustCompile(t, playbackFlow)
+	before := completedCount(flow, "hangup")
+	h.call(flow)
+	h.awaitApp("playback spec/a.wav")
+	h.hangUp("NORMAL_CLEARING")
+	assertResults(t, h, "a:@hangup")
+	if got := h.countHangups(); got != 0 {
+		t.Fatalf("a hung-up call received %d hangup commands", got)
+	}
+	if after := completedCount(flow, "hangup"); after != before+1 {
+		t.Fatalf("completed hangup = %d, want %d", after, before+1)
+	}
+}
+
+func TestCallerHangupIsReportedEvenWhenTheEventIsDropped(t *testing.T) {
+	flow := mustCompile(t, playbackFlow)
+	flow.Node("a").Args.(*playbackArgs).TimeoutS = Seconds(5 * time.Second)
+	before := completedCount(flow, "hangup")
+	h := newFlowHarness(t)
+	h.calls.HandleEvent(h.event("CHANNEL_CREATE"))
+	waitFor(t, time.Second, func() bool {
+		_, ok := h.calls.Get(testKey())
+		return ok
+	})
+	actor := newActor(h.flow, flowLeg{key: testKey(), call: CallAttributes{ID: testCallID, Domain: testDomain},
+		legID: testLeg, binding: "t@1", client: h.client}, flow)
+	actor.inbox = make(chan actorMessage, 1)
+	h.flow.mutex.Lock()
+	h.flow.actors[testKey()] = actor
+	h.flow.mutex.Unlock()
+	actor.Start()
+	h.awaitApp("playback spec/a.wav")
+	// The hangup event itself is lost; closing the call still ends the flow,
+	// and as the caller hanging up rather than as a shutdown.
+	for range 3 {
+		actor.Send(h.event("CHANNEL_EXECUTE_COMPLETE"))
+	}
+	h.hangUp("NORMAL_CLEARING")
+	select {
+	case <-actor.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("flow did not end with its call")
+	}
+	if got := completedCount(flow, "hangup"); got != before+1 {
+		t.Fatalf("completed hangup = %d, want %d", got, before+1)
+	}
+	if got := completedCount(flow, "canceled"); got != 0 {
+		t.Fatalf("a hung-up call was reported as canceled %d times", got)
+	}
+}
+
+func TestHangupRetriesThenForceClosesTheCall(t *testing.T) {
+	swap(t, &hangupRetryDelays, []time.Duration{0, 0})
+	h := newFlowHarness(t)
+	h.fail(hangupPrefix, errFakeCommand)
+	failed := metrics.Counter("ivr_flow_hangup_failed_total", map[string]string{"domain": testDomain})
+	before := failed.Load()
+	h.call(mustCompile(t, `{"id":"t","name":"t","version":1,"start":"bye","nodes":[{"id":"bye","runnable":"hangup"}]}`))
+	h.awaitIdle()
+	waitFor(t, time.Second, func() bool {
+		return h.countAPI(hangupCommand("NORMAL_CLEARING")) == hangupAttempts
+	})
+	// The caller must not stay parked: the call's own teardown takes over.
+	waitFor(t, time.Second, func() bool {
+		info, _ := h.endInfo()
+		return info.EndReason == forceCloseReason
+	})
+	if info, _ := h.endInfo(); info.ActiveLegCount != 0 {
+		t.Fatalf("legs still active after the force close: %+v", info.Legs)
+	}
+	if got := failed.Load(); got != before+1 {
+		t.Fatalf("hangup failed counter = %d, want %d", got, before+1)
+	}
+}
+
+func TestHangupSucceedsFirstTimeIsNotRetried(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{"id":"t","name":"t","version":1,"start":"bye","nodes":[{"id":"bye","runnable":"hangup","arguments":{"cause":"USER_BUSY"}}]}`))
+	assertResults(t, h, "bye:@hangup")
+	if got := h.countAPI(hangupCommand("USER_BUSY")); got != 1 {
+		t.Fatalf("hangup commands = %d, want 1", got)
+	}
+}
+
+// syncBuffer is a log sink that can be read while it is written.
+type syncBuffer struct {
+	mutex  sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	return b.buffer.String()
+}
+
+func TestInboxOverflowDropsEventsNotTheCall(t *testing.T) {
+	flow := mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"wait",
+	 "nodes":[
+	  {"id":"wait","runnable":"sleep","arguments":{"seconds":1},"transitions":[{"result":"@success","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	flow.Node("wait").Args.(*sleepArgs).Seconds = Seconds(200 * time.Millisecond)
+	h := newFlowHarness(t)
+	h.calls.HandleEvent(h.event("CHANNEL_CREATE"))
+	waitFor(t, time.Second, func() bool {
+		_, ok := h.calls.Get(testKey())
+		return ok
+	})
+	var logs syncBuffer
+	actor := newActor(h.flow, flowLeg{key: testKey(), call: CallAttributes{ID: testCallID, Domain: testDomain},
+		legID: testLeg, binding: "t@1", client: h.client}, flow)
+	actor.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	actor.inbox = make(chan actorMessage, 2)
+	h.flow.mutex.Lock()
+	h.flow.actors[testKey()] = actor
+	h.flow.mutex.Unlock()
+	dropped := metrics.Counter("ivr_flow_events_dropped_total", map[string]string{"domain": testDomain})
+	before := dropped.Load()
+	for range 20 {
+		actor.Send(h.event("CHANNEL_EXECUTE_COMPLETE"))
+	}
+	if !strings.Contains(logs.String(), "flow inbox full") {
+		t.Fatal("overflow was not reported")
+	}
+	// Two fit in the inbox; the rest are counted as dropped.
+	if got := dropped.Load(); got != before+18 {
+		t.Fatalf("dropped = %d, want %d", got, before+18)
+	}
+	actor.Start()
+	// The flow runs to its end and hangs up exactly once, on its own terms.
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+	assertResults(t, h, "wait:@success bye:@hangup")
+	if got := h.countHangups(); got != 1 {
+		t.Fatalf("hangup commands = %d, want 1", got)
+	}
+}
+
+func TestQueueNodeRoutesTheQueueOutcomes(t *testing.T) {
+	cases := []struct {
+		name, cause, results string
+		reject, done         error
+	}{
+		{"wait timed out", "NO_ANSWER", "q:@timeout silent:@hangup", nil, acd.ErrQueueTimeout},
+		{"queue full", "USER_BUSY", "q:@overflow full:@hangup", nil, acd.ErrQueueFull},
+		{"queue missing", "CALL_REJECTED", "q:@error failed:@hangup", acd.ErrQueueNotFound, nil},
+		{"queue unavailable", "CALL_REJECTED", "q:@error failed:@hangup", nil, acd.ErrQueueUnavailable},
+		{"queue full at enqueue", "USER_BUSY", "q:@overflow full:@hangup", acd.ErrQueueFull, nil},
+		{"wait canceled", "CALL_REJECTED", "q:@error failed:@hangup", nil, acd.ErrQueueCanceled},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFlowHarness(t)
+			h.queue.reject = tc.reject
+			h.call(mustCompile(t, queueFlow))
+			h.queue.awaitEnqueued(t)
+			if tc.done != nil {
+				h.queue.finish(tc.done)
 			}
-			for key, value := range tt.patch {
-				arguments[key] = value
+			h.awaitAPI(hangupCommand(tc.cause))
+			assertResults(t, h, tc.results)
+		})
+	}
+}
+
+func TestQueueNodeHandsTheCallOverWhenAnAgentAnswers(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, queueFlow))
+	h.queue.awaitEnqueued(t)
+	req := h.queue.sentRequest()
+	if req.QueueName != "support" || req.Domain != testDomain || req.CallerLegID != testLeg ||
+		req.CallKey != testKey() || req.MaxWait != 0 {
+		t.Fatalf("unexpected queue request: %+v", req)
+	}
+	h.queue.finish(nil)
+	assertResults(t, h, "q:@success")
+	if got := h.countHangups(); got != 0 {
+		t.Fatalf("a connected call received %d hangup commands", got)
+	}
+}
+
+func TestQueueNodeWatchdogCancelsTheWait(t *testing.T) {
+	flow := mustCompile(t, queueFlow)
+	flow.Node("q").Args.(*queueArgs).MaxWaitS = Seconds(40 * time.Millisecond)
+	swap(t, &queueWaitMargin, 40*time.Millisecond)
+	h := newFlowHarness(t)
+	h.call(flow)
+	h.queue.awaitEnqueued(t)
+	h.awaitAPI(hangupCommand("NO_ANSWER"))
+	assertResults(t, h, "q:@timeout silent:@hangup")
+	if !h.queue.canceled() {
+		t.Fatal("the queue wait was left standing after the node gave up")
+	}
+}
+
+func TestQueueNodeEndsWhenTheCallerHangsUp(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, queueFlow))
+	h.queue.awaitEnqueued(t)
+	h.hangUp("NORMAL_CLEARING")
+	assertResults(t, h, "q:@hangup")
+	if !h.queue.canceled() {
+		t.Fatal("the queue wait was left standing after the caller hung up")
+	}
+	if got := h.countHangups(); got != 0 {
+		t.Fatalf("a hung-up call received %d hangup commands", got)
+	}
+}
+
+func TestTransferDeviceWaitsForTheAnswer(t *testing.T) {
+	cases := []struct {
+		name, cause, results string
+		done, reject         error
+	}{
+		{"target busy", "USER_BUSY", "x:@busy busy:@hangup", telephony.ErrConnectTargetBusy, nil},
+		{"target did not answer", "NO_ANSWER", "x:@no_answer silent:@hangup", telephony.ErrConnectTargetNoAnswer, nil},
+		{"connect timed out", "NO_ANSWER", "x:@no_answer silent:@hangup", telephony.ErrConnectTimeout, nil},
+		{"connect failed", "CALL_REJECTED", "x:@error failed:@hangup",
+			fmt.Errorf("%w: originate failed", telephony.ErrConnectFailed), nil},
+		{"connect not submitted", "CALL_REJECTED", "x:@error failed:@hangup", nil, errors.New("node unavailable")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFlowHarness(t)
+			h.connect.reject = tc.reject
+			h.call(mustCompile(t, transferFlow))
+			h.connect.awaitEnqueued(t)
+			if tc.done != nil {
+				h.connect.finish(tc.done)
 			}
-			if _, err := actor.buildDigitArgs(&Node{ID: "menu", Runnable: "menu", Arguments: arguments}); err == nil {
-				t.Fatal("expected validation error")
+			h.awaitAPI(hangupCommand(tc.cause))
+			assertResults(t, h, tc.results)
+			if got := h.connect.cancels.Load(); got != 0 {
+				t.Fatalf("a settled connect was canceled %d times", got)
 			}
 		})
 	}
 }
 
-func TestActorFallbackOnNoRoute(t *testing.T) {
-	flow := &Flow{ID: "fallback-flow", Version: 3, Start: "start", Fallback: "fallback", Nodes: []Node{
-		{ID: "start", Runnable: "start", Transitions: []Transition{{Result: ResultSuccess, Next: "work"}}},
-		{ID: "work", Runnable: "assignment", Transitions: []Transition{{Result: ResultSuccess, Next: "hangup"}}},
-		{ID: "fallback", Runnable: "hangup"},
-		{ID: "hangup", Runnable: "hangup"},
-	}}
-	actor := newTestActor(flow)
-	executed := make([]string, 0, 3)
-	actor.execute = func(node *Node) (string, bool) {
-		executed = append(executed, node.ID)
-		switch node.ID {
-		case "start":
-			return ResultSuccess, false
-		case "work":
-			return ResultError, false
-		case "fallback":
-			return ResultHangup, true
-		default:
-			return ResultHangup, true
+func TestTransferDeviceHandsTheCallOverWhenTheTargetAnswers(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, transferFlow))
+	h.connect.awaitEnqueued(t)
+	req := h.connect.sentRequest()
+	if req.TargetDeviceNumber != "1002" || req.TargetDomain != testDomain || req.SourceLegID != testLeg ||
+		req.LegRole != "callee" || req.Timeout != 30*time.Second || req.CallKey != testKey() {
+		t.Fatalf("unexpected connect request: %+v", req)
+	}
+	h.connect.finish(nil)
+	assertResults(t, h, "x:@success")
+	if got := h.countHangups(); got != 0 {
+		t.Fatalf("a connected call received %d hangup commands", got)
+	}
+}
+
+func TestTransferDeviceWatchdogCancelsTheConnect(t *testing.T) {
+	flow := mustCompile(t, transferFlow)
+	flow.Node("x").Args.(*transferArgs).TimeoutS = Seconds(40 * time.Millisecond)
+	swap(t, &connectWaitMargin, 40*time.Millisecond)
+	h := newFlowHarness(t)
+	h.call(flow)
+	h.connect.awaitEnqueued(t)
+	h.awaitAPI(hangupCommand("NO_ANSWER"))
+	assertResults(t, h, "x:@no_answer silent:@hangup")
+	if got := h.connect.cancels.Load(); got != 1 {
+		t.Fatalf("connect canceled %d times, want 1", got)
+	}
+}
+
+func TestTransferDeviceEndsWhenTheCallerHangsUp(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, transferFlow))
+	h.connect.awaitEnqueued(t)
+	h.hangUp("NORMAL_CLEARING")
+	assertResults(t, h, "x:@hangup")
+	if got := h.countHangups(); got != 0 {
+		t.Fatalf("a hung-up call received %d hangup commands", got)
+	}
+}
+
+func TestTransferDialplanHandsTheCallToTheDialplan(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"x",
+	 "nodes":[
+	  {"id":"x","runnable":"transfer","arguments":{"target":"9999","transfer_mode":"dialplan"},
+	   "transitions":[{"result":"@no_answer","next":"bye"},{"result":"@busy","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup","arguments":{"cause":"CALL_REJECTED"}}]}`
+
+	t.Run("transferred", func(t *testing.T) {
+		h := newFlowHarness(t)
+		h.call(mustCompile(t, flowDef))
+		assertResults(t, h, "x:@success")
+		apis := h.apiCommands()
+		// The marker is unset by leaving the value out, not by "_undef_".
+		if !slices.Contains(apis, "uuid_setvar "+testLeg+" cc_flow_id") {
+			t.Fatalf("flow marker not cleared: %q", apis)
 		}
-	}
-	actor.run()
-	if len(executed) != 3 || executed[0] != "start" || executed[1] != "work" || executed[2] != "fallback" {
-		t.Fatalf("executed = %v, want start, work, fallback", executed)
-	}
-}
-
-func TestActorMaxStepsEntersFallback(t *testing.T) {
-	flow := &Flow{ID: "loop-flow", Version: 1, Start: "loop", Fallback: "fallback", Nodes: []Node{
-		{ID: "loop", Runnable: "assignment", Transitions: []Transition{{Result: ResultSuccess, Next: "loop"}}},
-		{ID: "fallback", Runnable: "hangup"},
-	}}
-	actor := newTestActor(flow)
-	executed := make([]string, 0, maxFlowSteps+1)
-	actor.execute = func(node *Node) (string, bool) {
-		executed = append(executed, node.ID)
-		if node.ID == "fallback" {
-			return ResultHangup, true
+		if !slices.Contains(apis, "uuid_transfer "+testLeg+" 9999 XML default") {
+			t.Fatalf("transfer command missing: %q", apis)
 		}
-		return ResultSuccess, false
-	}
-	actor.run()
-	if len(executed) != maxFlowSteps+1 {
-		t.Fatalf("executed %d nodes, want %d", len(executed), maxFlowSteps+1)
-	}
-	if executed[len(executed)-1] != "fallback" {
-		t.Fatalf("last node = %q, want fallback", executed[len(executed)-1])
+		if got := h.countHangups(); got != 0 {
+			t.Fatalf("a transferred call received %d hangup commands", got)
+		}
+	})
+
+	t.Run("transfer refused", func(t *testing.T) {
+		h := newFlowHarness(t)
+		h.fail("uuid_transfer", errFakeCommand)
+		h.call(mustCompile(t, flowDef))
+		assertResults(t, h, "x:@error bye:@hangup")
+		if got := h.countAPI(hangupCommand("CALL_REJECTED")); got != 1 {
+			t.Fatalf("hangup commands = %d, want 1", got)
+		}
+	})
+}
+
+func TestTemplatesReadFlowVariablesAndCallAttributes(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input",
+	   "arguments":{"sound":"spec/menu.wav","store_variable":"account","min":3,"max":8},
+	   "transitions":[{"result":"@success","next":"greet"},{"result":"@timeout","next":"bye"},
+	    {"result":"@invalid","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"greet","runnable":"assignment",
+	   "arguments":{"variable":"hello","value":"spec/hello_${account}_${call.caller_number}.wav"},
+	   "transitions":[{"result":"@success","next":"play"},{"result":"@error","next":"bye"}]},
+	  {"id":"play","runnable":"playback","arguments":{"sound":"${hello}"},
+	   "transitions":[{"result":"@success","next":"hand"},{"result":"@timeout","next":"hand"},{"result":"@error","next":"hand"}]},
+	  {"id":"hand","runnable":"transfer","arguments":{"target":"${account}","transfer_mode":"dialplan"},
+	   "transitions":[{"result":"@no_answer","next":"bye"},{"result":"@busy","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.awaitApp(`play_and_get_digits 3 8 1 5000 # spec/menu.wav silence_stream://250 account ^(?:\d+)$ 5000`)
+	h.inputDone("success", "4821")
+	h.awaitApp("playback spec/hello_4821_" + testCaller + ".wav")
+	h.playbackDone()
+	assertResults(t, h, "menu:4821 greet:@success play:@success hand:@success")
+	if !slices.Contains(h.apiCommands(), "uuid_transfer "+testLeg+" 4821 XML default") {
+		t.Fatalf("transfer did not use the stored value: %q", h.apiCommands())
 	}
 }
 
-func TestActorFallbackDoesNotLoop(t *testing.T) {
-	flow := &Flow{ID: "fallback-fail", Version: 1, Start: "start", Fallback: "fallback", Nodes: []Node{
-		{ID: "start", Runnable: "assignment"},
-		{ID: "fallback", Runnable: "assignment"},
-	}}
-	actor := newTestActor(flow)
-	executed := make([]string, 0, 2)
-	actor.execute = func(node *Node) (string, bool) {
-		executed = append(executed, node.ID)
-		return ResultError, false
+func TestInputExpandsItsInvalidSoundTemplate(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"set",
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"wrong","value":"spec/wrong.wav"},
+	   "transitions":[{"result":"@success","next":"menu"},{"result":"@error","next":"menu"}]},
+	  {"id":"menu","runnable":"input",
+	   "arguments":{"sound":"spec/menu.wav","invalid_sound":"${wrong}"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},
+	    {"result":"@invalid","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav spec/wrong.wav result ^(?:\d+)$ 5000`)
+	h.inputDone("success", "1")
+	assertResults(t, h, "set:@success menu:1 bye:@hangup")
+}
+
+func TestInputRejectsAValueItsOwnRuleRejects(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input","arguments":{"sound":"spec/menu.wav","regexp":"[12]"},
+	   "transitions":[{"result":"1","next":"one"},{"result":"@success","next":"other"},
+	    {"result":"@timeout","next":"bye"},{"result":"@invalid","next":"wrong"},{"result":"@error","next":"bye"}]},
+	  {"id":"one","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"other","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+	  {"id":"wrong","runnable":"hangup","arguments":{"cause":"CALL_REJECTED"}},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav silence_stream://250 result ^(?:[12])$ 5000`)
+	// FreeSWITCH accepted it; the node's own rule must still decide.
+	h.inputDone("success", "9")
+	assertResults(t, h, "menu:@invalid wrong:@hangup")
+}
+
+func TestAssignmentOfAnUnsetVariableRoutesError(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"ask",
+	 "nodes":[
+	  {"id":"ask","runnable":"condition","arguments":{"variable":"language","empty":true},
+	   "transitions":[{"result":"@true","next":"set"},{"result":"@false","next":"greet"}]},
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"language","value":"en"},
+	   "transitions":[{"result":"@success","next":"greet"},{"result":"@error","next":"sorry"}]},
+	  {"id":"greet","runnable":"assignment","arguments":{"variable":"file","value":"spec/${missing}.wav"},
+	   "transitions":[{"result":"@success","next":"sorry"},{"result":"@error","next":"late"}]},
+	  {"id":"late","runnable":"assignment","arguments":{"variable":"missing","value":"1"},
+	   "transitions":[{"result":"@success","next":"end"},{"result":"@error","next":"sorry"}]},
+	  {"id":"end","runnable":"hangup","arguments":{"cause":"EXCHANGE_ROUTING_ERROR"}},
+	  {"id":"sorry","runnable":"hangup","arguments":{"cause":"SERVICE_UNAVAILABLE"}}]}`))
+	// missing is written later in the flow, so the definition compiles; at
+	// the time greet reads it, it has no value.
+	assertResults(t, h, "ask:@true set:@success greet:@error late:@success end:@hangup")
+}
+
+func TestConditionOperators(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input","arguments":{"sound":"spec/menu.wav","store_variable":"code","max":8},
+	   "transitions":[{"result":"@success","next":"test"},{"result":"@timeout","next":"no"},
+	    {"result":"@invalid","next":"no"},{"result":"@error","next":"no"}]},
+	  {"id":"test","runnable":"condition","arguments":{"variable":"code",%s},
+	   "transitions":[{"result":"@true","next":"yes"},{"result":"@false","next":"no"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"no","runnable":"assignment","arguments":{"variable":"later","value":"1"},
+	   "transitions":[{"result":"@success","next":"end"},{"result":"@error","next":"end"}]},
+	  {"id":"end","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	const app = `play_and_get_digits 1 8 1 5000 # spec/menu.wav silence_stream://250 code ^(?:\d+)$ 5000`
+	cases := []struct {
+		operator, digits, results string
+	}{
+		{`"equals":1`, "1", "menu:1 test:@true yes:@hangup"},
+		{`"equals":2`, "1", "menu:1 test:@false no:@success end:@hangup"},
+		{`"not_equals":9`, "1", "menu:1 test:@true yes:@hangup"},
+		{`"in":[7,8,9]`, "8", "menu:8 test:@true yes:@hangup"},
+		{`"in":[7,8,9]`, "5", "menu:5 test:@false no:@success end:@hangup"},
+		{`"matches":"^1[0-9]{2}$"`, "123", "menu:123 test:@true yes:@hangup"},
+		{`"matches":"^1[0-9]{2}$"`, "12", "menu:12 test:@false no:@success end:@hangup"},
+		// later is only set after the condition, so it reads as empty here.
+		{`"variable":"later","empty":true`, "1", "menu:1 test:@true yes:@hangup"},
+		{`"variable":"later","empty":false`, "1", "menu:1 test:@false no:@success end:@hangup"},
+		{`"variable":"call.caller_number","equals":"` + testCaller + `"`, "1", "menu:1 test:@true yes:@hangup"},
+		{`"variable":"call.caller_number","equals":"1001"`, "1", "menu:1 test:@false no:@success end:@hangup"},
+		{`"variable":"call.destination","empty":true`, "1", "menu:1 test:@true yes:@hangup"},
 	}
-	actor.run()
-	if len(executed) != 2 || executed[0] != "start" || executed[1] != "fallback" {
-		t.Fatalf("executed = %v, want start then fallback once", executed)
+	for _, tc := range cases {
+		t.Run(tc.operator+" "+tc.digits, func(t *testing.T) {
+			h := newFlowHarness(t)
+			h.call(mustCompile(t, fmt.Sprintf(flowDef, tc.operator)))
+			h.awaitApp(app)
+			h.inputDone("success", tc.digits)
+			assertResults(t, h, tc.results)
+		})
 	}
 }
 
-type recordingFlowSink struct {
-	records []cdr.FlowRecord
+// stubbedResult is what a stubbed node returns.
+type stubbedResult struct {
+	step Step
+	err  error
 }
 
-func (s *recordingFlowSink) Enqueue(record cdr.FlowRecord) {
-	s.records = append(s.records, record)
+// runStubbed runs flow with node execution replaced by results. It returns
+// the nodes that ran and the commands that reached FreeSWITCH.
+func runStubbed(t *testing.T, flow *Flow, results map[string]stubbedResult) (ran []string, apis []string) {
+	t.Helper()
+	h := newFlowHarness(t)
+	actor := newActor(h.flow, flowLeg{key: testKey(), call: CallAttributes{ID: testCallID, Domain: testDomain},
+		legID: testLeg, binding: "t@1", client: h.client}, flow)
+	var mutex sync.Mutex
+	actor.execute = func(_ *Run, node *Node) (Step, error) {
+		mutex.Lock()
+		ran = append(ran, node.ID)
+		mutex.Unlock()
+		result := results[node.ID]
+		return result.step, result.err
+	}
+	actor.Start()
+	select {
+	case <-actor.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("flow did not end")
+	}
+	mutex.Lock()
+	defer mutex.Unlock()
+	return ran, h.apiCommands()
 }
 
-func TestRecordNodeIncludesFlowMetadata(t *testing.T) {
-	sink := &recordingFlowSink{}
-	actor := newTestActor(&Flow{ID: "support", Version: 7})
-	actor.sink = sink
-	actor.recordNode(&Node{ID: "menu", Title: "menu", Runnable: "menu"}, ResultSuccess, time.Now())
-	if len(sink.records) != 1 {
-		t.Fatalf("records = %d, want 1", len(sink.records))
+// stubChain goes s -> fix -> bye, with nothing to fall back to.
+const stubChain = `{
+ "id":"t","name":"t","version":1,"start":"s",
+ "nodes":[
+  {"id":"s","runnable":"sleep","arguments":{"seconds":1},"transitions":[{"result":"@success","next":"fix"}]},
+  {"id":"fix","runnable":"input","arguments":{"sound":"spec/fix.wav"},
+   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},
+    {"result":"@invalid","next":"bye"},{"result":"@error","next":"bye"}]},
+  {"id":"bye","runnable":"hangup"}]}`
+
+// stubLoop lets s lead back to itself. With a fallback, bye is where an
+// unroutable result is sent.
+const stubLoop = `{
+ "id":"t","name":"t","version":1,"start":"s"%s,
+ "nodes":[
+  {"id":"s","runnable":"sleep","arguments":{"seconds":1},"transitions":[{"result":"@success","next":"s"}]}%s]}`
+
+func TestActorFallbackAndLimits(t *testing.T) {
+	const (
+		withFallback = `,"fallback":"bye"`
+		fallbackNode = `,{"id":"bye","runnable":"hangup"}`
+	)
+	weird := stubbedResult{step: Step{Result: "weird"}}
+	ends := stubbedResult{step: Step{Result: ResultHangup, End: true}}
+	fine := stubbedResult{step: Step{Result: ResultSuccess}}
+	cases := []struct {
+		name, def, completed, fallbackReason string
+		fallback                             uint64
+		results                              map[string]stubbedResult
+		// sRuns is how many times s loops before wantRan; zero means the
+		// nodes that ran are exactly wantRan.
+		sRuns       int
+		wantRan     []string
+		wantHangups int
+	}{
+		{
+			name: "an unroutable result ends the call", def: stubChain,
+			completed: "no_route", results: map[string]stubbedResult{"s": weird},
+			wantRan: []string{"s"}, wantHangups: 1,
+		},
+		{
+			name: "an unroutable result goes to the fallback", def: fmt.Sprintf(stubLoop, withFallback, fallbackNode),
+			completed: "hangup", fallbackReason: "no_route", fallback: 1,
+			results: map[string]stubbedResult{"s": weird, "bye": ends},
+			wantRan: []string{"s", "bye"},
+		},
+		{
+			name: "the fallback runs once", def: fmt.Sprintf(stubLoop, withFallback, fallbackNode),
+			completed: "fallback_failed", fallbackReason: "no_route", fallback: 1,
+			results: map[string]stubbedResult{"s": weird, "bye": weird},
+			wantRan: []string{"s", "bye"}, wantHangups: 1,
+		},
+		{
+			name: "a failed node takes its error edge", def: stubChain,
+			completed: "hangup",
+			results:   map[string]stubbedResult{"s": fine, "fix": {err: errors.New("kind blew up")}, "bye": ends},
+			wantRan:   []string{"s", "fix", "bye"},
+		},
+		{
+			name: "steps are bounded", def: fmt.Sprintf(stubLoop, "", ""),
+			completed: "max_steps", results: map[string]stubbedResult{"s": fine},
+			sRuns: maxFlowSteps, wantHangups: 1,
+		},
+		{
+			name:      "steps are bounded, and a failing fallback still ends the call",
+			def:       fmt.Sprintf(stubLoop, withFallback, fallbackNode),
+			completed: "fallback_failed", fallbackReason: "max_steps", fallback: 1,
+			results: map[string]stubbedResult{"s": fine, "bye": weird},
+			sRuns:   maxFlowSteps, wantRan: []string{"bye"}, wantHangups: 1,
+		},
 	}
-	record := sink.records[0]
-	if record.FlowID != "support" || record.FlowVersion != 7 {
-		t.Fatalf("flow metadata = %s/%d, want support/7", record.FlowID, record.FlowVersion)
-	}
-	if record.FlowNodeID != "menu" || record.Runnable != "menu" || record.Result != ResultSuccess {
-		t.Fatalf("unexpected record: %+v", record)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flow := mustCompile(t, tc.def)
+			flow.ID = "stub-" + strings.ReplaceAll(tc.name, " ", "-")
+			before := completedCount(flow, tc.completed)
+			fallbackLabels := map[string]string{
+				"domain": testDomain, "flow_id": flow.ID, "flow_version": "1", "reason": tc.fallbackReason,
+			}
+			var beforeFallback uint64
+			if tc.fallbackReason != "" {
+				beforeFallback = metrics.Counter("ivr_flow_fallback_total", fallbackLabels).Load()
+			}
+			ran, apis := runStubbed(t, flow, tc.results)
+			want := append(slices.Repeat([]string{"s"}, tc.sRuns), tc.wantRan...)
+			if !slices.Equal(ran, want) {
+				t.Fatalf("ran %d nodes %q, want %q", len(ran), ran, want)
+			}
+			hangups := slices.DeleteFunc(slices.Clone(apis), func(c string) bool {
+				return !strings.HasPrefix(c, hangupPrefix)
+			})
+			if len(hangups) != tc.wantHangups {
+				t.Fatalf("hangup commands = %d, want %d: %q", len(hangups), tc.wantHangups, apis)
+			}
+			if after := completedCount(flow, tc.completed); after != before+1 {
+				t.Fatalf("completed %s = %d, want %d", tc.completed, after, before+1)
+			}
+			if tc.fallbackReason != "" {
+				after := metrics.Counter("ivr_flow_fallback_total", fallbackLabels).Load()
+				if after != beforeFallback+tc.fallback {
+					t.Fatalf("fallback %s = %d, want %d", tc.fallbackReason, after, beforeFallback+tc.fallback)
+				}
+			}
+		})
 	}
 }

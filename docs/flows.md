@@ -4,15 +4,16 @@
 
 流程定义存放在数据库 `flows` 表：
 
-```sql
+```text
 flows (
   id, domain, flow_id, name, version, definition LONGTEXT,
   enabled, created_at, updated_at
 )
 ```
 
-唯一键：`(domain, flow_id, version)`。migration `00003_flows.sql` 会插入
-`default` v1 流程。
+唯一键：`(domain, flow_id, version)`。`auto_migrate` 开启时，
+`store.Migrate` 在还没有 `default` 流程时用 `ivr.DefaultFlow()` 写入
+`default/default` v1。
 
 `/fs/xml` entry dialplan 根据 inbound route 设置：
 
@@ -21,12 +22,12 @@ cc_flow_id=<route flow_id，fallback default>
 cc_flow_version=<route flow_version，fallback 0>
 ```
 
-`InboundRouteProvider` 按 `domain + destination_number` 查
-`inbound_routes`；没有命中或路由禁用时回退到 `default` flow。route 的
-`flow_version=0` 表示最新 enabled 版本。
+`InboundRouteProvider` 按 `domain + destination_number` 查 `inbound_routes`；
+没有命中或路由禁用时回退到 `default` flow。route 的 `flow_version=0` 表示最新
+enabled 版本。
 
-`ivr.Manager` 按 `domain + flow_id + version` 从数据库加载并缓存；运行中的
-通话固定使用启动时的版本。修改 flow 或 inbound route 后，新通话立即生效。
+`ivr.Manager` 按 `domain + flow_id + version` 加载、编译并缓存；运行中的通话
+固定使用启动时的版本。修改 flow 或 inbound route 后，新通话立即生效。
 
 `default` flow 允许跨 domain 回退：某个 domain 没有自己的 `default` flow 时，
 先使用 `domain='default'` 的行，再回退到代码内置 flow。非 `default` 的 flow
@@ -36,36 +37,171 @@ cc_flow_version=<route flow_version，fallback 0>
 
 ```json
 {
-  "id": "support",
+  "flow_id": "support",
   "name": "support ivr",
-  "version": 1,
-  "start": "start",
+  "start": "welcome",
   "fallback": "apology",
   "nodes": [
-    {"id": "start", "runnable": "start", "transitions": [{"result": "@success", "next": "menu"}]},
-    {"id": "menu", "runnable": "menu", "arguments": {"sound": "spec/welcome.wav", "regexp": "[12]"},
-     "transitions": [{"result": "1", "next": "queue"}, {"result": "@error", "next": "apology"}]},
+    {"id": "welcome", "runnable": "playback", "arguments": {"sound": "spec/welcome.wav"},
+     "transitions": [{"result": "@success", "next": "menu"}]},
+    {"id": "menu", "runnable": "input",
+     "arguments": {"sound": "spec/menu.wav", "min": 1, "max": 1},
+     "transitions": [
+       {"result": "1", "next": "queue"},
+       {"result": "9", "next": "hangup"},
+       {"result": "@timeout", "next": "hangup"},
+       {"result": "@invalid", "next": "apology"}
+     ]},
     {"id": "queue", "runnable": "queue", "arguments": {"queue_name": "support"},
-     "transitions": [{"result": "@timeout", "next": "apology"}]},
+     "transitions": [
+       {"result": "@timeout", "next": "apology"},
+       {"result": "@overflow", "next": "apology"},
+       {"result": "@error", "next": "apology"}
+     ]},
     {"id": "apology", "runnable": "playback", "arguments": {"sound": "spec/busy.wav"},
-     "transitions": [{"result": "@success", "next": "hangup"}]},
-    {"id": "hangup", "runnable": "hangup", "arguments": {"cause": "NORMAL_CLEARING"}}
+     "transitions": [{"result": "@success", "next": "hangup"}, {"result": "@error", "next": "hangup"}]},
+    {"id": "hangup", "runnable": "hangup"}
   ]
 }
 ```
 
-- `start`：起始节点；为空时运行时会找 `start` 节点，再退回第一个节点；
-- `fallback`：可选，流程级兜底节点；
-- `nodes`：最多 500 个节点；节点 ID 必须匹配
-  `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`，`title` 最长 128 字符；
-- 每个节点的 `transitions` 用 `result` 匹配节点执行结果；
-- `@timeout` / `@overflow` 没有专用边时自动走 `@error`；
-- 结果按字符串精确匹配，按键结果（`1`、`2`、`*`、`#`）也是普通 result；
-- transition result 不允许前后空白，避免“校验通过但运行时永远不命中”。
+- `start`：起始节点，必填；
+- `fallback`：可选，流程级兜底节点，一次执行最多进入一次；
+- `nodes`：最多 500 个；ID 必须匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`，
+  `title` 最长 128 字符；
+- `runnable`：节点类型，见[节点](#节点)；
+- `arguments`：节点参数，未知参数是编译错误；
+- `transitions`：`result` 精确匹配节点结果，字符串比较，不允许前后空白。
 
-> 上面的 JSON 是数据库 `definition` 的格式（包含 `id`/`version`）。创建流程或
-> 新增版本的请求体使用 `flow_id`，`version` 由服务端分配，不要把 `id`/`version`
-> 直接提交到创建接口。
+> 上面是创建流程请求体的格式。数据库 `definition` 里对应的是 `id` 和
+> `version`，`version` 由服务端分配。
+
+## 结果与路由
+
+节点结果有两类：
+
+- `@` 开头的结果由引擎定义，每种节点能产生哪些结果是固定的；
+- 其余结果是主叫输入的值，例如按键 `1`、`4821`、`*`，只有 `input` 会产生。
+
+一个结果按下面的顺序找下一节点，命中即停：
+
+1. 与结果完全相同的 transition；
+2. 失败类结果没有专用边时，取该节点的 `@error` 边；
+3. `input` 的输入值没有按键边认领时，取 `@success` 边；
+4. 都没有：进入流程的 `fallback`；没有 fallback 或已经用过，挂断。
+
+失败类结果：`@timeout`、`@invalid`、`@overflow`、`@no_answer`、`@busy`、`@error`。
+
+## 变量与模板
+
+字符串参数可以写 `${name}`，运行时替换成变量的值：
+
+- `name` 是流程变量，由 `input.store_variable` 和 `assignment.variable` 写入；
+- `call.id`、`call.domain`、`call.caller_number`、`call.caller_name`、
+  `call.destination` 是只读的呼叫属性，来自 PARK 事件。
+
+支持模板的参数见[节点参数](#节点参数)。规则：
+
+- 模板里引用的变量必须由流程中某个节点写入，或是 `call.*`，否则编译错误
+  `UNKNOWN_VARIABLE`；
+- 运行时变量还没有值（写入它的节点不在这条路径上），节点返回 `@error`，
+  不会把未解析的 `${...}` 交给 FreeSWITCH；
+- 变量的值不会再被当作模板展开。值里带 `${` 时节点返回 `@error`，主叫姓名
+  之类的来自 SIP 头的内容因此无法借用 FreeSWITCH 自己的变量展开；
+- `condition` 比较的值是字面量，不是模板。
+
+```json
+{
+  "flow_id": "callback",
+  "name": "collect an account number",
+  "start": "ask",
+  "nodes": [
+    {"id": "ask", "runnable": "input",
+     "arguments": {"sound": "spec/ask_account.wav", "store_variable": "account", "min": 3, "max": 8},
+     "transitions": [
+       {"result": "@success", "next": "confirm"},
+       {"result": "@timeout", "next": "sorry"},
+       {"result": "@invalid", "next": "sorry"},
+       {"result": "@error", "next": "sorry"}
+     ]},
+    {"id": "confirm", "runnable": "assignment",
+     "arguments": {"variable": "greeting", "value": "spec/hello_${account}_from_${call.caller_number}.wav"},
+     "transitions": [{"result": "@success", "next": "play"}, {"result": "@error", "next": "sorry"}]},
+    {"id": "play", "runnable": "playback", "arguments": {"sound": "${greeting}"},
+     "transitions": [
+       {"result": "@success", "next": "route"},
+       {"result": "@timeout", "next": "route"},
+       {"result": "@error", "next": "route"}
+     ]},
+    {"id": "route", "runnable": "condition",
+     "arguments": {"variable": "account", "matches": "^1[0-9]{2}$"},
+     "transitions": [{"result": "@true", "next": "vip"}, {"result": "@false", "next": "handoff"}]},
+    {"id": "vip", "runnable": "queue", "arguments": {"queue_name": "vip"},
+     "transitions": [
+       {"result": "@timeout", "next": "sorry"},
+       {"result": "@overflow", "next": "sorry"},
+       {"result": "@error", "next": "sorry"}
+     ]},
+    {"id": "handoff", "runnable": "transfer",
+     "arguments": {"target": "${account}", "transfer_mode": "dialplan"},
+     "transitions": [{"result": "@error", "next": "sorry"}]},
+    {"id": "sorry", "runnable": "hangup", "arguments": {"cause": "NORMAL_CLEARING"}}
+  ]
+}
+```
+
+## 编译
+
+发布和加载走同一个 `Compile(def) (*Flow, LintResult)`：
+
+- 结构检查：节点 ID、`start`、边和 fallback 的目标；
+- 每个节点的 `arguments` 解码成该类型的参数结构，数字不经过浮点；
+- 按节点能产生的结果检查每条边和每个结果；
+- 引用的变量必须存在；
+- 产生 error 时 `Flow` 为 nil。
+
+发布时 error 必须为空，返回 `400 FLOW_INVALID`；warning 允许发布并随响应返回。
+加载时编译失败的流程不可用：这一通会挂断，不会退回到别的流程。
+
+### 错误码
+
+| 范围 | code | 含义 |
+|---|---|---|
+| 流程 | `NO_NODES` / `TOO_MANY_NODES` | 没有节点，或超过 500 个 |
+| 流程 | `MISSING_START` / `MISSING_START_NODE` | `start` 未设置，或指向不存在的节点 |
+| 流程 | `MISSING_FALLBACK_NODE` | `fallback` 指向不存在的节点 |
+| 节点 | `MISSING_NODE_ID` / `INVALID_NODE_ID` / `DUPLICATE_NODE_ID` | 节点 ID 缺失、格式不对或重复 |
+| 节点 | `NODE_TITLE_TOO_LONG` | `title` 超过 128 字符 |
+| 节点 | `MISSING_RUNNABLE` / `UNKNOWN_RUNNABLE` | 没有类型，或类型不存在 |
+| 参数 | `UNKNOWN_ARGUMENT` | 未知的参数名，通常是拼写错误 |
+| 参数 | `INVALID_ARGUMENTS` | `arguments` 不是 JSON 对象 |
+| 参数 | `MISSING_<参数名>` | 必填参数缺失，或为空 |
+| 参数 | `INVALID_<参数名>` | 类型、范围、枚举或格式不对 |
+| 参数 | `INVALID_DIGIT_RANGE` | `input` 的 `min` 大于 `max` |
+| 参数 | `CONDITION_NO_OPERATOR` / `CONDITION_MULTIPLE_OPERATORS` | `condition` 必须且只能有一个比较符 |
+| 参数 | `CONDITION_EMPTY_IN` | `condition.in` 不能是空数组 |
+| 参数 | `INVALID_TARGET` | `device` 模式的 `target` 不是合法设备号 |
+| 变量 | `UNKNOWN_VARIABLE` | 模板或 `condition` 引用了没人写入、也不是 `call.*` 的变量 |
+| 边 | `EMPTY_TRANSITION_RESULT` / `INVALID_TRANSITION_RESULT` / `DUPLICATE_TRANSITION_RESULT` | 结果为空、带前后空白或重复 |
+| 边 | `IMPOSSIBLE_TRANSITION` | 这条边的结果该节点永远不会产生，例如 `queue` 的 `@success`，或超出 `min`/`max`、不匹配 `regexp` 的按键 |
+| 边 | `MISSING_TRANSITION_TARGET` | `next` 指向不存在的节点 |
+| 边 | `MISSING_SUCCESS_EDGE` / `MISSING_TRUE_EDGE` / `MISSING_FALSE_EDGE` | 正常结果没有边，流程也没有 fallback |
+| 边 | `NO_ERROR_EDGE` | 节点可能失败，但没有失败结果的边、没有 `@error` 边、也没有 fallback |
+| 边 | `MISSING_INPUT_EDGE` | `input` 既没有按键边也没有 `@success` 边，流程也没有 fallback |
+| 结构 | `UNREACHABLE_NODE` | 从 `start` 和 `fallback` 都走不到 |
+| 结构 | `FALLBACK_NO_ERROR_EDGE` | fallback 节点可能失败，但某个失败结果没有边 |
+| 结构 | `FALLBACK_NO_EXIT` | fallback 节点的正常结果没有边 |
+| API | `QUEUE_NOT_FOUND` | validate 接口额外检查：`queue_name` 引用的队列不存在 |
+
+`UNREACHABLE_NODE` 是 error 而不是 warning：写错的边目标、永远走不到的节点，在
+发布时就应该被拦下。
+
+### 警告
+
+| code | 含义 |
+|---|---|
+| `NO_FALLBACK` | 没有 fallback，没被路由的结果会直接挂断 |
+| `SLEEP_TOO_LONG` | `sleep` 超过 300 秒 |
 
 ## CRUD / reload
 
@@ -84,248 +220,205 @@ POST   /api/v1/flows/{flow_id}/reload
 POST   /api/v1/flows/{flow_id}/validate
 ```
 
-- 新版本默认 `enabled=1`；
-- 最新 enabled 版本是当前版本，`cc_flow_version=0` 会加载它；
+- 新版本默认 `enabled=1`，最新 enabled 版本就是 `flow_version=0` 加载的版本；
 - `DELETE` 是软禁用版本，不物理删除历史；
 - 写操作成功后由 API 调用 `ivr.Manager.InvalidateFlow`；
-- 运行中的 FlowActor 继续使用已加载的 `*Flow`，只有新通话重新加载；
+- 运行中的通话继续使用已加载的 `*Flow`，只有新通话重新加载；
 - `POST .../reload` 用于手工改库后强制清缓存；
 - `POST .../validate` 是发布前 dry-run，不落库、不清缓存。
 
 共享的 `default` flow 存放在 `default` domain；修改它会影响所有回退到默认
 flow 的 domain。
 
-## 校验与发布
+## 节点
 
-校验分两层：
+| 节点 | 结果 | 结束流程 | 说明 |
+|---|---|---|---|
+| `playback` | `@success` `@timeout` `@error` | | 播放一个声音 |
+| `input` | 输入值 `@success` `@timeout` `@invalid` `@error` | | 放提示音并收号 |
+| `condition` | `@true` `@false` | | 比较一个变量 |
+| `assignment` | `@success` `@error` | | 写一个流程变量 |
+| `sleep` | `@success` | | 等待 |
+| `queue` | `@timeout` `@overflow` `@error` | 是 | 进入 ACD 队列，坐席接听后流程结束 |
+| `transfer` | `@no_answer` `@busy` `@error` | 是 | 转到分机或 dialplan |
+| `hangup` | `@hangup` | 是 | 挂断并结束 |
 
-1. `Flow.Validate()`：运行时结构校验，加载流程时执行；
-2. `Flow.Lint()`：发布策略校验，创建/新增版本时执行。
-
-`Validate` 检查：
-
-- 节点 ID 非空、格式合法且不重复；
-- 节点 title 不超过 128 字符；
-- runnable 已知；
-- 参数类型、必填、范围、枚举、正则；`menu`/`getdigit` 的 `min <= max`；
-- transition result 非空、无前后空白且不重复；
-- transition target 和 fallback target 存在。
-
-`Lint` 在 `Validate` 之上增加：
-
-| 级别 | 规则 |
-|---|---|
-| error | `playback` / `menu` / `getdigit` / `condition` / `queue` / `transfer` 没有 `@error` 边且没有 fallback |
-| error | 节点从 start/fallback 不可达 |
-| error | 非终止节点没有出边且没有 fallback |
-| error | `condition` 没有 `equals` |
-| error | `menu` / `getdigit` 没有合法按键边且没有 fallback |
-| warning | `start` / `playback` / `condition` / `assignment` / `sleep` 没有 `@success` 边且没有 fallback |
-| warning | `start` 未显式设置 |
-| warning | 没有 fallback |
-| warning | `sleep` 超过 300 秒 |
-| warning | 节点参数不在 typed schema 中（通常是拼写错误） |
-
-发布行为：
-
-- 创建流程或新增版本时，`Lint` error 返回 `400 FLOW_INVALID`，错误信息包含
-  issue code，例如 `play: NO_ERROR_EDGE: ...`；
-- `Lint` warning 允许发布，创建响应带 `warnings` 数组；
-- 运行时加载只做 `Validate`，不会因为新的 lint 规则拒绝已有流程。
-
-校验接口：
-
-```http
-POST /api/v1/flows/{flow_id}/validate
-```
-
-- 带 JSON body：校验提交的定义，格式与创建版本一致；
-- 不带 body：校验已存储版本，`?version=N` 指定版本，默认最新 enabled 版本。
-
-响应：
-
-```json
-{
-  "flow_id": "support",
-  "valid": false,
-  "errors": [
-    {"node_id": "play", "code": "NO_ERROR_EDGE", "message": "..."}
-  ],
-  "warnings": [
-    {"node_id": "", "code": "NO_FALLBACK", "message": "..."}
-  ]
-}
-```
-
-`valid` 只表示没有 error；warning 不影响发布。queue 节点引用的队列不存在时，
-validate 接口额外返回 `QUEUE_NOT_FOUND`。
-
-存量审计示例：
-
-```bash
-TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
-
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:32180/api/v1/flows |
-  jq -r '.flows[].flow_id' |
-  while read -r id; do
-    curl -s -X POST -H "Authorization: Bearer $TOKEN" \
-      "http://127.0.0.1:32180/api/v1/flows/$id/validate" |
-      jq -c '{flow_id, valid, errors: [.errors[].code], warnings: [.warnings[].code]}'
-  done
-```
-
-## FlowActor
-
-- 每个 Call 一个 FlowActor；
-- 从 telephony.Manager 的 `CallEventSink` 接收事件；
-- `CHANNEL_PARK` + `cc_flow_id` 启动；
-- 节点执行前 `uuid_setvar <leg> cc_flow_exec <token>`；
-- 只接受带当前 token 的事件；
-- 节点超时、挂断、FlowManager 关闭会取消当前节点；
-- 节点结果写入 `cdr_flows`。
-
-### Fallback 与最大步数
-
-- 任意非 `@hangup` 结果没有匹配 transition 时，进入 flow 级 `fallback`；
-- 执行超过 100 步时，进入 fallback（reason=`max_steps`）；
-- fallback 最多进入一次，避免 fallback 自身形成死循环；
-- fallback 执行后仍无路可走，挂断并记录 cause `FLOW_FALLBACK_FAILED`；
-- 没有配置 fallback 时保持旧行为：记录 `flow has no route` 并挂断；
-- `@hangup`、`queue` 成功桥接、`transfer` 成功仍直接结束 Flow，不进入 fallback。
-
-## 已支持节点
-
-| 节点 | 说明 |
-|---|---|
-| `start` | 立即成功 |
-| `playback` | `playback`，按 Playback-Status 判断 |
-| `menu` | `play_and_get_digits`，按键结果作为下一条边 |
-| `getdigit` | 同 menu，收号 |
-| `condition` | `variable` + `equals` 判断，不匹配返回 `@error` |
-| `assignment` | 设置流程变量 |
-| `sleep` | 暂停，期间持续排空 Call 事件 |
-| `queue` | 将当前 leg 放入 ACD 队列，分配坐席后 ConnectManager 桥接 |
-| `transfer` | 分机目标走 ConnectManager originate+bridge；`transfer_mode=dialplan` 走 `uuid_transfer` |
-| `hangup` | 挂断当前 leg 并结束 Flow |
+“结束流程”的节点只有失败结果需要连边。成功时不产生结果，流程直接结束，通话
+由队列、坐席或 dialplan 接管。
 
 ### 节点参数
 
 | 节点 | 参数 | 必填 | 校验 |
 |---|---|---|---|
-| `start` | 无 | - | - |
-| `playback` | `sound` | 是 | 不能含空白、引号、反斜杠或控制字符，最长 512 |
-| | `timeout_seconds` | 否 | 1–300 秒 |
-| `menu` / `getdigit` | `sound` | 是 | 同上 |
-| | `invalid_sound` | 否 | 默认 `silence_stream://250` |
+| `playback` | `sound` | 是 | 不含空白、引号、反斜杠、控制字符，最长 512，可写模板 |
+| | `timeout_seconds` | 否 | 1–300，默认 60 |
+| `input` | `sound` | 是 | 同 `playback.sound` |
+| | `invalid_sound` | 否 | 同上，默认 `silence_stream://250` |
 | | `store_variable` | 否 | `[A-Za-z0-9_]{1,64}`，默认 `result` |
-| | `min` / `max` | 否 | 1–32，且 `min <= max`（Validate 强制），默认 1 |
+| | `min` / `max` | 否 | 1–32，`min <= max`，默认 1 |
 | | `tries` | 否 | 1–10，默认 1 |
 | | `timeout_ms` / `digit_timeout_ms` | 否 | 1000–60000，默认 5000 |
 | | `terminator` | 否 | 数字、`*`、`#`，1–8 位，默认 `#` |
-| | `regexp` | 否 | 可编译、无空白/引号/控制字符、最长 128，默认 `\d+` |
-| | `transfer_on_failure` | 否 | 合法设备号或空 |
-| | `node_timeout_seconds` | 否 | 1–600 秒，默认 30 |
-| `condition` | `variable` | 是 | 变量名格式 |
-| | `equals` | 否 | 字符串/数字/布尔；Lint 要求必须提供 |
-| `assignment` | `variable` | 是 | 变量名格式 |
-| | `value` | 否 | 字符串/数字/布尔，支持 `${var}` 展开 |
-| `sleep` | `seconds` | 否 | 1–86400 秒；Lint 超过 300 秒告警 |
-| `queue` | `queue_name` | 是 | `[A-Za-z0-9_.-]{1,64}` |
-| | `max_wait_seconds` | 否 | 0–86400 秒，0 表示使用队列配置 |
-| `transfer` | `target` | 是 | 无空白，最长 128；device 模式要求合法设备号 |
-| | `transfer_mode` | 否 | `device` / `dialplan` |
-| | `target_domain` | 否 | 默认当前 domain |
-| | `context` | 否 | dialplan 模式使用，默认 `default` |
-| `hangup` | `cause` | 否 | `[A-Za-z0-9_]{0,64}`，默认 `NORMAL_CLEARING` |
+| | `regexp` | 否 | 整串匹配输入值，默认 `\d+` |
+| | `timeout_seconds` | 否 | 整个节点的上限，1–600；不填时为 `tries × (timeout_ms + digit_timeout_ms + 60s) + 10s` |
+| `condition` | `variable` | 是 | 流程变量名或 `call.<属性>` |
+| | `equals` / `not_equals` / `in` / `matches` / `empty` | 选一个 | 字面量：字符串、数字、布尔；`in` 是非空数组；`matches` 是 Go 正则搜索 |
+| `assignment` | `variable` | 是 | `[A-Za-z0-9_]{1,64}` |
+| | `value` | 是 | 字符串、数字、布尔，可写模板 |
+| `sleep` | `seconds` | 是 | 1–86400 |
+| `queue` | `queue_name` | 是 | `[A-Za-z0-9_.-]{1,64}`，可写模板 |
+| | `max_wait_seconds` | 否 | 0–86400，0 用队列配置 |
+| `transfer` | `target` | 是 | 不含空白，最长 128，可写模板 |
+| | `transfer_mode` | 是 | `device` 或 `dialplan` |
+| | `target_domain` | 否 | 默认当前 domain，仅 `device` |
+| | `timeout_seconds` | 否 | 1–55，默认 30，仅 `device` |
+| | `context` | 否 | 默认 `default`，仅 `dialplan` |
+| `hangup` | `cause` | 否 | FreeSWITCH 定义的 cause 名，默认 `NORMAL_CLEARING` |
 
-`queue` 示例节点：
+数字写成 JSON 数字。`assignment.value` 和 `condition` 的比较值也接受数字和
+布尔，按原文保存，`13800138000` 不会变成 `13800138000.0` 或科学计数法。
+
+### playback
+
+FreeSWITCH `playback`。按 `PLAYBACK_STOP` 的 `Playback-Status` 判断成败，
+`done` 和 `break` 都是 `@success`；没有 `PLAYBACK_STOP` 时看完成事件的
+`Application-Response` 是否为 `FILE PLAYED`。
+
+超过 `timeout_seconds` 仍未完成：先发 `uuid_break <leg> all` 并等它的完成事件，
+再返回 `@timeout`。被打断的播放约 20ms 补出完成事件，这段时间不算在下一个
+节点里。
+
+### input
+
+FreeSWITCH `play_and_get_digits`。结果判定：
+
+| 情况 | 结果 |
+|---|---|
+| 收到的值匹配 `regexp` | 输入值本身；存入 `store_variable` |
+| 值不匹配 `regexp` | `@invalid` |
+| `tries` 次都没有收齐 | `@timeout` |
+| 展开声音参数失败，或 FreeSWITCH 没有执行 | `@error` |
+
+`regexp` 是整串匹配。FreeSWITCH 自己只在值里搜索，`\d+` 会放过 `1*`，所以
+引擎把它包成 `^(?:regexp)$` 再交给 FreeSWITCH，编译检查按键边时用同一个
+正则（见 `docs/spike0-events.md`）。
+
+看门狗：
+
+- 设了 `timeout_seconds` 就用它；
+- 否则是 `tries × (timeout_ms + digit_timeout_ms + 60s) + 10s`，每次尝试有 60 秒
+  的提示音余量。
+
+看门狗不能打断 FreeSWITCH 还在进行的尝试，所以宁可偏长：提示音加无效提示音
+超过 60 秒的节点要显式设置 `timeout_seconds`。
+
+看门狗到点时，收号不会因为 `uuid_break` 而结束。引擎在 `uuid_break` 之后
+注入 `min` 个 `0` 和终止键作为占位按键，让 FreeSWITCH 立即补出完成事件，并在
+返回 `@timeout` 之前把它消费掉，占位按键不会进入流程变量。
+
+### queue
 
 ```json
 {
   "id": "queue_support",
   "runnable": "queue",
-  "arguments": {"queue_name": "support"},
+  "arguments": {"queue_name": "support", "max_wait_seconds": 120},
   "transitions": [
-    {"result": "@success", "next": "hangup"},
-    {"result": "@timeout", "next": "busy"},
-    {"result": "@overflow", "next": "busy"},
+    {"result": "@timeout", "next": "announce"},
+    {"result": "@overflow", "next": "announce"},
     {"result": "@error", "next": "hangup"}
   ]
 }
 ```
 
-- 队列成员、strategy、max_wait_seconds、ring_timeout_seconds、retry_delay_seconds、wrap_up_seconds 全部来自
-  数据库 `queues`/`queue_members`，按 `domain + name` 严格隔离；
-- 当前按单 FS/数据库 directory 设计，坐席用 `user/<ext>@<domain>` originate；
-  设备注册在 Kamailio 时，endpoint 路由需要后续单独扩展；多节点不是当前生产
-  边界，后续由 Kamailio 前置方案处理（见 `docs/deployment-boundaries.md`）；
-- flow 节点只用队列名；`max_wait_seconds` 可以作为可选覆盖参数；
-- `queue` 成功桥接后结束 Flow，但不挂断通话；
-- 超时返回 `@timeout`；队列不存在/禁用/满返回 `@overflow`；
-- 坐席必须先通过 `/extensions/{ext}/agent/login` 登录，`paused/logged_out`
-  的坐席不会被分配；
-- caller 等待期间默认播放 `local_stream://default`，队列可用 `moh` 覆盖，
-  设为 `none` 关闭；
-- 队列可配置 `announce_interval`、`tts_engine`、`tts_voice` 和
-  `announce_template`，通过 FreeSWITCH TTS 播报排位；播报结束后恢复 MOH。
+- 队列成员、strategy、等待音乐等全部来自数据库 `queues` / `queue_members`，
+  按 `domain + name` 隔离；flow 只引用队列名；
+- 坐席接听后流程结束，通话不挂断；之后同一通电话再带着同一个
+  `flow_id@version` 被 park，流程不会从头再跑；
+- 排队超时返回 `@timeout`；队列满返回 `@overflow`；队列不存在、不可用，或
+  等待被取消，返回 `@error`。只有“满”才是 `@overflow`，配置错误不该让主叫
+  走“坐席全忙”的分支；
+- caller 挂断时流程结束，并取消排队。
 
-`transfer` 示例节点：
+### transfer
 
 ```json
 {
   "id": "transfer_agent",
   "runnable": "transfer",
-  "arguments": {"target": "1002", "target_domain": "ssa.dialme.cn"},
+  "arguments": {"target": "1002", "transfer_mode": "device", "timeout_seconds": 25},
   "transitions": [
+    {"result": "@no_answer", "next": "apology"},
+    {"result": "@busy", "next": "apology"},
     {"result": "@error", "next": "apology"}
   ]
 }
 ```
 
-目标看起来是分机号时默认走 `ConnectManager`：opencc originate 目标分机，
-应答后 `uuid_bridge` 到当前 Flow leg；Flow 立即结束，桥接在后台完成。
+`device`：opencc 呼叫目标分机，等到对方应答才算成功，流程随即结束。
 
-> 注意：device 模式目前不等待目标应答。目标不接/忙/失败时 caller 可能停留在
-> park；`@error` 只覆盖 originate 提交失败。目标无应答回退属于阶段 B，不在当前
-> 版本承诺内。
+| 情况 | 结果 |
+|---|---|
+| 目标在 `timeout_seconds` 内应答 | 流程结束，通话桥接给目标 |
+| 目标返回忙（`USER_BUSY`） | `@busy` |
+| 超时，或目标没有应答、拒接 | `@no_answer` |
+| 提交失败或其他错误 | `@error` |
 
-需要转给外部 dialplan 时显式指定：
+流程因为 `@no_answer` / `@busy` / `@error` 继续时，目标一路已经取消，不会有
+一路电话在后台继续振铃。
 
 ```json
 {
   "id": "transfer_external",
   "runnable": "transfer",
-  "arguments": {"target": "some-destination", "context": "default", "transfer_mode": "dialplan"},
-  "transitions": [
-    {"result": "@error", "next": "apology"}
-  ]
+  "arguments": {"target": "9999", "transfer_mode": "dialplan", "context": "default"},
+  "transitions": [{"result": "@error", "next": "apology"}]
 }
 ```
 
-`transfer_mode=dialplan` 时使用 `uuid_transfer`，控制权交回 FreeSWITCH dialplan；Flow
-不会在结束时挂断通话。
+`dialplan`：`uuid_transfer <leg> <target> XML <context>`，控制权交给 FreeSWITCH
+dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通电话时不会被
+当成流程入口。`uuid_transfer` 被拒绝时返回 `@error`。
+
+### hangup
+
+`cause` 必须是 FreeSWITCH 定义的 cause 名（`NORMAL_CLEARING`、`USER_BUSY`、
+`NO_ANSWER` 等）。挂断命令被 FreeSWITCH 拒绝时最多发 3 次，仍失败则强制关闭
+这通电话，由通话管理器完成拆线：主叫不会停在 park 上没有 Actor。
+
+## 运行模型
+
+- 每个 Call 一个 Actor，从 `telephony.Manager` 的 `CallEventSink` 接收事件；
+- `CHANNEL_PARK` + `cc_flow_id` 启动。流程把通话交出去之后（队列接通、转接
+  成功），同一通电话再带着同一个 `flow_id@version` 被 park 不会重新启动；
+- 每次执行应用前 `uuid_setvar <leg> cc_flow_exec <token>`，只接受带当前
+  token 的完成事件，上一个应用迟到的完成事件不会被当成本次的；
+- 主叫挂断立即结束流程，不再发送挂断命令；即使挂断事件在收件箱满时被
+  挤掉，也一样立即结束；
+- Actor 收件箱（1024）满时丢弃事件并计数 `ivr_flow_events_dropped_total`。
+  事件只是捷径，节点都有自己的看门狗，丢事件不会丢通话；
+- 一次执行最多 100 个节点，超过时进入 fallback（reason=`max_steps`）；
+- 结果没有边可走时进入 fallback（reason=`no_route`）；fallback 只进入一次，
+  之后再无路可走就挂断。
 
 ## 指标
-
-Flow 相关指标：
 
 ```text
 ivr_flow_node_total{domain,flow_id,flow_version,node_id,runnable,result}
 ivr_flow_node_duration_ms_total{domain,flow_id,flow_version,node_id,runnable,result}
 ivr_flow_completed_total{domain,flow_id,flow_version,result}
 ivr_flow_fallback_total{domain,flow_id,flow_version,reason}
+ivr_flow_events_dropped_total{domain}
+ivr_flow_hangup_failed_total{domain}
 ```
 
-- `ivr_flow_completed_total.result`：`finished`、`no_route`、`fallback_failed`、
-  `max_steps`、`no_start`、`completed`；
+- `ivr_flow_completed_total.result`：`hangup`（流程挂断或主叫已挂断）、
+  `handoff`（队列接通或转接成功）、`canceled`（服务关闭）、`no_route`、
+  `fallback_failed`、`max_steps`；
 - `ivr_flow_fallback_total.reason`：`no_route`、`max_steps`；
-- `ivr_flow_node_total.result`：固定结果保留 `@success` / `@error` / `@timeout` /
-  `@overflow` / `@hangup`；DTMF 等动态结果归一为 `input`，避免主叫按键放大
-  Prometheus 基数；原始值仍写 `cdr_flows.result`；
-- 耗时是累计毫秒 counter，平均耗时用 `rate(sum)/rate(count)` 计算；
-- 归一化后标签基数由 flow 定义和固定结果集决定，节点数上限 500。
+- `ivr_flow_node_total.result`：`@` 开头的结果保留原值；主叫输入的值归一为
+  `input`，避免按键放大 Prometheus 基数，原始值仍写 `cdr_flows.result`；
+- 耗时是累计毫秒 counter，平均耗时用 `rate(sum)/rate(count)` 计算。
 
 ## cdr_flows
 
@@ -338,7 +431,7 @@ runnable, arguments, result, error, started_epoch, ended_epoch
 
 - `arguments` 是节点配置快照，不是运行时变量；
 - `flow_id` / `flow_version` 用于按流程聚合；
-- 由 `cdr.FlowWriter` 异步批量写入，不阻塞 FlowActor；队列满时记录告警并丢弃。
+- 由 `cdr.FlowWriter` 异步批量写入，不阻塞 Actor；队列满时记录告警并丢弃。
 
 开发库由 `auto_migrate` 创建列和索引。生产库 `auto_migrate=false` 时需要执行：
 
@@ -353,13 +446,17 @@ CREATE INDEX idx_cdr_flows_domain_flow_started
 
 ## 当前限制
 
-- queue/ACD 已实现 MVP，坐席登录/暂停接口已提供，坐席状态由
-  `DeviceRegistry` 统一持有；队列配置已落数据库，等待音乐已接入，队列实时
-  状态 API（waiting/assigned/坐席计数/统计）已接入；
-- 流程 CRUD/reload/validate 已接入；共享 `default` flow 存放在 `default` domain；
-- pjsua 已验证真实 SIP 的 playback/DTMF/bridge/queue；
-- FlowActor 目前同步发送 ESL 命令（等待命令回复，不等待媒体），后续可拆
-  command executor；
-- `transfer` device 模式不等待目标应答，无应答回退属于阶段 B；
-- queue 等待期间不支持按键回呼/留言/in-queue menu，属于阶段 B；
-- 暂无 `schedule`、`http`、`voicemail`、`subflow` 等运营节点，属于阶段 C。
+- `queue` 接通、`transfer` 成功后流程即结束。通话结束后的继续（回主菜单、
+  满意度评价、`after_bridge`）属于阶段 B；
+- 队列等待期间不支持按键、留言、队内菜单，属于阶段 B；
+- 没有发布模型（草稿 / 发布 / 指针），编译后的 Flow 也没有进入
+  `ConfigSnapshot`，属于阶段 C；
+- 流程没有运行记录和 `end_reason`，只有逐节点的 `cdr_flows`，属于阶段 D；
+- 没有 `schedule`、`http`、`voicemail`、`subflow` 等运营节点；
+- 变量只在流程内有效，不会导出到坐席 leg；
+- 被打断的应用如果拖过两次等待（各 2 秒）才补出完成事件，这个事件带的是
+  下一个应用的 token，会被当成下一个应用的完成事件。实测被打断的 `playback`
+  约 20 毫秒补出完成事件，收号在占位按键之后立即补出；
+- 按 [节点参数](#节点参数) 写的模板和正则只在 opencc 一侧编译，FreeSWITCH
+  用的 PCRE 与 Go 正则在常见写法上一致，但后行断言这类 Go 不支持的语法会被
+  拒绝。

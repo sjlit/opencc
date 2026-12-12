@@ -168,8 +168,9 @@ func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
 func TestInboundRouteAcceptsSharedDefaultFlow(t *testing.T) {
 	routes := newFakeInboundRouteStore()
 	flowsStore := newFakeFlowStore()
-	if _, err := flowsStore.CreateFlow(context.Background(), "default", ivr.Flow{
-		ID: "default", Name: "shared default",
+	if _, err := flowsStore.CreateFlow(context.Background(), "default", ivr.FlowDef{
+		ID: "default", Name: "shared default", Start: "hangup",
+		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

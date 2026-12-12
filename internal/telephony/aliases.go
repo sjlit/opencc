@@ -85,6 +85,9 @@ type (
 const (
 	DefaultDomain = domain.DefaultDomain
 
+	// MaxConnectTimeout is the longest connect a caller may request.
+	MaxConnectTimeout = control.MaxConnectTimeout
+
 	StateInitiated = types.StateInitiated
 	StateRinging   = types.StateRinging
 	StateAnswered  = types.StateAnswered
@@ -150,6 +153,9 @@ var (
 	ErrConnectTimeout     = control.ErrConnectTimeout
 	ErrConnectFailed      = control.ErrConnectFailed
 	ErrConnectCanceled    = control.ErrConnectCanceled
+
+	ErrConnectTargetNoAnswer = control.ErrConnectTargetNoAnswer
+	ErrConnectTargetBusy     = control.ErrConnectTargetBusy
 
 	ErrMonitorUnavailable      = monitor.ErrMonitorUnavailable
 	ErrMonitorNotFound         = monitor.ErrMonitorNotFound

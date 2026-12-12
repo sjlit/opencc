@@ -1,103 +1,73 @@
 package ivr
 
-import (
-	"errors"
-	"strings"
-)
+import "strings"
 
-var ErrFlowNotFound = errors.New("flow not found")
+// Flow is a compiled definition: every node is decoded into its kind's
+// arguments and indexed by id. It is immutable and shared by every call that
+// runs it.
+type Flow struct {
+	ID      string
+	Domain  string
+	Version int
 
-const (
-	ResultSuccess  = "@success"
-	ResultError    = "@error"
-	ResultTimeout  = "@timeout"
-	ResultOverflow = "@overflow"
-	ResultHangup   = "@hangup"
-)
-
-func (f *Flow) StartNode() *Node {
-	if f == nil || len(f.Nodes) == 0 {
-		return nil
-	}
-	if f.Start != "" {
-		if node := f.Node(f.Start); node != nil {
-			return node
-		}
-	}
-	if node := f.Node("start"); node != nil {
-		return node
-	}
-	return &f.Nodes[0]
+	def      *FlowDef
+	start    *Node
+	fallback *Node
+	nodes    []*Node
+	byID     map[string]*Node
 }
 
-// FallbackNode returns the flow-level fallback node, if configured.
-func (f *Flow) FallbackNode() *Node {
-	if f == nil || f.Fallback == "" {
-		return nil
-	}
-	return f.Node(f.Fallback)
+// Node is a compiled definition node: the authored fields plus the kind and
+// its decoded arguments.
+type Node struct {
+	NodeDef
+	Kind Kind
+	Args Args
+
+	failures map[string]bool
+	input    bool
 }
 
-func (f *Flow) Node(id string) *Node {
-	if f == nil {
-		return nil
-	}
-	for i := range f.Nodes {
-		if f.Nodes[i].ID == id {
-			return &f.Nodes[i]
-		}
-	}
-	return nil
-}
+func (f *Flow) Def() *FlowDef        { return f.def }
+func (f *Flow) Start() *Node         { return f.start }
+func (f *Flow) Fallback() *Node      { return f.fallback }
+func (f *Flow) Node(id string) *Node { return f.byID[id] }
+func (f *Flow) Nodes() []*Node       { return f.nodes }
 
-// Validate checks the runtime-safe contract of a flow. It is intentionally
-// stricter about types and required arguments than the old structural check,
-// but it does not apply publish-time policy (see Lint).
-func (f *Flow) Validate() error {
-	issues := f.validateStructure()
-	if len(issues) == 0 {
-		return nil
-	}
-	return &ValidationError{Issues: issues}
-}
-
-func (f *Flow) Next(current *Node, result string) (*Node, bool) {
-	if current == nil {
+// Next routes result through node's transitions:
+//   - a failure result with no transition of its own takes the node's
+//     @error transition;
+//   - caller input that no key transition claims takes @success.
+//
+// Compile guarantees that a transition's target exists and that results are
+// unique, so the first match is the only one.
+func (f *Flow) Next(node *Node, result string) (*Node, bool) {
+	if node == nil {
 		return nil, false
 	}
-	for _, next := range current.Transitions {
-		if next.Result == result {
-			node := f.Node(next.Next)
-			if node != nil {
-				return node, true
-			}
+	if next, ok := f.edge(node, result); ok {
+		return next, true
+	}
+	if node.failures[result] {
+		if next, ok := f.edge(node, ResultError); ok {
+			return next, true
 		}
 	}
-	// A node with an explicit error edge should also catch timeout/overflow
-	// unless it defines a dedicated edge.
-	if result == ResultTimeout || result == ResultOverflow {
-		for _, next := range current.Transitions {
-			if next.Result == ResultError {
-				if node := f.Node(next.Next); node != nil {
-					return node, true
-				}
-			}
+	if node.input && !strings.HasPrefix(result, "@") {
+		if next, ok := f.edge(node, ResultSuccess); ok {
+			return next, true
 		}
 	}
 	return nil, false
 }
 
-// resultLabel bounds the metric label cardinality. DTMF results are chosen by
-// the caller and must not become Prometheus series; the raw value is still
-// stored in cdr_flows.result.
-func resultLabel(result string) string {
-	result = strings.TrimSpace(result)
-	switch result {
-	case ResultSuccess, ResultError, ResultTimeout, ResultOverflow, ResultHangup:
-		return result
+func (f *Flow) edge(node *Node, result string) (*Node, bool) {
+	for _, transition := range node.Transitions {
+		if transition.Result == result {
+			if next := f.byID[transition.Next]; next != nil {
+				return next, true
+			}
+		}
 	}
-	if result == "" {
-		return "unknown"
-	}
-	return "input"
+	return nil, false
 }

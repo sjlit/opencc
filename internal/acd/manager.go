@@ -28,10 +28,12 @@ const (
 	defaultMaxWait     = 120 * time.Second
 	defaultRingTimeout = 30 * time.Second
 	defaultRetryDelay  = 5 * time.Second
-	maxQueueWait       = 3600 * time.Second
-	maxRingTimeout     = 55 * time.Second
-	maxRetryDelay      = 60 * time.Second
-	maxWrapUp          = 5 * time.Minute
+	// MaxQueueWait is the longest wait the ACD allows, whatever a queue or a
+	// caller asks for.
+	MaxQueueWait   = 3600 * time.Second
+	maxRingTimeout = 55 * time.Second
+	maxRetryDelay  = 60 * time.Second
+	maxWrapUp      = 5 * time.Minute
 	// A queue with max_waiting_calls=0 derives its admission limit from the
 	// enabled member count: two waiting callers per agent, clamped to a sane
 	// range. -1 disables the per-queue limit.
@@ -844,8 +846,8 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	if req.MaxWait > 0 {
 		maxWait = req.MaxWait
 	}
-	if maxWait > maxQueueWait {
-		maxWait = maxQueueWait
+	if maxWait > MaxQueueWait {
+		maxWait = MaxQueueWait
 	}
 	req.MaxWait = maxWait
 	queueLimit := effectiveMaxWaitingCalls(def)
@@ -916,7 +918,7 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 
 // ReloadQueue refreshes one queue definition after a repository write. If the
 // queue was deleted or disabled, queued callers are released with
-// ErrQueueUnavailable so the flow can route to an overflow branch.
+// ErrQueueUnavailable, which the flow routes as @error.
 func (m *manager) ReloadQueue(ctx context.Context, domain, name string) error {
 	if m == nil || m.provider == nil {
 		return ErrQueueUnavailable
