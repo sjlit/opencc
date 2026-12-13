@@ -579,16 +579,20 @@ func (r *DeviceRegistry) ReleaseCall(key CallKey) {
 			}
 		}
 		delete(r.byDevice, deviceKey)
-		r.finishAssignmentForDeviceLocked(deviceKey, now, key, true)
+		// Only count a missed call when an agent leg actually existed; a
+		// still-reserved (not yet originated) offer does not count.
+		r.finishAssignmentForDeviceLocked(deviceKey, now, key, !binding.Reserved)
 	}
+	// Fallback: assignments with no device binding have no leg-release
+	// evidence, so they never count as missed here.
 	for userKey, agent := range r.users {
 		if agent.assignment != nil && agent.assignment.CallKey == key {
-			r.finishAssignmentLocked(userKey, agent, now, key, true)
+			r.finishAssignmentLocked(userKey, agent, now, key, false)
 		}
 	}
 }
 
-func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, now time.Time, key CallKey, connected bool) {
+func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, now time.Time, key CallKey, legReleased bool) {
 	userKey, ok := r.deviceSessions[deviceKey]
 	if !ok {
 		return
@@ -597,7 +601,7 @@ func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, no
 	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != key {
 		return
 	}
-	r.finishAssignmentLocked(userKey, agent, now, key, connected)
+	r.finishAssignmentLocked(userKey, agent, now, key, legReleased)
 }
 
 // DeviceInfo returns a runtime snapshot for one device.

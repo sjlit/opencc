@@ -202,7 +202,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Revision == nil {
+	if body.Revision == nil || *body.Revision == 0 {
 		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
 		return
 	}
@@ -292,7 +292,7 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Revision == nil {
+	if body.Revision == nil || *body.Revision == 0 {
 		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
 		return
 	}

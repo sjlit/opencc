@@ -239,6 +239,11 @@ func TestConnectTimeoutReleasesReservation(t *testing.T) {
 }
 
 func TestConnectBridgeTimeoutUsesCallSnapshot(t *testing.T) {
+	// Bridge confirmation now runs on answerBridgeTimeout (post-answer), not
+	// the ring timer; shorten it so this test stays fast.
+	oldTimeout := answerBridgeTimeout
+	answerBridgeTimeout = 250 * time.Millisecond
+	defer func() { answerBridgeTimeout = oldTimeout }()
 	h := newConnectHarness(t)
 	h.createSource(t, "call-bridge-timeout")
 	done := make(chan error, 1)
@@ -313,6 +318,9 @@ func TestConnectRejectsSecondPendingForCall(t *testing.T) {
 }
 
 func TestConnectTimeoutDoesNotTrustExistingCallBridge(t *testing.T) {
+	oldTimeout := answerBridgeTimeout
+	answerBridgeTimeout = 200 * time.Millisecond
+	defer func() { answerBridgeTimeout = oldTimeout }()
 	h := newConnectHarness(t)
 	createA := eventOnNode("CHANNEL_CREATE", "leg-a", "call-two-leg", "fs1")
 	createA.Set("variable_cc_domain", "ssa.dialme.cn")
@@ -417,4 +425,254 @@ func TestConnectWaitsForTargetParkBeforeBridge(t *testing.T) {
 	waitFor(t, time.Second, func() bool {
 		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
 	})
+}
+
+func targetLegEvent(name, leg, callID, target, connectID string) *esl.Event {
+	e := eventOnNode(name, leg, callID, "fs1")
+	e.Set("variable_cc_call_id", callID)
+	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_device_number", target)
+	e.Set("variable_cc_leg_role", "callee")
+	e.Set("variable_cc_connect_id", connectID)
+	return e
+}
+
+func TestPrepareBridgeFailureStillBridges(t *testing.T) {
+	h := newConnectHarness(t)
+	h.createSource(t, "call-prepare")
+	done := make(chan error, 1)
+	result, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:            CallKey{Node: "fs1", ID: "call-prepare"},
+		SourceLegID:        "leg-a",
+		TargetDomain:       "ssa.dialme.cn",
+		TargetDeviceNumber: "1004",
+		Timeout:            2 * time.Second,
+		PrepareBridge: func(context.Context, ConnectResult) error {
+			return errors.New("stop queue media failed")
+		},
+		OnComplete: func(_ ConnectResult, err error) { done <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_CREATE", "leg-b", "call-prepare", "1004", result.ConnectID))
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_ANSWER", "leg-b", "call-prepare", "1004", result.ConnectID))
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_PARK", "leg-b", "call-prepare", "1004", result.ConnectID))
+
+	waitFor(t, time.Second, func() bool {
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
+	})
+	bridge := bridgeEvent("leg-a", "call-prepare", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	h.calls.HandleEvent(bridge)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("prepare failure must not fail the connect: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect callback was not delivered")
+	}
+}
+
+func TestAnswerNearRingDeadlineIsNotTornDown(t *testing.T) {
+	h := newConnectHarness(t)
+	h.createSource(t, "call-late-answer")
+	done := make(chan error, 1)
+	result, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:            CallKey{Node: "fs1", ID: "call-late-answer"},
+		SourceLegID:        "leg-a",
+		TargetDomain:       "ssa.dialme.cn",
+		TargetDeviceNumber: "1005",
+		Timeout:            300 * time.Millisecond,
+		OnComplete:         func(_ ConnectResult, err error) { done <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_CREATE", "leg-b", "call-late-answer", "1005", result.ConnectID))
+	time.Sleep(200 * time.Millisecond)
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_ANSWER", "leg-b", "call-late-answer", "1005", result.ConnectID))
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_PARK", "leg-b", "call-late-answer", "1005", result.ConnectID))
+	waitFor(t, time.Second, func() bool {
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
+	})
+	// Let the original 300ms ring deadline pass: the answered leg must survive.
+	time.Sleep(250 * time.Millisecond)
+	if got := h.pendingCount(); got != 1 {
+		t.Fatalf("pending after ring deadline = %d, want 1 (answered leg torn down)", got)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("connect completed early with %v, want bridge confirmation first", err)
+	default:
+	}
+	bridge := bridgeEvent("leg-a", "call-late-answer", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	h.calls.HandleEvent(bridge)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("late answer connect failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect callback was not delivered")
+	}
+}
+
+// TestHandleTimeoutAfterAnswerWaitsForBridgeConfirmation covers the race where
+// the ring-timer callback was already running (blocked on m.mutex) when the
+// ANSWER handler stopped its timer: Timer.Stop reports false, so handleTimeout
+// still runs after answered=true. It must defer to the bridge-confirmation
+// deadline instead of tearing the answered leg down immediately.
+func TestHandleTimeoutAfterAnswerWaitsForBridgeConfirmation(t *testing.T) {
+	oldTimeout := answerBridgeTimeout
+	answerBridgeTimeout = 5 * time.Second
+	defer func() { answerBridgeTimeout = oldTimeout }()
+
+	h := newConnectHarness(t)
+	h.createSource(t, "call-handle-timeout-race")
+	done := make(chan error, 1)
+	result, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:            CallKey{Node: "fs1", ID: "call-handle-timeout-race"},
+		SourceLegID:        "leg-a",
+		TargetDomain:       "ssa.dialme.cn",
+		TargetDeviceNumber: "1006",
+		Timeout:            2 * time.Second,
+		OnComplete:         func(_ ConnectResult, err error) { done <- err },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_CREATE", "leg-b", "call-handle-timeout-race", "1006", result.ConnectID))
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_ANSWER", "leg-b", "call-handle-timeout-race", "1006", result.ConnectID))
+
+	// The already-fired ring timer callback now runs.
+	h.connect.handleTimeout(result.ConnectID)
+
+	select {
+	case err := <-done:
+		t.Fatalf("connect completed immediately after answer with %v, want bridge confirmation first", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if got := h.pendingCount(); got != 1 {
+		t.Fatalf("pending after raced ring timeout = %d, want 1 (answered leg torn down)", got)
+	}
+
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_PARK", "leg-b", "call-handle-timeout-race", "1006", result.ConnectID))
+	waitFor(t, time.Second, func() bool {
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
+	})
+	bridge := bridgeEvent("leg-a", "call-handle-timeout-race", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	h.calls.HandleEvent(bridge)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("raced answer connect failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect callback was not delivered")
+	}
+}
+
+func TestOriginateTimeoutRoundsUp(t *testing.T) {
+	for _, tc := range []struct {
+		timeout time.Duration
+		want    string
+	}{
+		{timeout: 1200 * time.Millisecond, want: "originate_timeout=2"},
+		{timeout: 400 * time.Millisecond, want: "originate_timeout=1"},
+	} {
+		h := newConnectHarness(t)
+		h.createSource(t, "call-timeout-var")
+		if _, err := h.connect.Connect(h.ctx, ConnectRequest{
+			CallKey:            CallKey{Node: "fs1", ID: "call-timeout-var"},
+			SourceLegID:        "leg-a",
+			TargetDomain:       "ssa.dialme.cn",
+			TargetDeviceNumber: "1007",
+			Timeout:            tc.timeout,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if cmd := h.bgapi(); !strings.Contains(cmd, tc.want) {
+			t.Fatalf("timeout %s: originate command missing %q:\n%s", tc.timeout, tc.want, cmd)
+		}
+	}
+}
+
+func TestAnswerBeforeBGAPIReturnArmsAnswerTimer(t *testing.T) {
+	h := newConnectHarness(t)
+	releaseBGAPI := make(chan struct{})
+	h.server.BGAPIHandler = func(command string) (string, error) {
+		h.mutex.Lock()
+		h.bgapiCmd = command
+		h.mutex.Unlock()
+		<-releaseBGAPI
+		return "job-delayed", nil
+	}
+	h.createSource(t, "call-fast-answer")
+	done := make(chan error, 1)
+	type connectOutcome struct {
+		result ConnectResult
+		err    error
+	}
+	outcome := make(chan connectOutcome, 1)
+	go func() {
+		result, err := h.connect.Connect(h.ctx, ConnectRequest{
+			CallKey:            CallKey{Node: "fs1", ID: "call-fast-answer"},
+			SourceLegID:        "leg-a",
+			TargetDomain:       "ssa.dialme.cn",
+			TargetDeviceNumber: "1008",
+			Timeout:            5 * time.Second,
+			OnComplete:         func(_ ConnectResult, err error) { done <- err },
+		})
+		outcome <- connectOutcome{result: result, err: err}
+	}()
+	waitFor(t, time.Second, func() bool { return h.pendingCount() == 1 })
+	h.connect.mutex.Lock()
+	var pending *pendingConnect
+	for _, p := range h.connect.pending {
+		pending = p
+	}
+	connectID := pending.result.ConnectID
+	h.connect.mutex.Unlock()
+
+	// Answer arrives while Connect is still blocked in BGAPI.
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_CREATE", "leg-b", "call-fast-answer", "1008", connectID))
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_ANSWER", "leg-b", "call-fast-answer", "1008", connectID))
+	close(releaseBGAPI)
+	out := <-outcome
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	h.connect.mutex.Lock()
+	ringTimer := pending.timer
+	answerTimer := pending.answerTimer
+	h.connect.mutex.Unlock()
+	if ringTimer != nil {
+		t.Fatal("ring timer armed after answer, want answer timer only")
+	}
+	if answerTimer == nil {
+		t.Fatal("answer timer not armed")
+	}
+	h.calls.HandleEvent(targetLegEvent("CHANNEL_PARK", "leg-b", "call-fast-answer", "1008", connectID))
+	waitFor(t, time.Second, func() bool {
+		return slices.Contains(h.apiCommands(), "uuid_bridge leg-a leg-b")
+	})
+	bridge := bridgeEvent("leg-a", "call-fast-answer", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	h.calls.HandleEvent(bridge)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("fast-answer connect failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connect callback was not delivered")
+	}
 }

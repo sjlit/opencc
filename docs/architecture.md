@@ -273,14 +273,24 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 分配后由 `ConnectManager` originate + `uuid_bridge`，成功回调 ACD；
 - 无应答/忙/超时释放 assignment 并设置冷却；caller 挂断/取消时释放 assignment；
 - `CallClosed` 时由 registry 计算话后处理截止时间和通话统计；
-- ACD 只保留等待队列、策略游标和 `call -> agent` 的即时任务；
+- ACD 核心是单一 actor goroutine 独占全部队列/waiter 状态（无锁）：调用方通过
+  无界信箱投递消息（请求-应答），全局事件循环的 sink 只投递不处理；
+  `Connect` 在固定 offer 工作池中执行，媒体命令在按 CallKey 哈希的媒体池中
+  执行（同一 call 保序、不同 call 并行）；
+- waiter 收尾只有一个入口 `finish`：先记录结果（`answered`/`abandoned`/
+  `canceled`/`timeout`/`unavailable`/`node_restart`/`overflow`），等停媒体
+  （`uuid_break`）结果确认后才回调 flow。offer 失败按归因计账：坐席未接记
+  missed 并冷却一个 `retry_delay`，主叫离开不罚，等待到期/flow 结束/平台
+  故障只冷却不计 missed；`longest_idle_agent` 按坐席 `idleSince`（可再次
+  接单时刻）排序，`round_robin` 游标索引固定成员表；
 - 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
-  flow 节点只引用队列名，修改成员不需要改 flow；
-- 配置修改通过 HTTP API 写库后调用 `ReloadQueue`，等待中的 caller 保留原
-  deadline；队列删除/禁用会释放等待者，flow 走 `@error`（只有队列满才是
-  `@overflow`）；
+  flow 节点只引用队列名，修改成员不需要改 flow；但 ACD 内存中的定义才是
+  调度依据：启动时用配置快照种子加载，写库后 `ReloadQueue` 单个刷新，
+  配置恢复/重载用 `ReloadAll` 全量替换（带快照代次，旧视图不会复活已删队列），
+  `Enqueue` 不读库；等待中的 caller 保留原 deadline；队列删除/禁用会释放
+  等待者并记 `unavailable`，flow 走 `@error`（只有队列满才是 `@overflow`）；
 - `GET /api/v1/queues/{name}/state` 返回实时快照：waiting、最长
-  等待、assigned、坐席状态计数和 offered/answered/abandoned/timeout/overflow
+  等待、assigned、坐席状态计数和 offered/answered/abandoned/timeout/overflow/unavailable
   计数；计数是进程内累计，重启后归零；
 - 等待音乐已接入：默认 `local_stream://default`，每队列可配 `moh`，`none` 关闭；
 - TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
@@ -289,7 +299,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 当前按单 FS/数据库 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；多节点不属于当前生产边界
   （见 `docs/deployment-boundaries.md`）；
-- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
+- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow/unavailable）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由

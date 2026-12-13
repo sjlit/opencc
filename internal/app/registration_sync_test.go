@@ -301,8 +301,8 @@ func TestIsGoneChannelError(t *testing.T) {
 		{nil, false},
 	}
 	for _, tc := range cases {
-		if got := isGoneChannelError(tc.err); got != tc.want {
-			t.Fatalf("isGoneChannelError(%v) = %v, want %v", tc.err, got, tc.want)
+		if got := esl.IsGoneChannel(tc.err); got != tc.want {
+			t.Fatalf("esl.IsGoneChannel(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }

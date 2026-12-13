@@ -481,9 +481,13 @@ func (s *recordingFlowSink) snapshot() []cdr.FlowRecord {
 
 type fakeQueueHandle struct {
 	canceled atomic.Bool
+	reason   atomic.Int64
 }
 
-func (h *fakeQueueHandle) Cancel() { h.canceled.Store(true) }
+func (h *fakeQueueHandle) Cancel(reason acd.CancelReason) {
+	h.reason.Store(int64(reason))
+	h.canceled.Store(true)
+}
 
 type fakeQueueService struct {
 	mutex    sync.Mutex
@@ -538,6 +542,15 @@ func (q *fakeQueueService) canceled() bool {
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
 	return q.handle != nil && q.handle.canceled.Load()
+}
+
+func (q *fakeQueueService) cancelReason() acd.CancelReason {
+	q.mutex.Lock()
+	defer q.mutex.Unlock()
+	if q.handle == nil {
+		return acd.CancelByFlow
+	}
+	return acd.CancelReason(q.handle.reason.Load())
 }
 
 type fakeConnectService struct {

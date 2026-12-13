@@ -118,8 +118,11 @@ func (f *fakeQueueStore) DeleteQueue(_ context.Context, domain, name string) err
 }
 
 type fakeQueueReloader struct {
-	reloads []string
-	err     error
+	reloads    []string
+	err        error
+	reloadAlls int
+	lastGen    uint64
+	lastDefs   []acd.QueueDefinition
 }
 
 func (f *fakeQueueReloader) ReloadQueue(_ context.Context, domain, name string) error {
@@ -127,6 +130,16 @@ func (f *fakeQueueReloader) ReloadQueue(_ context.Context, domain, name string) 
 		return f.err
 	}
 	f.reloads = append(f.reloads, queueStoreKey(domain, name))
+	return nil
+}
+
+func (f *fakeQueueReloader) ReloadAll(_ context.Context, defs []acd.QueueDefinition, generation uint64) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.reloadAlls++
+	f.lastGen = generation
+	f.lastDefs = defs
 	return nil
 }
 
@@ -342,5 +355,31 @@ func TestQueueStoreErrorRedacted(t *testing.T) {
 	}
 	if !strings.Contains(body, "queue store error") {
 		t.Fatalf("unexpected body: %s", body)
+	}
+}
+
+func TestQueueUpdateRejectsZeroRevision(t *testing.T) {
+	store := newFakeQueueStore()
+	s := newQueueTestServer(store, &fakeQueueReloader{})
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/queues",
+		`{"name":"support","enabled":true,"members":[]}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support",
+		`{"strategy":"longest_idle_agent","enabled":true,"revision":0}`))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "VERSION_REQUIRED") {
+		t.Fatalf("zero revision update status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support/members",
+		`{"members":[],"revision":0}`))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "VERSION_REQUIRED") {
+		t.Fatalf("zero revision members status %d: %s", rec.Code, rec.Body.String())
 	}
 }

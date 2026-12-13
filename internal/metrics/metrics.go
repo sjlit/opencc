@@ -51,6 +51,12 @@ func GaugeFunc(name string, labels map[string]string, fn func() int64) {
 	defaultRegistry.GaugeFunc(name, labels, fn)
 }
 
+// RemoveGauge deletes a gauge series, for objects that no longer exist
+// (for example a deleted queue's acd_waiting series).
+func RemoveGauge(name string, labels map[string]string) {
+	defaultRegistry.RemoveGauge(name, labels)
+}
+
 func Handler() http.Handler {
 	return defaultRegistry.Handler()
 }
@@ -104,6 +110,13 @@ func (r *Registry) GaugeFunc(name string, labels map[string]string, fn func() in
 	key := metricKey(name, labels)
 	r.mutex.Lock()
 	r.funcs[key] = fn
+	r.mutex.Unlock()
+}
+
+// RemoveGauge deletes a gauge series by name and labels.
+func (r *Registry) RemoveGauge(name string, labels map[string]string) {
+	r.mutex.Lock()
+	delete(r.gauges, metricKey(name, labels))
 	r.mutex.Unlock()
 }
 

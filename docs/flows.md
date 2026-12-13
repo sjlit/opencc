@@ -267,7 +267,7 @@ flow 的 domain。
 | | `value` | 是 | 字符串、数字、布尔，可写模板 |
 | `sleep` | `seconds` | 是 | 1–86400 |
 | `queue` | `queue_name` | 是 | `[A-Za-z0-9_.-]{1,64}`，可写模板 |
-| | `max_wait_seconds` | 否 | 0–86400，0 用队列配置 |
+| | `max_wait_seconds` | 否 | 0–3600，0 用队列配置（上限即 ACD 的最大等待 3600 秒） |
 | `transfer` | `target` | 是 | 不含空白，最长 128，可写模板 |
 | | `transfer_mode` | 是 | `device` 或 `dialplan` |
 | | `target_domain` | 否 | 默认当前 domain，仅 `device` |

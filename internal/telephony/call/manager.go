@@ -351,6 +351,11 @@ func (m *Manager) updateDevice(event *esl.Event, key CallKey) {
 		m.devices.ReleaseLeg(legKey)
 		return
 	}
+	// Deferred so it runs after Bind below: the leg must be resolvable in the
+	// registry for the assignment marks to find the agent. Registered before
+	// every early return so events without cc_device_number still mark (the
+	// bridge legs are passed explicitly by CHANNEL_BRIDGE).
+	defer m.markAssignment(event, legID)
 
 	deviceNumber := strings.TrimSpace(event.Get("variable_cc_device_number"))
 	if deviceNumber == "" {
@@ -402,6 +407,19 @@ func (m *Manager) updateDevice(event *esl.Event, key CallKey) {
 			"leg_id", legID,
 			"error", err,
 		)
+	}
+}
+
+// markAssignment records agent-leg answer/bridge times into the registry. It
+// runs on the event loop, before any later hangup event for the same leg, so a
+// very short answered call cannot be mis-recorded as missed.
+func (m *Manager) markAssignment(event *esl.Event, legID string) {
+	switch event.Name() {
+	case "CHANNEL_ANSWER":
+		m.devices.MarkLegAnswered(event.Node, legID)
+	case "CHANNEL_BRIDGE":
+		m.devices.MarkLegConnected(event.Node, legID,
+			event.Get("Bridge-A-Unique-ID"), event.Get("Bridge-B-Unique-ID"))
 	}
 }
 

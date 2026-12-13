@@ -405,7 +405,7 @@ timeout -s INT 300 scripts/run-sipp-caller-queue.sh
 
 ### 注意
 
-- agent 必须先注册再 login，否则返回 `AGENT_NOT_REGISTERED`；
+- agent 可以先 login 再注册；未注册时登录成功但记为 `not_ready`（不可被分配），注册后自动可选；
 - 注册和 UAS 使用相同本地端口，因此注册进程必须先退出，UAS 再绑定；
 - caller 的 200 是队列应答，不是坐席接听；caller 场景要一直等到 BYE；
 - 坐席 UAS 在 30 秒超时后主动 BYE，并处理 caller 提前 BYE 的情况；
@@ -456,7 +456,7 @@ scripts/run-sipp-caller-queue.sh
 用 mixed fleet 指定每个坐席的行为：
 
 ```bash
-# 18100 一直不接，18101 正常接听，验证 15s 振铃超时后重试到下一个坐席
+# 18100 一直不接，18101 正常接听，验证默认 30s 振铃超时后重试到下一个坐席
 SIPP_AGENTS='18100=noanswer,18101=answer' \
 SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-retry \
 scripts/run-sipp-agent-uas-mixed.sh
@@ -466,7 +466,7 @@ SIPP_AGENTS='18100=reject,18101=answer' \
 SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-reject \
 scripts/run-sipp-agent-uas-mixed.sh
 
-# 18100 振铃 12 秒后接听（默认 ring_timeout=15s）
+# 18100 振铃 12 秒后接听（默认 ring_timeout=30s）
 SIPP_AGENTS='18100=slow,18101=answer' \
 SIPP_UAS_CALLS=10 SIPP_OUT_DIR=/tmp/opencc-uas-slow \
 scripts/run-sipp-agent-uas-mixed.sh
@@ -474,7 +474,7 @@ scripts/run-sipp-agent-uas-mixed.sh
 
 预期：
 
-- noanswer：约 15 秒后该坐席收到 CANCEL，队列立即改派下一个可用坐席；
+- noanswer：约 30 秒后该坐席收到 CANCEL，队列立即改派下一个可用坐席；
 - reject：约 1 秒内收到 486，队列改派下一个坐席；
 - slow：12 秒内接听成功，不触发 ring timeout；
 - 日志出现 `queue agent failed` / `connect failed`，但 caller 最终 answered；

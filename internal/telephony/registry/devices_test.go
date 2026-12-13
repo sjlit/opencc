@@ -154,3 +154,194 @@ func TestDirectReservationBlocksACDAndLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReleaseOfferCooldownAndMissedAreIndependent(t *testing.T) {
+	reg := NewDeviceRegistry()
+	const userID = 101
+	if _, err := reg.AgentLogin(testDomain, userID, "1001"); err != nil {
+		t.Fatal(err)
+	}
+	key := CallKey{Node: "fs1", ID: "acd-call-1"}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{QueueName: "support", CallKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	// Cooldown without missed: no Missed increment, but the agent is in
+	// cooldown until nextEligibleAt and idleSince points at that moment.
+	reg.ReleaseOffer(testDomain, userID, key, 50*time.Millisecond, false)
+	info, ok := reg.AgentInfo(testDomain, userID)
+	if !ok {
+		t.Fatal("agent info missing")
+	}
+	if info.Stats.Missed != 0 {
+		t.Fatalf("missed = %d, want 0", info.Stats.Missed)
+	}
+	if info.NextEligibleAt == nil || !info.NextEligibleAt.After(time.Now()) {
+		t.Fatalf("next eligible = %v, want future", info.NextEligibleAt)
+	}
+	if info.IdleSince == nil || !info.IdleSince.Equal(*info.NextEligibleAt) {
+		t.Fatalf("idle since = %v, want %v", info.IdleSince, info.NextEligibleAt)
+	}
+	if reg.AgentAvailable(testDomain, userID, "") {
+		t.Fatal("agent in cooldown must not be available")
+	}
+
+	time.Sleep(70 * time.Millisecond)
+	key2 := CallKey{Node: "fs1", ID: "acd-call-2"}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{QueueName: "support", CallKey: key2}); err != nil {
+		t.Fatal(err)
+	}
+	reg.ReleaseOffer(testDomain, userID, key2, 50*time.Millisecond, true)
+	info, ok = reg.AgentInfo(testDomain, userID)
+	if !ok || info.Stats.Missed != 1 {
+		t.Fatalf("missed = %d, want 1 (info ok=%v)", info.Stats.Missed, ok)
+	}
+	if info.IdleSince == nil || info.NextEligibleAt == nil || !info.IdleSince.Equal(*info.NextEligibleAt) {
+		t.Fatalf("idle since = %v next eligible = %v, want equal", info.IdleSince, info.NextEligibleAt)
+	}
+}
+
+func TestAnsweredAgentIsNotCountedAsMissed(t *testing.T) {
+	reg := NewDeviceRegistry()
+	const userID = 101
+	if _, err := reg.AgentLogin(testDomain, userID, "1001"); err != nil {
+		t.Fatal(err)
+	}
+	bindLeg := func(key CallKey, leg string) {
+		t.Helper()
+		if err := reg.Bind(DeviceBinding{
+			DeviceNumber: "1001",
+			Domain:       testDomain,
+			CallKey:      key,
+			LegID:        leg,
+			LegRole:      "agent",
+			StartedAt:    time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Answered then leg released: not missed.
+	key := CallKey{Node: "fs1", ID: "acd-call-1"}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{
+		QueueName: "support", CallKey: key, RetryDelay: 40 * time.Millisecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bindLeg(key, "agent-leg-1")
+	reg.MarkLegAnswered("fs1", "agent-leg-1")
+	reg.ReleaseLeg(LegKey{Node: "fs1", ID: "agent-leg-1"})
+	info, ok := reg.AgentInfo(testDomain, userID)
+	if !ok || info.Stats.Missed != 0 {
+		t.Fatalf("answered agent missed = %d, want 0", info.Stats.Missed)
+	}
+	if info.Assignment != nil {
+		t.Fatalf("assignment should be cleared: %+v", info.Assignment)
+	}
+
+	// Rung but never answered, leg released by FS-side timeout: missed + cooldown.
+	key2 := CallKey{Node: "fs1", ID: "acd-call-2"}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{
+		QueueName: "support", CallKey: key2, RetryDelay: 40 * time.Millisecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bindLeg(key2, "agent-leg-2")
+	reg.ReleaseLeg(LegKey{Node: "fs1", ID: "agent-leg-2"})
+	info, ok = reg.AgentInfo(testDomain, userID)
+	if !ok || info.Stats.Missed != 1 {
+		t.Fatalf("unanswered agent missed = %d, want 1", info.Stats.Missed)
+	}
+	if info.NextEligibleAt == nil || !info.NextEligibleAt.After(time.Now()) {
+		t.Fatalf("next eligible = %v, want future (retry delay cooldown)", info.NextEligibleAt)
+	}
+}
+
+func TestIdleSinceFollowsStateTransitions(t *testing.T) {
+	reg := NewDeviceRegistry()
+	const userID = 101
+	loginStart := time.Now()
+	if _, err := reg.AgentLogin(testDomain, userID, "1001"); err != nil {
+		t.Fatal(err)
+	}
+	info, ok := reg.AgentInfo(testDomain, userID)
+	if !ok || info.IdleSince == nil || info.IdleSince.Before(loginStart) {
+		t.Fatalf("idle since after login = %v, want >= %v", info.IdleSince, loginStart)
+	}
+	if _, err := reg.AgentPause(testDomain, userID, "break"); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := reg.AgentInfo(testDomain, userID); !ok || info.IdleSince != nil {
+		t.Fatalf("idle since while paused = %v, want nil", info.IdleSince)
+	}
+	if _, err := reg.AgentResume(testDomain, userID); err != nil {
+		t.Fatal(err)
+	}
+	info, ok = reg.AgentInfo(testDomain, userID)
+	if !ok || info.IdleSince == nil {
+		t.Fatalf("idle since after resume = %v, want set", info.IdleSince)
+	}
+	first := *info.IdleSince
+	if _, err := reg.AgentResume(testDomain, userID); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := reg.AgentInfo(testDomain, userID); !ok || info.IdleSince == nil || !info.IdleSince.Equal(first) {
+		t.Fatalf("repeated resume reset idle since: %v, want %v", info.IdleSince, first)
+	}
+
+	key := CallKey{Node: "fs1", ID: "acd-call-1"}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{
+		QueueName: "support", CallKey: key, WrapUp: 40 * time.Millisecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := reg.AgentInfo(testDomain, userID); !ok || info.IdleSince != nil {
+		t.Fatalf("idle since during assignment = %v, want nil", info.IdleSince)
+	}
+	reg.MarkConnected(testDomain, userID, key)
+	reg.ReleaseCall(key)
+	info, ok = reg.AgentInfo(testDomain, userID)
+	if !ok || info.WrapUpUntil == nil || info.IdleSince == nil || !info.IdleSince.Equal(*info.WrapUpUntil) {
+		t.Fatalf("idle since after wrap-up call = %v, want wrapUpUntil %v", info.IdleSince, info.WrapUpUntil)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if _, err := reg.AgentLogout(testDomain, userID); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := reg.AgentInfo(testDomain, userID); !ok || info.IdleSince != nil {
+		t.Fatalf("idle since after logout = %v, want nil", info.IdleSince)
+	}
+}
+
+func TestDisableAgentACDBlocksAcquire(t *testing.T) {
+	reg := NewDeviceRegistry()
+	const userID = 101
+	if _, err := reg.AgentLogin(testDomain, userID, "1001"); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.DisableAgentACD(testDomain, userID) {
+		t.Fatal("disable should succeed with no assignment")
+	}
+	if reg.AgentAvailable(testDomain, userID, "") {
+		t.Fatal("disabled agent must not be available")
+	}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{
+		QueueName: "support", CallKey: CallKey{Node: "fs1", ID: "acd-call-1"},
+	}); !errors.Is(err, ErrAgentNotLoggedIn) {
+		t.Fatalf("expected not-logged-in error, got %v", err)
+	}
+	reg.RestoreAgentACD(testDomain, userID)
+	if !reg.AgentAvailable(testDomain, userID, "") {
+		t.Fatal("restored agent should be available")
+	}
+	key := CallKey{Node: "fs1", ID: "acd-call-2"}
+	if _, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{QueueName: "support", CallKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	if reg.DisableAgentACD(testDomain, userID) {
+		t.Fatal("disable must fail while an assignment is active")
+	}
+	reg.ReleaseOffer(testDomain, userID, key, 0, false)
+	if !reg.DisableAgentACD(testDomain, userID) {
+		t.Fatal("disable should succeed after offer released")
+	}
+}

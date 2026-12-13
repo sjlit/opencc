@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,11 @@ const (
 	bridgeRetryDelay      = 500 * time.Millisecond
 	maxBridgeAttempts     = 3
 )
+
+// answerBridgeTimeout bounds waiting for bridge confirmation after the
+// target leg has answered (the ring deadline no longer applies then). A var
+// so tests can shorten it; production value is 10s.
+var answerBridgeTimeout = 10 * time.Second
 
 var (
 	ErrConnectUnavailable = errors.New("connect manager is not available")
@@ -88,6 +94,7 @@ type pendingConnect struct {
 	bridgeAttempts   int
 	bridged          bool
 	timer            *time.Timer
+	answerTimer      *time.Timer
 	bridgeReadyTimer *time.Timer
 	bridgeRetryTimer *time.Timer
 	prepareBridge    func(context.Context, ConnectResult) error
@@ -262,7 +269,9 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		vars["origination_caller_id_number"] = callerID
 	}
 	if timeout > 0 {
-		vars["originate_timeout"] = strconv.Itoa(int(timeout.Seconds()))
+		// Round up so FreeSWITCH's originate_timeout never fires before the
+		// Go-side deadline (truncation made FS hang up first at e.g. 1.2s->1s).
+		vars["originate_timeout"] = strconv.Itoa(max(1, int(math.Ceil(timeout.Seconds()))))
 	}
 	endpoint, edgeVars := m.edge.UserEndpoint(domain, target)
 	for key, value := range edgeVars {
@@ -285,7 +294,13 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	m.mutex.Lock()
 	if current := m.pending[connectID]; current == pending {
 		pending.result.JobID = jobID
-		pending.timer = time.AfterFunc(timeout, func() { m.handleTimeout(connectID) })
+		if pending.answered {
+			// The ANSWER event beat the BGAPI reply (auto-answering target):
+			// arm the bridge-confirmation timer instead of the ring timer.
+			m.startAnswerTimerLocked(pending)
+		} else {
+			pending.timer = time.AfterFunc(timeout, func() { m.handleTimeout(connectID) })
+		}
 	}
 	m.mutex.Unlock()
 	m.logger.Info("connect submitted",
@@ -339,6 +354,14 @@ func (m *ConnectManager) CallEvent(key CallKey, event *esl.Event) {
 		}
 		pending.result.TargetLegID = pending.targetLeg
 		connectID = pending.result.ConnectID
+		// The target answered: the ring deadline no longer applies. Swap it
+		// for the bridge-confirmation deadline so an answer just before the
+		// ring timeout is not torn down while the bridge is still confirming.
+		if pending.timer != nil {
+			pending.timer.Stop()
+			pending.timer = nil
+		}
+		m.startAnswerTimerLocked(pending)
 		parked := pending.parked
 		if pending.bridgeReadyTimer == nil {
 			pending.bridgeReadyTimer = time.AfterFunc(bridgeFallbackDelay, func() {
@@ -467,8 +490,9 @@ func (m *ConnectManager) prepareAndBridge(connectID string, prepare func(context
 		err := prepare(ctx, result)
 		cancel()
 		if err != nil {
-			m.fail(connectID, "prepare bridge: "+err.Error())
-			return
+			// Stopping waiting media must not hang up an agent who already
+			// answered; bridge anyway (ACD retries the stop after bridging).
+			m.logger.Warn("prepare bridge failed; bridging anyway", "connect_id", connectID, "error", err)
 		}
 	}
 	m.submitBridge(connectID)
@@ -573,6 +597,25 @@ func (m *ConnectManager) confirmBridged(connectID, source string) {
 	}
 }
 
+// startAnswerTimerLocked arms the bridge-confirmation deadline for an
+// answered target leg. The caller must hold m.mutex.
+func (m *ConnectManager) startAnswerTimerLocked(pending *pendingConnect) {
+	if pending == nil || pending.answerTimer != nil {
+		return
+	}
+	connectID := pending.result.ConnectID
+	pending.answerTimer = time.AfterFunc(answerBridgeTimeout, func() {
+		m.handleAnswerTimeout(connectID)
+	})
+}
+
+// handleTimeout is the ring deadline: the target leg never answered. If the
+// answer raced the deadline (the timer callback was already running — blocked
+// on m.mutex — when the ANSWER handler stopped the timer), the ANSWER handler
+// has already armed the bridge-confirmation timer (answerTimer) under the same
+// lock, so simply return and let that timer (or the bridge-confirmation event)
+// decide. Calling handleAnswerTimeout here would tear the just-answered leg
+// down immediately because the bridge snapshot cannot be bridged yet.
 func (m *ConnectManager) handleTimeout(connectID string) {
 	m.mutex.Lock()
 	pending := m.pending[connectID]
@@ -580,36 +623,42 @@ func (m *ConnectManager) handleTimeout(connectID string) {
 		m.mutex.Unlock()
 		return
 	}
+	if pending.answered {
+		m.startAnswerTimerLocked(pending)
+		m.mutex.Unlock()
+		return
+	}
 	m.removePendingLocked(pending)
-	m.cancelTimer(pending)
-	bridgeSubmitted := pending.bridgeSubmitted
 	m.mutex.Unlock()
-	if bridgeSubmitted {
-		// The bridge command was accepted but the confirmation event did not
-		// arrive. The authoritative state is the Call snapshot: if it is
-		// already bridged, report success; otherwise tear the target down so
-		// ACD can safely try another agent.
-		if call, ok := m.calls.Get(CallKey{Node: pending.result.Node, ID: pending.result.CallID}); ok {
-			if info := call.Snapshot(); info.HasBridgedLeg(pending.targetLeg) {
-				m.logger.Info("connect bridge confirmed by snapshot",
-					"call_id", pending.result.CallID,
-					"connect_id", connectID,
-					"device_number", pending.result.DeviceNumber,
-					"target_leg", pending.targetLeg,
-				)
-				m.notify(pending, nil)
-				return
-			}
-		}
-		m.logger.Warn("connect bridge confirmation missing",
+	m.cancelTimer(pending)
+	m.cleanup(pending, "timeout")
+}
+
+// handleAnswerTimeout is the post-answer deadline: the bridge was never
+// confirmed. The Call snapshot is authoritative — already bridged counts as
+// success; otherwise tear the target down so ACD can safely re-dispatch.
+func (m *ConnectManager) handleAnswerTimeout(connectID string) {
+	m.mutex.Lock()
+	pending := m.pending[connectID]
+	if pending == nil {
+		m.mutex.Unlock()
+		return
+	}
+	m.removePendingLocked(pending)
+	m.mutex.Unlock()
+	m.cancelTimer(pending)
+	if call, ok := m.calls.Get(CallKey{Node: pending.result.Node, ID: pending.result.CallID}); ok &&
+		call.Snapshot().HasBridgedLeg(pending.targetLeg) {
+		m.logger.Info("connect bridge confirmed by snapshot",
 			"call_id", pending.result.CallID,
 			"connect_id", connectID,
 			"device_number", pending.result.DeviceNumber,
+			"target_leg", pending.targetLeg,
 		)
-		m.cleanup(pending, "bridge confirmation timeout")
+		m.notify(pending, nil)
 		return
 	}
-	m.cleanup(pending, "timeout")
+	m.cleanup(pending, "bridge confirmation timeout")
 }
 
 func (m *ConnectManager) fail(connectID, reason string) {
@@ -643,8 +692,15 @@ func (m *ConnectManager) cleanupHungUp(pending *pendingConnect, event *esl.Event
 		return
 	}
 	failure := error(ErrConnectTargetNoAnswer)
-	if event.Get("Hangup-Cause") == "USER_BUSY" {
+	switch event.Get("Hangup-Cause") {
+	case "USER_BUSY":
 		failure = ErrConnectTargetBusy
+	case "ORIGINATOR_CANCEL", "CALL_CANCELED":
+		// The leg was torn down by the originator side (us cancelling the
+		// offer), not an agent who let it ring out. NOTE: agent-reject
+		// causes are being verified against real FreeSWITCH (plan 验证#6);
+		// if rejects report these causes, this mapping must change.
+		failure = ErrConnectCanceled
 	}
 	m.finish(pending, "target hangup", failure, false)
 }
@@ -730,7 +786,7 @@ func (m *ConnectManager) hangupLeg(nodeName, legID, cause string) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectCommandTimeout)
 	defer cancel()
 	if err := node.Hangup(ctx, legID, cause); err != nil {
-		if isGoneLegError(err) {
+		if esl.IsGoneChannel(err) {
 			// The target leg often disappears first (agent reject, CANCEL,
 			// caller hangup). Cleanup must not turn that race into a warning.
 			m.logger.Debug("connect hangup skipped for gone leg",
@@ -740,15 +796,6 @@ func (m *ConnectManager) hangupLeg(nodeName, legID, cause string) {
 		m.logger.Warn("connect hangup failed",
 			"node", nodeName, "leg_id", legID, "error", err)
 	}
-}
-
-func isGoneLegError(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "no such channel") ||
-		strings.Contains(message, "invalid session id")
 }
 
 func (m *ConnectManager) removePending(connectID, reason string) {
@@ -834,6 +881,9 @@ func (m *ConnectManager) cancelTimer(pending *pendingConnect) {
 	}
 	if pending.timer != nil {
 		pending.timer.Stop()
+	}
+	if pending.answerTimer != nil {
+		pending.answerTimer.Stop()
 	}
 	if pending.bridgeReadyTimer != nil {
 		pending.bridgeReadyTimer.Stop()

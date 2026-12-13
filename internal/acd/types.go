@@ -47,11 +47,10 @@ type QueueDefinition struct {
 	Members            []QueueMember `json:"members"`
 }
 
-// QueueProvider loads queue configurations from a repository. Implementations
-// must return ErrQueueNotFound when the domain/name pair does not exist.
+// QueueProvider only reads the database; loads happen on caller goroutines
+// (ReloadQueue), never on the actor.
 type QueueProvider interface {
 	LoadQueue(ctx context.Context, domain, name string) (*QueueDefinition, error)
-	ListQueues(ctx context.Context, domain string) ([]QueueDefinition, error)
 }
 
 type Strategy string
@@ -80,6 +79,7 @@ type QueueStats struct {
 	Abandoned   uint64 `json:"abandoned"`
 	Timeout     uint64 `json:"timeout"`
 	Overflow    uint64 `json:"overflow"`
+	Unavailable uint64 `json:"unavailable"`
 	NodeRestart uint64 `json:"node_restart"`
 }
 
@@ -143,17 +143,39 @@ type Request struct {
 	Domain      string
 	QueueName   string
 	MaxWait     time.Duration
-	OnDone      func(error)
+	// OnDone is invoked exactly once. In the actor design it runs on the ACD
+	// actor goroutine, so implementations must not block.
+	OnDone func(error)
 }
 
+// Handle is held by the flow to cancel a queue wait. The reason decides how
+// the wait is recorded: caller hangup counts as abandoned, a flow-side end
+// (watchdog/flow shutdown) counts as canceled.
 type Handle interface {
-	Cancel()
+	Cancel(reason CancelReason)
 }
+
+// CancelReason explains why a flow cancelled a queue wait.
+type CancelReason int
+
+const (
+	// CancelByFlow: the flow ended or its watchdog fired; the caller leg
+	// may still be alive.
+	CancelByFlow CancelReason = iota
+	// CancelCallerHangup: the caller leg has already hung up.
+	CancelCallerHangup
+)
 
 type Manager interface {
 	Enqueue(ctx context.Context, req Request) (Handle, error)
 	QueueState(ctx context.Context, domain, name string) (QueueState, error)
 	ReloadQueue(ctx context.Context, domain, name string) error
+	// ReloadAll replaces the in-memory queue set with defs (the database's
+	// complete view): queues absent from defs are removed. generation is the
+	// config snapshot generation; a call with a generation not greater than
+	// the last applied one is ignored so a stale snapshot cannot resurrect
+	// deleted queues. Generation 0 always applies.
+	ReloadAll(ctx context.Context, defs []QueueDefinition, generation uint64) error
 	Close()
 	telephony.CallEventSink
 	CallClosedWithReason(key telephony.CallKey, reason string)

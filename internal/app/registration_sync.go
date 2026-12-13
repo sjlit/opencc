@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
@@ -211,7 +210,7 @@ func (a *App) cleanupOrphanChannels(
 		err := client.Hangup(hangupCtx, channel.UUID, "ORPHAN_RECOVERY")
 		cancel()
 		if err != nil {
-			if isGoneChannelError(err) {
+			if esl.IsGoneChannel(err) {
 				metrics.Counter("node_orphan_channels_total", map[string]string{"node": nodeName, "action": "already_gone"}).Add(1)
 				a.logger.Debug("orphan channel already gone",
 					"node", nodeName,
@@ -258,15 +257,6 @@ func selectOrphanChannels(channels []esl.ChannelInfo, localLegs map[string]struc
 		orphans = append(orphans, channel)
 	}
 	return orphans
-}
-
-func isGoneChannelError(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "invalid session id") ||
-		strings.Contains(message, "no such channel")
 }
 
 // staleCallKeys returns local Calls whose active legs are all missing from the

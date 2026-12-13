@@ -31,6 +31,7 @@ type QueueStore interface {
 
 type QueueReloader interface {
 	ReloadQueue(ctx context.Context, domain, name string) error
+	ReloadAll(ctx context.Context, defs []acd.QueueDefinition, generation uint64) error
 }
 
 type QueueStateProvider interface {
@@ -87,6 +88,7 @@ type TrunkStore interface {
 type ConfigSnapshot interface {
 	Reload(ctx context.Context) error
 	Status() store.SnapshotStatus
+	Current() *store.ConfigSnapshot
 }
 
 type GatewayReloader interface {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/telephony"
 )
 
 type fakeUserStore struct {
@@ -348,4 +349,89 @@ func TestUserUpdateMissing(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("missing update status = %d", rec.Code)
 	}
+}
+
+func newAgentACDTestServer(t *testing.T) (*Server, *telephony.Manager, uint64, *fakeUserStore) {
+	t.Helper()
+	users := newFakeUserStore()
+	if err := users.CreateUser(context.Background(), store.User{
+		Domain: testDomain, Username: "admin", PasswordHash: "x", Role: store.UserRoleAdmin, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.CreateUser(context.Background(), store.User{
+		Domain: testDomain, Username: "agent1", PasswordHash: "x", Role: store.UserRoleAgent,
+		Enabled: true, ACDEnabled: true, PrimaryDeviceNumber: "1001",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := users.GetUserByUsername(context.Background(), "agent1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	calls := telephony.NewManager(context.Background(), logger, telephony.ManagerOptions{DefaultDomain: testDomain})
+	t.Cleanup(calls.Close)
+	if _, err := calls.Devices().AgentLogin(testDomain, agent.ID, "1001"); err != nil {
+		t.Fatal(err)
+	}
+	svc := telephony.NewService(calls, nil, logger, telephony.ServiceOptions{
+		Domains: telephony.NewDomainRouter(testDomain, nil, []string{"fs1"}),
+	})
+	s := New(Deps{Config: cfg, Logger: logger, Users: users, Calls: calls, DeviceControl: svc})
+	return s, calls, agent.ID, users
+}
+
+func TestUserUpdateDisablingACDLogsAgentOut(t *testing.T) {
+	s, calls, agentID, users := newAgentACDTestServer(t)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut,
+		"/api/v1/users/"+strconv.FormatUint(agentID, 10),
+		`{"acd_enabled":false,"revision":1}`, testDomain, "admin"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status = %d: %s", rec.Code, rec.Body.String())
+	}
+	info, ok := calls.Devices().AgentInfo(testDomain, agentID)
+	if !ok || info.ACDState != telephony.AcdLoggedOut {
+		t.Fatalf("agent state after acd disable = %+v (ok=%v), want logged_out", info, ok)
+	}
+	stored, err := users.GetUserByID(context.Background(), agentID)
+	if err != nil || stored.ACDEnabled {
+		t.Fatalf("stored acd_enabled = %v (err=%v), want false", stored.ACDEnabled, err)
+	}
+}
+
+func TestUserUpdateRejectionHasNoSideEffect(t *testing.T) {
+	s, calls, agentID, users := newAgentACDTestServer(t)
+	path := "/api/v1/users/" + strconv.FormatUint(agentID, 10)
+	assertStillLoggedIn := func(stage string) {
+		t.Helper()
+		if !calls.Devices().AgentAvailable(testDomain, agentID, "") {
+			t.Fatalf("%s: agent must still be available", stage)
+		}
+		stored, err := users.GetUserByID(context.Background(), agentID)
+		if err != nil || !stored.ACDEnabled {
+			t.Fatalf("%s: stored acd_enabled = %v (err=%v), want true", stage, stored.ACDEnabled, err)
+		}
+	}
+
+	// Invalid display_name: rejected during validation, before any effect.
+	rec := httptest.NewRecorder()
+	body := `{"display_name":"` + strings.Repeat("x", 129) + `","acd_enabled":false,"revision":1}`
+	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, path, body, testDomain, "admin"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid update status = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertStillLoggedIn("invalid display_name")
+
+	// Wrong revision: the version check lives in the store write; the
+	// pre-write eligibility revocation must roll back.
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, path,
+		`{"acd_enabled":false,"revision":999}`, testDomain, "admin"))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale update status = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertStillLoggedIn("wrong revision")
 }

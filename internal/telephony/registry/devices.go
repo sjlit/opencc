@@ -63,6 +63,7 @@ type AgentView struct {
 	NextEligibleAt      *time.Time         `json:"next_eligible_at,omitempty"`
 	LastAssignedAt      *time.Time         `json:"last_assigned_at,omitempty"`
 	LastCallEndedAt     *time.Time         `json:"last_call_ended_at,omitempty"`
+	IdleSince           *time.Time         `json:"idle_since,omitempty"`
 	Assignment          *AcdAssignmentInfo `json:"assignment,omitempty"`
 	Stats               AcdStats           `json:"stats"`
 }
@@ -73,14 +74,17 @@ type AcdAssignment struct {
 	ConnectID    string
 	DeviceNumber string
 	OfferedAt    time.Time
+	AnsweredAt   time.Time // 坐席摘机时间，由呼叫事件路径写入
 	ConnectedAt  time.Time
 	WrapUp       time.Duration
+	RetryDelay   time.Duration // offer 未接后的冷却时长，取自队列定义
 }
 
 type AcquireRequest struct {
-	QueueName string
-	CallKey   CallKey
-	WrapUp    time.Duration
+	QueueName  string
+	CallKey    CallKey
+	WrapUp     time.Duration
+	RetryDelay time.Duration
 }
 
 type userRuntime struct {
@@ -91,11 +95,15 @@ type userRuntime struct {
 	nextEligibleAt time.Time
 	lastAssignedAt time.Time
 	lastCallEnded  time.Time
-	assignment     *AcdAssignment
-	stats          AcdStats
+	// idleSince 是可再次参与 ACD 分配的时刻（available 且不在 wrap_up/冷却中），
+	// 与 wrapUpUntil / nextEligibleAt 取同一时刻；不可用（登出/暂停/占用中）时为零值。
+	idleSince time.Time
+	// acdDisabled 表示该用户已被管理端撤销 ACD 资格（禁用账号或关闭 acd_enabled）：
+	// 即使坐席仍登录在 registry 中，也不参与分配，直到资格恢复。
+	acdDisabled bool
+	assignment  *AcdAssignment
+	stats       AcdStats
 }
-
-const defaultAgentRetryDelay = 5 * time.Second
 
 func agentKeyFor(domain string, userID uint64) (UserKey, error) {
 	domain = normalizeDomain(domain)
@@ -153,6 +161,7 @@ func (r *DeviceRegistry) AgentLogin(domain string, userID uint64, deviceNumber s
 		agent.state = AcdStateAvailable
 		agent.pauseReason = ""
 		agent.since = now
+		agent.idleSince = now
 	}
 	if agent.since.IsZero() {
 		agent.since = now
@@ -190,6 +199,7 @@ func (r *DeviceRegistry) AgentLogout(domain string, userID uint64) (AgentView, e
 	agent.pauseReason = ""
 	agent.wrapUpUntil = time.Time{}
 	agent.nextEligibleAt = time.Time{}
+	agent.idleSince = time.Time{}
 	agent.since = now
 	return r.agentViewLocked(userKey, agent, now), nil
 }
@@ -221,6 +231,7 @@ func (r *DeviceRegistry) AgentPause(domain string, userID uint64, reason string)
 	}
 	agent.state = AcdStatePaused
 	agent.pauseReason = reason
+	agent.idleSince = time.Time{}
 	agent.since = now
 	return r.agentViewLocked(userKey, agent, now), nil
 }
@@ -244,8 +255,44 @@ func (r *DeviceRegistry) AgentResume(domain string, userID uint64) (AgentView, e
 		agent.state = AcdStateAvailable
 		agent.pauseReason = ""
 		agent.since = now
+		agent.idleSince = now
 	}
 	return r.agentViewLocked(userKey, agent, now), nil
+}
+
+// DisableAgentACD revokes ACD eligibility atomically: it fails only when the
+// agent currently owns an assignment. A missing runtime (never logged in) is
+// a no-op success — the database-side enabled/acd_enabled check gates login.
+// While disabled, the agent may remain logged in but is never offered calls.
+func (r *DeviceRegistry) DisableAgentACD(domain string, userID uint64) bool {
+	userKey, err := agentKeyFor(domain, userID)
+	if err != nil {
+		return false
+	}
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	agent := r.users[userKey]
+	if agent == nil {
+		return true
+	}
+	if agent.assignment != nil {
+		return false
+	}
+	agent.acdDisabled = true
+	return true
+}
+
+// RestoreAgentACD clears a previous DisableAgentACD.
+func (r *DeviceRegistry) RestoreAgentACD(domain string, userID uint64) {
+	userKey, err := agentKeyFor(domain, userID)
+	if err != nil {
+		return
+	}
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if agent := r.users[userKey]; agent != nil {
+		agent.acdDisabled = false
+	}
 }
 
 func (r *DeviceRegistry) AgentInfo(domain string, userID uint64) (AgentView, bool) {
@@ -300,7 +347,7 @@ func (r *DeviceRegistry) AgentAvailable(domain string, userID uint64, node strin
 
 func (r *DeviceRegistry) agentAvailableLocked(userKey UserKey, now time.Time, node string) bool {
 	agent := r.users[userKey]
-	if agent == nil || agent.state != AcdStateAvailable {
+	if agent == nil || agent.state != AcdStateAvailable || agent.acdDisabled {
 		return false
 	}
 	if agent.assignment != nil || now.Before(agent.wrapUpUntil) || now.Before(agent.nextEligibleAt) {
@@ -324,6 +371,32 @@ func (r *DeviceRegistry) agentAvailableLocked(userKey UserKey, now time.Time, no
 	return true
 }
 
+// AvailableIdle returns userIDs that can currently take ACD calls on node,
+// mapped to the moment each became eligible (idleSince). Callers (the ACD
+// dispatcher) sort by it for longest-idle selection. Zero idleSince (a state
+// transition that predates idle tracking) is reported as now so such an agent
+// is not preferred forever.
+func (r *DeviceRegistry) AvailableIdle(domain string, userIDs []uint64, node string) map[uint64]time.Time {
+	prefix := normalizeDomain(domain)
+	node = strings.TrimSpace(node)
+	now := time.Now()
+	result := make(map[uint64]time.Time, len(userIDs))
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	for _, userID := range userIDs {
+		key := UserKey{Domain: prefix, UserID: userID}
+		if !r.agentAvailableLocked(key, now, node) {
+			continue
+		}
+		since := r.users[key].idleSince
+		if since.IsZero() {
+			since = now
+		}
+		result[userID] = since
+	}
+	return result
+}
+
 // TryAcquireForACD atomically checks the user and device state and creates one
 // device reservation plus one user assignment.
 func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req AcquireRequest) (AgentView, error) {
@@ -333,12 +406,6 @@ func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req Acqu
 	}
 	if req.CallKey.ID == "" || req.CallKey.Node == "" {
 		return AgentView{}, fmt.Errorf("%w: missing call", ErrInvalidArgument)
-	}
-	if req.WrapUp < 0 {
-		req.WrapUp = 0
-	}
-	if req.WrapUp > 5*time.Minute {
-		req.WrapUp = 5 * time.Minute
 	}
 	now := time.Now()
 	r.mutex.Lock()
@@ -355,6 +422,9 @@ func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req Acqu
 		return AgentView{}, ErrAgentNotLoggedIn
 	case AcdStatePaused:
 		return AgentView{}, ErrAgentPaused
+	}
+	if agent.acdDisabled {
+		return AgentView{}, ErrAgentNotLoggedIn
 	}
 	deviceKey, ok := r.userSessions[userKey]
 	if !ok {
@@ -373,6 +443,9 @@ func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req Acqu
 		return AgentView{}, ErrDeviceBusy
 	}
 	if !r.registrationValidLocked(deviceKey, now, req.CallKey.Node) {
+		if r.onOtherNodeLocked(deviceKey, req.CallKey.Node) {
+			return AgentView{}, ErrAgentNodeMismatch
+		}
 		return AgentView{}, ErrAgentNotRegistered
 	}
 	r.byDevice[deviceKey] = DeviceBinding{
@@ -388,7 +461,9 @@ func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req Acqu
 		DeviceNumber: deviceKey.Number,
 		OfferedAt:    now,
 		WrapUp:       req.WrapUp,
+		RetryDelay:   req.RetryDelay,
 	}
+	agent.idleSince = time.Time{}
 	agent.lastAssignedAt = now
 	return r.agentViewLocked(userKey, agent, now), nil
 }
@@ -409,6 +484,13 @@ func (r *DeviceRegistry) registrationValidLocked(deviceKey DeviceKey, now time.T
 		return false
 	}
 	return true
+}
+
+// onOtherNodeLocked reports whether the device is registered, but on a
+// different node than the caller's.
+func (r *DeviceRegistry) onOtherNodeLocked(deviceKey DeviceKey, node string) bool {
+	reg, ok := r.registrations[deviceKey]
+	return ok && reg.Registered && reg.Registrar != "" && node != "" && reg.Registrar != node
 }
 
 func (r *DeviceRegistry) MarkConnected(domain string, userID uint64, callKey CallKey) {
@@ -444,51 +526,128 @@ func (r *DeviceRegistry) SetConnectID(domain string, userID uint64, callKey Call
 	agent.assignment.ConnectID = strings.TrimSpace(connectID)
 }
 
-func (r *DeviceRegistry) ReleaseOffer(domain string, userID uint64, callKey CallKey, retryDelay time.Duration, missed bool) {
+// MarkLegAnswered / MarkLegConnected are called from the call event loop: they
+// find the agent holding a device via its leg and record answer/bridge times on
+// the agent's assignment. Calls with no assignment (ordinary calls) are ignored.
+func (r *DeviceRegistry) MarkLegAnswered(node, legID string) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.markLegLocked(node, legID, func(_ *userRuntime, assignment *AcdAssignment, now time.Time) {
+		if assignment.AnsweredAt.IsZero() {
+			assignment.AnsweredAt = now
+		}
+	})
+}
+
+func (r *DeviceRegistry) MarkLegConnected(node string, legIDs ...string) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	for _, legID := range legIDs {
+		r.markLegLocked(node, legID, func(agent *userRuntime, assignment *AcdAssignment, now time.Time) {
+			if assignment.ConnectedAt.IsZero() {
+				assignment.ConnectedAt = now
+				agent.stats.Answered++
+				agent.nextEligibleAt = time.Time{}
+			}
+		})
+	}
+}
+
+func (r *DeviceRegistry) markLegLocked(node, legID string, fn func(*userRuntime, *AcdAssignment, time.Time)) {
+	if legID == "" {
+		return
+	}
+	deviceKey, ok := r.byLeg[LegKey{Node: node, ID: legID}]
+	if !ok {
+		return
+	}
+	binding, ok := r.byDevice[deviceKey]
+	if !ok {
+		return
+	}
+	userKey, ok := r.deviceSessions[deviceKey]
+	if !ok {
+		return
+	}
+	agent := r.users[userKey]
+	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != binding.CallKey {
+		return
+	}
+	fn(agent, agent.assignment, time.Now())
+}
+
+// ReleaseOffer ends a not-yet-bridged offer. cooldown>0 keeps the agent out of
+// dispatch for that long; missed additionally records a missed call. It is a
+// no-op when the assignment was already ended by the leg-release path or the
+// call already bridged.
+func (r *DeviceRegistry) ReleaseOffer(domain string, userID uint64, callKey CallKey, cooldown time.Duration, missed bool) {
 	userKey, err := agentKeyFor(domain, userID)
 	if err != nil {
 		return
 	}
 	now := time.Now()
-	if retryDelay <= 0 {
-		retryDelay = defaultAgentRetryDelay
-	}
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	agent := r.users[userKey]
-	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != callKey {
-		return
-	}
-	if !agent.assignment.ConnectedAt.IsZero() {
+	if agent == nil || agent.assignment == nil || agent.assignment.CallKey != callKey ||
+		!agent.assignment.ConnectedAt.IsZero() {
 		return
 	}
 	agent.assignment = nil
-	if missed {
-		agent.stats.Missed++
-		agent.nextEligibleAt = now.Add(retryDelay)
-	}
 	if deviceKey, ok := r.userSessions[userKey]; ok {
 		if binding, busy := r.byDevice[deviceKey]; busy && binding.Reserved && binding.CallKey == callKey {
 			delete(r.byDevice, deviceKey)
 		}
 	}
-}
-
-func (r *DeviceRegistry) finishAssignmentLocked(userKey UserKey, agent *userRuntime, now time.Time, key CallKey, connected bool) {
-	if agent.assignment == nil || agent.assignment.CallKey != key {
+	if missed {
+		r.markMissedLocked(agent, now, cooldown)
 		return
 	}
-	if !agent.assignment.ConnectedAt.IsZero() {
-		agent.stats.TalkSeconds += int64(now.Sub(agent.assignment.ConnectedAt) / time.Second)
-		agent.lastCallEnded = now
-		if agent.assignment.WrapUp > 0 {
-			agent.wrapUpUntil = now.Add(agent.assignment.WrapUp)
-		}
-		_ = connected
-	} else if connected {
-		agent.stats.Missed++
+	eligible := now
+	if cooldown > 0 {
+		eligible = now.Add(cooldown)
+		agent.nextEligibleAt = eligible
+	}
+	agent.idleSince = eligible
+}
+
+// markMissedLocked records a missed (not answered) offer: stats, the
+// eligible-again time (idleSince) and the cooldown until then.
+func (r *DeviceRegistry) markMissedLocked(agent *userRuntime, now time.Time, cooldown time.Duration) {
+	agent.stats.Missed++
+	eligible := now
+	if cooldown > 0 {
+		eligible = now.Add(cooldown)
+		agent.nextEligibleAt = eligible
+	}
+	agent.idleSince = eligible
+}
+
+// finishAssignmentLocked ends an assignment reached via leg/call release.
+// legReleased reports that an agent leg actually existed and was released:
+// a rung-but-unanswered leg counts as missed (with the assignment's retry
+// cooldown), while a still-reserved offer with no leg does not. An agent who
+// answered but never bridged is not counted as missed.
+func (r *DeviceRegistry) finishAssignmentLocked(userKey UserKey, agent *userRuntime, now time.Time, key CallKey, legReleased bool) {
+	assignment := agent.assignment
+	if assignment == nil || assignment.CallKey != key {
+		return
 	}
 	agent.assignment = nil
+	switch {
+	case !assignment.ConnectedAt.IsZero():
+		agent.stats.TalkSeconds += int64(now.Sub(assignment.ConnectedAt) / time.Second)
+		agent.lastCallEnded = now
+		agent.idleSince = now
+		if assignment.WrapUp > 0 {
+			agent.wrapUpUntil = now.Add(assignment.WrapUp)
+			agent.idleSince = agent.wrapUpUntil
+		}
+	case assignment.AnsweredAt.IsZero() && legReleased:
+		r.markMissedLocked(agent, now, assignment.RetryDelay)
+	default:
+		agent.idleSince = now
+	}
 }
 
 func (r *DeviceRegistry) agentViewLocked(userKey UserKey, agent *userRuntime, now time.Time) AgentView {
@@ -526,6 +685,10 @@ func (r *DeviceRegistry) agentViewLocked(userKey UserKey, agent *userRuntime, no
 	if !agent.lastCallEnded.IsZero() {
 		last := agent.lastCallEnded
 		view.LastCallEndedAt = &last
+	}
+	if agent.state == AcdStateAvailable && agent.assignment == nil && !agent.idleSince.IsZero() {
+		idle := agent.idleSince
+		view.IdleSince = &idle
 	}
 	if agent.assignment != nil {
 		assignment := &AcdAssignmentInfo{

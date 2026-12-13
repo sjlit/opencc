@@ -531,6 +531,32 @@ func TestQueueNodeEndsWhenTheCallerHangsUp(t *testing.T) {
 	}
 }
 
+func TestQueueNodePassesHangupCancelReason(t *testing.T) {
+	t.Run("caller hangup passes CancelCallerHangup", func(t *testing.T) {
+		h := newFlowHarness(t)
+		h.call(mustCompile(t, queueFlow))
+		h.queue.awaitEnqueued(t)
+		h.hangUp("NORMAL_CLEARING")
+		assertResults(t, h, "q:@hangup")
+		if got := h.queue.cancelReason(); got != acd.CancelCallerHangup {
+			t.Fatalf("cancel reason = %v, want CancelCallerHangup", got)
+		}
+	})
+	t.Run("watchdog passes CancelByFlow", func(t *testing.T) {
+		flow := mustCompile(t, queueFlow)
+		flow.Node("q").Args.(*queueArgs).MaxWaitS = Seconds(40 * time.Millisecond)
+		swap(t, &queueWaitMargin, 40*time.Millisecond)
+		h := newFlowHarness(t)
+		h.call(flow)
+		h.queue.awaitEnqueued(t)
+		h.awaitAPI(hangupCommand("NO_ANSWER"))
+		assertResults(t, h, "q:@timeout silent:@hangup")
+		if got := h.queue.cancelReason(); got != acd.CancelByFlow {
+			t.Fatalf("cancel reason = %v, want CancelByFlow", got)
+		}
+	})
+}
+
 func TestTransferDeviceWaitsForTheAnswer(t *testing.T) {
 	cases := []struct {
 		name, cause, results string

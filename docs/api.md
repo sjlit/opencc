@@ -621,7 +621,8 @@ PUT    /api/v1/queues/{name}/members
 
 - `PUT` 是完整替换：未提供的字段使用默认值，未提供 `members` 会清空成员；
   仅更新成员请使用 `PUT .../members`；
-- `PUT` 和 `PUT .../members` 必须带 `revision`，冲突返回 `409 CONFIG_REVISION_CONFLICT`；
+- `PUT` 和 `PUT .../members` 必须带 `revision`（必须大于 0，缺失或 0 返回
+  `400 VERSION_REQUIRED`），冲突返回 `409 CONFIG_REVISION_CONFLICT`；
 - 队列成员必须是同 domain 下存在的设备；
 - 服务写入 `queues`/`queue_members` 后调用 ACD `ReloadQueue`；
 - `strategy` 支持 `longest_idle_agent`、`round_robin`；
@@ -639,7 +640,8 @@ PUT    /api/v1/queues/{name}/members
 - TTS 依赖 FreeSWITCH 上可用的 `tts_commandline` 命令和 voice；合成失败时
   记录日志并恢复 MOH；
 - 流程 `queue` 节点只引用队列名，配置修改不需要改 flow；
-- 队列删除/禁用后，等待中的 caller 收到 `@overflow` 路由。
+- 队列删除/禁用后，等待中的 caller 收到 `@error` 路由，队列尝试结果记为
+  `unavailable`；只有入口队列满才是 `@overflow`（结果 `overflow`）。
 
 ### 队列实时状态
 
@@ -672,6 +674,7 @@ GET /api/v1/queues/{name}/state
     "abandoned": 1,
     "timeout": 2,
     "overflow": 1,
+    "unavailable": 0,
     "node_restart": 0
   }
 }
@@ -681,7 +684,7 @@ GET /api/v1/queues/{name}/state
 - `max_waiting_calls` 是当前生效的等待上限（`0` 自动值解析后的结果；`-1` 表示不限制）；
 - `assigned_agents` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
 - `agents.total` 只统计 enabled 的队列成员；`available` 表示当前可被 ACD 分配；
-- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；
+- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；`unavailable` 记录等待中队列被禁用/删除释放的等待者，不计入 `overflow`；
 - `longest_wait_seconds` 是当前 waiting_calls 中最长等待秒数。
 
 队列错误码：
@@ -829,7 +832,10 @@ POST /api/v1/me/agent/resume
 - `login` 后坐席才参与 ACD 分配；默认新设备是 `logged_out`；
 - `pause` 只影响 ACD 分配，不阻止直接转接/呼入；
 - 正在振铃或通话中的坐席不能 `logout/pause`，返回 `409 AGENT_BUSY`；
-- 话后处理期间坐席保持 `wrap_up`，到期后自动回到 `available`。
+- 话后处理期间坐席保持 `wrap_up`，到期后自动回到 `available`；
+- `idle_since`（`available` 且无当前 assignment 时返回）是该坐席可再次参与
+  ACD 分配的时刻（登录/恢复、通话结束、话后处理到期或冷却结束），
+  `longest_idle_agent` 策略按它排序选择坐席。
 
 响应：
 

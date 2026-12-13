@@ -211,6 +211,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
 		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
+	// Queue definitions live only in ACD memory: seed them from the startup
+	// snapshot (already loaded above). Enqueue never reads the provider.
+	if snap := snapshots.Current(); snap != nil {
+		if err := acdMgr.ReloadAll(ctx, snap.QueueDefinitions(), snap.Generation); err != nil {
+			return nil, fmt.Errorf("seed acd queues: %w", err)
+		}
+	}
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithFlowSink(flowWriter),
@@ -459,34 +466,13 @@ func (a *App) recoverConfig(base, current *store.ConfigSnapshot) {
 	}
 
 	if a.acdMgr != nil {
-		currentQueues := make(map[string]struct{})
-		for _, queue := range current.QueueDefinitions() {
-			currentQueues[queue.Domain+"\x00"+queue.Name] = struct{}{}
-		}
-		if base != nil {
-			for _, queue := range base.QueueDefinitions() {
-				if _, ok := currentQueues[queue.Domain+"\x00"+queue.Name]; ok {
-					continue
-				}
-				// The queue was deleted by the write whose reload failed.
-				// ReloadQueue observes ErrQueueNotFound and removes it.
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name)
-				cancel()
-				if err != nil {
-					a.logger.Warn("queue removal after snapshot recovery failed",
-						"domain", queue.Domain, "queue_name", queue.Name, "error", err)
-				}
-			}
-		}
-		for _, queue := range current.QueueDefinitions() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := a.acdMgr.ReloadQueue(ctx, queue.Domain, queue.Name)
-			cancel()
-			if err != nil {
-				a.logger.Warn("queue reload after snapshot recovery failed",
-					"domain", queue.Domain, "queue_name", queue.Name, "error", err)
-			}
+		// Full replace from the recovered snapshot: queues deleted by the
+		// write whose reload failed disappear from ACD memory, and the
+		// snapshot generation guards against stale reapplications.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := a.acdMgr.ReloadAll(ctx, current.QueueDefinitions(), current.Generation); err != nil {
+			a.logger.Warn("queue reload after snapshot recovery failed", "error", err)
 		}
 	}
 }

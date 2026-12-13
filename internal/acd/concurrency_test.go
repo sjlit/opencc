@@ -99,7 +99,7 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 
 	for _, handle := range handles {
 		if handle != nil {
-			handle.Cancel()
+			handle.Cancel(CancelByFlow)
 		}
 	}
 	waitFor(t, 2*time.Second, func() bool {
@@ -107,6 +107,79 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 		return err == nil && state.WaitingCalls == 0 && state.AssignedAgents == 0
 	})
 
+	for _, extension := range []string{"1001", "1002"} {
+		if info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(extension)); ok && info.Assignment != nil {
+			t.Fatalf("agent %s leaked assignment: %+v", extension, info.Assignment)
+		}
+	}
+}
+
+// TestActorConcurrentMessages hammers the actor mailbox with concurrent
+// enqueues, caller-hangup events and cancels, then asserts every waiter
+// finished and no assignment leaked. Run with -race.
+func TestActorConcurrentMessages(t *testing.T) {
+	const callers = 6
+
+	h := newQueueHarness(t)
+	h.setQueue(t, QueueDefinition{
+		MaxWait:     5 * time.Second,
+		RingTimeout: time.Second,
+		Members:     enabledMembers("1001", "1002"),
+	})
+	h.login(t, "1001", "1002")
+
+	for i := range callers {
+		h.createCallerWithExtension(t,
+			fmt.Sprintf("actor-call-%d", i),
+			fmt.Sprintf("actor-leg-%d", i),
+			fmt.Sprintf("31%02d", i),
+		)
+	}
+
+	dones := make([]chan error, callers)
+	handles := make([]Handle, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		dones[i] = make(chan error, 1)
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			handle, err := h.acd.Enqueue(h.ctx, Request{
+				CallKey:     telephony.CallKey{Node: "fs1", ID: fmt.Sprintf("actor-call-%d", i)},
+				CallerLegID: fmt.Sprintf("actor-leg-%d", i),
+				Domain:      "ssa.dialme.cn",
+				QueueName:   "support",
+				OnDone:      func(err error) { dones[i] <- err },
+			})
+			if err == nil {
+				handles[i] = handle
+			}
+		}(i)
+	}
+	// Concurrent endings: half by hangup event, half by handle cancel.
+	for i := range callers {
+		if i%2 == 0 {
+			h.hangupCaller(t, fmt.Sprintf("actor-call-%d", i), fmt.Sprintf("actor-leg-%d", i))
+		}
+	}
+	wg.Wait()
+	for i := range callers {
+		if i%2 == 1 && handles[i] != nil {
+			handles[i].Cancel(CancelCallerHangup)
+		}
+	}
+	for i := range callers {
+		select {
+		case <-dones[i]:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("caller %d OnDone not delivered", i)
+		}
+	}
+
+	waitFor(t, 2*time.Second, func() bool {
+		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		return err == nil && state.WaitingCalls == 0 && state.AssignedAgents == 0
+	})
 	for _, extension := range []string{"1001", "1002"} {
 		if info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(extension)); ok && info.Assignment != nil {
 			t.Fatalf("agent %s leaked assignment: %+v", extension, info.Assignment)

@@ -46,6 +46,10 @@ func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
 		s.writeConfigReloadPending(w, r, err)
 		return
 	}
+	if err := s.reloadQueues(r.Context()); err != nil {
+		s.writeConfigReloadPending(w, r, err)
+		return
+	}
 	s.gatewayReloader.RequestGateway(profile)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"result":  "reload_requested",
@@ -77,6 +81,20 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 		"last_recovery_at":         status.LastRecoveryAt,
 		"last_recovery_error":      status.LastRecoveryError,
 	})
+}
+
+// reloadQueues pushes the config snapshot's complete queue set to ACD. The
+// snapshot is the database's full view, so queues deleted since the last push
+// are removed from ACD memory as well.
+func (s *Server) reloadQueues(ctx context.Context) error {
+	if s.acd == nil || s.configSnapshot == nil {
+		return nil
+	}
+	snap := s.configSnapshot.Current()
+	if snap == nil {
+		return nil
+	}
+	return s.acd.ReloadAll(ctx, snap.QueueDefinitions(), snap.Generation)
 }
 
 // reloadSnapshot refreshes the in-memory config snapshot after a successful

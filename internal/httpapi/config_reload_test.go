@@ -17,10 +17,17 @@ import (
 type fakeConfigSnapshot struct {
 	reloadErr error
 	status    store.SnapshotStatus
+	current   *store.ConfigSnapshot
 }
 
 func (f *fakeConfigSnapshot) Reload(context.Context) error { return f.reloadErr }
 func (f *fakeConfigSnapshot) Status() store.SnapshotStatus { return f.status }
+func (f *fakeConfigSnapshot) Current() *store.ConfigSnapshot {
+	if f.current != nil {
+		return f.current
+	}
+	return &store.ConfigSnapshot{Generation: f.status.Generation}
+}
 
 type fakeGatewayReloader struct {
 	profiles []string
@@ -110,5 +117,32 @@ func TestConfigReloadEndpointDoesNotRequestGatewayOnFailure(t *testing.T) {
 	}
 	if len(gateways.profiles) != 0 {
 		t.Fatalf("gateway reload requested after failed snapshot: %v", gateways.profiles)
+	}
+}
+
+func TestConfigReloadRefreshesQueues(t *testing.T) {
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	snapshot := &fakeConfigSnapshot{current: &store.ConfigSnapshot{Generation: 7}}
+	reloader := &fakeQueueReloader{}
+	gateways := &fakeGatewayReloader{}
+	s := New(Deps{
+		Config: cfg, Logger: logger, ConfigSnapshot: snapshot,
+		GatewayReloader: gateways, ACD: reloader,
+	})
+
+	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/system/config/reload",
+		strings.NewReader(`{"scope":"all","profile":"default"}`)), testDomain)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if reloader.reloadAlls != 1 {
+		t.Fatalf("ReloadAll calls = %d, want 1", reloader.reloadAlls)
+	}
+	if reloader.lastGen != 7 {
+		t.Fatalf("ReloadAll generation = %d, want snapshot generation 7", reloader.lastGen)
 	}
 }

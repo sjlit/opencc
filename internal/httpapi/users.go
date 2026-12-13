@@ -197,6 +197,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	passwordChanged := false
+	wasACDEnabled := user.ACDEnabled
 	if body.DisplayName != nil {
 		user.DisplayName = strings.TrimSpace(*body.DisplayName)
 		if len(user.DisplayName) > 128 {
@@ -235,16 +236,16 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		user.PasswordHash = hash
 		passwordChanged = true
 	}
-	if body.Enabled != nil && !*body.Enabled && s.calls != nil {
-		if info, ok := s.calls.Devices().AgentInfo(domain, user.ID); ok && info.CurrentDeviceNumber != "" && s.deviceControl != nil {
-			if info.Assignment != nil {
-				writeError(w, http.StatusConflict, "USER_BUSY", "user has an active ACD assignment", requestID(r.Context()))
-				return
-			}
-			if _, err := s.deviceControl.AgentLogout(r.Context(), domain, user.ID); err != nil {
-				s.writeDeviceControlError(w, r, err)
-				return
-			}
+	// Everything above validates without side effects. From here, a request
+	// that strips ACD eligibility must be rejected while an assignment is
+	// active, before anything is written.
+	wantsDisable := body.Enabled != nil && !*body.Enabled
+	acdDisable := body.ACDEnabled != nil && !*body.ACDEnabled && wasACDEnabled
+	revokesACD := wantsDisable || acdDisable
+	if revokesACD && s.calls != nil {
+		if info, ok := s.calls.Devices().AgentInfo(domain, user.ID); ok && info.Assignment != nil {
+			writeError(w, http.StatusConflict, "USER_BUSY", "user has an active ACD assignment", requestID(r.Context()))
+			return
 		}
 	}
 	disabled := false
@@ -258,16 +259,36 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		user.Enabled = *body.Enabled
 	}
+	// Revoke ACD eligibility in the registry before committing, so no new
+	// assignment can start in the window before the post-write logout.
+	// Rolled back if the write below fails.
+	acdRevoked := false
+	if revokesACD && s.calls != nil && s.calls.Devices() != nil {
+		if !s.calls.Devices().DisableAgentACD(domain, user.ID) {
+			writeError(w, http.StatusConflict, "USER_BUSY", "user has an active ACD assignment", requestID(r.Context()))
+			return
+		}
+		acdRevoked = true
+	}
+	restoreACD := func() {
+		if acdRevoked && s.calls != nil && s.calls.Devices() != nil {
+			s.calls.Devices().RestoreAgentACD(domain, user.ID)
+		}
+	}
 	// Password changes must revoke other sessions before mutating the hash.
 	// If revocation fails we abort, so an old session can never survive a
 	// password reset. Disable does not need this ordering because the auth
 	// middleware checks enabled=1 on every request.
+	// NOTE: this is the one side effect that deliberately stays before the
+	// database write (security): if UpdateUser then fails, sessions are gone
+	// but the password itself is unchanged.
 	exceptSession := ""
 	if user.ID == principal.UserID {
 		exceptSession = principal.SessionID
 	}
 	if passwordChanged && s.authService != nil {
 		if err := s.authService.RevokeUserSessions(r.Context(), user.ID, exceptSession); err != nil {
+			restoreACD()
 			s.logger.Error("revoke user sessions failed", "user_id", user.ID, "error", err)
 			writeError(w, http.StatusInternalServerError, "USER_STORE_ERROR", "failed to revoke user sessions", requestID(r.Context()))
 			return
@@ -275,8 +296,15 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	user.Revision = *body.Revision
 	if err := s.users.UpdateUser(r.Context(), *user); err != nil {
+		restoreACD()
 		s.writeUserError(w, r, err)
 		return
+	}
+	// The write committed: apply agent side effects now.
+	if revokesACD {
+		s.logoutAgent(r, domain, user.ID)
+	} else if user.Enabled && user.ACDEnabled && s.calls != nil && s.calls.Devices() != nil {
+		s.calls.Devices().RestoreAgentACD(domain, user.ID)
 	}
 	if disabled && s.authService != nil {
 		if err := s.authService.RevokeUserSessions(r.Context(), user.ID, exceptSession); err != nil {
@@ -289,6 +317,24 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, userResponseFrom(*updated))
+}
+
+// logoutAgent ends the agent runtime session after a user update revoked ACD
+// eligibility. Eligibility was already revoked in the registry before the
+// write, so a busy result here can only come from a call that predates the
+// revocation; the update itself has committed either way.
+func (s *Server) logoutAgent(r *http.Request, domain string, userID uint64) {
+	if s.calls == nil || s.deviceControl == nil {
+		return
+	}
+	info, ok := s.calls.Devices().AgentInfo(domain, userID)
+	if !ok || info.CurrentDeviceNumber == "" {
+		return
+	}
+	if _, err := s.deviceControl.AgentLogout(r.Context(), domain, userID); err != nil &&
+		!errors.Is(err, telephony.ErrAgentBusy) && !errors.Is(err, telephony.ErrUserBusy) {
+		s.logger.Warn("agent logout after user change failed", "user_id", userID, "error", err)
+	}
 }
 
 func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
@@ -320,6 +366,13 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.users.DeleteUser(r.Context(), user.ID); err != nil {
 		s.writeUserError(w, r, err)
+		return
+	}
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
+	if err := s.reloadQueues(r.Context()); err != nil {
+		s.writeConfigReloadPending(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

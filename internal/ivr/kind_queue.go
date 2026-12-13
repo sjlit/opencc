@@ -15,7 +15,8 @@ type queueArgs struct {
 	// from the queue configuration of the caller's domain.
 	QueueName string `json:"queue_name" v:"required;pattern=queue;template"`
 	// MaxWaitS overrides the queue's own maximum wait when it is not zero.
-	MaxWaitS Seconds `json:"max_wait_seconds" v:"min=0;max=86400"`
+	// The cap matches acd.MaxQueueWait (3600s).
+	MaxWaitS Seconds `json:"max_wait_seconds" v:"min=0;max=3600"`
 }
 
 func init() {
@@ -31,8 +32,10 @@ func init() {
 	})
 }
 
-// queueWaitMargin follows the ACD's own wait; the watchdog only backs it up.
-var queueWaitMargin = 5 * time.Second
+// queueWaitMargin must exceed the ACD's two-phase finish bound
+// (mediaFinishTimeout, 10s waiting for the stop-media result before OnDone)
+// plus scheduling slack; the watchdog only acts as a last resort.
+var queueWaitMargin = 15 * time.Second
 
 func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 	queue := run.Queue()
@@ -74,7 +77,7 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 	}
 	completion, err := await(run, done, wait+queueWaitMargin)
 	if err != nil {
-		cancelQueue(handle)
+		cancelQueue(handle, cancelReason(err))
 		if errors.Is(err, ErrWatchdog) {
 			run.Warn("queue node timed out", "queue_name", name)
 			return Step{Result: ResultTimeout}, nil
@@ -110,8 +113,15 @@ func enqueueOutcome(run *Run, name string, err error) Step {
 	return Step{Result: ResultError}
 }
 
-func cancelQueue(handle acd.Handle) {
+func cancelReason(err error) acd.CancelReason {
+	if errors.Is(err, ErrHungUp) {
+		return acd.CancelCallerHangup
+	}
+	return acd.CancelByFlow
+}
+
+func cancelQueue(handle acd.Handle, reason acd.CancelReason) {
 	if handle != nil {
-		handle.Cancel()
+		handle.Cancel(reason)
 	}
 }
