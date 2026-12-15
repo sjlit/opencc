@@ -224,6 +224,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
+		ivr.WithActiveFlowResolver(snapshots),
 		ivr.WithFlowSink(flowWriter),
 		ivr.WithFlowRunStore(st.FlowRuns()),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),

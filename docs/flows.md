@@ -21,6 +21,8 @@ flow_releases (
 
 每次流程执行创建一个 `flow_runs` 实例，channel 上带 `cc_flow_run_id`；
 节点执行追加到 `flow_run_steps`。运行中的通话固定使用启动时解析出的具体版本。
+run 快照和步骤由后台异步写入器批量/重试写入，数据库变慢或不可用不会阻塞
+Actor 处理通话事件。
 
 `auto_migrate` 开启时，`store.Migrate` 在还没有 `default` 流程时用
 `ivr.DefaultFlow()` 写入 `default/default` v1 并建立 active release。
@@ -37,8 +39,12 @@ cc_flow_version=<具体版本号>
 active release，由 `ConfigSnapshot` 在生成 dialplan 时解析成具体版本。route
 显式指定版本时固定使用该版本。
 
-`ivr.Manager` 按 `domain + flow_id + 具体 version` 加载、编译并缓存；revision
-不可变，缓存不需要手工失效。发布或回滚后，新通话立即使用新指针解析的版本。
+`ivr.Manager` 按 `domain + flow_id + 具体 version` 加载、编译并使用有界 LRU
+缓存（默认 1024 条，可配置）；revision 不可变，缓存不需要手工失效，淘汰缓存
+不会影响正在运行的通话。发布或回滚后，新通话立即使用新指针解析的版本。
+子流程的 `version: 0` 在首次解析时通过 active resolver（生产接线到
+`ConfigSnapshot`）取当前发布版本，并在本次通话内固定；没有 resolver 时对
+active 解析结果做短暂缓存，避免同一版本重复访问存储。
 
 `default` flow 允许跨 domain 回退：某个 domain 没有自己的 `default` flow 时，
 先使用 `domain='default'` 的行，再回退到代码内置 flow。非 `default` 的 flow
@@ -121,7 +127,8 @@ active release，由 `ConfigSnapshot` 在生成 dialplan 时解析成具体版�
 支持模板的参数见[节点参数](#节点参数)。规则：
 
 - 模板里引用的变量必须已声明、由流程中某个节点写入，或是 `call.*`，否则
-  编译错误 `UNKNOWN_VARIABLE`；
+  编译错误 `UNKNOWN_VARIABLE`；编译器还会做路径敏感分析，变量只在部分分支
+  写入时给出 `VARIABLE_MAY_BE_UNSET` 警告，导出变量则给出 `EXPORT_MAY_BE_UNSET`；
 - 运行时变量还没有值（声明后没有默认值且执行路径没有写入），或写入它的节点
   不在这条路径上，节点返回 `@error`，不会把未解析的 `${...}` 交给 FreeSWITCH；
 - 变量的值不会再被当作模板展开。值里带 `${` 时节点返回 `@error`，主叫姓名
@@ -175,7 +182,7 @@ active release，由 `ConfigSnapshot` 在生成 dialplan 时解析成具体版�
 - 结构检查：节点 ID、`start`、边和 fallback 的目标；
 - 每个节点的 `arguments` 解码成该类型的参数结构，数字不经过浮点；
 - 按节点能产生的结果检查每条边和每个结果；
-- 引用的变量必须存在；
+- 引用的变量必须存在，并检查变量是否在所有路径上都已赋值（路径敏感警告）；
 - 产生 error 时 `Flow` 为 nil。
 
 发布时 error 必须为空，返回 `400 FLOW_INVALID`；warning 允许发布并随响应返回。
@@ -218,7 +225,9 @@ active release，由 `ConfigSnapshot` 在生成 dialplan 时解析成具体版�
 | 结构 | `UNREACHABLE_NODE` | 从 `start` 和 `fallback` 都走不到 |
 | 结构 | `FALLBACK_NO_ERROR_EDGE` | fallback 节点可能失败，但某个失败结果没有边 |
 | 结构 | `FALLBACK_NO_EXIT` | fallback 节点的正常结果没有边 |
-| API | `QUEUE_NOT_FOUND` | validate 接口额外检查：`queue_name` 引用的队列不存在 |
+| API | `QUEUE_NOT_FOUND` | `queue_name` 引用的队列不存在 |
+| API | `SUBFLOW_NOT_FOUND` | `subflow.flow_id` 及指定版本/active 版本不存在 |
+| API | `SUBFLOW_OUTPUT_UNKNOWN` | `subflow.outputs` 引用的子流程变量不存在且子流程也没有节点写入它 |
 
 `UNREACHABLE_NODE` 是 error 而不是 warning：写错的边目标、永远走不到的节点，在
 发布时就应该被拦下。
@@ -229,6 +238,10 @@ active release，由 `ConfigSnapshot` 在生成 dialplan 时解析成具体版�
 |---|---|
 | `NO_FALLBACK` | 没有 fallback，没被路由的结果会直接挂断 |
 | `SLEEP_TOO_LONG` | `sleep` 超过 300 秒 |
+| `VARIABLE_MAY_BE_UNSET` | 模板、条件、表达式或 `switch` 引用的变量不是在所有路径上都已赋值 |
+| `EXPORT_MAY_BE_UNSET` | `queue`/`transfer` 交接时的导出变量不是在所有路径上都已赋值 |
+| `HANDOFF_MEDIA_NODE` | `queue`/`transfer` 的 `@success` 边在 `wait_bridge_end` 之前到达播放/收号/交接节点 |
+| `SUBFLOW_INPUT_UNKNOWN` | `subflow.inputs` 映射的子流程变量不存在（子流程没有声明也没有节点写入） |
 
 ## CRUD / reload
 
@@ -267,6 +280,7 @@ GET    /api/v1/flow-runs/{run_id}
 | 节点 | 结果 | 结束流程 | 说明 |
 |---|---|---|---|
 | `playback` | `@success` `@timeout` `@error` | | 播放一个声音 |
+| `speak` | `@success` `@timeout` `@error` | | 通过 FreeSWITCH `speak` 播放 TTS |
 | `input` | 输入值 `@success` `@timeout` `@invalid` `@error` | | 放提示音并收号 |
 | `condition` | `@true` `@false` | | 比较一个变量 |
 | `expression` | `@true` `@false` `@error` | | 用小型无副作用表达式判断条件 |
@@ -289,6 +303,10 @@ GET    /api/v1/flow-runs/{run_id}
 | 节点 | 参数 | 必填 | 校验 |
 |---|---|---|---|
 | `playback` | `sound` | 是 | 不含空白、引号、反斜杠、控制字符，最长 512，可写模板 |
+| | `timeout_seconds` | 否 | 1–300，默认 60 |
+| `speak` | `engine` | 否 | TTS 引擎名，默认 `tts_commandline` |
+| | `voice` | 否 | TTS voice，默认 `zh` |
+| | `text` | 是 | 1–1024 字符，不含控制字符和 `|`，可写模板 |
 | | `timeout_seconds` | 否 | 1–300，默认 60 |
 | `input` | `sound` | 是 | 同 `playback.sound` |
 | | `invalid_sound` | 否 | 同上，默认 `silence_stream://250` |
@@ -335,6 +353,14 @@ FreeSWITCH `playback`。按 `PLAYBACK_STOP` 的 `Playback-Status` 判断成败�
 再返回 `@timeout`。被打断的播放约 20ms 补出完成事件，这段时间不算在下一个
 节点里。
 
+### speak
+
+通过 FreeSWITCH `speak` 应用播放 TTS，参数为 `<engine>|<voice>|<text>`；
+`text` 先展开模板再校验。完成事件为 `Application=speak`，`Application-Response`
+包含 `ERROR` 或 `-ERR` 时返回 `@error`，超时和播放中断与 `playback` 相同。
+默认值对应队列已使用的 `tts_commandline` / `zh`，具体 voice 需在 FreeSWITCH
+侧可用。
+
 ### input
 
 FreeSWITCH `play_and_get_digits`。结果判定：
@@ -346,9 +372,11 @@ FreeSWITCH `play_and_get_digits`。结果判定：
 | `tries` 次都没有收齐 | `@timeout` |
 | 展开声音参数失败，或 FreeSWITCH 没有执行 | `@error` |
 
-`regexp` 是整串匹配。FreeSWITCH 自己只在值里搜索，`\d+` 会放过 `1*`，所以
-引擎把它包成 `^(?:regexp)$` 再交给 FreeSWITCH，编译检查按键边时用同一个
-正则（见 `docs/spike0-events.md`）。
+`regexp` 是整串匹配，校验和 `tries` 重试由引擎负责。每次尝试执行一次
+`play_and_get_digits`（`tries=1`）；值不匹配 `regexp` 时，若还有剩余次数，
+引擎播放 `invalid_sound` 后再试一次。因此 FreeSWITCH 侧始终收到一个宽松的
+按键正则，它既不会绕过引擎的校验，也能接受看门狗注入的占位按键（见
+`docs/spike0-events.md`）。
 
 看门狗：
 
@@ -361,15 +389,20 @@ FreeSWITCH `play_and_get_digits`。结果判定：
 
 看门狗到点时，收号不会因为 `uuid_break` 而结束。引擎在 `uuid_break` 之后
 注入 `min` 个 `0` 和终止键作为占位按键，让 FreeSWITCH 立即补出完成事件，并在
-返回 `@timeout` 之前把它消费掉，占位按键不会进入流程变量。
+返回 `@timeout` 之前把它消费掉，占位按键不会进入流程变量。因为 FreeSWITCH
+收到的是宽松正则，即使流程自己的 `regexp` 拒绝 `0` 或长度不匹配，占位按键也
+一定能让收号立即结束。
 
 ### expression
 
 `expression` 用纯声明式表达式做复合条件判断，不执行任意脚本。表达式里的变量
 必须在 flow 中声明或被节点写入，`call.*` 可直接引用；运行期求值失败返回
 `@error`。字符串字面量支持 `\n`、`\t`、`\r`、`\\`、`\"`；其他反斜杠转义
-（如 `\d`）会保留反斜杠，便于写 `matches` 正则。两个字符串值按原文比较，
-只有至少一侧是 number 类型（或数字字面量）时才做数值比较。
+（如 `\d`）会保留反斜杠，便于写 `matches` 正则。比较要求两侧类型一致：
+字符串和数字不会隐式转换（例如字符串变量 `account` 的 `"1"` 与数字字面量
+`1` 不相等，`account > 1` 返回 `@error`）；只有两侧都是 number 类型时才做数值
+比较。声明为 number/bool 的变量按声明类型求值，其余按字符串求值。静态正则
+在编译时缓存，只有动态正则才在运行期编译。
 
 ```json
 {
@@ -406,7 +439,10 @@ FreeSWITCH `play_and_get_digits`。结果判定：
   按 `domain + name` 隔离；flow 只引用队列名；
 - 坐席接听后产生 `@success`，通话不挂断；没有 `@success` 出边时 run 以
   `handed_off` 结束，之后同一通电话再次 park 不会从头再跑；有出边时可以继续
-  执行（典型是接 `wait_bridge_end` 做桥接结束后的满意度）；
+  执行（典型是接 `wait_bridge_end` 做桥接结束后的满意度）。`@success` 直接接
+  `wait_bridge_end` 时，`queue` 会在入队前给主叫 leg 设置
+  `park_after_bridge=true`，保证坐席挂断后主叫仍被 park 而不是被 FreeSWITCH
+  销毁；`wait_bridge_end` 结束时清除该变量；
 - 排队超时返回 `@timeout`；队列满返回 `@overflow`；队列不存在、不可用，或
   等待被取消，返回 `@error`。只有“满”才是 `@overflow`，配置错误不该让主叫
   走“坐席全忙”的分支；
@@ -491,9 +527,13 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
   以 `handed_off` 结束，不会继续父流程；
 - 子流程加载失败、输入模板展开失败、输出变量未设置或类型不匹配时，子流程
   节点返回 `@error`；输出映射会先全部检查再一次性提交，失败不会写入部分父变量；
+- 通过 API 创建/校验流程时会检查 `subflow` 引用的脚本和版本是否存在，输出
+  变量必须是子流程声明或写入的变量；`inputs` 引用未声明变量给
+  `SUBFLOW_INPUT_UNKNOWN` 警告；
 - 嵌套深度上限 16（深度检查在加载子流程之前）；父流程和子流程共享一次运行
-  100 个节点的步数上限；`flow_runs.frames` 记录调用栈（用于观测，进程重启仍按
-  `interrupted` 处理）；
+  100 个节点的步数上限，进入子流程或 fallback 都不会重置计数（因 max_steps
+  进入 fallback 时整次运行最多额外获得一次同等预算）；`flow_runs.frames`
+  记录调用栈（用于观测，进程重启仍按 `interrupted` 处理）；
 - 子流程 `version: 0` 在一次通话内固定为首次解析出的具体版本，不会中途跟随
   active 变化；
 - 子流程内失败的 fallback/no_route 返回 `@error` 给调用方；
@@ -503,8 +543,10 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 ### wait_bridge_end
 
 等待当前桥接结束，返回 `@ended`；超过 `timeout_seconds` 返回 `@timeout`；
-主叫挂断直接结束流程。典型用法是接在 `queue`/`transfer` 的 `@success` 后面，
-在坐席或转接对象挂断后继续执行满意度、回主菜单等节点：
+主叫挂断直接结束流程。进入节点时会先查询通道当前的 `bridge_uuid`，桥接已经
+结束就直接返回 `@ended`，不会因为 `CHANNEL_UNBRIDGE` 丢失而等到超时。典型用法
+是接在 `queue`/`transfer` 的 `@success` 后面，在坐席或转接对象挂断后继续执行
+满意度、回主菜单等节点：
 
 ```json
 {
@@ -518,6 +560,18 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 }
 ```
 
+桥接是由 `uuid_bridge` 在 opencc 外部建立的，主叫 leg 此时停在 dialplan 的
+`park` 上。坐席挂断时如果没有任何保护，`park` 会立即返回，dialplan 结束并
+销毁主叫通道，后接的满意度节点就会收到 `No such channel!`。因此：
+
+- `queue`/`transfer` 的 `@success` 直接接 `wait_bridge_end` 时，会在开始
+  桥接前设置主叫 leg 的 `park_after_bridge=true`；桥接结束后 FreeSWITCH
+  重新 park 主叫，flow 可以继续执行；
+- `wait_bridge_end` 在桥接结束时清除该变量，避免影响后续流程；
+- 如果 `@success` 没有接 `wait_bridge_end`（直接结束或交接），不会设置该
+  变量，主叫仍按原语义随桥接结束；
+- `wait_bridge_end` 也兼容从其他路径进入：节点发现仍有桥接时会补设该变量。
+
 ### hangup
 
 `cause` 必须是 FreeSWITCH 定义的 cause 名（`NORMAL_CLEARING`、`USER_BUSY`、
@@ -528,7 +582,11 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 
 - 每个运行实例创建一个 `flow_runs` 行并在 channel 上设置
   `cc_flow_run_id`；节点执行写入 `flow_run_steps`。Actor 在节点边界、进入等待
-  和结束时 checkpoint `status/current_node/variables/wait_kind/deadline_at`；
+  和结束时更新内存状态并交给异步持久化 writer checkpoint
+  `status/current_node/variables/wait_kind/deadline_at`；同一 run 的快照会合并，
+  写入失败按退避重试，不阻塞 Actor；
+- 顶层 `flow_runs.current_node` 始终表示根流程当前节点；子流程调用栈写入
+  `frames`，每帧带自己的 `current_node`、`return_node` 和变量快照；
 - 每个 Call 一个 Actor，从 `telephony.Manager` 的 `CallEventSink` 接收事件；
 - `CHANNEL_PARK` + `cc_flow_id` 启动。带 `cc_flow_run_id` 或同一通话最新 run
   已经是终态（例如 `handed_off`/`completed`）时不会重启；不同 flow marker 是
@@ -541,7 +599,9 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
   挤掉，也一样立即结束；
 - Actor 收件箱（1024）满时丢弃事件并计数 `ivr_flow_events_dropped_total`。
   事件只是捷径，节点都有自己的看门狗，丢事件不会丢通话；
-- 一次执行最多 100 个节点，超过时进入 fallback（reason=`max_steps`）；
+- 一次执行最多 100 个节点，超过时进入 fallback（reason=`max_steps`），此时
+  最多再获得一次同等长度的 fallback 预算；步数计数在整个 run 中单调递增，
+  子流程 fallback 不会为外层循环补充预算；
 - 结果没有边可走时进入 fallback（reason=`no_route`）；fallback 只进入一次，
   之后再无路可走就挂断；
 - 节点执行结果必须属于该 kind 声明的端口（或 input 可接受的值）；违约会记录

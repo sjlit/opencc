@@ -349,3 +349,85 @@ func TestForceCloseCallOnlyEndsACallWithALiveFlowLeg(t *testing.T) {
 		t.Fatalf("end reason changed to %q", info.EndReason)
 	}
 }
+
+type stubResolver struct {
+	mutex  sync.Mutex
+	active map[string]int
+}
+
+func (r *stubResolver) ResolveFlowActive(_ context.Context, _ string, flowID string) (int, bool) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	version, ok := r.active[flowID]
+	return version, ok
+}
+
+func (r *stubResolver) set(flowID string, version int) {
+	r.mutex.Lock()
+	r.active[flowID] = version
+	r.mutex.Unlock()
+}
+
+func TestManagerCachesActiveResolutionWithoutResolver(t *testing.T) {
+	provider := &stubProvider{defs: map[string]*FlowDef{"menu": decodeDef(t, providerFlow)}}
+	m := newStubManager(provider)
+	for range 2 {
+		flow, err := m.loadFlow(testDomain, "menu", 0)
+		if err != nil || flow.Version != 3 {
+			t.Fatalf("flow=%+v err=%v", flow, err)
+		}
+	}
+	if got := provider.loadCount(); got != 1 {
+		t.Fatalf("provider loads = %d, want 1", got)
+	}
+}
+
+func TestManagerFollowsActiveFlowResolverImmediately(t *testing.T) {
+	provider := &stubProvider{defs: map[string]*FlowDef{"menu": decodeDef(t, providerFlow)}}
+	resolver := &stubResolver{active: map[string]int{"menu": 3}}
+	m := NewManager(context.Background(), nil, nil, testManagerLogger(),
+		WithDefaultDomain(testDomain), WithFlowProvider(provider), WithActiveFlowResolver(resolver))
+	flow, err := m.loadFlow(testDomain, "menu", 0)
+	if err != nil || flow.Version != 3 {
+		t.Fatalf("flow=%+v err=%v", flow, err)
+	}
+	resolver.set("menu", 4)
+	flow, err = m.loadFlow(testDomain, "menu", 0)
+	if err != nil || flow.Version != 4 {
+		t.Fatalf("published flow=%+v err=%v", flow, err)
+	}
+	provider.mutex.Lock()
+	loads := slices.Clone(provider.loads)
+	provider.mutex.Unlock()
+	if len(loads) != 2 || loads[0] != testDomain+"/menu/3" || loads[1] != testDomain+"/menu/4" {
+		t.Fatalf("loads = %q", loads)
+	}
+}
+
+func TestManagerFlowCacheIsBounded(t *testing.T) {
+	provider := &stubProvider{defs: map[string]*FlowDef{"menu": decodeDef(t, providerFlow)}}
+	m := NewManager(context.Background(), nil, nil, testManagerLogger(),
+		WithDefaultDomain(testDomain), WithFlowProvider(provider), WithFlowCacheSize(2))
+	for _, version := range []int{1, 2, 3} {
+		if _, err := m.loadFlow(testDomain, "menu", version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := provider.loadCount(); got != 3 {
+		t.Fatalf("provider loads = %d, want 3", got)
+	}
+	// versions 1 and 2 were evicted; loading 1 asks the provider again.
+	if _, err := m.loadFlow(testDomain, "menu", 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := provider.loadCount(); got != 4 {
+		t.Fatalf("provider loads after eviction = %d, want 4", got)
+	}
+	// version 3 is still cached.
+	if _, err := m.loadFlow(testDomain, "menu", 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := provider.loadCount(); got != 4 {
+		t.Fatalf("provider loads for cached version = %d, want 4", got)
+	}
+}

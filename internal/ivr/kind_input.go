@@ -99,7 +99,6 @@ func executeInput(_ context.Context, run *Run, args *inputArgs) (Step, error) {
 		Sound:          sound,
 		InvalidSound:   invalidSound,
 		StoreVariable:  args.StoreVariable,
-		Regexp:         args.anchoredRegexp(),
 		Timeout:        args.watchdog(),
 		Accept:         args.accepts,
 	})

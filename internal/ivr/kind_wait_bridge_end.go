@@ -28,6 +28,25 @@ func init() {
 func executeWaitBridgeEnd(_ context.Context, run *Run, args *waitBridgeEndArgs) (Step, error) {
 	leg := run.LegID()
 	timeout := args.TimeoutS.Duration()
+	// If the bridge already ended while events were lost or before this node
+	// started, do not wait for a CHANNEL_UNBRIDGE that will never come.
+	if bridged, err := run.Session().HasBridge(run); err != nil {
+		run.Warn("wait bridge end state check failed", "error", err)
+	} else if !bridged {
+		// The queue/transfer that bridged this leg armed the marker; the
+		// bridge ended before this node started, so it has done its job.
+		disarmParkAfterBridge(run)
+		run.Info("wait bridge end: no active bridge")
+		return Step{Result: ResultEnded}, nil
+	}
+	// Also arm here for callers that reached wait_bridge_end without going
+	// through queue/transfer. Queue and transfer arm it earlier so a bridge
+	// ending between their success and this node cannot destroy the leg.
+	if err := armParkAfterBridge(run); err != nil {
+		run.Warn("wait bridge end: park after bridge setup failed", "error", err)
+	} else {
+		defer disarmParkAfterBridge(run)
+	}
 	run.SetWait("bridge_end", map[string]string{"leg_id": leg}, timeout)
 	err := run.WaitCallEvent(func(event CallEvent) bool {
 		if event.Name != "CHANNEL_UNBRIDGE" {

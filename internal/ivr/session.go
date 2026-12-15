@@ -49,7 +49,6 @@ type DigitOptions struct {
 	Sound          string
 	InvalidSound   string
 	StoreVariable  string
-	Regexp         string
 	Timeout        time.Duration
 	Accept         func(string) bool
 }
@@ -66,6 +65,7 @@ type DigitOutcome struct {
 // token/watchdog mechanics; node kinds only orchestrate.
 type Session interface {
 	Play(run *Run, sound string, timeout time.Duration) (Step, error)
+	Speak(run *Run, engine, voice, text string, timeout time.Duration) (Step, error)
 	CollectDigits(run *Run, opts DigitOptions) (DigitOutcome, error)
 	Hangup(run *Run, cause string)
 	WaitCallEvent(run *Run, match func(CallEvent) bool, timeout time.Duration) error
@@ -74,6 +74,7 @@ type Session interface {
 	ClearVar(run *Run, name string) error
 	SetVar(run *Run, name, value string) error
 	DialplanTransfer(run *Run, target, contextName string) error
+	HasBridge(run *Run) (bool, error)
 }
 
 type eslSession struct{}
@@ -107,37 +108,113 @@ func (eslSession) Play(run *Run, sound string, timeout time.Duration) (Step, err
 	})
 }
 
-func (eslSession) CollectDigits(run *Run, opts DigitOptions) (DigitOutcome, error) {
-	positional := fmt.Sprintf("%d %d %d %d %s %s %s %s %s %d",
-		opts.Min, opts.Max, opts.Tries, opts.TimeoutMS, opts.Terminator, opts.Sound,
-		opts.InvalidSound, opts.StoreVariable, opts.Regexp, opts.DigitTimeoutMS)
-	step, err := run.ExecuteApp(App{
-		Name:    "play_and_get_digits",
-		Args:    positional,
-		Timeout: opts.Timeout,
-		Abort:   abortDigits(opts),
+func (eslSession) Speak(run *Run, engine, voice, text string, timeout time.Duration) (Step, error) {
+	return run.ExecuteApp(App{
+		Name:    "speak",
+		Args:    engine + "|" + voice + "|" + text,
+		Timeout: timeout,
+		Abort:   breakApp,
 		Settle: func(run *Run, event *esl.Event) (Step, bool) {
 			if event.Name() != "CHANNEL_EXECUTE_COMPLETE" ||
-				event.Get("Application") != "play_and_get_digits" {
+				event.Get("Application") != "speak" {
 				return Step{}, false
 			}
-			if event.Get("variable_read_result") != "success" {
-				return Step{Result: ResultTimeout}, true
+			response := event.Get("Application-Response")
+			if strings.Contains(strings.ToUpper(response), "ERROR") ||
+				strings.Contains(response, "-ERR") {
+				run.Warn("speak failed", "response", response)
+				return Step{Result: ResultError}, true
 			}
-			digits := event.Get("variable_" + opts.StoreVariable)
-			if digits == "" || (opts.Accept != nil && !opts.Accept(digits)) {
-				return Step{Result: ResultInvalid}, true
-			}
-			return Step{Result: digits}, true
+			return Step{Result: ResultSuccess}, true
 		},
 	})
-	if err != nil {
-		return DigitOutcome{}, err
+}
+
+func (eslSession) CollectDigits(run *Run, opts DigitOptions) (DigitOutcome, error) {
+	if opts.Timeout <= 0 {
+		opts.Timeout = 60 * time.Second
 	}
-	if step.Result == ResultTimeout || step.Result == ResultInvalid || step.Result == ResultError {
-		return DigitOutcome{Step: step}, nil
+	attempts := opts.Tries
+	if attempts < 1 {
+		attempts = 1
 	}
-	return DigitOutcome{Step: step, Digits: step.Result}, nil
+	deadline := time.Now().Add(opts.Timeout)
+	lastResult := ResultTimeout
+	for attempt := 0; attempt < attempts; attempt++ {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return DigitOutcome{Step: Step{Result: ResultTimeout}}, nil
+		}
+		readStatus := "failure"
+		collected := ""
+		step, err := run.ExecuteApp(App{
+			Name:    "play_and_get_digits",
+			Args:    digitAppArgs(opts),
+			Timeout: remaining,
+			Abort:   abortDigits(opts),
+			Settle: func(_ *Run, event *esl.Event) (Step, bool) {
+				if event.Name() != "CHANNEL_EXECUTE_COMPLETE" ||
+					event.Get("Application") != "play_and_get_digits" {
+					return Step{}, false
+				}
+				readStatus = event.Get("variable_read_result")
+				if readStatus == "success" {
+					collected = event.Get("variable_" + opts.StoreVariable)
+				}
+				return Step{Result: ResultSuccess}, true
+			},
+		})
+		if err != nil {
+			return DigitOutcome{}, err
+		}
+		switch step.Result {
+		case ResultError:
+			return DigitOutcome{Step: step}, nil
+		case ResultTimeout:
+			// The node's whole watchdog expired; there is no budget left for
+			// another try.
+			return DigitOutcome{Step: step}, nil
+		}
+		if readStatus == "success" && collected != "" &&
+			(opts.Accept == nil || opts.Accept(collected)) {
+			return DigitOutcome{Step: Step{Result: collected}, Digits: collected}, nil
+		}
+		if readStatus == "success" {
+			lastResult = ResultInvalid
+		} else {
+			lastResult = ResultTimeout
+		}
+		if attempt+1 >= attempts {
+			break
+		}
+		if remaining = time.Until(deadline); remaining <= 0 {
+			return DigitOutcome{Step: Step{Result: ResultTimeout}}, nil
+		}
+		if lastResult == ResultInvalid && opts.InvalidSound != "" {
+			playStep, err := eslSession{}.Play(run, opts.InvalidSound, remaining)
+			if err != nil {
+				return DigitOutcome{}, err
+			}
+			if playStep.Result == ResultTimeout {
+				return DigitOutcome{Step: Step{Result: ResultTimeout}}, nil
+			}
+			// A failed invalid prompt is not worth aborting a collection the
+			// caller can still complete; continue with the next try.
+		}
+	}
+	return DigitOutcome{Step: Step{Result: lastResult}}, nil
+}
+
+// digitAppArgs builds the FreeSWITCH call for one collection attempt. The
+// engine owns retries and input validation, so FreeSWITCH gets a permissive
+// pattern that also accepts the filler digits used to abort a timed-out
+// collection. A strict pattern here would make a timed-out collection ignore
+// the filler and keep running in the background.
+func digitAppArgs(opts DigitOptions) string {
+	const permissiveRegexp = `^[0-9*#]+$`
+	return fmt.Sprintf("%d %d 1 %d %s %s %s %s %s %d",
+		opts.Min, opts.Max, opts.TimeoutMS, opts.Terminator, opts.Sound,
+		opts.InvalidSound, opts.StoreVariable, permissiveRegexp, opts.DigitTimeoutMS)
 }
 
 func (eslSession) Hangup(run *Run, cause string) {
@@ -220,6 +297,15 @@ func (eslSession) ClearVar(run *Run, name string) error {
 func (eslSession) SetVar(run *Run, name, value string) error {
 	_, err := run.API("uuid_setvar " + run.LegID() + " " + name + " " + value)
 	return err
+}
+
+func (eslSession) HasBridge(run *Run) (bool, error) {
+	value, err := run.API("uuid_getvar " + run.LegID() + " bridge_uuid")
+	if err != nil {
+		return false, err
+	}
+	value = strings.TrimSpace(value)
+	return value != "" && value != "_undef_", nil
 }
 
 func (eslSession) DialplanTransfer(run *Run, target, contextName string) error {

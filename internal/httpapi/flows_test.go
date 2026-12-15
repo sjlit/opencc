@@ -477,3 +477,51 @@ func TestFlowValidateAPIMalformedQueueNameHasNoSpuriousNotFound(t *testing.T) {
 		t.Fatalf("body %s contains spurious QUEUE_NOT_FOUND", out)
 	}
 }
+
+func TestFlowSubflowReferencesAreChecked(t *testing.T) {
+	flowStore := newFakeFlowStore()
+	if _, err := flowStore.CreateFlow(context.Background(), testDomain, ivr.FlowDef{
+		ID: "child", Name: "child", Start: "ret",
+		Variables: []ivr.VariableDef{{Name: "collected"}},
+		Nodes:     []ivr.NodeDef{{ID: "ret", Runnable: "return"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := newFlowTestServer(flowStore)
+	body := `{
+	  "flow_id":"parent","name":"parent","start":"sub",
+	  "variables":[{"name":"account","default":""}],
+	  "nodes":[
+	    {"id":"sub","runnable":"subflow","arguments":{
+	      "flow_id":"child","version":0,
+	      "inputs":{"collected":"${call.caller_number}"},
+	      "outputs":{"account":"collected"}},
+	     "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+	    {"id":"bye","runnable":"hangup"}
+	  ]
+	}`
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("valid subflow status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	missing := strings.Replace(body, `"flow_id":"child"`, `"flow_id":"missing"`, 1)
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows", missing)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "SUBFLOW_NOT_FOUND") {
+		t.Fatalf("missing subflow status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	badOutput := strings.Replace(body, `"outputs":{"account":"collected"}`, `"outputs":{"account":"nope"}`, 1)
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/parent2/validate", strings.Replace(badOutput, `"flow_id":"parent"`, `"flow_id":"parent2"`, 1))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"valid":false`) ||
+		!strings.Contains(rec.Body.String(), "SUBFLOW_OUTPUT_UNKNOWN") {
+		t.Fatalf("bad output status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	badInput := strings.Replace(body, `"inputs":{"collected"`, `"inputs":{"unused"`, 1)
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/parent3/validate", strings.Replace(badInput, `"flow_id":"parent"`, `"flow_id":"parent3"`, 1))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"valid":true`) ||
+		!strings.Contains(rec.Body.String(), "SUBFLOW_INPUT_UNKNOWN") {
+		t.Fatalf("bad input status %d: %s", rec.Code, rec.Body.String())
+	}
+}

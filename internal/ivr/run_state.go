@@ -42,6 +42,7 @@ type FlowRunFrame struct {
 	FlowID      string            `json:"flow_id"`
 	FlowVersion int               `json:"flow_version"`
 	ReturnNode  string            `json:"return_node"`
+	CurrentNode string            `json:"current_node,omitempty"`
 	Variables   map[string]string `json:"variables,omitempty"`
 	StartedAt   time.Time         `json:"started_at,omitempty"`
 }

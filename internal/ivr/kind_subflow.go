@@ -108,10 +108,14 @@ func executeSubflow(_ context.Context, run *Run, args *subflowArgs) (Step, error
 	}
 
 	parentFlow := a.flow
+	// The parent flow's current node is the subflow node; the child frame
+	// starts at the child's own start node.
+	a.setCurrentNode(run.NodeID())
 	a.frames = append(a.frames, FlowRunFrame{
 		FlowID:      child.ID,
 		FlowVersion: child.Version,
 		ReturnNode:  run.NodeID(),
+		CurrentNode: child.Start().ID,
 		Variables:   childScope.FlowVars(),
 		StartedAt:   time.Now(),
 	})
@@ -122,6 +126,7 @@ func executeSubflow(_ context.Context, run *Run, args *subflowArgs) (Step, error
 		a.flow = parentFlow
 		a.scope = parentScope
 	}()
+	a.checkpoint(child.Start().ID, RunRunning, "")
 
 	step, err := a.runSubflowChild(child)
 	if err != nil {

@@ -104,6 +104,19 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		run.Warn("transfer export failed", "target", target, "error", err)
 		return Step{Result: ResultError}, nil
 	}
+	postBridge := run.ContinuesAfterBridge()
+	if postBridge {
+		if err := armParkAfterBridge(run); err != nil {
+			run.Warn("transfer park after bridge setup failed", "target", target, "error", err)
+			return Step{Result: ResultError}, nil
+		}
+	}
+	clearPark := postBridge
+	defer func() {
+		if clearPark {
+			disarmParkAfterBridge(run)
+		}
+	}()
 	done := make(chan error, 1)
 	_, err = connect.Connect(run.Context(), telephony.ConnectRequest{
 		CallKey:            run.Key(),
@@ -129,6 +142,9 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 	if err != nil {
 		connect.CancelCall(run.Key())
 		run.ClearWait()
+		if errors.Is(err, ErrHungUp) {
+			clearPark = false
+		}
 		if errors.Is(err, ErrWatchdog) {
 			run.Warn("transfer node timed out", "target", target)
 			return Step{Result: ResultNoAnswer}, nil
@@ -138,6 +154,9 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 	run.ClearWait()
 	switch {
 	case completion == nil:
+		// Keep the marker armed: wait_bridge_end will clear it after the
+		// bridge ends.
+		clearPark = false
 		run.Info("flow connect", "target", target, "target_domain", domain)
 		return Step{Result: ResultSuccess}, nil
 	case errors.Is(completion, telephony.ErrConnectTargetBusy):

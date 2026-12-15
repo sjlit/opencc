@@ -69,11 +69,13 @@ type Actor struct {
 	scope             *Scope
 	rootScope         *Scope
 	runID             string
-	runStore          FlowRunStore
+	runWriter         *runWriter
 	state             *FlowRun
 	frames            []FlowRunFrame
 	stepSeq           int
 	steps             int
+	stepLimit         int
+	stepLimitExtended bool
 	pendingCallEvents []CallEvent
 	subflowVersions   map[string]int
 
@@ -128,7 +130,7 @@ func newActor(manager *Manager, leg flowLeg, flow *Flow, runs ...*FlowRun) *Acto
 		session:         manager.session,
 		scope:           scope,
 		rootScope:       scope,
-		runStore:        manager.runStore,
+		runWriter:       manager.runWriter,
 		state:           run,
 		ctx:             ctx,
 		cancel:          cancel,
@@ -136,6 +138,7 @@ func newActor(manager *Manager, leg flowLeg, flow *Flow, runs ...*FlowRun) *Acto
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 		subflowVersions: make(map[string]int),
+		stepLimit:       maxFlowSteps,
 	}
 	if run != nil {
 		actor.runID = run.ID
@@ -199,11 +202,11 @@ func (a *Actor) run() {
 	}
 	fallbackUsed := false
 	for node != nil {
-		if a.steps >= maxFlowSteps {
+		if a.steps >= a.stepLimit {
 			a.logger.Warn("flow exceeded max steps", "call_id", a.key.ID, "flow_id", a.flow.ID, "steps", a.steps)
 			if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
+				a.extendStepLimit()
 				node = fallback
-				a.steps = 0
 				continue
 			}
 			a.hangupReliably(endCause)
@@ -212,7 +215,7 @@ func (a *Actor) run() {
 		}
 
 		started := time.Now()
-		step, err := a.execute(&Run{ctx: a.ctx, actor: a, node: node}, node)
+		step, err := a.execute(&Run{ctx: a.ctx, actor: a, node: node, flow: a.flow}, node)
 		result := outcome(step, err)
 		errText := ""
 		if err != nil {
@@ -220,9 +223,7 @@ func (a *Actor) run() {
 		}
 		a.recordNode(node, result, errText, started)
 		recordNodeMetric(a.call.Domain, a.flow, node, result, time.Since(started))
-		if a.state != nil {
-			a.state.CurrentNode = node.ID
-		}
+		a.setCurrentNode(node.ID)
 		switch {
 		case errors.Is(err, ErrHungUp):
 			a.finish("hangup")
@@ -263,7 +264,6 @@ func (a *Actor) run() {
 				"node", node.ID, "result", step.Result)
 			if fallback, ok := a.enterFallback(&fallbackUsed, "no_route"); ok {
 				node = fallback
-				a.steps = 0
 				continue
 			}
 			result := "no_route"
@@ -286,18 +286,18 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 	node := child.Start()
 	fallbackUsed := false
 	for node != nil {
-		if a.steps >= maxFlowSteps {
+		if a.steps >= a.stepLimit {
 			a.logger.Warn("subflow exceeded max steps", "call_id", a.key.ID,
 				"flow_id", child.ID, "steps", a.steps)
 			if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
+				a.extendStepLimit()
 				node = fallback
-				a.steps = 0
 				continue
 			}
 			return Step{Result: ResultError}, nil
 		}
 		started := time.Now()
-		step, err := a.execute(&Run{ctx: a.ctx, actor: a, node: node}, node)
+		step, err := a.execute(&Run{ctx: a.ctx, actor: a, node: node, flow: child}, node)
 		result := outcome(step, err)
 		errText := ""
 		if err != nil {
@@ -305,9 +305,7 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 		}
 		a.recordNode(node, result, errText, started)
 		recordNodeMetric(a.call.Domain, a.flow, node, result, time.Since(started))
-		if a.state != nil {
-			a.state.CurrentNode = node.ID
-		}
+		a.setCurrentNode(node.ID)
 		switch {
 		case errors.Is(err, ErrHungUp), errors.Is(err, ErrCanceled):
 			return Step{}, err
@@ -331,7 +329,6 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 				"node", node.ID, "result", step.Result)
 			if fallback, ok := a.enterFallback(&fallbackUsed, "no_route"); ok {
 				node = fallback
-				a.steps = 0
 				continue
 			}
 			return Step{Result: ResultError}, nil
@@ -450,13 +447,26 @@ func runStatusFor(result string) RunStatus {
 	}
 }
 
+// setCurrentNode records the node running in the current flow. The top-level
+// run keeps the root flow's node; each subflow frame has its own node.
+func (a *Actor) setCurrentNode(nodeID string) {
+	if a.state == nil {
+		return
+	}
+	if len(a.frames) > 0 {
+		a.frames[len(a.frames)-1].CurrentNode = nodeID
+		return
+	}
+	a.state.CurrentNode = nodeID
+}
+
 // checkpoint saves the current node and variables. Persistence errors are
 // logged and never interrupt the call.
 func (a *Actor) checkpoint(nodeID string, status RunStatus, endReason string) {
 	if a.state == nil {
 		a.state = &FlowRun{ID: a.runID}
 	}
-	a.state.CurrentNode = nodeID
+	a.setCurrentNode(nodeID)
 	a.persist(status, endReason, status.IsTerminal())
 }
 
@@ -489,32 +499,25 @@ func (a *Actor) persist(status RunStatus, endReason string, terminal bool) {
 		a.frames[len(a.frames)-1].Variables = a.scope.FlowVars()
 	}
 	a.state.Frames = cloneFrames(a.frames)
-	if a.runStore == nil {
+	if a.runWriter == nil {
 		return
 	}
 	if a.state.StartedAt.IsZero() {
 		// The run was never created in the store (e.g. CreateRun failed).
 		a.state.StartedAt = now
 	}
-	timeout := runPersistTimeout
-	if terminal {
-		timeout = runPersistTerminalTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	err := writeRunSnapshot(ctx, a.runStore, cloneRun(a.state))
-	cancel()
-	if err != nil {
-		metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "checkpoint"}).Add(1)
-		a.logger.Warn("persist flow run failed", "call_id", a.key.ID, "run_id", a.state.ID,
-			"status", status, "error", err)
-		if a.manager != nil && a.manager.runRetry != nil {
-			a.manager.runRetry.enqueueRun(a.state)
-		}
+	a.runWriter.enqueueRun(cloneRun(a.state))
+}
+
+// extendStepLimit grants the one remaining fallback allowance for this run.
+// The step count itself is never reset: a subflow fallback must not replenish
+// the budget of an outer loop.
+func (a *Actor) extendStepLimit() {
+	if a.stepLimitExtended {
 		return
 	}
-	if a.manager != nil && a.manager.runRetry != nil {
-		a.manager.runRetry.discardRun(a.state.ID)
-	}
+	a.stepLimitExtended = true
+	a.stepLimit = a.steps + maxFlowSteps
 }
 
 // enterFallback moves to the flow-level fallback node, at most once per run.
@@ -562,9 +565,9 @@ func (a *Actor) recordNode(node *Node, result, errText string, start time.Time) 
 			EndedEpoch:   ended.Unix(),
 		})
 	}
-	if a.runStore != nil && a.runID != "" {
+	if a.runWriter != nil && a.runID != "" {
 		a.stepSeq++
-		step := &FlowRunStep{
+		a.runWriter.enqueueStep(&FlowRunStep{
 			ID:        execID,
 			RunID:     a.runID,
 			Seq:       a.stepSeq,
@@ -576,18 +579,7 @@ func (a *Actor) recordNode(node *Node, result, errText string, start time.Time) 
 			Error:     errText,
 			StartedAt: start,
 			EndedAt:   ended,
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), runPersistTimeout)
-		err := a.runStore.AppendStep(ctx, step)
-		cancel()
-		if err != nil {
-			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "step"}).Add(1)
-			a.logger.Warn("append flow run step failed", "call_id", a.key.ID, "run_id", a.runID,
-				"node", node.ID, "error", err)
-			if a.manager != nil && a.manager.runRetry != nil {
-				a.manager.runRetry.enqueueStep(step)
-			}
-		}
+		})
 	}
 }
 

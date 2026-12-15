@@ -22,11 +22,24 @@ type Run struct {
 	ctx   context.Context
 	actor *Actor
 	node  *Node
+	flow  *Flow
 }
 
 func (r *Run) Context() context.Context { return r.ctx }
 
 func (r *Run) NodeID() string { return r.node.ID }
+
+// ContinuesAfterBridge reports whether this node's @success edge leads
+// straight to wait_bridge_end. Queue and transfer use it to keep the caller
+// leg parked when the bridge they are about to establish ends, instead of
+// letting FreeSWITCH destroy it before the flow can run the post-bridge nodes.
+func (r *Run) ContinuesAfterBridge() bool {
+	if r.flow == nil {
+		return false
+	}
+	next, ok := r.flow.Next(r.node, ResultSuccess)
+	return ok && next.Runnable == "wait_bridge_end"
+}
 
 func (r *Run) Key() telephony.CallKey { return r.actor.key }
 

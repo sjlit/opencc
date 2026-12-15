@@ -50,19 +50,6 @@ func (v exprValue) text() string {
 	}
 }
 
-func (v exprValue) number() (float64, bool) {
-	if v.kind == exprNumber {
-		return v.num, true
-	}
-	if v.kind == exprString && !v.missing {
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(v.str), 64)
-		if err == nil {
-			return parsed, true
-		}
-	}
-	return 0, false
-}
-
 func (v exprValue) truth() (bool, error) {
 	switch v.kind {
 	case exprBool:
@@ -177,9 +164,10 @@ func (n *unaryNode) eval(scope *Scope) (exprValue, error) {
 }
 
 type binaryNode struct {
-	op    string
-	left  exprNode
-	right exprNode
+	op       string
+	left     exprNode
+	right    exprNode
+	compiled *regexp.Regexp
 }
 
 func (n *binaryNode) collectRefs(refs *[]string) {
@@ -193,11 +181,13 @@ func (n *binaryNode) validate() error {
 	if err := n.right.validate(); err != nil {
 		return err
 	}
-	if n.op == "matches" {
+	if n.op == "matches" && n.compiled == nil {
 		if literal, ok := n.right.(*literalNode); ok && literal.value.kind == exprString {
-			if _, err := regexp.Compile(literal.value.str); err != nil {
+			compiled, err := regexp.Compile(literal.value.str)
+			if err != nil {
 				return fmt.Errorf("invalid regexp: %v", err)
 			}
+			n.compiled = compiled
 		}
 	}
 	return nil
@@ -259,9 +249,13 @@ func (n *binaryNode) eval(scope *Scope) (exprValue, error) {
 		if right.kind != exprString {
 			return exprValue{}, errors.New("matches needs a string pattern")
 		}
-		compiled, err := regexp.Compile(right.str)
-		if err != nil {
-			return exprValue{}, fmt.Errorf("invalid regexp: %v", err)
+		compiled := n.compiled
+		if compiled == nil {
+			var err error
+			compiled, err = regexp.Compile(right.str)
+			if err != nil {
+				return exprValue{}, fmt.Errorf("invalid regexp: %v", err)
+			}
 		}
 		return boolValue(compiled.MatchString(left.text())), nil
 	case "in":
@@ -280,18 +274,10 @@ func (n *binaryNode) eval(scope *Scope) (exprValue, error) {
 }
 
 func numericOperands(left, right exprValue) (float64, float64, bool) {
-	if left.kind != exprNumber && right.kind != exprNumber {
+	if left.kind != exprNumber || right.kind != exprNumber {
 		return 0, 0, false
 	}
-	leftNum, ok := left.number()
-	if !ok {
-		return 0, 0, false
-	}
-	rightNum, ok := right.number()
-	if !ok {
-		return 0, 0, false
-	}
-	return leftNum, rightNum, true
+	return left.num, right.num, true
 }
 
 func exprEqual(left, right exprValue) bool {
@@ -306,30 +292,50 @@ func exprEqual(left, right exprValue) bool {
 		}
 		return true
 	}
-	if leftNum, rightNum, ok := numericOperands(left, right); ok {
-		return leftNum == rightNum
+	if left.kind != right.kind {
+		return false
 	}
-	if left.kind == exprBool && right.kind == exprBool {
+	switch left.kind {
+	case exprNumber:
+		return left.num == right.num
+	case exprBool:
 		return left.boolean == right.boolean
+	default:
+		return left.str == right.str
 	}
-	return left.text() == right.text()
 }
 
 func exprCompare(left, right exprValue) (int, error) {
 	if left.kind == exprList || right.kind == exprList {
 		return 0, errors.New("lists cannot be ordered")
 	}
-	if leftNum, rightNum, ok := numericOperands(left, right); ok {
+	if left.kind != right.kind {
+		return 0, fmt.Errorf("cannot compare %s with %s", exprKindName(left.kind), exprKindName(right.kind))
+	}
+	if left.kind == exprNumber {
 		switch {
-		case leftNum < rightNum:
+		case left.num < right.num:
 			return -1, nil
-		case leftNum > rightNum:
+		case left.num > right.num:
 			return 1, nil
 		default:
 			return 0, nil
 		}
 	}
 	return strings.Compare(left.text(), right.text()), nil
+}
+
+func exprKindName(kind exprKind) string {
+	switch kind {
+	case exprNumber:
+		return "number"
+	case exprBool:
+		return "bool"
+	case exprList:
+		return "list"
+	default:
+		return "string"
+	}
 }
 
 type funcNode struct {
@@ -361,9 +367,6 @@ func (n *funcNode) validate() error {
 	return nil
 }
 func (n *funcNode) eval(scope *Scope) (exprValue, error) {
-	if err := n.validate(); err != nil {
-		return exprValue{}, err
-	}
 	values := make([]exprValue, 0, len(n.args))
 	for _, arg := range n.args {
 		value, err := arg.eval(scope)

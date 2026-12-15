@@ -125,6 +125,8 @@ func (c *compiler) run() {
 	c.hasFallback = c.def.Fallback != "" && c.byID[c.def.Fallback] != nil
 	c.decode()
 	c.references()
+	c.definiteAssignments()
+	c.handoffWarnings()
 	c.transitions()
 	c.reachability()
 	c.fallback()
@@ -326,6 +328,315 @@ func (c *compiler) references() {
 			}
 		}
 	}
+}
+
+// nodeRefs lists every flow-variable reference a node reads.
+func nodeRefs(decoded compiledArgs) []string {
+	var refs []string
+	for _, template := range templatedValues(decoded.args) {
+		refs = append(refs, TemplateRefs(template)...)
+	}
+	refs = append(refs, refValues(decoded.args)...)
+	if referencer, ok := decoded.args.(interface{ References() []string }); ok {
+		refs = append(refs, referencer.References()...)
+	}
+	return refs
+}
+
+func isFailureOutcome(kind Kind, result string) bool {
+	for _, outcome := range kind.Outcomes() {
+		if outcome.Value == result {
+			return outcome.Failure
+		}
+	}
+	return false
+}
+
+// nodeResultWrites lists variables a node writes on the path that produces
+// result. A failed or alternative result never counts as writing the node's
+// success variables.
+func nodeResultWrites(decoded compiledArgs, result string) []string {
+	writer, ok := decoded.args.(VariableWriter)
+	if !ok {
+		return nil
+	}
+	switch decoded.args.(type) {
+	case *inputArgs:
+		if isFailureOutcome(decoded.kind, result) {
+			return nil
+		}
+		return writer.Writes()
+	case *assignmentArgs, *subflowArgs:
+		if result != ResultSuccess {
+			return nil
+		}
+		return writer.Writes()
+	case *queueArgs:
+		if result != ResultDigit {
+			return nil
+		}
+		return writer.Writes()
+	default:
+		if result != ResultSuccess {
+			return nil
+		}
+		return writer.Writes()
+	}
+}
+
+// handoffWarnings warns when a queue/transfer success edge reaches a media
+// node without waiting for the bridge to end, which would play IVR audio into
+// the connected conversation.
+func (c *compiler) handoffWarnings() {
+	for i := range c.def.Nodes {
+		node := &c.def.Nodes[i]
+		if node.Runnable != "queue" && node.Runnable != "transfer" {
+			continue
+		}
+		var start *NodeDef
+		for _, transition := range node.Transitions {
+			if transition.Result == ResultSuccess {
+				start = c.byID[transition.Next]
+				break
+			}
+		}
+		if start == nil {
+			continue
+		}
+		visited := make(map[string]bool)
+		queue := []*NodeDef{start}
+		for len(queue) > 0 {
+			current := queue[0]
+			queue = queue[1:]
+			if visited[current.ID] {
+				continue
+			}
+			visited[current.ID] = true
+			switch current.Runnable {
+			case "wait_bridge_end", "hangup", "return":
+				continue
+			case "playback", "input", "queue", "transfer":
+				c.warning(node.ID, "HANDOFF_MEDIA_NODE",
+					fmt.Sprintf("success reaches %s node %q before waiting for the bridge to end",
+						current.Runnable, current.ID))
+				queue = nil
+				continue
+			}
+			for _, transition := range current.Transitions {
+				if next := c.byID[transition.Next]; next != nil {
+					queue = append(queue, next)
+				}
+			}
+		}
+	}
+}
+
+// canReachFallback reports whether any outcome of the node may route to the
+// flow fallback instead of one of its explicit transitions.
+func canReachFallback(node *NodeDef, decoded compiledArgs) bool {
+	kind := decoded.kind
+	edges := edgeSet(node)
+	if kind.TakesInput() && !edges[ResultSuccess] {
+		return true
+	}
+	for _, outcome := range kind.Outcomes() {
+		if edges[outcome.Value] {
+			continue
+		}
+		if outcome.Failure && edges[ResultError] {
+			continue
+		}
+		if outcome.Value == ResultSuccess && (kind.EndsRun() || kind.TakesInput()) {
+			continue
+		}
+		if kind.EndsRun() && outcome.Value != ResultSuccess {
+			if gated, ok := decoded.args.(interface{ RequiresEdge(string) bool }); ok &&
+				!gated.RequiresEdge(outcome.Value) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+type definiteEdge struct {
+	from, to string
+	writes   []string
+}
+
+// definiteAssignments warns about references that are not written on every
+// path to the reading node. Compile-time resolution only proves that some
+// node writes a variable; a branch could still reach a template before that
+// write and make the node return @error at runtime.
+func (c *compiler) definiteAssignments() {
+	universe := make(map[string]bool)
+	for name := range c.declared {
+		universe[name] = true
+	}
+	refs := make(map[string][]string)
+	exports := make(map[string][]ExportDef)
+	for i := range c.def.Nodes {
+		node := &c.def.Nodes[i]
+		decoded, ok := c.decoded[node.ID]
+		if !ok {
+			continue
+		}
+		refs[node.ID] = nodeRefs(decoded)
+		for _, ref := range refs[node.ID] {
+			if !IsCallReference(ref) {
+				universe[ref] = true
+			}
+		}
+		if writer, ok := decoded.args.(VariableWriter); ok {
+			for _, name := range writer.Writes() {
+				universe[name] = true
+			}
+		}
+		if node.Runnable == "queue" || node.Runnable == "transfer" {
+			exports[node.ID] = c.def.Exports
+		}
+	}
+	defaults := make(map[string]bool)
+	for name, decl := range c.declared {
+		if decl.Default != nil {
+			defaults[name] = true
+		}
+	}
+
+	var edges []definiteEdge
+	for i := range c.def.Nodes {
+		node := &c.def.Nodes[i]
+		decoded, ok := c.decoded[node.ID]
+		if !ok {
+			continue
+		}
+		for _, transition := range node.Transitions {
+			if c.byID[transition.Next] == nil {
+				continue
+			}
+			edges = append(edges, definiteEdge{
+				from: node.ID, to: transition.Next,
+				writes: nodeResultWrites(decoded, transition.Result),
+			})
+		}
+		// An unmatched result or failure without its own edge can enter the
+		// flow fallback. It cannot guarantee any of the node's writes.
+		if c.hasFallback && node.ID != c.def.Fallback && canReachFallback(node, decoded) {
+			edges = append(edges, definiteEdge{from: node.ID, to: c.def.Fallback})
+		}
+	}
+
+	clone := func(set map[string]bool) map[string]bool {
+		copied := make(map[string]bool, len(set))
+		for name := range set {
+			copied[name] = true
+		}
+		return copied
+	}
+	in := make(map[string]map[string]bool, len(c.def.Nodes))
+	for i := range c.def.Nodes {
+		node := &c.def.Nodes[i]
+		if node.ID == c.def.Start {
+			in[node.ID] = clone(defaults)
+		} else {
+			in[node.ID] = clone(universe)
+		}
+	}
+	// Start has an implicit entry path that only provides defaults.
+	edges = append(edges, definiteEdge{to: c.def.Start, writes: nil})
+	for {
+		changed := false
+		for i := range c.def.Nodes {
+			target := &c.def.Nodes[i]
+			var merged map[string]bool
+			first := true
+			for _, edge := range edges {
+				if edge.to != target.ID || c.byID[edge.from] == nil && edge.from != "" {
+					continue
+				}
+				var out map[string]bool
+				if edge.from == "" {
+					out = clone(defaults)
+				} else {
+					out = clone(in[edge.from])
+					for _, name := range edge.writes {
+						out[name] = true
+					}
+				}
+				if first {
+					merged = out
+					first = false
+					continue
+				}
+				for name := range merged {
+					if !out[name] {
+						delete(merged, name)
+					}
+				}
+			}
+			if first {
+				continue
+			}
+			if target.ID == c.def.Start {
+				for name := range defaults {
+					merged[name] = true
+				}
+			}
+			if !equalSet(in[target.ID], merged) {
+				in[target.ID] = merged
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	seen := make(map[string]bool)
+	warn := func(nodeID, code, message string) {
+		key := nodeID + "\x00" + code + "\x00" + message
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		c.warning(nodeID, code, message)
+	}
+	for i := range c.def.Nodes {
+		node := &c.def.Nodes[i]
+		if _, ok := c.decoded[node.ID]; !ok {
+			continue
+		}
+		for _, ref := range refs[node.ID] {
+			if IsCallReference(ref) || in[node.ID][ref] {
+				continue
+			}
+			warn(node.ID, "VARIABLE_MAY_BE_UNSET",
+				fmt.Sprintf("%q is not set on every path to this node", ref))
+		}
+		for _, export := range exports[node.ID] {
+			if IsCallReference(export.Variable) || strings.TrimSpace(export.Variable) == "" {
+				continue
+			}
+			if !in[node.ID][export.Variable] {
+				warn(node.ID, "EXPORT_MAY_BE_UNSET",
+					fmt.Sprintf("export %q reads variable %q that is not set on every path to this node",
+						export.Name, export.Variable))
+			}
+		}
+	}
+}
+
+func equalSet(left, right map[string]bool) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for name := range left {
+		if !right[name] {
+			return false
+		}
+	}
+	return true
 }
 
 func edgeSet(node *NodeDef) map[string]bool {

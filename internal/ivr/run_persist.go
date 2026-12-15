@@ -11,16 +11,16 @@ import (
 )
 
 const (
-	runPersistTimeout         = 500 * time.Millisecond
 	runPersistTerminalTimeout = 2 * time.Second
 	runRetryInitialBackoff    = 250 * time.Millisecond
 	runRetryMaxBackoff        = 5 * time.Second
 )
 
-// runRetrier owns background retries for failed run checkpoints and step
-// writes. The actor tries the write first; only failures are queued here, so
-// the normal path stays deterministic and tests do not depend on a worker.
-type runRetrier struct {
+// runWriter owns asynchronous persistence of flow run checkpoints and node
+// steps. Actors only update their in-memory state and enqueue snapshots, so a
+// slow or unavailable database never stalls call handling. Snapshots for one
+// run are coalesced, and failed writes are retried with backoff.
+type runWriter struct {
 	store  FlowRunStore
 	logger *slog.Logger
 
@@ -34,11 +34,11 @@ type runRetrier struct {
 	done    chan struct{}
 }
 
-func newRunRetrier(store FlowRunStore, logger *slog.Logger) *runRetrier {
+func newRunWriter(store FlowRunStore, logger *slog.Logger) *runWriter {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &runRetrier{
+	return &runWriter{
 		store:  store,
 		logger: logger,
 		runs:   make(map[string]*FlowRun),
@@ -48,7 +48,7 @@ func newRunRetrier(store FlowRunStore, logger *slog.Logger) *runRetrier {
 	}
 }
 
-func (r *runRetrier) enqueueRun(run *FlowRun) {
+func (r *runWriter) enqueueRun(run *FlowRun) {
 	if r == nil || run == nil {
 		return
 	}
@@ -65,7 +65,7 @@ func (r *runRetrier) enqueueRun(run *FlowRun) {
 	r.signal()
 }
 
-func (r *runRetrier) lookup(runID string) *FlowRun {
+func (r *runWriter) lookup(runID string) *FlowRun {
 	if r == nil || runID == "" {
 		return nil
 	}
@@ -74,17 +74,7 @@ func (r *runRetrier) lookup(runID string) *FlowRun {
 	return cloneRun(r.runs[runID])
 }
 
-func (r *runRetrier) discardRun(runID string) {
-	if r == nil || runID == "" {
-		return
-	}
-	r.mutex.Lock()
-	delete(r.runs, runID)
-	r.updatePendingLocked()
-	r.mutex.Unlock()
-}
-
-func (r *runRetrier) enqueueStep(step *FlowRunStep) {
+func (r *runWriter) enqueueStep(step *FlowRunStep) {
 	if r == nil || step == nil {
 		return
 	}
@@ -110,7 +100,7 @@ func (r *runRetrier) enqueueStep(step *FlowRunStep) {
 	r.signal()
 }
 
-func (r *runRetrier) startLocked() {
+func (r *runWriter) startLocked() {
 	if r.started {
 		return
 	}
@@ -118,18 +108,18 @@ func (r *runRetrier) startLocked() {
 	go r.run()
 }
 
-func (r *runRetrier) signal() {
+func (r *runWriter) signal() {
 	select {
 	case r.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (r *runRetrier) updatePendingLocked() {
+func (r *runWriter) updatePendingLocked() {
 	metrics.Gauge("ivr_flow_run_pending_writes", nil).Store(int64(len(r.runs) + len(r.steps)))
 }
 
-func (r *runRetrier) run() {
+func (r *runWriter) run() {
 	defer close(r.done)
 	backoff := runRetryInitialBackoff
 	for {
@@ -148,11 +138,15 @@ func (r *runRetrier) run() {
 				break
 			}
 			if !ok {
+				timer := time.NewTimer(backoff)
 				select {
 				case <-r.stop:
+					timer.Stop()
 					r.flushOnClose(2 * time.Second)
 					return
-				case <-time.After(backoff):
+				case <-r.wake:
+					timer.Stop()
+				case <-timer.C:
 				}
 				backoff *= 2
 				if backoff > runRetryMaxBackoff {
@@ -165,7 +159,7 @@ func (r *runRetrier) run() {
 	}
 }
 
-func (r *runRetrier) flushOnClose(timeout time.Duration) {
+func (r *runWriter) flushOnClose(timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for {
 		r.flushOnce(deadline)
@@ -204,7 +198,7 @@ func runRetryContext(deadline time.Time) (context.Context, context.CancelFunc) {
 
 // flushOnce tries each pending item once and reports whether all succeeded.
 // When deadline is non-zero every store call is bounded by the time left.
-func (r *runRetrier) flushOnce(deadline time.Time) bool {
+func (r *runWriter) flushOnce(deadline time.Time) bool {
 	r.mutex.Lock()
 	runs := make(map[string]*FlowRun, len(r.runs))
 	for id, run := range r.runs {
@@ -227,8 +221,8 @@ func (r *runRetrier) flushOnce(deadline time.Time) bool {
 		cancel()
 		if err != nil {
 			ok = false
-			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "retry_run"}).Add(1)
-			r.logger.Warn("retry flow run failed", "run_id", id, "error", err)
+			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "run"}).Add(1)
+			r.logger.Warn("persist flow run failed", "run_id", id, "error", err)
 			continue
 		}
 		r.mutex.Lock()
@@ -247,8 +241,8 @@ func (r *runRetrier) flushOnce(deadline time.Time) bool {
 		cancel()
 		if err != nil {
 			ok = false
-			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "retry_step"}).Add(1)
-			r.logger.Warn("retry flow run step failed", "run_id", step.RunID, "node", step.NodeID, "error", err)
+			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "step"}).Add(1)
+			r.logger.Warn("persist flow run step failed", "run_id", step.RunID, "node", step.NodeID, "error", err)
 			continue
 		}
 		r.mutex.Lock()
@@ -286,7 +280,7 @@ func writeRunSnapshot(ctx context.Context, store FlowRunStore, run *FlowRun) err
 }
 
 // close flushes pending records for at most timeout, then stops the worker.
-func (r *runRetrier) close(timeout time.Duration) {
+func (r *runWriter) close(timeout time.Duration) {
 	if r == nil {
 		return
 	}

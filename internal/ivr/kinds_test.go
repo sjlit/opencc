@@ -9,7 +9,7 @@ import (
 )
 
 func TestKindRegistry(t *testing.T) {
-	want := []string{"assignment", "condition", "expression", "hangup", "input", "playback", "queue", "return", "sleep", "subflow", "switch", "transfer", "wait_bridge_end"}
+	want := []string{"assignment", "condition", "expression", "hangup", "input", "playback", "queue", "return", "sleep", "speak", "subflow", "switch", "transfer", "wait_bridge_end"}
 	if got := KindNames(); !slices.Equal(got, want) {
 		t.Fatalf("kinds = %q, want %q", got, want)
 	}
@@ -48,6 +48,7 @@ func TestKindOutcomes(t *testing.T) {
 		takesInput     bool
 	}{
 		{"playback", "@success @timeout! @error!", false, false},
+		{"speak", "@success @timeout! @error!", false, false},
 		{"input", "@success @timeout! @invalid! @error!", false, true},
 		{"condition", "@true @false", false, false},
 		{"expression", "@true @false @error!", false, false},

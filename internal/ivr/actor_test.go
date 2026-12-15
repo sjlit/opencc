@@ -233,7 +233,7 @@ func TestPlaybackCommandFailureRoutesError(t *testing.T) {
 }
 
 func TestInputRoutesTheDigitsAndTheFailures(t *testing.T) {
-	const app = `play_and_get_digits 1 4 1 5000 # spec/menu.wav silence_stream://250 result ^(?:\d+)$ 5000`
+	const app = `play_and_get_digits 1 4 1 5000 # spec/menu.wav silence_stream://250 result ^[0-9*#]+$ 5000`
 	cases := []struct {
 		name, readResult, digits, cause, results string
 	}{
@@ -271,7 +271,7 @@ func TestInputWatchdogDiscardsTheFillerDigits(t *testing.T) {
 	flow.Node("menu").Args.(*inputArgs).TimeoutS = Seconds(80 * time.Millisecond)
 	h := newFlowHarness(t)
 	h.call(flow)
-	h.awaitApp(`play_and_get_digits 4 4 1 5000 # spec/menu.wav silence_stream://250 result ^(?:\d+)$ 5000`)
+	h.awaitApp(`play_and_get_digits 4 4 1 5000 # spec/menu.wav silence_stream://250 result ^[0-9*#]+$ 5000`)
 	// With a terminator configured, reaching min does not end the
 	// collection; the filler ends with the terminator so that it does.
 	h.awaitAPI("uuid_recv_dtmf leg-1 0000#")
@@ -313,6 +313,53 @@ func TestInputWatchdogRepeatsTheAbortBeforeTheNextNode(t *testing.T) {
 	}
 	h.playbackDone()
 	assertResults(t, h, "menu:@timeout play:@success bye:@hangup")
+}
+
+func TestInputWatchdogWorksWithStrictRegexp(t *testing.T) {
+	flow := mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input",
+	   "arguments":{"sound":"spec/menu.wav","min":4,"max":4,"regexp":"[1-9][0-9]{3}","timeout_seconds":1},
+	   "transitions":[{"result":"@timeout","next":"next"},{"result":"@success","next":"bad"},
+	    {"result":"@invalid","next":"bad"},{"result":"@error","next":"bad"}]},
+	  {"id":"next","runnable":"playback","arguments":{"sound":"spec/after.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bad","runnable":"hangup","arguments":{"cause":"SERVICE_UNAVAILABLE"}},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	flow.Node("menu").Args.(*inputArgs).TimeoutS = Seconds(80 * time.Millisecond)
+	h := newFlowHarness(t)
+	h.call(flow)
+	// FreeSWITCH gets a permissive pattern, so the filler always completes
+	// the collection even though the authored regexp rejects zeros.
+	h.awaitApp(`play_and_get_digits 4 4 1 5000 # spec/menu.wav silence_stream://250 result ^[0-9*#]+$ 5000`)
+	h.awaitAPI("uuid_recv_dtmf leg-1 0000#")
+	h.awaitApp("playback spec/after.wav")
+	h.playbackDone()
+	assertResults(t, h, "menu:@timeout next:@success bye:@hangup")
+}
+
+func TestInputRetriesInvalidValueAndPlaysInvalidSound(t *testing.T) {
+	flow := mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "nodes":[
+	  {"id":"menu","runnable":"input",
+	   "arguments":{"sound":"spec/menu.wav","invalid_sound":"spec/wrong.wav","min":1,"max":1,"tries":2,"regexp":"[12]"},
+	   "transitions":[{"result":"1","next":"one"},{"result":"@timeout","next":"bad"},
+	    {"result":"@invalid","next":"bad"},{"result":"@error","next":"bad"}]},
+	  {"id":"one","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"bad","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`)
+	const app = `play_and_get_digits 1 1 1 5000 # spec/menu.wav spec/wrong.wav result ^[0-9*#]+$ 5000`
+	h := newFlowHarness(t)
+	h.call(flow)
+	h.awaitApp(app)
+	h.inputDone("success", "9")
+	h.awaitApp("playback spec/wrong.wav")
+	h.playbackDone()
+	h.awaitAppCount(app, 2)
+	h.inputDone("success", "1")
+	h.awaitAPI(hangupCommand("USER_BUSY"))
+	assertResults(t, h, "menu:1 one:@hangup")
 }
 
 func TestCallerHangupEndsTheFlowWithoutAHangupCommand(t *testing.T) {
@@ -492,6 +539,9 @@ func TestQueueNodeHandsTheCallOverWhenAnAgentAnswers(t *testing.T) {
 	h := newFlowHarness(t)
 	h.call(mustCompile(t, queueFlow))
 	h.queue.awaitEnqueued(t)
+	if got := h.countAPI("uuid_setvar " + testLeg + " " + parkAfterBridgeVariable); got != 0 {
+		t.Fatalf("a handoff-only queue armed park_after_bridge %d times", got)
+	}
 	req := h.queue.sentRequest()
 	if req.QueueName != "support" || req.Domain != testDomain || req.CallerLegID != testLeg ||
 		req.CallKey != testKey() || req.MaxWait != 0 {
@@ -592,6 +642,9 @@ func TestTransferDeviceHandsTheCallOverWhenTheTargetAnswers(t *testing.T) {
 	h := newFlowHarness(t)
 	h.call(mustCompile(t, transferFlow))
 	h.connect.awaitEnqueued(t)
+	if got := h.countAPI("uuid_setvar " + testLeg + " " + parkAfterBridgeVariable); got != 0 {
+		t.Fatalf("a handoff-only transfer armed park_after_bridge %d times", got)
+	}
 	req := h.connect.sentRequest()
 	if req.TargetDeviceNumber != "1002" || req.TargetDomain != testDomain || req.SourceLegID != testLeg ||
 		req.LegRole != "callee" || req.Timeout != 30*time.Second || req.CallKey != testKey() {
@@ -601,6 +654,50 @@ func TestTransferDeviceHandsTheCallOverWhenTheTargetAnswers(t *testing.T) {
 	assertResults(t, h, "x:@success")
 	if got := h.countHangups(); got != 0 {
 		t.Fatalf("a connected call received %d hangup commands", got)
+	}
+}
+
+func TestTransferDeviceArmsParkAfterBridgeWhenFlowWaits(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"x",
+	 "nodes":[
+	  {"id":"x","runnable":"transfer","arguments":{"target":"1002","transfer_mode":"device"},
+	   "transitions":[
+	    {"result":"@success","next":"wait"},
+	    {"result":"@no_answer","next":"bye"},{"result":"@busy","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"wait","runnable":"wait_bridge_end",
+	   "transitions":[{"result":"@ended","next":"survey"},{"result":"@timeout","next":"bye"}]},
+	  {"id":"survey","runnable":"playback","arguments":{"sound":"spec/survey.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef))
+	h.connect.awaitEnqueued(t)
+	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable+" true") {
+		t.Fatal("transfer did not arm park_after_bridge before the bridge")
+	}
+	h.connect.finish(nil)
+	h.tWait(func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil {
+			return false
+		}
+		for _, run := range runs {
+			if run.Status == RunWaiting && run.WaitKind == "bridge_end" {
+				return true
+			}
+		}
+		return false
+	})
+	unbridge := h.event("CHANNEL_UNBRIDGE")
+	unbridge.Set("Bridge-A-Unique-ID", testLeg)
+	unbridge.Set("Bridge-B-Unique-ID", "callee-leg")
+	h.calls.HandleEvent(unbridge)
+	h.awaitApp("playback spec/survey.wav")
+	h.playbackDone()
+	assertResults(t, h, "x:@success wait:@ended survey:@success bye:@hangup")
+	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable) {
+		t.Fatal("wait_bridge_end did not clear park_after_bridge")
 	}
 }
 
@@ -682,7 +779,7 @@ func TestTemplatesReadFlowVariablesAndCallAttributes(t *testing.T) {
 	  {"id":"hand","runnable":"transfer","arguments":{"target":"${account}","transfer_mode":"dialplan"},
 	   "transitions":[{"result":"@no_answer","next":"bye"},{"result":"@busy","next":"bye"},{"result":"@error","next":"bye"}]},
 	  {"id":"bye","runnable":"hangup"}]}`))
-	h.awaitApp(`play_and_get_digits 3 8 1 5000 # spec/menu.wav silence_stream://250 account ^(?:\d+)$ 5000`)
+	h.awaitApp(`play_and_get_digits 3 8 1 5000 # spec/menu.wav silence_stream://250 account ^[0-9*#]+$ 5000`)
 	h.inputDone("success", "4821")
 	h.awaitApp("playback spec/hello_4821_" + testCaller + ".wav")
 	h.playbackDone()
@@ -704,7 +801,7 @@ func TestInputExpandsItsInvalidSoundTemplate(t *testing.T) {
 	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},
 	    {"result":"@invalid","next":"bye"},{"result":"@error","next":"bye"}]},
 	  {"id":"bye","runnable":"hangup"}]}`))
-	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav spec/wrong.wav result ^(?:\d+)$ 5000`)
+	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav spec/wrong.wav result ^[0-9*#]+$ 5000`)
 	h.inputDone("success", "1")
 	assertResults(t, h, "set:@success menu:1 bye:@hangup")
 }
@@ -721,7 +818,7 @@ func TestInputRejectsAValueItsOwnRuleRejects(t *testing.T) {
 	  {"id":"other","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
 	  {"id":"wrong","runnable":"hangup","arguments":{"cause":"CALL_REJECTED"}},
 	  {"id":"bye","runnable":"hangup"}]}`))
-	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav silence_stream://250 result ^(?:[12])$ 5000`)
+	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav silence_stream://250 result ^[0-9*#]+$ 5000`)
 	// FreeSWITCH accepted it; the node's own rule must still decide.
 	h.inputDone("success", "9")
 	assertResults(t, h, "menu:@invalid wrong:@hangup")
@@ -760,7 +857,7 @@ func TestConditionOperators(t *testing.T) {
 	  {"id":"no","runnable":"assignment","arguments":{"variable":"later","value":"1"},
 	   "transitions":[{"result":"@success","next":"end"},{"result":"@error","next":"end"}]},
 	  {"id":"end","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
-	const app = `play_and_get_digits 1 8 1 5000 # spec/menu.wav silence_stream://250 code ^(?:\d+)$ 5000`
+	const app = `play_and_get_digits 1 8 1 5000 # spec/menu.wav silence_stream://250 code ^[0-9*#]+$ 5000`
 	cases := []struct {
 		operator, digits, results string
 	}{
@@ -944,6 +1041,9 @@ func TestQueueConnectedCanContinueAfterBridgeEnds(t *testing.T) {
 	h := newFlowHarness(t)
 	h.call(mustCompile(t, flowDef))
 	h.queue.awaitEnqueued(t)
+	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable+" true") {
+		t.Fatal("queue did not arm park_after_bridge before the bridge")
+	}
 	h.queue.finish(nil)
 	h.tWait(func() bool {
 		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
@@ -964,6 +1064,9 @@ func TestQueueConnectedCanContinueAfterBridgeEnds(t *testing.T) {
 	h.awaitApp("playback spec/survey.wav")
 	h.playbackDone()
 	assertResults(t, h, "q:@success wait:@ended survey:@success bye:@hangup")
+	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable) {
+		t.Fatal("wait_bridge_end did not clear park_after_bridge")
+	}
 }
 
 func TestFlowRunRecordsHandoffAndSteps(t *testing.T) {
@@ -973,17 +1076,22 @@ func TestFlowRunRecordsHandoffAndSteps(t *testing.T) {
 	h.queue.awaitEnqueued(t)
 	h.queue.finish(nil)
 	assertResults(t, h, "q:@success")
-	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
-	if err != nil || len(runs) != 1 {
-		t.Fatalf("runs = %+v, err=%v", runs, err)
-	}
-	run := runs[0]
-	if run.Status != RunHandedOff || run.FlowID != "t" || run.FlowVersion != 1 {
+	var run *FlowRun
+	var steps []FlowRunStep
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 || runs[0].Status != RunHandedOff {
+			return false
+		}
+		run = &runs[0]
+		steps, err = h.flow.runStore.ListSteps(context.Background(), run.ID)
+		return err == nil && len(steps) == 1
+	})
+	if run.FlowID != "t" || run.FlowVersion != 1 {
 		t.Fatalf("run = %+v", run)
 	}
-	steps, err := h.flow.runStore.ListSteps(context.Background(), run.ID)
-	if err != nil || len(steps) != 1 || steps[0].NodeID != "q" || steps[0].Result != ResultSuccess {
-		t.Fatalf("steps = %+v, err=%v", steps, err)
+	if steps[0].NodeID != "q" || steps[0].Result != ResultSuccess {
+		t.Fatalf("steps = %+v", steps)
 	}
 }
 
@@ -1161,12 +1269,20 @@ func TestSubflowIsolatesScopeAndMapsOutputs(t *testing.T) {
 	h.awaitApp("playback spec/15626585645.wav")
 	h.playbackDone()
 	assertResults(t, h, "copy:@success ret:@success sub:@success play:@success bye:@hangup")
-	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
-	if err != nil || len(runs) != 1 || runs[0].FlowID != "parent" {
-		t.Fatalf("runs = %+v, err=%v", runs, err)
+	var run *FlowRun
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 || runs[0].Status != RunCompleted {
+			return false
+		}
+		run = &runs[0]
+		return true
+	})
+	if run.FlowID != "parent" {
+		t.Fatalf("run = %+v", run)
 	}
-	if len(runs[0].Frames) != 0 {
-		t.Fatalf("frames were not cleared: %+v", runs[0].Frames)
+	if len(run.Frames) != 0 {
+		t.Fatalf("frames were not cleared: %+v", run.Frames)
 	}
 }
 
@@ -1179,13 +1295,51 @@ func TestRecursiveSubflowSharesStepBudget(t *testing.T) {
 	  {"id":"bye","runnable":"hangup"}]}`)
 	h.call(flow)
 	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
-	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
-	if err != nil || len(runs) != 1 || runs[0].Status != RunMaxSteps {
-		t.Fatalf("runs = %+v, err=%v", runs, err)
+	var run FlowRun
+	var steps []FlowRunStep
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 || runs[0].Status != RunMaxSteps {
+			return false
+		}
+		run = runs[0]
+		steps, err = h.flow.runStore.ListSteps(context.Background(), run.ID)
+		return err == nil
+	})
+	if len(steps) > maxFlowSteps+maxSubflowDepth+4 {
+		t.Fatalf("steps = %d", len(steps))
 	}
-	steps, err := h.flow.runStore.ListSteps(context.Background(), runs[0].ID)
-	if err != nil || len(steps) > maxFlowSteps+maxSubflowDepth+4 {
-		t.Fatalf("steps = %d, err=%v", len(steps), err)
+}
+
+func TestSubflowFallbackDoesNotResetStepBudget(t *testing.T) {
+	child := mustCompile(t, `{
+	 "id":"child","name":"child","version":1,"start":"loop","fallback":"ret",
+	 "nodes":[
+	  {"id":"loop","runnable":"assignment","arguments":{"variable":"x","value":"1"},
+	   "transitions":[{"result":"@success","next":"loop"}]},
+	  {"id":"ret","runnable":"return"}]}`)
+	parent := mustCompile(t, `{
+	 "id":"parent","name":"parent","version":1,"start":"sub",
+	 "nodes":[
+	  {"id":"sub","runnable":"subflow","arguments":{"flow_id":"child","version":1},
+	   "transitions":[{"result":"@success","next":"sub"},{"result":"@error","next":"sub"}]}]}`)
+	h := newFlowHarness(t)
+	h.install(child)
+	h.call(parent)
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+	var run FlowRun
+	var steps []FlowRunStep
+	waitFor(t, 5*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 || runs[0].Status != RunMaxSteps {
+			return false
+		}
+		run = runs[0]
+		steps, err = h.flow.runStore.ListSteps(context.Background(), run.ID)
+		return err == nil
+	})
+	if limit := 2*maxFlowSteps + maxSubflowDepth + 8; len(steps) > limit {
+		t.Fatalf("steps = %d, want at most %d", len(steps), limit)
 	}
 }
 
@@ -1211,6 +1365,61 @@ func TestSubflowOutputsAreAtomicOnError(t *testing.T) {
 	h.call(parent)
 	h.awaitAPI(hangupCommand("NO_ANSWER"))
 	assertResults(t, h, "ret:@success sub:@error check:@true bye:@hangup")
+}
+
+func TestWaitBridgeEndEndsImmediatelyWhenNoBridgeRemains(t *testing.T) {
+	h := newFlowHarness(t)
+	h.reply("uuid_getvar leg-1 bridge_uuid", "_undef_")
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"wait",
+	 "nodes":[
+	  {"id":"wait","runnable":"wait_bridge_end","arguments":{"timeout_seconds":3600},
+	   "transitions":[{"result":"@ended","next":"survey"},{"result":"@timeout","next":"bad"}]},
+	  {"id":"survey","runnable":"playback","arguments":{"sound":"spec/survey.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bad","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.awaitApp("playback spec/survey.wav")
+	h.playbackDone()
+	assertResults(t, h, "wait:@ended survey:@success bye:@hangup")
+}
+
+func TestWaitBridgeEndArmsParkAfterBridgeForExistingBridge(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"wait",
+	 "nodes":[
+	  {"id":"wait","runnable":"wait_bridge_end","arguments":{"timeout_seconds":3600},
+	   "transitions":[{"result":"@ended","next":"survey"},{"result":"@timeout","next":"failed"}]},
+	  {"id":"survey","runnable":"playback","arguments":{"sound":"spec/survey.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"failed","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.tWait(func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil {
+			return false
+		}
+		for _, run := range runs {
+			if run.Status == RunWaiting && run.WaitKind == "bridge_end" {
+				return true
+			}
+		}
+		return false
+	})
+	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable+" true") {
+		t.Fatal("wait_bridge_end did not arm park_after_bridge")
+	}
+	unbridge := h.event("CHANNEL_UNBRIDGE")
+	unbridge.Set("Bridge-A-Unique-ID", testLeg)
+	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")
+	h.calls.HandleEvent(unbridge)
+	h.awaitApp("playback spec/survey.wav")
+	h.playbackDone()
+	assertResults(t, h, "wait:@ended survey:@success bye:@hangup")
+	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable) {
+		t.Fatal("wait_bridge_end did not clear park_after_bridge")
+	}
 }
 
 func TestWaitBridgeEndSeesUnbridgeDuringQueueWait(t *testing.T) {
@@ -1245,10 +1454,26 @@ func TestReturnInRootFlowDoesNotLeaveCallerParked(t *testing.T) {
 	 "nodes":[{"id":"ret","runnable":"return"}]}`))
 	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
 	assertResults(t, h, "ret:@success")
-	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
-	if err != nil || len(runs) != 1 || runs[0].Status != RunNoRoute {
-		t.Fatalf("runs = %+v, err=%v", runs, err)
-	}
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		return err == nil && len(runs) == 1 && runs[0].Status == RunNoRoute
+	})
+}
+
+func TestQueueCallerCloseIsCanceledByCallerHangup(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"q",
+	 "nodes":[
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	   "transitions":[{"result":"@timeout","next":"bad"},{"result":"@overflow","next":"bad"},{"result":"@error","next":"bad"}]},
+	  {"id":"bad","runnable":"hangup"}]}`))
+	h.queue.awaitEnqueued(t)
+	h.flow.CallClosed(testKey())
+	waitFor(t, 3*time.Second, func() bool {
+		return h.queue.canceled() && h.queue.cancelReason() == acd.CancelCallerHangup
+	})
+	h.awaitIdle()
 }
 
 func TestQueueDTMFExitsWaitAndRoutesDigit(t *testing.T) {
@@ -1313,4 +1538,82 @@ func TestFlowExportsReachQueueAndTransferLegs(t *testing.T) {
 	}
 	h2.connect.finish(nil)
 	assertResults(t, h2, "set:@success x:@success")
+}
+
+func TestSubflowRunFramesTrackCurrentNode(t *testing.T) {
+	child := mustCompile(t, `{
+	 "id":"child","name":"child","version":1,"start":"ask",
+	 "variables":[{"name":"name","default":""}],
+	 "nodes":[
+	  {"id":"ask","runnable":"input","arguments":{"sound":"spec/a.wav","store_variable":"name","min":1,"max":1},
+	   "transitions":[{"result":"@success","next":"ret"},{"result":"@timeout","next":"ret"},
+	    {"result":"@invalid","next":"ret"},{"result":"@error","next":"ret"}]},
+	  {"id":"ret","runnable":"return"}]}`)
+	parent := mustCompile(t, `{
+	 "id":"parent","name":"parent","version":1,"start":"sub",
+	 "variables":[{"name":"name","default":""}],
+	 "nodes":[
+	  {"id":"sub","runnable":"subflow","arguments":{
+	    "flow_id":"child","version":1,"outputs":{"name":"name"}},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	h := newFlowHarness(t)
+	h.install(child)
+	h.call(parent)
+	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/a.wav silence_stream://250 name ^[0-9*#]+$ 5000`)
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 {
+			return false
+		}
+		run := runs[0]
+		return run.CurrentNode == "sub" && len(run.Frames) == 1 &&
+			run.Frames[0].CurrentNode == "ask" && run.Frames[0].ReturnNode == "sub"
+	})
+	h.inputDone("success", "1")
+	assertResults(t, h, "ask:1 ret:@success sub:@success bye:@hangup")
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		return err == nil && len(runs) == 1 && runs[0].Status == RunCompleted && len(runs[0].Frames) == 0
+	})
+}
+
+func TestSpeakNodeUsesTTSAndExpandsText(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"set",
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"name","value":"张三"},
+	   "transitions":[{"result":"@success","next":"say"},{"result":"@error","next":"bye"}]},
+	  {"id":"say","runnable":"speak","arguments":{"engine":"tts_commandline","voice":"zh","text":"您好 ${name}"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.awaitApp("speak tts_commandline|zh|您好 张三")
+	h.speakDone()
+	assertResults(t, h, "set:@success say:@success bye:@hangup")
+
+	h2 := newFlowHarness(t)
+	h2.call(mustCompile(t, `{
+	 "id":"t2","name":"t2","version":1,"start":"say",
+	 "nodes":[
+	  {"id":"say","runnable":"speak","arguments":{"text":"hello"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h2.awaitApp("speak tts_commandline|zh|hello")
+	h2.speakFailed("TTS ERROR")
+	assertResults(t, h2, "say:@error bye:@hangup")
+}
+
+func TestSpeakRejectsInvalidExpandedText(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"say",
+	 "nodes":[
+	  {"id":"say","runnable":"speak","arguments":{"text":"${call.caller_name}"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	// testCallerName isn't set by the harness; use destination as empty? The
+	// caller name is empty, so an empty speech is rejected before FreeSWITCH.
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+	assertResults(t, h, "say:@error bye:@hangup")
 }

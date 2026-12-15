@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -549,5 +550,65 @@ func TestCompileExports(t *testing.T) {
 	 "nodes":[{"id":"a","runnable":"hangup"}]}`)
 	if flow == nil || len(lint.Errors) > 0 {
 		t.Fatalf("flow=%v errors=%s", flow, codes(lint.Errors))
+	}
+}
+
+func TestCompileWarnsVariablesMaybeUnset(t *testing.T) {
+	// The only path to b writes account on success; timeout/invalid/error go
+	// straight to bye, so b's template is always safe.
+	clean := `{"id":"x","name":"x","start":"a","nodes":[
+		{"id":"a","runnable":"input","arguments":{"sound":"spec/a.wav","store_variable":"account","min":1,"max":1},
+		 "transitions":[{"result":"1","next":"b"},{"result":"@timeout","next":"bye"},
+		  {"result":"@invalid","next":"bye"},{"result":"@error","next":"bye"}]},
+		{"id":"b","runnable":"playback","arguments":{"sound":"spec/${account}.wav"},
+		 "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+		{"id":"bye","runnable":"hangup"}]}`
+	_, lint := compileDef(t, clean)
+	if hasCode(lint.Warnings, "VARIABLE_MAY_BE_UNSET") {
+		t.Fatalf("unexpected warning: %s", codes(lint.Warnings))
+	}
+
+	// When a failure path also reaches b without writing account, the
+	// reference is not definitely assigned.
+	risky := strings.Replace(clean, `{"result":"@timeout","next":"bye"}`, `{"result":"@timeout","next":"b"}`, 1)
+	_, lint = compileDef(t, risky)
+	if !hasCode(lint.Warnings, "VARIABLE_MAY_BE_UNSET") {
+		t.Fatalf("warnings = %s, want VARIABLE_MAY_BE_UNSET", codes(lint.Warnings))
+	}
+}
+
+func TestCompileWarnsExportMaybeUnset(t *testing.T) {
+	def := `{"id":"x","name":"x","start":"a",
+	 "variables":[{"name":"account"}],
+	 "exports":[{"variable":"account","name":"cc_var_account"}],
+	 "nodes":[
+	  {"id":"a","runnable":"input","arguments":{"sound":"spec/a.wav","store_variable":"account","min":1,"max":1},
+	   "transitions":[{"result":"1","next":"q"},{"result":"@timeout","next":"q"},
+	    {"result":"@invalid","next":"q"},{"result":"@error","next":"q"}]},
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	   "transitions":[{"result":"@timeout","next":"bye"},{"result":"@overflow","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	_, lint := compileDef(t, def)
+	if !hasCode(lint.Warnings, "EXPORT_MAY_BE_UNSET") {
+		t.Fatalf("warnings = %s, want EXPORT_MAY_BE_UNSET", codes(lint.Warnings))
+	}
+}
+
+func TestCompileWarnsHandoffIntoMediaNode(t *testing.T) {
+	const template = `{"id":"x","name":"x","start":"q","nodes":[
+	 {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	  "transitions":[{"result":"@success","next":"next"},{"result":"@timeout","next":"bye"},
+	   {"result":"@overflow","next":"bye"},{"result":"@error","next":"bye"}]},
+	 {"id":"next","runnable":"%s"%s},
+	 {"id":"bye","runnable":"hangup"}]}`
+	bad := fmt.Sprintf(template, "playback", `,"arguments":{"sound":"spec/a.wav"},"transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]`)
+	_, lint := compileDef(t, bad)
+	if !hasCode(lint.Warnings, "HANDOFF_MEDIA_NODE") {
+		t.Fatalf("warnings = %s, want HANDOFF_MEDIA_NODE", codes(lint.Warnings))
+	}
+	good := fmt.Sprintf(template, "wait_bridge_end", `,"transitions":[{"result":"@ended","next":"bye"},{"result":"@timeout","next":"bye"}]`)
+	_, lint = compileDef(t, good)
+	if hasCode(lint.Warnings, "HANDOFF_MEDIA_NODE") {
+		t.Fatalf("unexpected warning: %s", codes(lint.Warnings))
 	}
 }

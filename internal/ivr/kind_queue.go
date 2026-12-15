@@ -80,6 +80,21 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 		run.Warn("queue export failed", "queue_name", name, "error", err)
 		return Step{Result: ResultError}, nil
 	}
+	postBridge := run.ContinuesAfterBridge()
+	if postBridge {
+		if err := armParkAfterBridge(run); err != nil {
+			run.Warn("queue park after bridge setup failed", "queue_name", name, "error", err)
+			return Step{Result: ResultError}, nil
+		}
+	}
+	// Clear the marker on every path that does not reach the bridge. A
+	// successful bridge keeps it armed for wait_bridge_end to clear.
+	clearPark := postBridge
+	defer func() {
+		if clearPark {
+			disarmParkAfterBridge(run)
+		}
+	}()
 	done := make(chan error, 1)
 	handle, err := queue.Enqueue(run.Context(), acd.Request{
 		CallKey:     run.Key(),
@@ -107,8 +122,13 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 	run.SetWait("queue_wait", map[string]string{"queue_name": name}, wait+queueWaitMargin)
 	completion, digit, err := awaitQueue(run, done, wait+queueWaitMargin, args.DTMF)
 	if err != nil {
-		cancelQueue(handle, cancelReason(err))
+		cancelQueue(handle, cancelReason(run, err))
 		run.ClearWait()
+		// A hung-up caller has no leg left to clear; the variable dies with
+		// the channel.
+		if errors.Is(err, ErrHungUp) {
+			clearPark = false
+		}
 		if errors.Is(err, ErrWatchdog) {
 			run.Warn("queue node timed out", "queue_name", name)
 			return Step{Result: ResultTimeout}, nil
@@ -128,6 +148,9 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 	run.ClearWait()
 	switch {
 	case completion == nil:
+		// Keep the marker armed: wait_bridge_end will clear it after the
+		// bridge ends.
+		clearPark = false
 		run.Info("queue connected", "queue_name", name)
 		return Step{Result: ResultSuccess}, nil
 	case errors.Is(completion, acd.ErrQueueTimeout):
@@ -200,8 +223,8 @@ func enqueueOutcome(run *Run, name string, err error) Step {
 	return Step{Result: ResultError}
 }
 
-func cancelReason(err error) acd.CancelReason {
-	if errors.Is(err, ErrHungUp) {
+func cancelReason(run *Run, err error) acd.CancelReason {
+	if errors.Is(err, ErrHungUp) || run.actor.ended.Load() {
 		return acd.CancelCallerHangup
 	}
 	return acd.CancelByFlow

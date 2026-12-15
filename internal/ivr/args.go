@@ -471,6 +471,9 @@ var patterns = map[string]func(string) error{
 	"domain":     validatePattern(domainPattern, "has an invalid format"),
 	"context":    validatePattern(contextPattern, "has an invalid format"),
 	"cause":      validateCause,
+	"tts_engine": validatePattern(ttsEnginePattern, "must match [A-Za-z0-9_.-]{1,32}"),
+	"tts_voice":  validatePattern(ttsVoicePattern, "must match [A-Za-z0-9_.:+-]{1,64}"),
+	"speech":     validateSpeech,
 	"flow_id":    validatePattern(regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`), "must match [a-z0-9][a-z0-9_-]{0,63}"),
 }
 

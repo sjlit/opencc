@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -146,24 +147,166 @@ func queueRefs(def *ivr.FlowDef) []queueRef {
 	return refs
 }
 
+type subflowRef struct {
+	nodeID  string
+	flowID  string
+	version int
+	inputs  map[string]string
+	outputs map[string]string
+}
+
+// subflowRefs lists subflow nodes whose target contract can be checked
+// against the store. Malformed arguments are left to Compile.
+func subflowRefs(def *ivr.FlowDef) []subflowRef {
+	var refs []subflowRef
+	for _, node := range def.Nodes {
+		if node.Runnable != "subflow" || len(node.Arguments) == 0 {
+			continue
+		}
+		var args struct {
+			FlowID  string            `json:"flow_id"`
+			Version int               `json:"version"`
+			Inputs  map[string]string `json:"inputs"`
+			Outputs map[string]string `json:"outputs"`
+		}
+		if json.Unmarshal(node.Arguments, &args) != nil || strings.TrimSpace(args.FlowID) == "" {
+			continue
+		}
+		refs = append(refs, subflowRef{
+			nodeID: node.ID, flowID: strings.TrimSpace(args.FlowID), version: args.Version,
+			inputs: args.Inputs, outputs: args.Outputs,
+		})
+	}
+	return refs
+}
+
+// flowVariables lists the variables a stored flow definition declares or
+// writes somewhere in its nodes.
+func flowVariables(def *ivr.FlowDef) map[string]bool {
+	vars := make(map[string]bool)
+	for _, decl := range def.Variables {
+		if decl.Name != "" {
+			vars[decl.Name] = true
+		}
+	}
+	for _, node := range def.Nodes {
+		if len(node.Arguments) == 0 {
+			continue
+		}
+		switch node.Runnable {
+		case "input":
+			var args struct {
+				StoreVariable string `json:"store_variable"`
+			}
+			if json.Unmarshal(node.Arguments, &args) == nil {
+				name := args.StoreVariable
+				if name == "" {
+					name = "result"
+				}
+				vars[name] = true
+			}
+		case "assignment":
+			var args struct {
+				Variable string `json:"variable"`
+			}
+			if json.Unmarshal(node.Arguments, &args) == nil && args.Variable != "" {
+				vars[args.Variable] = true
+			}
+		case "queue":
+			var args struct {
+				DTMF         bool   `json:"dtmf"`
+				DTMFVariable string `json:"dtmf_variable"`
+			}
+			if json.Unmarshal(node.Arguments, &args) == nil && args.DTMF {
+				name := args.DTMFVariable
+				if name == "" {
+					name = "dtmf_digit"
+				}
+				vars[name] = true
+			}
+		case "subflow":
+			var args struct {
+				Outputs map[string]string `json:"outputs"`
+			}
+			if json.Unmarshal(node.Arguments, &args) == nil {
+				for name := range args.Outputs {
+					vars[name] = true
+				}
+			}
+		}
+	}
+	return vars
+}
+
 // compileFlow compiles a definition, then adds the findings that need the
-// store: every queue a flow names must exist in its domain.
+// store: referenced queues and subflows must exist in the caller's domain.
 func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDef) (ivr.LintResult, error) {
 	_, lint := ivr.Compile(def)
-	if s.queues == nil {
-		return lint, nil
-	}
-	for _, ref := range queueRefs(def) {
-		if _, err := s.queues.LoadQueue(ctx, domain, ref.name); err != nil {
-			if errors.Is(err, acd.ErrQueueNotFound) {
-				lint.Errors = append(lint.Errors, ivr.Issue{
-					NodeID:  ref.nodeID,
-					Code:    "QUEUE_NOT_FOUND",
-					Message: fmt.Sprintf("queue %q not found", ref.name),
-				})
-				continue
+	if s.queues != nil {
+		for _, ref := range queueRefs(def) {
+			if _, err := s.queues.LoadQueue(ctx, domain, ref.name); err != nil {
+				if errors.Is(err, acd.ErrQueueNotFound) {
+					lint.Errors = append(lint.Errors, ivr.Issue{
+						NodeID:  ref.nodeID,
+						Code:    "QUEUE_NOT_FOUND",
+						Message: fmt.Sprintf("queue %q not found", ref.name),
+					})
+					continue
+				}
+				return lint, err
 			}
-			return lint, err
+		}
+	}
+	if s.flows != nil {
+		for _, ref := range subflowRefs(def) {
+			var child *ivr.FlowDef
+			if ref.flowID == def.ID {
+				child = def
+			} else {
+				item, err := s.flows.LoadFlowVersion(ctx, domain, ref.flowID, ref.version)
+				if err != nil {
+					if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
+						lint.Errors = append(lint.Errors, ivr.Issue{
+							NodeID:  ref.nodeID,
+							Code:    "SUBFLOW_NOT_FOUND",
+							Message: fmt.Sprintf("subflow %q (version %d) not found", ref.flowID, ref.version),
+						})
+						continue
+					}
+					return lint, err
+				}
+				child = &item.Definition
+			}
+			childVars := flowVariables(child)
+			inputNames := make([]string, 0, len(ref.inputs))
+			for name := range ref.inputs {
+				inputNames = append(inputNames, name)
+			}
+			sort.Strings(inputNames)
+			for _, name := range inputNames {
+				if !childVars[name] {
+					lint.Warnings = append(lint.Warnings, ivr.Issue{
+						NodeID:  ref.nodeID,
+						Code:    "SUBFLOW_INPUT_UNKNOWN",
+						Message: fmt.Sprintf("subflow %q has no variable %q for input", ref.flowID, name),
+					})
+				}
+			}
+			outputNames := make([]string, 0, len(ref.outputs))
+			for caller := range ref.outputs {
+				outputNames = append(outputNames, caller)
+			}
+			sort.Strings(outputNames)
+			for _, caller := range outputNames {
+				childName := ref.outputs[caller]
+				if !childVars[childName] {
+					lint.Errors = append(lint.Errors, ivr.Issue{
+						NodeID:  ref.nodeID,
+						Code:    "SUBFLOW_OUTPUT_UNKNOWN",
+						Message: fmt.Sprintf("subflow %q has no variable %q for output %q", ref.flowID, childName, caller),
+					})
+				}
+			}
 		}
 	}
 	return lint, nil

@@ -21,6 +21,12 @@ type FlowProvider interface {
 	LoadFlow(ctx context.Context, domain, flowID string, version int) (*FlowDef, error)
 }
 
+// ActiveFlowResolver resolves the currently published version of a flow
+// without loading its definition. The store's ConfigSnapshot implements it.
+type ActiveFlowResolver interface {
+	ResolveFlowActive(ctx context.Context, domain, flowID string) (int, bool)
+}
+
 type FlowSink interface {
 	Enqueue(record cdr.FlowRecord)
 }
@@ -40,6 +46,22 @@ type Option func(*Manager)
 func WithFlowProvider(provider FlowProvider) Option {
 	return func(m *Manager) {
 		m.provider = provider
+	}
+}
+
+func WithActiveFlowResolver(resolver ActiveFlowResolver) Option {
+	return func(m *Manager) {
+		m.activeResolver = resolver
+	}
+}
+
+// WithFlowCacheSize bounds the number of compiled flow versions kept in
+// memory. Running actors keep their own references after eviction.
+func WithFlowCacheSize(size int) Option {
+	return func(m *Manager) {
+		if size > 0 {
+			m.flowCacheSize = size
+		}
 	}
 }
 
@@ -89,27 +111,30 @@ func WithFlowRunStore(store FlowRunStore) Option {
 // Manager owns all per-call Flow Actors. It is wired into telephony.Manager as
 // a CallEventSink and starts a flow when a call with cc_flow_id parks.
 type Manager struct {
-	ctx           context.Context
-	calls         *telephony.Manager
-	nodes         *esl.NodeManager
-	logger        *slog.Logger
-	provider      FlowProvider
-	flowSink      FlowSink
-	connect       ConnectService
-	queue         QueueService
-	session       Session
-	defaultDomain string
+	ctx            context.Context
+	calls          *telephony.Manager
+	nodes          *esl.NodeManager
+	logger         *slog.Logger
+	provider       FlowProvider
+	activeResolver ActiveFlowResolver
+	flowSink       FlowSink
+	connect        ConnectService
+	queue          QueueService
+	session        Session
+	defaultDomain  string
 
 	mutex    sync.Mutex
 	actors   map[telephony.CallKey]*Actor
 	starting map[telephony.CallKey]struct{}
 	closed   bool
 
-	runStore FlowRunStore
-	runRetry *runRetrier
+	runStore  FlowRunStore
+	runWriter *runWriter
 
-	flowMutex sync.RWMutex
-	flows     map[flowKey]*Flow
+	flowMutex     sync.Mutex
+	flows         *flowCache
+	activeFlows   map[flowKey]activeFlowResolution
+	flowCacheSize int
 }
 
 type flowKey struct {
@@ -118,25 +143,32 @@ type flowKey struct {
 	version int
 }
 
+type activeFlowResolution struct {
+	version int
+	expires time.Time
+}
+
 func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...Option) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	m := &Manager{
-		ctx:      ctx,
-		calls:    calls,
-		nodes:    nodes,
-		logger:   logger,
-		actors:   make(map[telephony.CallKey]*Actor),
-		starting: make(map[telephony.CallKey]struct{}),
-		flows:    make(map[flowKey]*Flow),
-		runStore: newMemoryRunStore(),
-		session:  eslSession{},
+		ctx:           ctx,
+		calls:         calls,
+		nodes:         nodes,
+		logger:        logger,
+		actors:        make(map[telephony.CallKey]*Actor),
+		starting:      make(map[telephony.CallKey]struct{}),
+		flowCacheSize: defaultFlowCacheSize,
+		activeFlows:   make(map[flowKey]activeFlowResolution),
+		runStore:      newMemoryRunStore(),
+		session:       eslSession{},
 	}
 	for _, opt := range opts {
 		opt(m)
 	}
-	m.runRetry = newRunRetrier(m.runStore, m.logger)
+	m.flows = newFlowCache(m.flowCacheSize)
+	m.runWriter = newRunWriter(m.runStore, m.logger)
 	if m.defaultDomain == "" {
 		m.defaultDomain = telephony.DefaultDomain
 	}
@@ -276,7 +308,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		// call must still prevent replaying the same flow binding after a
 		// handoff.
 		if loaded, loadErr := m.runStore.LoadActiveRun(ioCtx, key.Node, key.ID); loadErr == nil {
-			if pending := m.runRetry.lookup(loaded.ID); pending != nil {
+			if pending := m.runWriter.lookup(loaded.ID); pending != nil {
 				loaded = pending
 			}
 			if loaded.Status.IsTerminal() {
@@ -350,7 +382,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 // otherwise the durable row. A failed terminal persist is still pending in
 // memory and must win over the older running row in the store.
 func (m *Manager) loadRunKnown(ctx context.Context, runID string) (*FlowRun, error) {
-	if pending := m.runRetry.lookup(runID); pending != nil {
+	if pending := m.runWriter.lookup(runID); pending != nil {
 		return pending, nil
 	}
 	return m.runStore.GetRun(ctx, runID)
@@ -372,18 +404,26 @@ func callAttributes(park *esl.Event, id, domain string) CallAttributes {
 }
 
 // loadFlow returns the compiled flow for a domain. Running actors keep their
-// compiled flow; only new calls load again.
+// compiled flow; only new calls load again. A zero version resolves the active
+// release through the resolver when available, with a short-lived fallback
+// cache for providers that only expose LoadFlow.
 func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	domain = telephony.NormalizeDomain(domain)
 	if domain == "" {
 		domain = m.defaultDomain
 	}
+	requestedActive := version <= 0
+	if requestedActive {
+		if active, ok := m.resolveActiveFlow(domain, flowID); ok {
+			version = active
+		}
+	}
 	if version > 0 {
 		key := flowKey{domain: domain, id: flowID, version: version}
-		m.flowMutex.RLock()
-		cached, ok := m.flows[key]
-		m.flowMutex.RUnlock()
-		if ok {
+		m.flowMutex.Lock()
+		cached := m.flows.get(key)
+		m.flowMutex.Unlock()
+		if cached != nil {
 			return cached, nil
 		}
 	}
@@ -432,9 +472,51 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	}
 	key := flowKey{domain: domain, id: flow.ID, version: flow.Version}
 	m.flowMutex.Lock()
-	m.flows[key] = flow
+	m.flows.put(key, flow)
+	if requestedActive {
+		m.cacheActiveFlowLocked(domain, flowID, flow.Version)
+	}
 	m.flowMutex.Unlock()
 	return flow, nil
+}
+
+// activeFlowResolutionTTL bounds how long a provider-only active lookup may
+// reuse a version without a resolver. Deployments wire ConfigSnapshot as the
+// resolver, which updates immediately on publish.
+var activeFlowResolutionTTL = time.Second
+
+func (m *Manager) resolveActiveFlow(domain, flowID string) (int, bool) {
+	if m.activeResolver != nil {
+		if active, ok := m.activeResolver.ResolveFlowActive(m.ctx, domain, flowID); ok && active > 0 {
+			return active, true
+		}
+	}
+	m.flowMutex.Lock()
+	defer m.flowMutex.Unlock()
+	entry, ok := m.activeFlows[flowKey{domain: domain, id: flowID}]
+	if !ok {
+		return 0, false
+	}
+	if time.Now().After(entry.expires) {
+		delete(m.activeFlows, flowKey{domain: domain, id: flowID})
+		return 0, false
+	}
+	return entry.version, true
+}
+
+func (m *Manager) cacheActiveFlowLocked(domain, flowID string, version int) {
+	now := time.Now()
+	if len(m.activeFlows) >= 1024 {
+		for key, entry := range m.activeFlows {
+			if now.After(entry.expires) {
+				delete(m.activeFlows, key)
+			}
+		}
+	}
+	m.activeFlows[flowKey{domain: domain, id: flowID}] = activeFlowResolution{
+		version: version,
+		expires: now.Add(activeFlowResolutionTTL),
+	}
 }
 
 func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {
@@ -500,5 +582,5 @@ func (m *Manager) Close() {
 				"call_id", actor.key.ID, "node", actor.key.Node)
 		}
 	}
-	m.runRetry.close(2 * time.Second)
+	m.runWriter.close(2 * time.Second)
 }

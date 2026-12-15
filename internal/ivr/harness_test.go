@@ -60,6 +60,7 @@ type flowHarness struct {
 	running map[string]string // leg -> the application it is executing
 	tokens  map[string]string // leg -> its current execution token
 	failing map[string]error  // api command prefix -> error to answer with
+	replies map[string]string // api command prefix -> response
 	// rejectExecute makes FreeSWITCH refuse every application.
 	rejectExecute bool
 	// holdBreak keeps uuid_break from producing the completion event.
@@ -85,6 +86,7 @@ func newFlowHarness(t *testing.T, opts ...Option) *flowHarness {
 		running: make(map[string]string),
 		tokens:  make(map[string]string),
 		failing: make(map[string]error),
+		replies: make(map[string]string),
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	server.APIHandler = h.api
@@ -140,7 +142,7 @@ func mustCompile(t *testing.T, definition string) *Flow {
 // install makes flow the compiled version the manager loads.
 func (h *flowHarness) install(flow *Flow) {
 	h.flow.flowMutex.Lock()
-	h.flow.flows[flowKey{domain: testDomain, id: flow.ID, version: flow.Version}] = flow
+	h.flow.flows.put(flowKey{domain: testDomain, id: flow.ID, version: flow.Version}, flow)
 	h.flow.flowMutex.Unlock()
 }
 
@@ -181,19 +183,27 @@ func (h *flowHarness) api(command string) (string, error) {
 			return "", err
 		}
 	}
+	for prefix, reply := range h.replies {
+		if strings.HasPrefix(command, prefix) {
+			h.mutex.Unlock()
+			return reply, nil
+		}
+	}
 	fields := strings.Fields(command)
 	switch {
 	case strings.HasPrefix(command, "uuid_setvar ") && len(fields) == 4 && fields[2] == execTokenVariable:
 		h.tokens[fields[1]] = fields[3]
 	case strings.HasPrefix(command, "uuid_break ") && len(fields) == 3 && h.running[fields[1]] != "":
 		running, token := h.running[fields[1]], h.tokens[fields[1]]
-		if strings.Fields(running)[0] == "playback" && !h.holdBreak {
-			// uuid_break ends a playback at once. It does not end digit
+		if app := strings.Fields(running)[0]; (app == "playback" || app == "speak") && !h.holdBreak {
+			// uuid_break ends a playback/speak at once. It does not end digit
 			// collection, which keeps running.
 			h.running[fields[1]] = ""
 			h.mutex.Unlock()
-			h.emitPlaybackStop(token, "break")
-			h.emitComplete("playback", token, nil)
+			if app == "playback" {
+				h.emitPlaybackStop(token, "break")
+			}
+			h.emitComplete(app, token, nil)
 			return "+OK", nil
 		}
 	case strings.HasPrefix(command, "uuid_recv_dtmf ") && len(fields) == 3 && h.running[fields[1]] != "":
@@ -311,6 +321,12 @@ func (h *flowHarness) inputDone(readResult, digits string) {
 	h.emitComplete("play_and_get_digits", token, fields)
 }
 
+func (h *flowHarness) reply(prefix, response string) {
+	h.mutex.Lock()
+	h.replies[prefix] = response
+	h.mutex.Unlock()
+}
+
 func (h *flowHarness) fail(prefix string, err error) {
 	h.mutex.Lock()
 	h.failing[prefix] = err
@@ -369,14 +385,29 @@ func (h *flowHarness) awaitAPI(prefix string) {
 
 func (h *flowHarness) awaitApp(app string) {
 	h.t.Helper()
+	h.awaitAppCount(app, 1)
+}
+
+// awaitAppCount waits until app has been executed at least count times.
+func (h *flowHarness) awaitAppCount(app string, count int) {
+	h.t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if slices.Contains(h.executedApps(), app) {
+		apps := h.executedApps()
+		if slices.ContainsFunc([]string{app}, func(string) bool {
+			n := 0
+			for _, got := range apps {
+				if got == app {
+					n++
+				}
+			}
+			return n >= count
+		}) {
 			return
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	h.t.Fatalf("FreeSWITCH never ran %q; it ran %q and got %q", app, h.executedApps(), h.apiCommands())
+	h.t.Fatalf("FreeSWITCH never ran %q %d times; it ran %q and got %q", app, count, h.executedApps(), h.apiCommands())
 }
 
 func (h *flowHarness) tWait(condition func() bool) {
@@ -602,3 +633,19 @@ func (c *fakeConnectService) sentRequest() telephony.ConnectRequest {
 }
 
 var errFakeCommand = errors.New("-ERR command failed")
+
+func (h *flowHarness) speakDone() {
+	h.mutex.Lock()
+	token := h.tokens[testLeg]
+	h.running[testLeg] = ""
+	h.mutex.Unlock()
+	h.emitComplete("speak", token, map[string]string{"Application-Response": "OK"})
+}
+
+func (h *flowHarness) speakFailed(response string) {
+	h.mutex.Lock()
+	token := h.tokens[testLeg]
+	h.running[testLeg] = ""
+	h.mutex.Unlock()
+	h.emitComplete("speak", token, map[string]string{"Application-Response": response})
+}
