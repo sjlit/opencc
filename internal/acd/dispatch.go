@@ -75,43 +75,95 @@ func (p *workerPool) close() {
 	p.closeOnce.Do(func() { close(p.queue) })
 }
 
-// dispatch offers agents to queued callers head-first until the head cannot
-// get an agent or the offer pool is full. FIFO order is preserved: a head
-// that cannot be served blocks the queue rather than being skipped.
-func (s *actorState) dispatch(qk queueKey) {
+type dispatchOutcome uint8
+
+const (
+	dispatchIdle dispatchOutcome = iota
+	dispatchProgress
+	dispatchNoAgent
+	dispatchPoolFull
+)
+
+// dispatchOne tries to offer an agent to the head of one queue. It never
+// blocks: offer submission runs in the offer pool.
+func (s *actorState) dispatchOne(qk queueKey) dispatchOutcome {
 	if s.closed {
-		return
+		return dispatchIdle
 	}
 	qs := s.queues[qk]
 	if qs == nil || qs.def == nil || !qs.def.Enabled {
-		return
+		return dispatchIdle
 	}
-	for {
-		front := qs.waiters.Front()
-		if front == nil {
-			return
-		}
-		w := front.Value.(*waiter)
-		if time.Until(w.deadline) <= 0 {
-			s.finish(w, QueueAttemptTimeout, ErrQueueTimeout, faultNone)
-			continue
-		}
-		if !s.m.offers.reserve() {
-			return // pool full: next tick or offer result retries
-		}
-		agent, ok := s.pick(qs, w)
-		if !ok {
-			s.m.offers.release()
-			return
-		}
-		s.offer(qs, w, agent)
+	front := qs.waiters.Front()
+	if front == nil {
+		return dispatchIdle
 	}
+	w := front.Value.(*waiter)
+	if time.Until(w.deadline) <= 0 {
+		s.finish(w, QueueAttemptTimeout, ErrQueueTimeout, faultNone)
+		return dispatchProgress
+	}
+	if !s.m.offers.reserve() {
+		return dispatchPoolFull // pool full: next tick or offer result retries
+	}
+	agent, ok := s.pick(qs, w)
+	if !ok {
+		s.m.offers.release()
+		return dispatchNoAgent
+	}
+	s.offer(qs, w, agent)
+	return dispatchProgress
 }
 
+// dispatchAll assigns agents in global arrival order across queues. At each
+// step it considers queues sorted by their head caller's arrival sequence,
+// skips a head that currently has no eligible agent, and stops once no queue
+// can make progress. This makes a shared idle agent go to the oldest caller
+// that can actually use it, rather than to whichever queue a map iteration
+// visited first.
 func (s *actorState) dispatchAll() {
-	for qk, qs := range s.queues {
-		if qs != nil && qs.waiters.Len() > 0 {
-			s.dispatch(qk)
+	type readyQueue struct {
+		key    queueKey
+		oldest uint64
+	}
+	for {
+		ready := make([]readyQueue, 0, len(s.queues))
+		for qk, qs := range s.queues {
+			if qs == nil {
+				continue
+			}
+			front := qs.waiters.Front()
+			if front == nil {
+				continue
+			}
+			ready = append(ready, readyQueue{key: qk, oldest: front.Value.(*waiter).seq})
+		}
+		if len(ready) == 0 {
+			return
+		}
+		sort.Slice(ready, func(i, j int) bool {
+			if ready[i].oldest != ready[j].oldest {
+				return ready[i].oldest < ready[j].oldest
+			}
+			if ready[i].key.Domain != ready[j].key.Domain {
+				return ready[i].key.Domain < ready[j].key.Domain
+			}
+			return ready[i].key.Name < ready[j].key.Name
+		})
+		progressed := false
+		for _, q := range ready {
+			switch s.dispatchOne(q.key) {
+			case dispatchProgress:
+				progressed = true
+			case dispatchPoolFull:
+				return
+			}
+			if progressed {
+				break // re-sort: this queue's head may have changed
+			}
+		}
+		if !progressed {
+			return
 		}
 	}
 }

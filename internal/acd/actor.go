@@ -130,6 +130,7 @@ type actorState struct {
 	restartCalls map[telephony.CallKey]time.Time
 	domainWait   map[string]int // live waiters (queued + offering) per domain
 	reloadGen    uint64         // last applied ReloadAll generation (0 = none yet)
+	nextWaitSeq  uint64         // global arrival sequence for queued callers
 	lastSweep    time.Time
 	closed       bool
 }
@@ -292,8 +293,9 @@ func (s *actorState) enqueue(msg message) reply {
 		return reply{err: ErrQueueFull}
 	}
 	now := time.Now()
+	s.nextWaitSeq++
 	w := &waiter{
-		id: msg.id, attemptID: uuid.NewString(), req: *req, phase: phaseQueued,
+		id: msg.id, seq: s.nextWaitSeq, attemptID: uuid.NewString(), req: *req, phase: phaseQueued,
 		enqueuedAt: now, deadline: now.Add(maxWait),
 		maxWait: maxWait, serviceLevel: def.ServiceLevelTarget,
 		moh: queueMediaSound(def.MOH), ttsEngine: def.TTSEngine, ttsVoice: def.TTSVoice,
@@ -314,13 +316,29 @@ func (s *actorState) enqueue(msg message) reply {
 		"call_id", req.CallKey.ID, "queue_attempt_id", w.attemptID,
 		"queue_name", req.QueueName, "members", len(def.Members), "strategy", def.Strategy,
 		"max_wait", maxWait)
-	s.dispatch(msg.qk)
+	s.dispatchAll()
 	return reply{}
+}
+
+// insertOrdered puts w into the waiting list according to its arrival
+// sequence. Retries keep the original sequence, so they cannot jump ahead of
+// callers that have already waited longer.
+func (s *actorState) insertOrdered(w *waiter, qs *queueState) {
+	for e := qs.waiters.Front(); e != nil; e = e.Next() {
+		other := e.Value.(*waiter)
+		if other.seq > w.seq {
+			w.element = qs.waiters.InsertBefore(w, e)
+			return
+		}
+	}
+	w.element = qs.waiters.PushBack(w)
 }
 
 // attach registers a waiter in every actor index. detach is its inverse.
 func (s *actorState) attach(w *waiter, qs *queueState) {
-	w.element = qs.waiters.PushBack(w)
+	if w.element == nil {
+		s.insertOrdered(w, qs)
+	}
 	s.waiters[w.id] = w
 	qs.live[w.id] = w
 	set := s.byCall[w.req.CallKey]
@@ -393,7 +411,7 @@ func (s *actorState) applyQueue(def *QueueDefinition) {
 		s.releaseQueue(qs, QueueAttemptUnavailable, ErrQueueUnavailable, faultPlatform)
 		return
 	}
-	s.dispatch(qk)
+	s.dispatchAll()
 }
 
 func (s *actorState) removeQueue(qk queueKey) {

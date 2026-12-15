@@ -276,17 +276,22 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - ACD 核心是单一 actor goroutine 独占全部队列/waiter 状态（无锁）：调用方通过
   无界信箱投递消息（请求-应答），全局事件循环的 sink 只投递不处理；
   `Connect` 在固定 offer 工作池中执行，媒体命令在按 CallKey 哈希的媒体池中
-  执行（同一 call 保序、不同 call 并行）；
+  执行（同一 call 保序、不同 call 并行）；flow `OnDone` 回调与队列 attempt
+  sink 在 actor 外的独立执行器中运行，回调阻塞或 panic 不会卡住调度；
 - waiter 收尾只有一个入口 `finish`：先记录结果（`answered`/`abandoned`/
   `canceled`/`timeout`/`unavailable`/`node_restart`/`overflow`），等停媒体
   （`uuid_break`）结果确认后才回调 flow。offer 失败按归因计账：坐席未接记
   missed 并冷却一个 `retry_delay`，主叫离开不罚，等待到期/flow 结束/平台
   故障只冷却不计 missed；`longest_idle_agent` 按坐席 `idleSince`（可再次
   接单时刻）排序，`round_robin` 游标索引固定成员表；
+- 每个队列内部按全局到达序号 FIFO；并发 offer 失败重排时保留原到达序号，
+  不会因为重试而插队。多个队列共享空闲坐席时按各队首 caller 的全局到达
+  顺序仲裁：最早等待且当前可服务的队首先分配，避免 map 遍历顺序决定归属；
 - 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
   flow 节点只引用队列名，修改成员不需要改 flow；但 ACD 内存中的定义才是
-  调度依据：启动时用配置快照种子加载，写库后 `ReloadQueue` 单个刷新，
-  配置恢复/重载用 `ReloadAll` 全量替换（带快照代次，旧视图不会复活已删队列），
+  调度依据：启动时用配置快照种子加载，写库后 `ReloadQueue` 单个刷新（读取和
+  应用串行化，避免并发删除后被旧加载结果复活），配置恢复/重载用 `ReloadAll`
+  全量替换（带快照代次，旧视图不会复活已删队列），
   `Enqueue` 不读库；等待中的 caller 保留原 deadline；队列删除/禁用会释放
   等待者并记 `unavailable`，flow 走 `@error`（只有队列满才是 `@overflow`）；
 - `GET /api/v1/queues/{name}/state` 返回实时快照：waiting、最长
@@ -294,12 +299,13 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   计数；计数是进程内累计，重启后归零；
 - 等待音乐已接入：默认 `local_stream://default`，每队列可配 `moh`，`none` 关闭；
 - TTS 排位播报已接入：`announce_interval`、`tts_engine/tts_voice`、
-  `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；
+  `announce_template`；播报前暂停 MOH，播报结束（`PLAYBACK_STOP` 或时长兜底）恢复；统计中
+  `abandoned` 只表示 caller 挂断或呼叫结束，flow 取消/平台关闭计入 `canceled`；
 - 坐席应答/取消时会取消 TTS 定时器并发送无条件停止媒体命令，避免 TTS 进入 bridge；
 - 当前按单 FS/数据库 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；多节点不属于当前生产边界
   （见 `docs/deployment-boundaries.md`）；
-- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/timeout/overflow/unavailable）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
+- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/canceled/timeout/overflow/unavailable/node_restart）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由

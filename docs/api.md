@@ -683,6 +683,7 @@ GET /api/v1/queues/{name}/state
     "enqueued": 9,
     "answered": 5,
     "abandoned": 1,
+    "canceled": 0,
     "timeout": 2,
     "overflow": 1,
     "unavailable": 0,
@@ -695,7 +696,7 @@ GET /api/v1/queues/{name}/state
 - `max_waiting_calls` 是当前生效的等待上限（`0` 自动值解析后的结果；`-1` 表示不限制）；
 - `assigned_agents` 是当前分配给该队列的坐席数，包含振铃中和已桥接；
 - `agents.total` 只统计 enabled 的队列成员；`available` 表示当前可被 ACD 分配；
-- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；`unavailable` 记录等待中队列被禁用/删除释放的等待者，不计入 `overflow`；
+- `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；`canceled` 记录 flow 取消或平台关闭导致的未接通结束，单独计数不并入 `abandoned`；`unavailable` 记录等待中队列被禁用/删除释放的等待者，不计入 `overflow`；
 - `longest_wait_seconds` 是当前 waiting_calls 中最长等待秒数。
 
 队列错误码：

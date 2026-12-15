@@ -26,6 +26,7 @@ type waiter struct {
 	element   *list.Element // position in queueState.waiters; nil when not queued
 	phase     waiterPhase
 
+	seq        uint64 // global arrival order; preserved across offer retries
 	enqueuedAt time.Time
 	deadline   time.Time
 	dequeuedAt time.Time
@@ -100,7 +101,12 @@ func (s *actorState) complete(w *waiter) {
 	delete(s.finishing, w.id)
 	w.phase = phaseDone
 	if w.req.OnDone != nil {
-		w.req.OnDone(w.doneErr)
+		onDone, doneErr := w.req.OnDone, w.doneErr
+		if s.m.callbacks != nil {
+			s.m.callbacks.submit(func() { onDone(doneErr) })
+		} else {
+			onDone(doneErr)
+		}
 	}
 }
 
@@ -181,9 +187,12 @@ func (s *actorState) record(w *waiter) {
 	case QueueAttemptNodeRestart:
 		w.stats.NodeRestart++
 		metric = "acd_node_restart_total"
-	case QueueAttemptAbandoned, QueueAttemptCanceled:
+	case QueueAttemptAbandoned:
 		w.stats.Abandoned++
 		metric = "acd_abandoned_total"
+	case QueueAttemptCanceled:
+		w.stats.Canceled++
+		metric = "acd_canceled_total"
 	case QueueAttemptUnavailable:
 		w.stats.Unavailable++
 		metric = "acd_unavailable_total"
@@ -440,7 +449,7 @@ func (s *actorState) requeue(w *waiter, fault offerFault, cause error) {
 	w.mediaMu.Lock()
 	w.answered = false
 	w.mediaMu.Unlock()
-	w.element = qs.waiters.PushFront(w)
+	s.insertOrdered(w, qs)
 	s.setWaiting(qs, qs.waiters.Len())
 	if time.Now().After(w.deadline) {
 		s.finish(w, QueueAttemptTimeout, ErrQueueTimeout, faultNone)

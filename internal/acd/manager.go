@@ -25,6 +25,8 @@ const (
 	stopWaitLimit       = 3 * time.Second // shutdown: bound on waiting for stop-media results
 	mediaWorkers        = 8
 	offerWorkers        = 8
+	callbackWorkers     = 4
+	callbackStopWait    = 2 * time.Second
 	mohRetryBackoff     = 200 * time.Millisecond // doubles per attempt
 	mohMaxRetries       = 3
 
@@ -93,8 +95,11 @@ type manager struct {
 	nextID    atomic.Uint64
 	offers    *workerPool
 	mediaPool *mediaPool
+	callbacks *callbackRunner // flow OnDone callbacks
+	attempts  *callbackRunner // ordered attempt sink delivery
 
 	reloadMutex sync.Mutex
+	reloadOpMu  sync.Mutex // serializes ReloadQueue load+apply sequences
 	dirtyQueues map[queueKey]queueReloadState
 	retrying    bool
 }
@@ -185,6 +190,8 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 	if m.media != nil {
 		m.mediaPool = newMediaPool(m, m.mediaWorkerCount)
 	}
+	m.callbacks = newCallbackRunner(callbackWorkers, logger)
+	m.attempts = newCallbackRunner(1, logger)
 	go newActorState(m).run()
 	return m
 }
@@ -332,6 +339,11 @@ func (m *manager) ReloadQueue(ctx context.Context, domain, name string) error {
 		return fmt.Errorf("%w: domain and queue are required", telephony.ErrInvalidArgument)
 	}
 	qk := queueKey{Domain: domain, Name: name}
+	// Reloads are read-then-apply operations. Serializing them prevents an
+	// older load from being applied after a later delete/update has already
+	// been reflected in the actor.
+	m.reloadOpMu.Lock()
+	defer m.reloadOpMu.Unlock()
 	def, err := m.provider.LoadQueue(ctx, domain, name)
 	switch {
 	case errors.Is(err, ErrQueueNotFound):
@@ -399,6 +411,11 @@ func (m *manager) Close() {
 			m.logger.Warn("acd actor did not stop in time")
 		}
 		m.box.close()
+		m.callbacks.close()
+		m.attempts.close()
+		if !m.callbacks.wait(callbackStopWait) || !m.attempts.wait(callbackStopWait) {
+			m.logger.Warn("acd callbacks did not drain in time")
+		}
 		m.cancel()
 	})
 }
@@ -511,5 +528,10 @@ func (m *manager) emitQueueAttempt(attempt QueueAttempt) {
 	if m == nil || m.attemptSink == nil || attempt.ID == "" {
 		return
 	}
-	m.attemptSink.EnqueueQueueAttempt(attempt)
+	sink := m.attemptSink
+	if m.attempts != nil {
+		m.attempts.submit(func() { sink.EnqueueQueueAttempt(attempt) })
+		return
+	}
+	sink.EnqueueQueueAttempt(attempt)
 }

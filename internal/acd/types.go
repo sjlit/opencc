@@ -77,6 +77,7 @@ type QueueStats struct {
 	Enqueued    uint64 `json:"enqueued"`
 	Answered    uint64 `json:"answered"`
 	Abandoned   uint64 `json:"abandoned"`
+	Canceled    uint64 `json:"canceled"`
 	Timeout     uint64 `json:"timeout"`
 	Overflow    uint64 `json:"overflow"`
 	Unavailable uint64 `json:"unavailable"`
