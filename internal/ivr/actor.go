@@ -204,10 +204,15 @@ func (a *Actor) run() {
 	for node != nil {
 		if a.steps >= a.stepLimit {
 			a.logger.Warn("flow exceeded max steps", "call_id", a.key.ID, "flow_id", a.flow.ID, "steps", a.steps)
-			if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
-				a.extendStepLimit()
-				node = fallback
-				continue
+			// The per-run fallback allowance is shared by the root flow and
+			// every subflow. Entering fallback without budget would record a
+			// fallback that can never execute.
+			if !a.stepLimitExtended {
+				if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
+					a.extendStepLimit()
+					node = fallback
+					continue
+				}
 			}
 			a.hangupReliably(endCause)
 			a.finish("max_steps")
@@ -289,10 +294,12 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 		if a.steps >= a.stepLimit {
 			a.logger.Warn("subflow exceeded max steps", "call_id", a.key.ID,
 				"flow_id", child.ID, "steps", a.steps)
-			if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
-				a.extendStepLimit()
-				node = fallback
-				continue
+			if !a.stepLimitExtended {
+				if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
+					a.extendStepLimit()
+					node = fallback
+					continue
+				}
 			}
 			return Step{Result: ResultError}, nil
 		}
@@ -405,7 +412,7 @@ func (a *Actor) SetWait(nodeID, kind string, data any, timeout time.Duration) {
 		at := time.Now().Add(timeout)
 		deadline = &at
 	}
-	a.state.CurrentNode = nodeID
+	a.setCurrentNode(nodeID)
 	a.state.WaitKind = kind
 	a.state.WaitData = payload
 	a.state.DeadlineAt = deadline

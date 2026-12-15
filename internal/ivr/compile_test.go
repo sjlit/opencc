@@ -611,4 +611,9 @@ func TestCompileWarnsHandoffIntoMediaNode(t *testing.T) {
 	if hasCode(lint.Warnings, "HANDOFF_MEDIA_NODE") {
 		t.Fatalf("unexpected warning: %s", codes(lint.Warnings))
 	}
+	speak := fmt.Sprintf(template, "speak", `,"arguments":{"text":"hello"},"transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]`)
+	_, lint = compileDef(t, speak)
+	if !hasCode(lint.Warnings, "HANDOFF_MEDIA_NODE") {
+		t.Fatalf("speak warnings = %s, want HANDOFF_MEDIA_NODE", codes(lint.Warnings))
+	}
 }

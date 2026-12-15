@@ -1578,6 +1578,64 @@ func TestSubflowRunFramesTrackCurrentNode(t *testing.T) {
 	})
 }
 
+func TestSubflowWaitKeepsRootCurrentNode(t *testing.T) {
+	child := mustCompile(t, `{
+	 "id":"child","name":"child","version":1,"start":"q",
+	 "nodes":[
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	   "transitions":[{"result":"@success","next":"ret"},{"result":"@timeout","next":"ret"},
+	    {"result":"@overflow","next":"ret"},{"result":"@error","next":"ret"}]},
+	  {"id":"ret","runnable":"return"}]}`)
+	parent := mustCompile(t, `{
+	 "id":"parent","name":"parent","version":1,"start":"sub",
+	 "nodes":[
+	  {"id":"sub","runnable":"subflow","arguments":{"flow_id":"child","version":1},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	h := newFlowHarness(t)
+	h.install(child)
+	h.call(parent)
+	h.queue.awaitEnqueued(t)
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 {
+			return false
+		}
+		run := runs[0]
+		return run.Status == RunWaiting && run.CurrentNode == "sub" &&
+			run.WaitKind == "queue_wait" && len(run.Frames) == 1 &&
+			run.Frames[0].CurrentNode == "q"
+	})
+	h.queue.finish(nil)
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+}
+
+func TestWaitBridgeEndHangupSkipsDisarm(t *testing.T) {
+	h := newFlowHarness(t)
+	h.reply("uuid_getvar leg-1 bridge_uuid", "agent-leg")
+	h.call(mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"wait",
+	 "nodes":[
+	  {"id":"wait","runnable":"wait_bridge_end","arguments":{"timeout_seconds":3600},
+	   "transitions":[{"result":"@ended","next":"bye"},{"result":"@timeout","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`))
+	h.tWait(func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 {
+			return false
+		}
+		return runs[0].Status == RunWaiting && runs[0].WaitKind == "bridge_end"
+	})
+	h.hangUp("NORMAL_CLEARING")
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		return err == nil && len(runs) == 1 && runs[0].Status == RunCompleted
+	})
+	if slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable) {
+		t.Fatal("a hung-up wait leg was asked to clear park_after_bridge")
+	}
+}
+
 func TestSpeakNodeUsesTTSAndExpandsText(t *testing.T) {
 	h := newFlowHarness(t)
 	h.call(mustCompile(t, `{

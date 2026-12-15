@@ -191,7 +191,7 @@ func (eslSession) CollectDigits(run *Run, opts DigitOptions) (DigitOutcome, erro
 			return DigitOutcome{Step: Step{Result: ResultTimeout}}, nil
 		}
 		if lastResult == ResultInvalid && opts.InvalidSound != "" {
-			playStep, err := eslSession{}.Play(run, opts.InvalidSound, remaining)
+			playStep, err := run.Session().Play(run, opts.InvalidSound, remaining)
 			if err != nil {
 				return DigitOutcome{}, err
 			}

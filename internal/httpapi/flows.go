@@ -180,64 +180,6 @@ func subflowRefs(def *ivr.FlowDef) []subflowRef {
 	return refs
 }
 
-// flowVariables lists the variables a stored flow definition declares or
-// writes somewhere in its nodes.
-func flowVariables(def *ivr.FlowDef) map[string]bool {
-	vars := make(map[string]bool)
-	for _, decl := range def.Variables {
-		if decl.Name != "" {
-			vars[decl.Name] = true
-		}
-	}
-	for _, node := range def.Nodes {
-		if len(node.Arguments) == 0 {
-			continue
-		}
-		switch node.Runnable {
-		case "input":
-			var args struct {
-				StoreVariable string `json:"store_variable"`
-			}
-			if json.Unmarshal(node.Arguments, &args) == nil {
-				name := args.StoreVariable
-				if name == "" {
-					name = "result"
-				}
-				vars[name] = true
-			}
-		case "assignment":
-			var args struct {
-				Variable string `json:"variable"`
-			}
-			if json.Unmarshal(node.Arguments, &args) == nil && args.Variable != "" {
-				vars[args.Variable] = true
-			}
-		case "queue":
-			var args struct {
-				DTMF         bool   `json:"dtmf"`
-				DTMFVariable string `json:"dtmf_variable"`
-			}
-			if json.Unmarshal(node.Arguments, &args) == nil && args.DTMF {
-				name := args.DTMFVariable
-				if name == "" {
-					name = "dtmf_digit"
-				}
-				vars[name] = true
-			}
-		case "subflow":
-			var args struct {
-				Outputs map[string]string `json:"outputs"`
-			}
-			if json.Unmarshal(node.Arguments, &args) == nil {
-				for name := range args.Outputs {
-					vars[name] = true
-				}
-			}
-		}
-	}
-	return vars
-}
-
 // compileFlow compiles a definition, then adds the findings that need the
 // store: referenced queues and subflows must exist in the caller's domain.
 func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDef) (ivr.LintResult, error) {
@@ -260,9 +202,21 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 	if s.flows != nil {
 		for _, ref := range subflowRefs(def) {
 			var child *ivr.FlowDef
-			if ref.flowID == def.ID {
-				child = def
-			} else {
+			switch {
+			case ref.flowID == def.ID && ref.version == 0:
+				// A self reference with version 0 uses the currently active
+				// stored version when one exists; fall back to the draft for
+				// a flow that is about to be created.
+				item, err := s.flows.LoadFlowVersion(ctx, domain, ref.flowID, 0)
+				switch {
+				case err == nil:
+					child = &item.Definition
+				case errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound):
+					child = def
+				default:
+					return lint, err
+				}
+			default:
 				item, err := s.flows.LoadFlowVersion(ctx, domain, ref.flowID, ref.version)
 				if err != nil {
 					if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
@@ -277,7 +231,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 				}
 				child = &item.Definition
 			}
-			childVars := flowVariables(child)
+			childVars := ivr.FlowVariables(child)
 			inputNames := make([]string, 0, len(ref.inputs))
 			for name := range ref.inputs {
 				inputNames = append(inputNames, name)

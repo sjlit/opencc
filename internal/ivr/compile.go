@@ -100,6 +100,42 @@ type compiledArgs struct {
 	args Args
 }
 
+// FlowVariables lists the flow variables a definition declares or writes.
+// It uses the same kind decoding and VariableWriter contract as Compile, so
+// API validation does not duplicate a node-by-node list of variable writers.
+func FlowVariables(def *FlowDef) map[string]bool {
+	vars := make(map[string]bool)
+	if def == nil {
+		return vars
+	}
+	for _, decl := range def.Variables {
+		if decl.Name != "" {
+			vars[decl.Name] = true
+		}
+	}
+	for i := range def.Nodes {
+		node := &def.Nodes[i]
+		kind, known := LookupKind(node.Runnable)
+		if !known {
+			continue
+		}
+		args, errs := kind.decode(node.Arguments)
+		if len(errs) > 0 || args == nil {
+			continue
+		}
+		writer, ok := args.(VariableWriter)
+		if !ok {
+			continue
+		}
+		for _, name := range writer.Writes() {
+			if name != "" {
+				vars[name] = true
+			}
+		}
+	}
+	return vars
+}
+
 // compiler holds the state of one Compile call.
 type compiler struct {
 	def         *FlowDef
@@ -415,7 +451,7 @@ func (c *compiler) handoffWarnings() {
 			switch current.Runnable {
 			case "wait_bridge_end", "hangup", "return":
 				continue
-			case "playback", "input", "queue", "transfer":
+			case "playback", "speak", "input", "queue", "transfer":
 				c.warning(node.ID, "HANDOFF_MEDIA_NODE",
 					fmt.Sprintf("success reaches %s node %q before waiting for the bridge to end",
 						current.Runnable, current.ID))

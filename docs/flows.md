@@ -240,7 +240,7 @@ active 解析结果做短暂缓存，避免同一版本重复访问存储。
 | `SLEEP_TOO_LONG` | `sleep` 超过 300 秒 |
 | `VARIABLE_MAY_BE_UNSET` | 模板、条件、表达式或 `switch` 引用的变量不是在所有路径上都已赋值 |
 | `EXPORT_MAY_BE_UNSET` | `queue`/`transfer` 交接时的导出变量不是在所有路径上都已赋值 |
-| `HANDOFF_MEDIA_NODE` | `queue`/`transfer` 的 `@success` 边在 `wait_bridge_end` 之前到达播放/收号/交接节点 |
+| `HANDOFF_MEDIA_NODE` | `queue`/`transfer` 的 `@success` 边在 `wait_bridge_end` 之前到达播放/收号/TTS/交接节点 |
 | `SUBFLOW_INPUT_UNKNOWN` | `subflow.inputs` 映射的子流程变量不存在（子流程没有声明也没有节点写入） |
 
 ## CRUD / reload
@@ -618,6 +618,7 @@ ivr_flow_events_dropped_total{domain}
 ivr_flow_hangup_failed_total{domain}
 ivr_flow_contract_violation_total{domain,flow_id,node_id,runnable}
 ivr_flow_run_store_errors_total{stage}
+ivr_flow_run_steps_dropped_total
 ivr_flow_run_pending_writes
 ```
 
@@ -627,6 +628,8 @@ ivr_flow_run_pending_writes
 - `ivr_flow_fallback_total.reason`：`no_route`、`max_steps`；
 - `ivr_flow_node_total.result`：`@` 开头的结果保留原值；主叫输入的值归一为
   `input`，避免按键放大 Prometheus 基数，原始值仍写 `cdr_flows.result`；
+- `ivr_flow_run_steps_dropped_total`：数据库不可用导致待写步骤超过 4096
+  上限时丢弃的步骤数；
 - 耗时是累计毫秒 counter，平均耗时用 `rate(sum)/rate(count)` 计算。
 
 ## cdr_flows

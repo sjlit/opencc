@@ -42,11 +42,15 @@ func executeWaitBridgeEnd(_ context.Context, run *Run, args *waitBridgeEndArgs) 
 	// Also arm here for callers that reached wait_bridge_end without going
 	// through queue/transfer. Queue and transfer arm it earlier so a bridge
 	// ending between their success and this node cannot destroy the leg.
+	armed := true
 	if err := armParkAfterBridge(run); err != nil {
 		run.Warn("wait bridge end: park after bridge setup failed", "error", err)
-	} else {
-		defer disarmParkAfterBridge(run)
 	}
+	defer func() {
+		if armed {
+			disarmParkAfterBridge(run)
+		}
+	}()
 	run.SetWait("bridge_end", map[string]string{"leg_id": leg}, timeout)
 	err := run.WaitCallEvent(func(event CallEvent) bool {
 		if event.Name != "CHANNEL_UNBRIDGE" {
@@ -62,6 +66,9 @@ func executeWaitBridgeEnd(_ context.Context, run *Run, args *waitBridgeEndArgs) 
 	case errors.Is(err, ErrWatchdog):
 		return Step{Result: ResultTimeout}, nil
 	case errors.Is(err, ErrHungUp), errors.Is(err, ErrCanceled):
+		// A hung-up caller has no leg left to clear; the variable dies with
+		// the channel.
+		armed = false
 		return Step{}, err
 	default:
 		run.Warn("wait bridge end failed", "error", err)

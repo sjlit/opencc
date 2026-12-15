@@ -505,6 +505,20 @@ func TestFlowSubflowReferencesAreChecked(t *testing.T) {
 		t.Fatalf("valid subflow status %d: %s", rec.Code, rec.Body.String())
 	}
 
+	selfMissing := `{
+	  "flow_id":"selfref","name":"selfref","start":"sub",
+	  "nodes":[
+	    {"id":"sub","runnable":"subflow","arguments":{"flow_id":"selfref","version":99},
+	     "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+	    {"id":"bye","runnable":"hangup"}
+	  ]
+	}`
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/selfref/validate", selfMissing)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"valid":false`) ||
+		!strings.Contains(rec.Body.String(), "SUBFLOW_NOT_FOUND") {
+		t.Fatalf("missing explicit self version status %d: %s", rec.Code, rec.Body.String())
+	}
+
 	missing := strings.Replace(body, `"flow_id":"child"`, `"flow_id":"missing"`, 1)
 	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows", missing)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "SUBFLOW_NOT_FOUND") {
