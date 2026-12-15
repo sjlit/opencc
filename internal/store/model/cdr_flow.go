@@ -9,6 +9,7 @@ type CDRFlow struct {
 	Domain       string    `gorm:"column:domain;size:64;not null;index:idx_cdr_flows_domain_call_start,priority:1;index:idx_cdr_flows_domain_flow_started,priority:1"`
 	Node         string    `gorm:"column:node;size:64;not null;uniqueIndex:uk_cdr_flows_node_exec,priority:1"`
 	CallID       string    `gorm:"column:call_id;size:64;not null;index:idx_cdr_flows_call_id;index:idx_cdr_flows_domain_call_start,priority:2"`
+	RunID        string    `gorm:"column:run_id;size:36;not null;default:'';index:idx_cdr_flows_run_id"`
 	ExecID       *string   `gorm:"column:exec_id;size:64;uniqueIndex:uk_cdr_flows_node_exec,priority:2"`
 	FlowID       string    `gorm:"column:flow_id;size:64;not null;default:'';index:idx_cdr_flows_domain_flow_started,priority:2"`
 	FlowVersion  int       `gorm:"column:flow_version;not null;default:0"`

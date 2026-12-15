@@ -224,10 +224,7 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		Timeout:            timeout,
 		LegRole:            "agent",
 		PreReserved:        true,
-		Vars: map[string]string{
-			"cc_queue_attempt_id": w.attemptID,
-			"cc_queue_name":       w.req.QueueName,
-		},
+		Vars:               queueConnectVars(w.req.Vars, w.attemptID, w.req.QueueName),
 		PrepareBridge: func(ctx context.Context, _ telephony.ConnectResult) error {
 			return s.m.prepareBridge(ctx, w)
 		},
@@ -239,4 +236,14 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		result, err := s.m.connect.Connect(s.m.ctx, req)
 		s.m.post(message{kind: msgOfferSubmitted, id: id, seq: seq, result: result, err: err})
 	})
+}
+
+func queueConnectVars(exported map[string]string, attemptID, queueName string) map[string]string {
+	vars := make(map[string]string, len(exported)+2)
+	for key, value := range exported {
+		vars[key] = value
+	}
+	vars["cc_queue_attempt_id"] = attemptID
+	vars["cc_queue_name"] = queueName
+	return vars
 }

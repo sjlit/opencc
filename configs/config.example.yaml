@@ -137,6 +137,9 @@ cdr:
   stale_after: 2h
   # 清理任务执行间隔；设为 0 关闭。
   janitor_interval: 5m
+  # finished flow_runs / flow_run_steps 保留时长；0 关闭清理。
+  flow_run_retention: 168h
+  flow_run_purge_interval: 1h
   # 异步 writer 参数；全部可省略，省略时使用下列默认值。
   writer:
     queue_size: 4096

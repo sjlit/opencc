@@ -10,11 +10,11 @@ type hangupArgs struct {
 
 func init() {
 	Register(Def[*hangupArgs]{
-		Name:     "hangup",
-		Terminal: true,
+		Name:    "hangup",
+		EndsRun: true,
 		Execute: func(_ context.Context, run *Run, args *hangupArgs) (Step, error) {
-			run.Hangup(args.Cause)
-			return Step{Result: ResultHangup, End: true}, nil
+			run.Session().Hangup(run, args.Cause)
+			return Step{Result: ResultHangup, Call: CallHungUp}, nil
 		},
 	})
 }

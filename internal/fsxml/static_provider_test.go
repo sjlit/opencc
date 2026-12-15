@@ -455,3 +455,61 @@ func TestStaticProviderConfigurationGateways(t *testing.T) {
 		}
 	}
 }
+
+type fakeInboundRoutesWithActive struct {
+	fakeInboundRoutes
+	active int
+}
+
+func (f fakeInboundRoutesWithActive) ResolveFlowActive(context.Context, string, string) (int, bool) {
+	return f.active, f.active > 0
+}
+
+func TestStaticProviderResolvesActiveFlowVersion(t *testing.T) {
+	t.Run("route version zero resolves active", func(t *testing.T) {
+		provider := NewStaticProvider(fakeInboundRoutesWithActive{
+			fakeInboundRoutes: fakeInboundRoutes{flowID: "support", version: 0, found: true},
+			active:            4,
+		})
+		body, err := provider.Dialplan(context.Background(), map[string]string{
+			"context": DefaultDialplanContext, "domain": "ssa.dialme.cn", "destination": "9999",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `data="cc_flow_version=4"`) {
+			t.Fatalf("dialplan did not pin active version: %s", body)
+		}
+	})
+	t.Run("missing route resolves default active", func(t *testing.T) {
+		provider := NewStaticProvider(fakeInboundRoutesWithActive{
+			fakeInboundRoutes: fakeInboundRoutes{found: false},
+			active:            3,
+		})
+		body, err := provider.Dialplan(context.Background(), map[string]string{
+			"context": DefaultDialplanContext, "domain": "ssa.dialme.cn", "destination": "9999",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `data="cc_flow_id=default"`) ||
+			!strings.Contains(string(body), `data="cc_flow_version=3"`) {
+			t.Fatalf("dialplan did not resolve default active version: %s", body)
+		}
+	})
+	t.Run("pinned route version wins", func(t *testing.T) {
+		provider := NewStaticProvider(fakeInboundRoutesWithActive{
+			fakeInboundRoutes: fakeInboundRoutes{flowID: "support", version: 2, found: true},
+			active:            9,
+		})
+		body, err := provider.Dialplan(context.Background(), map[string]string{
+			"context": DefaultDialplanContext, "domain": "ssa.dialme.cn", "destination": "9999",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `data="cc_flow_version=2"`) {
+			t.Fatalf("pinned version was replaced: %s", body)
+		}
+	})
+}

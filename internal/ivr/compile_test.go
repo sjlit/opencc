@@ -233,6 +233,8 @@ func TestCompileTransitionErrors(t *testing.T) {
 			"transitions":[{"result":"@success","next":"nope"}]}]}`, "MISSING_TRANSITION_TARGET"},
 		{"target of undecodable node", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"playback","arguments":{},
 			"transitions":[{"result":"@success","next":"nope"}]}]}`, "MISSING_TRANSITION_TARGET"},
+		{"return has transitions", `{"id":"x","name":"x","start":"ret","nodes":[{"id":"ret","runnable":"return",
+			"transitions":[{"result":"@success","next":"bye"}]},{"id":"bye","runnable":"hangup"}]}`, "RETURN_HAS_TRANSITIONS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,8 +254,8 @@ func TestCompileImpossibleTransition(t *testing.T) {
 		name string
 		def  string
 	}{
-		{"queue success", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"queue","arguments":{"queue_name":"q"},
-			"transitions":[{"result":"@success","next":"b"},{"result":"@error","next":"b"}]},{"id":"b","runnable":"hangup"}]}`},
+		{"queue unknown result", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"queue","arguments":{"queue_name":"q"},
+			"transitions":[{"result":"@connected","next":"b"},{"result":"@error","next":"b"}]},{"id":"b","runnable":"hangup"}]}`},
 		{"playback overflow", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"playback","arguments":{"sound":"spec/a.wav"},
 			"transitions":[{"result":"@overflow","next":"b"},{"result":"@error","next":"b"},{"result":"@success","next":"b"}]},{"id":"b","runnable":"hangup"}]}`},
 		{"digit on playback", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"playback","arguments":{"sound":"spec/a.wav"},
@@ -298,6 +300,8 @@ func TestCompileOutcomeCoverage(t *testing.T) {
 			"transitions":[{"result":"@false","next":"a"}]}]}`, "MISSING_TRUE_EDGE"},
 		{"input routes nothing", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"input","arguments":{"sound":"spec/a.wav"},
 			"transitions":[{"result":"@error","next":"a"}]}]}`, "MISSING_INPUT_EDGE"},
+		{"queue dtmf digit has no edge", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"queue","arguments":{"queue_name":"q","dtmf":true},
+			"transitions":[{"result":"@error","next":"b"}]},{"id":"b","runnable":"hangup"}]}`, "MISSING_DIGIT_EDGE"},
 		{"unreachable node", `{"id":"x","name":"x","start":"a","nodes":[{"id":"a","runnable":"hangup"},{"id":"b","runnable":"hangup"}]}`, "UNREACHABLE_NODE"},
 	}
 	for _, tc := range cases {
@@ -465,5 +469,85 @@ func TestValidationErrorListsEveryIssue(t *testing.T) {
 	}
 	if got := (&ValidationError{}).Error(); got != "flow is invalid" {
 		t.Fatalf("empty validation error = %q", got)
+	}
+}
+
+func TestCompileVariables(t *testing.T) {
+	cases := []struct {
+		name, def, code string
+	}{
+		{"duplicate", `{"id":"x","name":"x","start":"a","variables":[{"name":"v"},{"name":"v"}],
+			"nodes":[{"id":"a","runnable":"hangup"}]}`, "DUPLICATE_VARIABLE"},
+		{"bad name", `{"id":"x","name":"x","start":"a","variables":[{"name":"a-b"}],
+			"nodes":[{"id":"a","runnable":"hangup"}]}`, "INVALID_VARIABLE_NAME"},
+		{"bad type", `{"id":"x","name":"x","start":"a","variables":[{"name":"v","type":"object"}],
+			"nodes":[{"id":"a","runnable":"hangup"}]}`, "INVALID_VARIABLE_TYPE"},
+		{"bad number default", `{"id":"x","name":"x","start":"a","variables":[{"name":"v","type":"number","default":"abc"}],
+			"nodes":[{"id":"a","runnable":"hangup"}]}`, "INVALID_VARIABLE_DEFAULT"},
+		{"bad bool default", `{"id":"x","name":"x","start":"a","variables":[{"name":"v","type":"bool","default":"yes"}],
+			"nodes":[{"id":"a","runnable":"hangup"}]}`, "INVALID_VARIABLE_DEFAULT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flow, lint := compileDef(t, tc.def)
+			if flow != nil || !hasCode(lint.Errors, tc.code) {
+				t.Fatalf("flow=%v errors=%s, want %s", flow, codes(lint.Errors), tc.code)
+			}
+		})
+	}
+
+	flow, lint := compileDef(t, `{"id":"x","name":"x","start":"a",
+		"variables":[{"name":"v","type":"number","default":42}],
+		"nodes":[
+		 {"id":"a","runnable":"playback","arguments":{"sound":"spec/${v}.wav"},
+		  "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+		 {"id":"bye","runnable":"hangup"}]}`)
+	if flow == nil || len(lint.Errors) > 0 {
+		t.Fatalf("flow=%v errors=%s", flow, codes(lint.Errors))
+	}
+	if got := flow.Defaults()["v"]; got != "42" {
+		t.Fatalf("default v = %q", got)
+	}
+}
+
+func TestCompileExportsRejectsTooMany(t *testing.T) {
+	parts := make([]string, 0, maxFlowExports+1)
+	for i := range maxFlowExports + 1 {
+		parts = append(parts, `{"variable":"account","name":"cc_var_`+strconv.Itoa(i)+`"}`)
+	}
+	def := `{"id":"x","name":"x","start":"a","variables":[{"name":"account","default":"1"}],"exports":[` +
+		strings.Join(parts, ",") + `],"nodes":[{"id":"a","runnable":"hangup"}]}`
+	flow, lint := compileDef(t, def)
+	if flow != nil || !hasCode(lint.Errors, "TOO_MANY_EXPORTS") {
+		t.Fatalf("flow=%v errors=%s, want TOO_MANY_EXPORTS", flow, codes(lint.Errors))
+	}
+}
+
+func TestCompileExports(t *testing.T) {
+	base := `{"id":"x","name":"x","start":"a",
+	 "variables":[{"name":"account","default":"1"},{"name":"unset"}],`
+	cases := []struct {
+		name, exports, code string
+	}{
+		{"bad name", `[{"variable":"account","name":"cc_call_id"}]`, "INVALID_EXPORT_NAME"},
+		{"duplicate name", `[{"variable":"account","name":"cc_var_a"},{"variable":"account","name":"cc_var_a"}]`, "DUPLICATE_EXPORT_NAME"},
+		{"empty variable", `[{"variable":"","name":"cc_var_a"}]`, "INVALID_EXPORT_VARIABLE"},
+		{"unknown variable", `[{"variable":"missing","name":"cc_var_a"}]`, "UNKNOWN_VARIABLE"},
+		{"declared variable never set", `[{"variable":"unset","name":"cc_var_a"}]`, "UNKNOWN_VARIABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def := base + `"exports":` + tc.exports + `,
+			 "nodes":[{"id":"a","runnable":"hangup"}]}`
+			flow, lint := compileDef(t, def)
+			if flow != nil || !hasCode(lint.Errors, tc.code) {
+				t.Fatalf("flow=%v errors=%s, want %s", flow, codes(lint.Errors), tc.code)
+			}
+		})
+	}
+	flow, lint := compileDef(t, base+`"exports":[{"variable":"account","name":"cc_var_account"}],
+	 "nodes":[{"id":"a","runnable":"hangup"}]}`)
+	if flow == nil || len(lint.Errors) > 0 {
+		t.Fatalf("flow=%v errors=%s", flow, codes(lint.Errors))
 	}
 }

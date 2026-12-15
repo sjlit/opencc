@@ -57,6 +57,8 @@ var fixedResults = map[string]bool{
 	ResultTrue:     true,
 	ResultFalse:    true,
 	ResultHangup:   true,
+	ResultEnded:    true,
+	ResultDigit:    true,
 }
 
 // resultLabel bounds the metric label cardinality. A value the caller chose

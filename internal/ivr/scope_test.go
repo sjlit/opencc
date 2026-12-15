@@ -123,3 +123,18 @@ func TestIsCallReference(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeTypedNumberIsStrict(t *testing.T) {
+	scope := NewScope(testCall())
+	scope.Declare("amount", "number")
+	for _, valid := range []string{"0", "42", "-1.5", "1e3"} {
+		if err := scope.SetTyped("amount", valid); err != nil {
+			t.Fatalf("SetTyped(%q): %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"NaN", "Inf", "+Inf", "0x1p2", " 42", "42 ", "01"} {
+		if err := scope.SetTyped("amount", invalid); err == nil {
+			t.Fatalf("SetTyped(%q) succeeded", invalid)
+		}
+	}
+}

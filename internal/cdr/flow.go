@@ -24,6 +24,7 @@ type FlowRecord struct {
 	Domain       string
 	Node         string
 	CallID       string
+	RunID        string
 	ExecID       string
 	FlowID       string
 	FlowVersion  int

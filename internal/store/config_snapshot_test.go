@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
+
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/ivr"
 )
 
 func TestConfigSnapshotManager(t *testing.T) {
@@ -217,5 +220,42 @@ func TestConfigSnapshotDerivedLists(t *testing.T) {
 	queues := snapshot.QueueDefinitions()
 	if len(queues) != 2 || queues[0].Name != "sales" || queues[1].Name != "support" {
 		t.Fatalf("queues = %+v", queues)
+	}
+}
+
+func TestConfigSnapshotResolvesFlowActiveVersion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	domain := fmt.Sprintf("flow-snapshot-%d.example.com", time.Now().UnixNano())
+	flowID := "support"
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		testExec(t, st, cleanupCtx, "DELETE FROM flow_releases WHERE domain = ? AND flow_id = ?", domain, flowID)
+		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ? AND flow_id = ?", domain, flowID)
+	})
+
+	flow := ivr.FlowDef{ID: flowID, Name: "support", Start: "hangup",
+		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}}}
+	if _, err := st.Flows().CreateFlow(ctx, domain, flow); err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.Flows().CreateFlowVersion(ctx, domain, flowID, flow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flows().PublishFlowVersion(ctx, domain, flowID, second.Version); err != nil {
+		t.Fatal(err)
+	}
+	manager := st.SnapshotManager()
+	if err := manager.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if version, ok := manager.ResolveFlowActive(ctx, domain, flowID); !ok || version != 2 {
+		t.Fatalf("active version = %d, ok=%v, want 2", version, ok)
+	}
+	if version, ok := manager.Current().ActiveFlowVersion("default", "default"); !ok || version != 1 {
+		t.Fatalf("default active version = %d, ok=%v, want 1", version, ok)
 	}
 }

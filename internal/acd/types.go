@@ -143,6 +143,8 @@ type Request struct {
 	Domain      string
 	QueueName   string
 	MaxWait     time.Duration
+	// Vars are exported flow variables passed to the offered agent leg.
+	Vars map[string]string
 	// OnDone is invoked exactly once. In the actor design it runs on the ACD
 	// actor goroutine, so implementations must not block.
 	OnDone func(error)

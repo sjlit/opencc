@@ -2,12 +2,8 @@ package ivr
 
 import (
 	"context"
-	"fmt"
 	"regexp"
-	"strings"
 	"time"
-
-	"github.com/sjlit/opencc/internal/esl"
 )
 
 // inputArgs configures play_and_get_digits.
@@ -93,52 +89,28 @@ func executeInput(_ context.Context, run *Run, args *inputArgs) (Step, error) {
 		run.Warn("input sound is invalid", "error", err)
 		return Step{Result: ResultError}, nil
 	}
-	positional := fmt.Sprintf("%d %d %d %d %s %s %s %s %s %d",
-		args.Min, args.Max, args.Tries, args.TimeoutMS, args.Terminator, sound,
-		invalidSound, args.StoreVariable, args.anchoredRegexp(), args.DigitTimeoutMS)
-	return run.ExecuteApp(App{
-		Name:    "play_and_get_digits",
-		Args:    positional,
-		Timeout: args.watchdog(),
-		Abort:   abortInput(args),
-		Settle: func(run *Run, event *esl.Event) (Step, bool) {
-			if event.Name() != "CHANNEL_EXECUTE_COMPLETE" ||
-				event.Get("Application") != "play_and_get_digits" {
-				return Step{}, false
-			}
-			// read_result only says whether digits were collected: a value
-			// that fails the regexp still reports success and leaves the
-			// variable unset.
-			if event.Get("variable_read_result") != "success" {
-				return Step{Result: ResultTimeout}, true
-			}
-			digits := event.Get("variable_" + args.StoreVariable)
-			// FreeSWITCH has its own regexp engine; a value it accepted but
-			// this node rejects must not become a result the flow cannot
-			// route, nor be written to the scope.
-			if digits == "" || !args.accepts(digits) {
-				return Step{Result: ResultInvalid}, true
-			}
-			run.Scope().Set(args.StoreVariable, digits)
-			return Step{Result: digits}, true
-		},
+	outcome, err := run.Session().CollectDigits(run, DigitOptions{
+		Min:            args.Min,
+		Max:            args.Max,
+		Tries:          args.Tries,
+		TimeoutMS:      args.TimeoutMS,
+		DigitTimeoutMS: args.DigitTimeoutMS,
+		Terminator:     args.Terminator,
+		Sound:          sound,
+		InvalidSound:   invalidSound,
+		StoreVariable:  args.StoreVariable,
+		Regexp:         args.anchoredRegexp(),
+		Timeout:        args.watchdog(),
+		Accept:         args.accepts,
 	})
-}
-
-// abortInput ends digit collection. uuid_break stops the prompt but does not
-// end the wait for digits, and with a terminator configured neither does
-// reaching min: FreeSWITCH then waits for the terminator, for max digits, or
-// for the timeout. min filler digits followed by the terminator end it at once.
-func abortInput(args *inputArgs) func(*Run) error {
-	filler := strings.Repeat("0", args.Min)
-	if args.Terminator != "" {
-		filler += args.Terminator[:1]
+	if err != nil {
+		return Step{}, err
 	}
-	return func(run *Run) error {
-		if err := breakApp(run); err != nil {
-			return err
+	if outcome.Digits != "" {
+		if err := run.Scope().SetTyped(args.StoreVariable, outcome.Digits); err != nil {
+			run.Warn("input variable type check failed", "variable", args.StoreVariable, "error", err)
+			return Step{Result: ResultError}, nil
 		}
-		_, err := run.API("uuid_recv_dtmf " + run.LegID() + " " + filler)
-		return err
 	}
+	return outcome.Step, nil
 }

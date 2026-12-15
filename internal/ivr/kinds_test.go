@@ -9,7 +9,7 @@ import (
 )
 
 func TestKindRegistry(t *testing.T) {
-	want := []string{"assignment", "condition", "hangup", "input", "playback", "queue", "sleep", "transfer"}
+	want := []string{"assignment", "condition", "expression", "hangup", "input", "playback", "queue", "return", "sleep", "subflow", "switch", "transfer", "wait_bridge_end"}
 	if got := KindNames(); !slices.Equal(got, want) {
 		t.Fatalf("kinds = %q, want %q", got, want)
 	}
@@ -50,10 +50,15 @@ func TestKindOutcomes(t *testing.T) {
 		{"playback", "@success @timeout! @error!", false, false},
 		{"input", "@success @timeout! @invalid! @error!", false, true},
 		{"condition", "@true @false", false, false},
+		{"expression", "@true @false @error!", false, false},
+		{"switch", "@success", false, true},
 		{"assignment", "@success @error!", false, false},
 		{"sleep", "@success", false, false},
-		{"queue", "@timeout! @overflow! @error!", true, false},
-		{"transfer", "@no_answer! @busy! @error!", true, false},
+		{"queue", "@success @digit @timeout! @overflow! @error!", true, false},
+		{"transfer", "@success @no_answer! @busy! @error!", true, false},
+		{"wait_bridge_end", "@ended @timeout!", false, false},
+		{"return", "@success", true, false},
+		{"subflow", "@success @error!", false, false},
 		{"hangup", "", true, false},
 	}
 	for _, tc := range cases {
@@ -62,8 +67,8 @@ func TestKindOutcomes(t *testing.T) {
 			if got := outcomePairs(kind.Outcomes()); got != tc.outcomes {
 				t.Fatalf("outcomes = %q, want %q", got, tc.outcomes)
 			}
-			if kind.Terminal() != tc.terminal || kind.TakesInput() != tc.takesInput {
-				t.Fatalf("terminal = %v, takes input = %v", kind.Terminal(), kind.TakesInput())
+			if kind.EndsRun() != tc.terminal || kind.TakesInput() != tc.takesInput {
+				t.Fatalf("terminal = %v, takes input = %v", kind.EndsRun(), kind.TakesInput())
 			}
 		})
 	}
@@ -121,6 +126,22 @@ func TestKindDecode(t *testing.T) {
 				t.Fatalf("in = %+v", a)
 			}
 		}},
+		{"expression", `{}`, "MISSING_EXPRESSION", nil},
+		{"expression", `{"expression":"a =="}`, "INVALID_EXPRESSION", nil},
+		{"expression", `{"expression":"unknown_fn(1)"}`, "INVALID_EXPRESSION", nil},
+		{"expression", `{"expression":"account != \"\" and call.caller_number matches \"^1\""}`, "", nil},
+		{"switch", `{}`, "MISSING_VARIABLE", nil},
+		{"switch", `{"variable":"account","cases":[]}`, "SWITCH_NO_CASES", nil},
+		{"switch", `{"variable":"account","cases":["1","1"]}`, "DUPLICATE_SWITCH_CASE", nil},
+		{"switch", `{"variable":"account","cases":["1","2"]}`, "", func(t *testing.T, args Args) {
+			a := args.(*switchArgs)
+			if !a.accepts("1") || a.accepts("3") {
+				t.Fatalf("accepts = %+v", a)
+			}
+		}},
+		{"subflow", `{}`, "MISSING_FLOW_ID", nil},
+		{"subflow", `{"flow_id":"Bad ID"}`, "INVALID_FLOW_ID", nil},
+		{"subflow", `{"flow_id":"child","version":1,"inputs":{"x":"${call.caller_number}"},"outputs":{"y":"name"}}`, "", nil},
 		{"assignment", `{"variable":"account"}`, "MISSING_VALUE", nil},
 		{"assignment", `{"value":"1"}`, "MISSING_VARIABLE", nil},
 		{"assignment", `{"variable":"a-b","value":"1"}`, "INVALID_VARIABLE", nil},
@@ -139,6 +160,12 @@ func TestKindDecode(t *testing.T) {
 				t.Fatalf("max wait = %s", got)
 			}
 		}},
+		{"queue", `{"queue_name":"support","dtmf":true}`, "", func(t *testing.T, args Args) {
+			a := args.(*queueArgs)
+			if !a.DTMF || a.DTMFVariable != "dtmf_digit" {
+				t.Fatalf("dtmf args = %+v", a)
+			}
+		}},
 		{"transfer", `{}`, "MISSING_TARGET,MISSING_TRANSFER_MODE", nil},
 		{"transfer", `{"target":"1002","transfer_mode":"phone"}`, "INVALID_TRANSFER_MODE", nil},
 		{"transfer", `{"target":"1002","transfer_mode":"dialplan","timeout_seconds":56}`, "INVALID_TIMEOUT_SECONDS", nil},
@@ -152,6 +179,12 @@ func TestKindDecode(t *testing.T) {
 			a := args.(*transferArgs)
 			if a.Context != "default" || a.TimeoutS.Duration() != 30*time.Second || a.TargetDomain != "" {
 				t.Fatalf("defaults = %+v", a)
+			}
+		}},
+		{"wait_bridge_end", `{"timeout_seconds":0}`, "INVALID_TIMEOUT_SECONDS", nil},
+		{"wait_bridge_end", `{}`, "", func(t *testing.T, args Args) {
+			if got := args.(*waitBridgeEndArgs).TimeoutS.Duration(); got != 3600*time.Second {
+				t.Fatalf("default timeout = %s", got)
 			}
 		}},
 		{"hangup", `{}`, "", func(t *testing.T, args Args) {

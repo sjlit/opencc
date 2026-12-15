@@ -3,6 +3,7 @@ package ivr
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -10,6 +11,10 @@ import (
 
 // MaxFlowNodes bounds the size of one flow definition.
 const MaxFlowNodes = 500
+
+var (
+	jsonNumberPattern = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
+)
 
 // Issue is one compile finding. NodeID is empty for flow-level findings. Code
 // is stable and safe for API clients to branch on.
@@ -64,11 +69,14 @@ func Compile(def *FlowDef) (*Flow, LintResult) {
 		def:      &FlowDef{},
 		lint:     LintResult{Errors: []Issue{}, Warnings: []Issue{}},
 		assigned: make(map[string]bool),
+		declared: make(map[string]VariableDef),
 	}
 	if def != nil {
 		// Own the definition: the compiled flow must not alias the caller's,
 		// including the transition and argument slices inside each node.
 		*c.def = *def
+		c.def.Variables = append([]VariableDef(nil), def.Variables...)
+		c.def.Exports = append([]ExportDef(nil), def.Exports...)
 		c.def.Nodes = append([]NodeDef(nil), def.Nodes...)
 		for i := range c.def.Nodes {
 			node := &c.def.Nodes[i]
@@ -99,6 +107,7 @@ type compiler struct {
 	byID        map[string]*NodeDef
 	decoded     map[string]compiledArgs
 	assigned    map[string]bool
+	declared    map[string]VariableDef
 	hasFallback bool
 }
 
@@ -111,6 +120,8 @@ func (c *compiler) run() {
 		c.error("", "TOO_MANY_NODES", fmt.Sprintf("a flow may have at most %d nodes", MaxFlowNodes))
 	}
 	c.index()
+	c.variables()
+	c.exports()
 	c.hasFallback = c.def.Fallback != "" && c.byID[c.def.Fallback] != nil
 	c.decode()
 	c.references()
@@ -158,6 +169,75 @@ func (c *compiler) index() {
 	}
 }
 
+// variables checks flow-level variable declarations and defaults.
+func (c *compiler) variables() {
+	for i := range c.def.Variables {
+		decl := c.def.Variables[i]
+		if decl.Name == "" {
+			c.error("", "INVALID_VARIABLE_NAME", fmt.Sprintf("variable at index %d has no name", i))
+			continue
+		}
+		if !variablePattern.MatchString(decl.Name) {
+			c.error("", "INVALID_VARIABLE_NAME", fmt.Sprintf("variable name %q must match [A-Za-z0-9_]{1,64}", decl.Name))
+			continue
+		}
+		if _, duplicate := c.declared[decl.Name]; duplicate {
+			c.error("", "DUPLICATE_VARIABLE", fmt.Sprintf("duplicate variable %q", decl.Name))
+			continue
+		}
+		kind := strings.TrimSpace(decl.Type)
+		if kind == "" {
+			kind = "string"
+		}
+		switch kind {
+		case "string":
+		case "number":
+			if decl.Default != nil && !jsonNumberPattern.MatchString(string(*decl.Default)) {
+				c.error("", "INVALID_VARIABLE_DEFAULT",
+					fmt.Sprintf("variable %q is a number but default %q is not", decl.Name, *decl.Default))
+			}
+		case "bool":
+			if decl.Default != nil && *decl.Default != "true" && *decl.Default != "false" {
+				c.error("", "INVALID_VARIABLE_DEFAULT",
+					fmt.Sprintf("variable %q is a bool but default %q is not", decl.Name, *decl.Default))
+			}
+		default:
+			c.error("", "INVALID_VARIABLE_TYPE",
+				fmt.Sprintf("variable %q has unknown type %q; known: string, number, bool", decl.Name, decl.Type))
+			continue
+		}
+		c.declared[decl.Name] = decl
+	}
+}
+
+const maxFlowExports = 30
+
+var exportNamePattern = regexp.MustCompile(`^cc_var_[a-z0-9_]{1,55}$`)
+
+// exports validates flow-level variable exports.
+func (c *compiler) exports() {
+	if len(c.def.Exports) > maxFlowExports {
+		c.error("", "TOO_MANY_EXPORTS",
+			fmt.Sprintf("a flow may export at most %d variables", maxFlowExports))
+	}
+	seen := make(map[string]bool, len(c.def.Exports))
+	for _, export := range c.def.Exports {
+		if !exportNamePattern.MatchString(export.Name) {
+			c.error("", "INVALID_EXPORT_NAME",
+				fmt.Sprintf("export name %q must match cc_var_[a-z0-9_]{1,55}", export.Name))
+			continue
+		}
+		if seen[export.Name] {
+			c.error("", "DUPLICATE_EXPORT_NAME", fmt.Sprintf("duplicate export name %q", export.Name))
+			continue
+		}
+		seen[export.Name] = true
+		if strings.TrimSpace(export.Variable) == "" {
+			c.error("", "INVALID_EXPORT_VARIABLE", "export variable is required")
+		}
+	}
+}
+
 // decode turns every node's raw arguments into its kind's argument struct.
 func (c *compiler) decode() {
 	for i := range c.def.Nodes {
@@ -197,6 +277,26 @@ func (c *compiler) decode() {
 // references checks that every variable reference names a call attribute or a
 // variable some node of the flow assigns.
 func (c *compiler) references() {
+	checkExport := func(export ExportDef) {
+		if strings.TrimSpace(export.Variable) == "" {
+			return
+		}
+		if decl, declared := c.declared[export.Variable]; declared {
+			if decl.Default != nil || c.assigned[export.Variable] {
+				return
+			}
+			c.error("", "UNKNOWN_VARIABLE",
+				fmt.Sprintf("export %q references variable %q that is never set", export.Name, export.Variable))
+			return
+		}
+		if !IsCallReference(export.Variable) && !c.assigned[export.Variable] {
+			c.error("", "UNKNOWN_VARIABLE",
+				fmt.Sprintf("export %q references unknown variable %q", export.Name, export.Variable))
+		}
+	}
+	for _, export := range c.def.Exports {
+		checkExport(export)
+	}
 	for i := range c.def.Nodes {
 		node := &c.def.Nodes[i]
 		decoded, ok := c.decoded[node.ID]
@@ -204,6 +304,9 @@ func (c *compiler) references() {
 			continue
 		}
 		check := func(ref string) {
+			if _, declared := c.declared[ref]; declared {
+				return
+			}
 			if !IsCallReference(ref) && !c.assigned[ref] {
 				c.error(node.ID, "UNKNOWN_VARIABLE",
 					fmt.Sprintf("%q is not a call attribute and no node assigns it", ref))
@@ -216,6 +319,11 @@ func (c *compiler) references() {
 		}
 		for _, ref := range refValues(decoded.args) {
 			check(ref)
+		}
+		if referencer, ok := decoded.args.(interface{ References() []string }); ok {
+			for _, ref := range referencer.References() {
+				check(ref)
+			}
 		}
 	}
 }
@@ -248,6 +356,9 @@ func (c *compiler) transitions() {
 
 func (c *compiler) nodeTransitions(node *NodeDef, decoded compiledArgs) {
 	kind := decoded.kind
+	if kind.Name() == "return" && len(node.Transitions) > 0 {
+		c.error(node.ID, "RETURN_HAS_TRANSITIONS", "return node cannot have transitions")
+	}
 	edges := make(map[string]bool, len(node.Transitions))
 	routesInput := false
 	unroutable := false
@@ -290,6 +401,19 @@ func (c *compiler) nodeTransitions(node *NodeDef, decoded compiledArgs) {
 		// Input's @success only routes values no key transition claims.
 		if outcome.Value == ResultSuccess && kind.TakesInput() {
 			continue
+		}
+		// A terminal kind's successful result may end the run with no
+		// outgoing edge: the call is handed off or the flow finished.
+		// Other non-failure outcomes (queue @digit when DTMF is enabled)
+		// still need an edge or the flow fallback.
+		if kind.EndsRun() && !outcome.Failure {
+			if outcome.Value == ResultSuccess {
+				continue
+			}
+			if gated, ok := decoded.args.(interface{ RequiresEdge(string) bool }); ok &&
+				!gated.RequiresEdge(outcome.Value) {
+				continue
+			}
 		}
 		if !edges[outcome.Value] && !c.hasFallback {
 			c.error(node.ID, missingEdgeCode(outcome.Value),
@@ -384,9 +508,17 @@ func (c *compiler) fallback() {
 		if outcome.Failure {
 			continue
 		}
-		// A terminal node ends the flow; input's @success covers unclaimed values.
-		settled := decoded.kind.Terminal() ||
+		// A terminal node's successful result ends the flow; input's @success
+		// covers unclaimed values. Other outcomes such as queue @digit still
+		// need a transition unless the kind says this outcome is impossible.
+		settled := (decoded.kind.EndsRun() && outcome.Value == ResultSuccess) ||
 			(decoded.kind.TakesInput() && edges[ResultSuccess])
+		if decoded.kind.EndsRun() && outcome.Value != ResultSuccess {
+			if gated, ok := decoded.args.(interface{ RequiresEdge(string) bool }); ok &&
+				!gated.RequiresEdge(outcome.Value) {
+				settled = true
+			}
+		}
 		if !edges[outcome.Value] && !settled {
 			c.error(node.ID, "FALLBACK_NO_EXIT",
 				fmt.Sprintf("fallback node returns %s but has no transition for it", outcome.Value))
@@ -396,11 +528,24 @@ func (c *compiler) fallback() {
 
 func (c *compiler) flow() *Flow {
 	flow := &Flow{
-		ID:      c.def.ID,
-		Domain:  c.def.Domain,
-		Version: c.def.Version,
-		def:     c.def,
-		byID:    make(map[string]*Node, len(c.decoded)),
+		ID:       c.def.ID,
+		Domain:   c.def.Domain,
+		Version:  c.def.Version,
+		def:      c.def,
+		byID:     make(map[string]*Node, len(c.decoded)),
+		defaults: make(map[string]string, len(c.declared)),
+		varTypes: make(map[string]string, len(c.declared)),
+		exports:  append([]ExportDef(nil), c.def.Exports...),
+	}
+	for name, decl := range c.declared {
+		if decl.Default != nil {
+			flow.defaults[name] = string(*decl.Default)
+		}
+		kind := strings.TrimSpace(decl.Type)
+		if kind == "" {
+			kind = "string"
+		}
+		flow.varTypes[name] = kind
 	}
 	for i := range c.def.Nodes {
 		def := &c.def.Nodes[i]

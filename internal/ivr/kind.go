@@ -28,13 +28,25 @@ type ArgsBase struct{}
 
 func (ArgsBase) isArgs() {}
 
+// CallDisposition reports what one node execution did to the call itself.
+type CallDisposition uint8
+
+const (
+	// CallActive leaves the call alive for the next node or a handoff.
+	CallActive CallDisposition = iota
+	// CallHungUp means the node ended the call; no further node may run.
+	CallHungUp
+	// CallHandedOff means a caller/subflow handed the call off to another
+	// subsystem (queue/transfer) and the overall run must end.
+	CallHandedOff
+)
+
 // Step is how one node execution ended.
 type Step struct {
-	// Result is routed through the node's transitions unless End is set.
+	// Result is routed through the node's transitions.
 	Result string
-	// End reports that the flow stops here without routing Result: the call
-	// was handed off (bridged, transferred) or hung up by the flow.
-	End bool
+	// Call reports whether the flow ended the call itself.
+	Call CallDisposition
 }
 
 // Kind is one node type. Implementations live in kind_*.go; the argument
@@ -45,7 +57,7 @@ type Kind interface {
 	Outcomes() []Outcome
 	// Terminal reports that a successful execution ends the flow, so the node
 	// needs no outgoing transition.
-	Terminal() bool
+	EndsRun() bool
 	// TakesInput reports whether the caller chooses the result, such as the
 	// digits they type. Only such a kind may have a value transition.
 	TakesInput() bool
@@ -64,7 +76,7 @@ type Kind interface {
 type Def[A Args] struct {
 	Name     string
 	Outcomes []Outcome
-	Terminal bool
+	EndsRun  bool
 	// Accepts decides whether a caller-chosen value can be a result. Leave it
 	// nil unless the kind's result is chosen by the caller.
 	Accepts func(args A, value string) bool
@@ -107,7 +119,7 @@ type kind[A Args] struct {
 
 func (k *kind[A]) Name() string        { return k.def.Name }
 func (k *kind[A]) Outcomes() []Outcome { return k.def.Outcomes }
-func (k *kind[A]) Terminal() bool      { return k.def.Terminal }
+func (k *kind[A]) EndsRun() bool       { return k.def.EndsRun }
 func (k *kind[A]) TakesInput() bool    { return k.def.Accepts != nil }
 
 func (k *kind[A]) Accepts(value string, args Args) bool {

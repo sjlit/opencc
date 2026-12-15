@@ -27,12 +27,13 @@ func init() {
 	Register(Def[*transferArgs]{
 		Name: "transfer",
 		Outcomes: []Outcome{
+			okOutcome(ResultSuccess),
 			failOutcome(ResultNoAnswer),
 			failOutcome(ResultBusy),
 			failOutcome(ResultError),
 		},
-		Terminal: true,
-		Execute:  executeTransfer,
+		EndsRun: true,
+		Execute: executeTransfer,
 	})
 }
 
@@ -98,6 +99,11 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		return Step{Result: ResultError}, nil
 	}
 
+	exported, err := run.ExportedVars()
+	if err != nil {
+		run.Warn("transfer export failed", "target", target, "error", err)
+		return Step{Result: ResultError}, nil
+	}
 	done := make(chan error, 1)
 	_, err = connect.Connect(run.Context(), telephony.ConnectRequest{
 		CallKey:            run.Key(),
@@ -106,6 +112,7 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		TargetDeviceNumber: target,
 		Timeout:            args.TimeoutS.Duration(),
 		LegRole:            "callee",
+		Vars:               exported,
 		OnComplete: func(_ telephony.ConnectResult, err error) {
 			select {
 			case done <- err:
@@ -117,19 +124,22 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		run.Warn("transfer connect failed", "target", target, "target_domain", domain, "error", err)
 		return Step{Result: ResultError}, nil
 	}
+	run.SetWait("connect_wait", map[string]string{"target": target, "target_domain": domain}, args.TimeoutS.Duration()+connectWaitMargin)
 	completion, err := await(run, done, args.TimeoutS.Duration()+connectWaitMargin)
 	if err != nil {
 		connect.CancelCall(run.Key())
+		run.ClearWait()
 		if errors.Is(err, ErrWatchdog) {
 			run.Warn("transfer node timed out", "target", target)
 			return Step{Result: ResultNoAnswer}, nil
 		}
 		return Step{}, err
 	}
+	run.ClearWait()
 	switch {
 	case completion == nil:
 		run.Info("flow connect", "target", target, "target_domain", domain)
-		return Step{Result: ResultSuccess, End: true}, nil
+		return Step{Result: ResultSuccess}, nil
 	case errors.Is(completion, telephony.ErrConnectTargetBusy):
 		run.Info("transfer target busy", "target", target)
 		return Step{Result: ResultBusy}, nil
@@ -153,17 +163,28 @@ func transferDialplan(run *Run, args *transferArgs, target string) (Step, error)
 		run.Warn("transfer context is invalid", "error", err)
 		return Step{Result: ResultError}, nil
 	}
+	exported, err := run.ExportedVars()
+	if err != nil {
+		run.Warn("transfer export failed", "target", target, "error", err)
+		return Step{Result: ResultError}, nil
+	}
+	for name, value := range exported {
+		if err := run.Session().SetVar(run, name, value); err != nil {
+			run.Warn("transfer export setvar failed", "target", target, "variable", name, "error", err)
+			return Step{Result: ResultError}, nil
+		}
+	}
 	// The dialplan owns the call from here. Drop the flow marker so a park in
 	// the dialplan is not taken for a flow entry; the manager records the
 	// handoff as well. A value is unset by leaving it out: "_undef_" would be
 	// stored literally.
-	if _, err := run.API("uuid_setvar " + run.LegID() + " cc_flow_id"); err != nil {
+	if err := run.Session().ClearVar(run, "cc_flow_id"); err != nil {
 		run.Warn("clear flow marker failed", "error", err)
 	}
-	if _, err := run.API("uuid_transfer " + run.LegID() + " " + target + " XML " + contextName); err != nil {
+	if err := run.Session().DialplanTransfer(run, target, contextName); err != nil {
 		run.Warn("transfer node failed", "target", target, "context", contextName, "error", err)
 		return Step{Result: ResultError}, nil
 	}
 	run.Info("flow transfer", "target", target, "context", contextName)
-	return Step{Result: ResultSuccess, End: true}, nil
+	return Step{Result: ResultSuccess}, nil
 }

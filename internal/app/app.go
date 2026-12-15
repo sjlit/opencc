@@ -56,6 +56,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		_ = st.Close()
 		return nil, err
 	}
+	if err = st.FlowRuns().MarkInterrupted(ctx); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("mark interrupted flow runs: %w", err)
+	}
 	authService := auth.NewService(
 		auth.NewTokens(
 			cfg.Auth.JWT.Secret,
@@ -221,6 +225,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithFlowSink(flowWriter),
+		ivr.WithFlowRunStore(st.FlowRuns()),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
 		ivr.WithConnectService(connect),
 		ivr.WithQueueService(acdMgr),
@@ -248,7 +253,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Devices:         st.Devices(),
 		CDR:             cdrStore,
 		Flows:           st.Flows(),
-		FlowCache:       flow,
+		FlowRuns:        st.FlowRuns(),
 		FSXML:           fsxml.NewFullProvider(snapshots, snapshots, snapshots, snapshots),
 		ConfigSnapshot:  snapshots,
 		GatewayReloader: gatewayReloader,
@@ -321,6 +326,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.janitor != nil {
 		a.runLoop(func() { a.janitor.Run(runCtx) })
+	}
+	if a.store != nil && a.cfg.CDR.FlowRunPurgeInterval.Duration > 0 {
+		a.runLoop(func() { a.flowRunPurgeLoop(runCtx) })
 	}
 	if a.monitors != nil {
 		a.runLoop(func() { a.monitors.Run(runCtx) })
@@ -411,6 +419,39 @@ func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
+	}
+}
+
+// flowRunPurgeLoop removes finished flow runs older than the configured
+// retention window. The interval and retention of zero disable it.
+func (a *App) flowRunPurgeLoop(ctx context.Context) {
+	interval := a.cfg.CDR.FlowRunPurgeInterval.Duration
+	retention := a.cfg.CDR.FlowRunRetention.Duration
+	if interval <= 0 || retention <= 0 || a.store == nil {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	purge := func() {
+		cutoff := time.Now().Add(-retention)
+		purgeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		deleted, err := a.store.FlowRuns().PurgeBefore(purgeCtx, cutoff)
+		if err != nil {
+			a.logger.Warn("flow run purge failed", "error", err)
+			return
+		}
+		if deleted > 0 {
+			a.logger.Info("flow runs purged", "runs", deleted, "before", cutoff)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purge()
+		}
 	}
 }
 

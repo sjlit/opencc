@@ -212,9 +212,14 @@ type FSXML struct {
 }
 
 type CDR struct {
-	StaleAfter      Duration  `yaml:"stale_after"`
-	JanitorInterval Duration  `yaml:"janitor_interval"`
-	Writer          CDRWriter `yaml:"writer"`
+	StaleAfter      Duration `yaml:"stale_after"`
+	JanitorInterval Duration `yaml:"janitor_interval"`
+	// FlowRunRetention removes finished flow_runs/flow_run_steps older than
+	// this duration. Zero disables flow run purging.
+	FlowRunRetention Duration `yaml:"flow_run_retention"`
+	// FlowRunPurgeInterval is how often the flow run purge runs.
+	FlowRunPurgeInterval Duration  `yaml:"flow_run_purge_interval"`
+	Writer               CDRWriter `yaml:"writer"`
 }
 
 // CDRWriter bounds the asynchronous CDR writer. The zero value is replaced by
@@ -306,8 +311,10 @@ func Default() *Config {
 			ReconcileGrace:     Duration{30 * time.Second},
 		},
 		CDR: CDR{
-			StaleAfter:      Duration{2 * time.Hour},
-			JanitorInterval: Duration{5 * time.Minute},
+			StaleAfter:           Duration{2 * time.Hour},
+			JanitorInterval:      Duration{5 * time.Minute},
+			FlowRunRetention:     Duration{7 * 24 * time.Hour},
+			FlowRunPurgeInterval: Duration{time.Hour},
 			Writer: CDRWriter{
 				QueueSize:         4096,
 				BatchSize:         100,
@@ -519,7 +526,8 @@ func (c *Config) Validate() error {
 	if c.ACD.MaxWaitingCallsPerDomain < 0 {
 		return fmt.Errorf("acd.max_waiting_calls_per_domain must not be negative")
 	}
-	if c.CDR.StaleAfter.Duration < 0 || c.CDR.JanitorInterval.Duration < 0 {
+	if c.CDR.StaleAfter.Duration < 0 || c.CDR.JanitorInterval.Duration < 0 ||
+		c.CDR.FlowRunRetention.Duration < 0 || c.CDR.FlowRunPurgeInterval.Duration < 0 {
 		return fmt.Errorf("cdr durations must not be negative")
 	}
 	if err := validateCDRWriter(&c.CDR.Writer); err != nil {

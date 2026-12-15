@@ -9,8 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // stubProvider serves flow definitions to the manager.
@@ -58,38 +56,37 @@ func TestManagerCompilesAndCachesAFlow(t *testing.T) {
 	provider := &stubProvider{defs: map[string]*FlowDef{"menu": decodeDef(t, providerFlow)}}
 	m := newStubManager(provider)
 
+	// Version 0 asks the provider for the active revision; the definition
+	// carries the concrete version (3) and is cached under it.
 	flow, err := m.loadFlow(testDomain, "menu", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if flow.ID != "menu" || flow.Start().ID != "ask" {
-		t.Fatalf("unexpected compiled flow: id %q, start %q", flow.ID, flow.Start().ID)
+	if flow.ID != "menu" || flow.Start().ID != "ask" || flow.Version != 3 {
+		t.Fatalf("unexpected compiled flow: id %q, start %q, version %d", flow.ID, flow.Start().ID, flow.Version)
 	}
-	// A version of 0 means whatever the provider calls latest; it is cached
-	// under 0.
-	again, err := m.loadFlow(testDomain, "menu", 0)
+	// A concrete version hits the immutable cache without asking the provider.
+	again, err := m.loadFlow(testDomain, "menu", 3)
 	if err != nil || again != flow {
-		t.Fatalf("second load did not return the cached flow: %v %v", again, err)
+		t.Fatalf("concrete load did not return the cached flow: %v %v", again, err)
 	}
 	if got := provider.loadCount(); got != 1 {
 		t.Fatalf("provider loads = %d, want 1", got)
 	}
 
-	// An explicit version is another entry.
-	if _, err := m.loadFlow(testDomain, "menu", 3); err != nil {
+	// An explicit version that was not cached is another immutable entry.
+	if _, err := m.loadFlow(testDomain, "menu", 4); err != nil {
 		t.Fatal(err)
 	}
 	if got := provider.loadCount(); got != 2 {
 		t.Fatalf("provider loads = %d, want 2", got)
 	}
-
-	// Invalidating drops every version; flows already running keep theirs.
-	m.InvalidateFlow(testDomain, "menu")
-	if _, err := m.loadFlow(testDomain, "menu", 0); err != nil {
+	// Loading 4 again is cached.
+	if _, err := m.loadFlow(testDomain, "menu", 4); err != nil {
 		t.Fatal(err)
 	}
-	if got := provider.loadCount(); got != 3 {
-		t.Fatalf("provider loads after invalidation = %d, want 3", got)
+	if got := provider.loadCount(); got != 2 {
+		t.Fatalf("provider loads = %d, want 2", got)
 	}
 }
 
@@ -142,36 +139,29 @@ func TestManagerServesTheBuiltInFlowWhenTheDefaultCannotBeLoaded(t *testing.T) {
 	}
 }
 
-func TestInvalidateDomainDropsTheFlowsOfThatDomain(t *testing.T) {
-	def := decodeDef(t, providerFlow)
-	provider := &stubProvider{defs: map[string]*FlowDef{"menu": def, "default": def}}
+func TestCachedVersionsAreIndependent(t *testing.T) {
+	defaultDef := decodeDef(t, providerFlow)
+	defaultDef.ID = "default"
+	provider := &stubProvider{defs: map[string]*FlowDef{
+		"menu":    decodeDef(t, providerFlow),
+		"default": defaultDef,
+	}}
 	m := newStubManager(provider)
-	const other = "other.example.com"
-	for _, domain := range []string{testDomain, other} {
-		for _, id := range []string{"menu", "default"} {
-			if _, err := m.loadFlow(domain, id, 0); err != nil {
-				t.Fatal(err)
-			}
+	for _, id := range []string{"menu", "default"} {
+		if _, err := m.loadFlow(testDomain, id, 3); err != nil {
+			t.Fatal(err)
 		}
 	}
 	before := provider.loadCount()
-
-	m.InvalidateDomain(testDomain)
-	if _, err := m.loadFlow(testDomain, "menu", 0); err != nil {
-		t.Fatal(err)
+	// Every concrete version is immutable; reading it again never hits the
+	// provider again, even for another domain's shared default lookup.
+	for _, id := range []string{"menu", "default"} {
+		if _, err := m.loadFlow(testDomain, id, 3); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := provider.loadCount(); got != before+1 {
-		t.Fatalf("only the flows of the domain should reload: %d loads, want %d", got, before+1)
-	}
-
-	// The default flow is shared from the default domain, so a change there
-	// reaches every domain that uses it.
-	m.InvalidateDomain(telephony.DefaultDomain)
-	if _, err := m.loadFlow(other, "default", 0); err != nil {
-		t.Fatal(err)
-	}
-	if got := provider.loadCount(); got != before+2 {
-		t.Fatalf("the default flow should reload in every domain: %d loads, want %d", got, before+2)
+	if got := provider.loadCount(); got != before {
+		t.Fatalf("cached reads called provider: %d loads, want %d", got, before)
 	}
 }
 
@@ -239,10 +229,15 @@ func TestHandoffPreventsARestartOnRepark(t *testing.T) {
 				t.Fatalf("the flow did not hand the call off: %q", results)
 			}
 
-			// The call parks again with the marker still on it, for example
-			// when the dialplan parks it after the agent leg ended. The flow
-			// gave the call away and must not start over.
-			h.repark(flow.ID, flow.Version, nil)
+			// In production the channel still carries the run id written by
+			// the manager. A repeated park for the same binding must not
+			// restart the flow even when that variable is present.
+			runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+			if err != nil || len(runs) == 0 {
+				t.Fatalf("runs = %+v, err=%v", runs, err)
+			}
+			runID := runs[0].ID
+			h.repark(flow.ID, flow.Version, map[string]string{"variable_cc_flow_run_id": runID})
 			time.Sleep(150 * time.Millisecond)
 			if got := h.results(); got != results {
 				t.Fatalf("the flow started again after the handoff: %q, want %q", got, results)
@@ -251,14 +246,15 @@ func TestHandoffPreventsARestartOnRepark(t *testing.T) {
 				t.Fatalf("an actor runs for a call that was handed off: %v", actor.binding)
 			}
 
-			// A park with another marker is a new flow, as usual.
+			// A park with another marker is a new flow even though the
+			// channel still carries the previous terminal run id.
 			next := mustCompile(t, `{"id":"next","name":"next","version":2,"start":"n",
 			 "nodes":[
 			  {"id":"n","runnable":"playback","arguments":{"sound":"spec/n.wav"},
 			   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
 			  {"id":"bye","runnable":"hangup"}]}`)
 			h.install(next)
-			h.repark(next.ID, next.Version, nil)
+			h.repark(next.ID, next.Version, map[string]string{"variable_cc_flow_run_id": runID})
 			h.awaitApp("playback spec/n.wav")
 		})
 	}

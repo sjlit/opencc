@@ -393,7 +393,7 @@ func validateTemplate(text string) error {
 		}
 	}
 	rest := templatePattern.ReplaceAllString(text, "")
-	if strings.Contains(rest, "${") || strings.Contains(rest, "}") {
+	if strings.Contains(rest, "${") {
 		return errors.New("has a malformed ${...} reference")
 	}
 	return nil
@@ -471,6 +471,7 @@ var patterns = map[string]func(string) error{
 	"domain":     validatePattern(domainPattern, "has an invalid format"),
 	"context":    validatePattern(contextPattern, "has an invalid format"),
 	"cause":      validateCause,
+	"flow_id":    validatePattern(regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`), "must match [a-z0-9][a-z0-9_-]{0,63}"),
 }
 
 func validatePattern(pattern *regexp.Regexp, problem string) func(string) error {

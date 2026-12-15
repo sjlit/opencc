@@ -19,15 +19,17 @@ import (
 var flowIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 type flowBody struct {
-	FlowID   string        `json:"flow_id"`
-	Name     string        `json:"name"`
-	Start    string        `json:"start"`
-	Fallback string        `json:"fallback"`
-	Nodes    []ivr.NodeDef `json:"nodes"`
+	FlowID    string            `json:"flow_id"`
+	Name      string            `json:"name"`
+	Start     string            `json:"start"`
+	Fallback  string            `json:"fallback"`
+	Variables []ivr.VariableDef `json:"variables,omitempty"`
+	Exports   []ivr.ExportDef   `json:"exports,omitempty"`
+	Nodes     []ivr.NodeDef     `json:"nodes"`
 }
 
-type flowEnabledBody struct {
-	Enabled *bool `json:"enabled"`
+type flowPublishBody struct {
+	Version int `json:"version"`
 }
 
 type flowResponse struct {
@@ -35,7 +37,7 @@ type flowResponse struct {
 	FlowID     string      `json:"flow_id"`
 	Name       string      `json:"name"`
 	Version    int         `json:"version"`
-	Enabled    bool        `json:"enabled"`
+	Active     bool        `json:"active"`
 	Definition ivr.FlowDef `json:"definition"`
 	Warnings   []ivr.Issue `json:"warnings,omitempty"`
 	CreatedAt  time.Time   `json:"created_at"`
@@ -47,7 +49,6 @@ type flowSummaryResponse struct {
 	Name          string    `json:"name"`
 	LatestVersion int       `json:"latest_version"`
 	ActiveVersion int       `json:"active_version"`
-	LatestEnabled bool      `json:"latest_enabled"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
@@ -56,7 +57,7 @@ type flowVersionResponse struct {
 	FlowID    string    `json:"flow_id"`
 	Name      string    `json:"name"`
 	Version   int       `json:"version"`
-	Enabled   bool      `json:"enabled"`
+	Active    bool      `json:"active"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -82,7 +83,6 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 			Name:          item.Name,
 			LatestVersion: item.LatestVersion,
 			ActiveVersion: item.ActiveVersion,
-			LatestEnabled: item.LatestEnabled,
 			UpdatedAt:     item.UpdatedAt,
 		})
 	}
@@ -170,7 +170,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 }
 
 func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
-	if s.flows == nil || s.flowCache == nil {
+	if s.flows == nil {
 		writeFlowUnavailable(w, r)
 		return
 	}
@@ -198,7 +198,9 @@ func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	s.flowCache.InvalidateFlow(domain, flowID)
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
 	writeJSON(w, http.StatusCreated, flowResponseWithWarnings(*item, lint.Warnings))
 }
 
@@ -228,7 +230,7 @@ func (s *Server) handleFlowVersions(w http.ResponseWriter, r *http.Request) {
 			FlowID:    item.FlowID,
 			Name:      item.Name,
 			Version:   item.Version,
-			Enabled:   item.Enabled,
+			Active:    item.Active,
 			CreatedAt: item.CreatedAt,
 			UpdatedAt: item.UpdatedAt,
 		})
@@ -263,7 +265,7 @@ func (s *Server) handleFlowVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request) {
-	if s.flows == nil || s.flowCache == nil {
+	if s.flows == nil {
 		writeFlowUnavailable(w, r)
 		return
 	}
@@ -295,12 +297,11 @@ func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request)
 		s.writeFlowError(w, r, err)
 		return
 	}
-	s.flowCache.InvalidateFlow(domain, flowID)
 	writeJSON(w, http.StatusCreated, flowResponseWithWarnings(*item, lint.Warnings))
 }
 
-func (s *Server) handleFlowVersionEnabled(w http.ResponseWriter, r *http.Request) {
-	if s.flows == nil || s.flowCache == nil {
+func (s *Server) handleFlowPublish(w http.ResponseWriter, r *http.Request) {
+	if s.flows == nil {
 		writeFlowUnavailable(w, r)
 		return
 	}
@@ -313,78 +314,28 @@ func (s *Server) handleFlowVersionEnabled(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid flow_id", requestID(r.Context()))
 		return
 	}
-	version, ok := flowVersionPath(w, r)
-	if !ok {
-		return
-	}
-	var body flowEnabledBody
+	var body flowPublishBody
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Enabled == nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "enabled is required", requestID(r.Context()))
+	if body.Version <= 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "version is required", requestID(r.Context()))
 		return
 	}
-	if err := s.flows.SetFlowVersionEnabled(r.Context(), domain, flowID, version, *body.Enabled); err != nil {
+	if err := s.flows.PublishFlowVersion(r.Context(), domain, flowID, body.Version); err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	s.flowCache.InvalidateFlow(domain, flowID)
-	item, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, version)
+	if !s.reloadSnapshotOrPending(w, r) {
+		return
+	}
+	item, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, body.Version)
 	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, flowResponseFrom(*item))
-}
-
-func (s *Server) handleFlowVersionDelete(w http.ResponseWriter, r *http.Request) {
-	if s.flows == nil || s.flowCache == nil {
-		writeFlowUnavailable(w, r)
-		return
-	}
-	domain, ok := s.requestDomain(w, r)
-	if !ok {
-		return
-	}
-	flowID := r.PathValue("flow_id")
-	if !flowIDPattern.MatchString(flowID) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid flow_id", requestID(r.Context()))
-		return
-	}
-	version, ok := flowVersionPath(w, r)
-	if !ok {
-		return
-	}
-	if err := s.flows.SetFlowVersionEnabled(r.Context(), domain, flowID, version, false); err != nil {
-		s.writeFlowError(w, r, err)
-		return
-	}
-	s.flowCache.InvalidateFlow(domain, flowID)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) handleFlowReload(w http.ResponseWriter, r *http.Request) {
-	if s.flows == nil || s.flowCache == nil {
-		writeFlowUnavailable(w, r)
-		return
-	}
-	domain, ok := s.requestDomain(w, r)
-	if !ok {
-		return
-	}
-	flowID := r.PathValue("flow_id")
-	if !flowIDPattern.MatchString(flowID) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid flow_id", requestID(r.Context()))
-		return
-	}
-	if _, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, 0); err != nil {
-		s.writeFlowError(w, r, err)
-		return
-	}
-	s.flowCache.InvalidateFlow(domain, flowID)
-	writeJSON(w, http.StatusOK, map[string]any{"result": "reloaded", "flow_id": flowID})
 }
 
 type flowValidateResponse struct {
@@ -396,7 +347,7 @@ type flowValidateResponse struct {
 
 // handleFlowValidate is a dry-run for a new version. With a JSON body it
 // validates the submitted definition; without a body it audits the stored
-// version (?version=N or the latest enabled version).
+// version (?version=N or the active release version).
 func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 	if s.flows == nil {
 		writeFlowUnavailable(w, r)
@@ -434,12 +385,14 @@ func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		def = ivr.FlowDef{
-			ID:       flowID,
-			Domain:   domain,
-			Name:     strings.TrimSpace(body.Name),
-			Start:    strings.TrimSpace(body.Start),
-			Fallback: strings.TrimSpace(body.Fallback),
-			Nodes:    body.Nodes,
+			ID:        flowID,
+			Domain:    domain,
+			Name:      strings.TrimSpace(body.Name),
+			Start:     strings.TrimSpace(body.Start),
+			Fallback:  strings.TrimSpace(body.Fallback),
+			Variables: body.Variables,
+			Exports:   body.Exports,
+			Nodes:     body.Nodes,
 		}
 	}
 	result, err := s.compileFlow(r.Context(), domain, &def)
@@ -504,12 +457,14 @@ func (s *Server) flowFromBody(ctx context.Context, domain, flowID string, body f
 		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: too many nodes", store.ErrFlowInvalid)
 	}
 	def := ivr.FlowDef{
-		ID:       flowID,
-		Domain:   domain,
-		Name:     name,
-		Start:    strings.TrimSpace(body.Start),
-		Fallback: strings.TrimSpace(body.Fallback),
-		Nodes:    body.Nodes,
+		ID:        flowID,
+		Domain:    domain,
+		Name:      name,
+		Start:     strings.TrimSpace(body.Start),
+		Fallback:  strings.TrimSpace(body.Fallback),
+		Variables: body.Variables,
+		Exports:   body.Exports,
+		Nodes:     body.Nodes,
 	}
 	lint, err := s.compileFlow(ctx, domain, &def)
 	if err != nil {
@@ -527,7 +482,7 @@ func flowResponseFrom(item store.FlowVersion) flowResponse {
 		FlowID:     item.FlowID,
 		Name:       item.Name,
 		Version:    item.Version,
-		Enabled:    item.Enabled,
+		Active:     item.Active,
 		Definition: item.Definition,
 		CreatedAt:  item.CreatedAt,
 		UpdatedAt:  item.UpdatedAt,

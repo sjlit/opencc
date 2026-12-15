@@ -483,8 +483,11 @@ Manager
        └─ ConnectManager（originate + bridge）
 ```
 
-- `CHANNEL_PARK` 且 `cc_flow_id` 非空时创建 FlowActor；流程把通话交给队列或
-  dialplan 之后，同一个 `flow_id@version` 再 park 不会重新启动；
+- `CHANNEL_PARK` 且 `cc_flow_id` 非空时创建 FlowActor；每次执行有一个持久化
+  FlowRun，channel 带 `cc_flow_run_id`，run 已 handoff/结束时再次 park 不会重启；
+- 节点通过 `Session` 端口执行播放、收号、挂断和等待通话事件，FreeSWITCH 应用
+  细节集中在 ESL adapter；`queue`/`transfer` 成功可以继续连线（例如
+  `wait_bridge_end` 后做满意度），没有出边则以 `handed_off` 结束 run；
 - FlowActor 独立于 Call Actor，Call Actor 不执行媒介应用；
 - 节点类型在 `internal/ivr` 里各自注册（`kind_*.go`）：参数、结果和执行放在
   一起，编译和运行都从注册表取；
@@ -496,13 +499,15 @@ Manager
   再返回结果；
 - 主叫挂断、FlowManager 关闭都会取消当前节点；收件箱满时丢事件并计数，
   挂断事件除外，不停止 FlowActor；
-- 流程定义存储在数据库 `flows`，按 `domain + flow_id + version` 加载并缓存；
-  `cc_flow_version=0` 取最新 enabled 版本；启动 seed 会写入 `default` domain
-  的 `default` v1；
-- 流程 CRUD 写入后调用 `ivr.Manager.InvalidateFlow`，新通话重新加载；运行中的
-  FlowActor 继续使用已加载的 `*Flow`；
-- 节点为 playback/input/condition/assignment/sleep/queue/transfer/hangup，均在
-  FreeSWITCH 1.10.10 上用真实 SIP 或 loopback 通话验证过；
+- 流程定义 revision 存储在 `flows`，`flow_releases` 保存每个 flow 的 active
+  version；`/fs/xml` 在 `ConfigSnapshot` 中把 route/active 解析成具体版本，
+  `ivr.Manager` 按不可变具体版本缓存，无需手工失效；启动 seed 写入
+  `default` domain 的 `default` v1；
+- 每次运行和节点执行分别写入 `flow_runs` / `flow_run_steps`，并可通过
+  `/api/v1/flow-runs` 查询；进程重启会把遗留活跃 run 标为 `interrupted`；
+- 节点为 playback/input/condition/expression/switch/assignment/sleep/queue/
+  transfer/wait_bridge_end/subflow/return/hangup，均在 FreeSWITCH 1.10.10 上
+  用真实 SIP 或 loopback 通话验证过；
 - `POST /flows/{id}/validate` 是发布前 dry-run，支持 flow 级 fallback；
 - 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、
   fs_node、flow_id/version；节点执行计数、耗时和 fallback 次数通过

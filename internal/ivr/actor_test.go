@@ -2,6 +2,7 @@ package ivr
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -843,7 +844,7 @@ func TestActorFallbackAndLimits(t *testing.T) {
 		fallbackNode = `,{"id":"bye","runnable":"hangup"}`
 	)
 	weird := stubbedResult{step: Step{Result: "weird"}}
-	ends := stubbedResult{step: Step{Result: ResultHangup, End: true}}
+	ends := stubbedResult{step: Step{Result: ResultHangup, Call: CallHungUp}}
 	fine := stubbedResult{step: Step{Result: ResultSuccess}}
 	cases := []struct {
 		name, def, completed, fallbackReason string
@@ -925,4 +926,391 @@ func TestActorFallbackAndLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQueueConnectedCanContinueAfterBridgeEnds(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"q",
+	 "nodes":[
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	   "transitions":[
+	    {"result":"@success","next":"wait"},
+	    {"result":"@timeout","next":"bye"},{"result":"@overflow","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"wait","runnable":"wait_bridge_end",
+	   "transitions":[{"result":"@ended","next":"survey"},{"result":"@timeout","next":"bye"}]},
+	  {"id":"survey","runnable":"playback","arguments":{"sound":"spec/survey.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef))
+	h.queue.awaitEnqueued(t)
+	h.queue.finish(nil)
+	h.tWait(func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil {
+			return false
+		}
+		for _, run := range runs {
+			if run.Status == RunWaiting && run.WaitKind == "bridge_end" {
+				return true
+			}
+		}
+		return false
+	})
+	unbridge := h.event("CHANNEL_UNBRIDGE")
+	unbridge.Set("Bridge-A-Unique-ID", testLeg)
+	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")
+	h.calls.HandleEvent(unbridge)
+	h.awaitApp("playback spec/survey.wav")
+	h.playbackDone()
+	assertResults(t, h, "q:@success wait:@ended survey:@success bye:@hangup")
+}
+
+func TestFlowRunRecordsHandoffAndSteps(t *testing.T) {
+	h := newFlowHarness(t)
+	flow := mustCompile(t, queueFlow)
+	h.call(flow)
+	h.queue.awaitEnqueued(t)
+	h.queue.finish(nil)
+	assertResults(t, h, "q:@success")
+	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs = %+v, err=%v", runs, err)
+	}
+	run := runs[0]
+	if run.Status != RunHandedOff || run.FlowID != "t" || run.FlowVersion != 1 {
+		t.Fatalf("run = %+v", run)
+	}
+	steps, err := h.flow.runStore.ListSteps(context.Background(), run.ID)
+	if err != nil || len(steps) != 1 || steps[0].NodeID != "q" || steps[0].Result != ResultSuccess {
+		t.Fatalf("steps = %+v, err=%v", steps, err)
+	}
+}
+
+func TestDeclaredVariableDefaultsAreAvailableToTemplates(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"a",
+	 "variables":[{"name":"greeting","type":"string","default":"spec/default.wav"}],
+	 "nodes":[
+	  {"id":"a","runnable":"playback","arguments":{"sound":"${greeting}"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef))
+	h.awaitApp("playback spec/default.wav")
+	h.playbackDone()
+	assertResults(t, h, "a:@success bye:@hangup")
+}
+
+func TestRuntimeContractViolationRoutesError(t *testing.T) {
+	before := metrics.Counter("ivr_flow_contract_violation_total", map[string]string{
+		"domain": testDomain, "flow_id": "t", "node_id": "a", "runnable": "playback",
+	}).Load()
+	flow := mustCompile(t, `{"id":"t","name":"t","version":1,"start":"a",
+	 "nodes":[
+	  {"id":"a","runnable":"playback","arguments":{"sound":"spec/a.wav"},
+	   "transitions":[{"result":"@success","next":"done"},{"result":"@timeout","next":"done"},{"result":"@error","next":"done"}]},
+	  {"id":"done","runnable":"hangup"}]}`)
+	actor := newActor(NewManager(context.Background(), nil, nil, testManagerLogger()),
+		flowLeg{key: testKey(), call: CallAttributes{ID: testCallID, Domain: testDomain},
+			legID: testLeg, binding: "t@1"}, flow)
+	actor.execute = nil
+	// Replace the kind execution with a result the playback kind cannot produce.
+	original := flow.Node("a").Kind
+	flow.Node("a").Kind = stubKind{Kind: original, result: "bogus"}
+	actor.execute = executeNode
+	actor.Start()
+	select {
+	case <-actor.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("flow did not end")
+	}
+	after := metrics.Counter("ivr_flow_contract_violation_total", map[string]string{
+		"domain": testDomain, "flow_id": "t", "node_id": "a", "runnable": "playback",
+	}).Load()
+	if after != before+1 {
+		t.Fatalf("contract violation counter = %d, want %d", after, before+1)
+	}
+}
+
+type stubKind struct {
+	Kind
+	result string
+}
+
+func (k stubKind) execute(context.Context, *Run, Args) (Step, error) {
+	return Step{Result: k.result}, nil
+}
+
+func TestExpressionNodeEvaluatesBooleanConditions(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"set",
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"account","value":"1"},
+	   "transitions":[{"result":"@success","next":"check"},{"result":"@error","next":"no"}]},
+	  {"id":"check","runnable":"expression",
+	   "arguments":{"expression":"account in [\"1\", \"2\"] and len(account) == 1 and not empty(account)"},
+	   "transitions":[{"result":"@true","next":"yes"},{"result":"@false","next":"no"},{"result":"@error","next":"no"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"no","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef))
+	h.awaitAPI(hangupCommand("USER_BUSY"))
+	assertResults(t, h, "set:@success check:@true yes:@hangup")
+
+	const falseFlow = `{
+	 "id":"t2","name":"t2","version":1,"start":"check",
+	 "variables":[{"name":"account","default":"9"}],
+	 "nodes":[
+	  {"id":"check","runnable":"expression",
+	   "arguments":{"expression":"account in [\"1\", \"2\"] or empty(account)"},
+	   "transitions":[{"result":"@true","next":"yes"},{"result":"@false","next":"no"},{"result":"@error","next":"no"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"no","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	h2 := newFlowHarness(t)
+	h2.call(mustCompile(t, falseFlow))
+	h2.awaitAPI(hangupCommand("NO_ANSWER"))
+	assertResults(t, h2, "check:@false no:@hangup")
+}
+
+func TestExpressionUsesDeclaredBoolAndNumberTypes(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{"id":"t","name":"t","version":1,"start":"check",
+	 "variables":[{"name":"enabled","type":"bool","default":false},{"name":"count","type":"number","default":0}],
+	 "nodes":[
+	  {"id":"check","runnable":"expression","arguments":{"expression":"not enabled and count == 0"},
+	   "transitions":[{"result":"@true","next":"yes"},{"result":"@false","next":"no"},{"result":"@error","next":"no"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"no","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`))
+	h.awaitAPI(hangupCommand("USER_BUSY"))
+	assertResults(t, h, "check:@true yes:@hangup")
+}
+
+func TestSwitchRoutesMatchedCaseAndDefault(t *testing.T) {
+	flowDef := func(value string) string {
+		return `{"id":"t","name":"t","version":1,"start":"set",
+		 "nodes":[
+		  {"id":"set","runnable":"assignment","arguments":{"variable":"choice","value":"` + value + `"},
+		   "transitions":[{"result":"@success","next":"sw"},{"result":"@error","next":"no"}]},
+		  {"id":"sw","runnable":"switch","arguments":{"variable":"choice","cases":["1","2"]},
+		   "transitions":[{"result":"1","next":"yes"},{"result":"2","next":"yes"},{"result":"@success","next":"no"}]},
+		  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+		  {"id":"no","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	}
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef("2")))
+	h.awaitAPI(hangupCommand("USER_BUSY"))
+	assertResults(t, h, "set:@success sw:2 yes:@hangup")
+
+	h2 := newFlowHarness(t)
+	h2.call(mustCompile(t, flowDef("9")))
+	h2.awaitAPI(hangupCommand("NO_ANSWER"))
+	assertResults(t, h2, "set:@success sw:@success no:@hangup")
+}
+
+func TestDeclaredVariableTypeIsCheckedAtRuntime(t *testing.T) {
+	const badFlow = `{"id":"t","name":"t","version":1,"start":"set",
+	 "variables":[{"name":"amount","type":"number","default":1}],
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"amount","value":"abc"},
+	   "transitions":[{"result":"@success","next":"yes"},{"result":"@error","next":"no"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"no","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, badFlow))
+	h.awaitAPI(hangupCommand("NO_ANSWER"))
+	assertResults(t, h, "set:@error no:@hangup")
+
+	const goodFlow = `{"id":"t2","name":"t2","version":1,"start":"set",
+	 "variables":[{"name":"amount","type":"number","default":1}],
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"amount","value":"42"},
+	   "transitions":[{"result":"@success","next":"yes"},{"result":"@error","next":"no"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"no","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	h2 := newFlowHarness(t)
+	h2.call(mustCompile(t, goodFlow))
+	h2.awaitAPI(hangupCommand("USER_BUSY"))
+	assertResults(t, h2, "set:@success yes:@hangup")
+}
+
+func TestSubflowIsolatesScopeAndMapsOutputs(t *testing.T) {
+	child := mustCompile(t, `{
+	 "id":"child","name":"child","version":1,"start":"copy",
+	 "variables":[{"name":"name","type":"string","default":""}],
+	 "nodes":[
+	  {"id":"copy","runnable":"assignment","arguments":{"variable":"name","value":"${call.caller_number}"},
+	   "transitions":[{"result":"@success","next":"ret"},{"result":"@error","next":"ret"}]},
+	  {"id":"ret","runnable":"return"}]}`)
+	parent := mustCompile(t, `{
+	 "id":"parent","name":"parent","version":1,"start":"sub",
+	 "variables":[{"name":"greeting","type":"string","default":""}],
+	 "nodes":[
+	  {"id":"sub","runnable":"subflow","arguments":{
+	    "flow_id":"child","version":1,
+	    "inputs":{"unused":"${call.domain}"},
+	    "outputs":{"greeting":"name"}},
+	   "transitions":[{"result":"@success","next":"play"},{"result":"@error","next":"bad"}]},
+	  {"id":"play","runnable":"playback","arguments":{"sound":"spec/${greeting}.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bad","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	h := newFlowHarness(t)
+	h.install(child)
+	h.call(parent)
+	h.awaitApp("playback spec/15626585645.wav")
+	h.playbackDone()
+	assertResults(t, h, "copy:@success ret:@success sub:@success play:@success bye:@hangup")
+	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+	if err != nil || len(runs) != 1 || runs[0].FlowID != "parent" {
+		t.Fatalf("runs = %+v, err=%v", runs, err)
+	}
+	if len(runs[0].Frames) != 0 {
+		t.Fatalf("frames were not cleared: %+v", runs[0].Frames)
+	}
+}
+
+func TestRecursiveSubflowSharesStepBudget(t *testing.T) {
+	h := newFlowHarness(t)
+	flow := mustCompile(t, `{"id":"loop","name":"loop","version":1,"start":"sub",
+	 "nodes":[
+	  {"id":"sub","runnable":"subflow","arguments":{"flow_id":"loop","version":1},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"sub"}]},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	h.call(flow)
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+	if err != nil || len(runs) != 1 || runs[0].Status != RunMaxSteps {
+		t.Fatalf("runs = %+v, err=%v", runs, err)
+	}
+	steps, err := h.flow.runStore.ListSteps(context.Background(), runs[0].ID)
+	if err != nil || len(steps) > maxFlowSteps+maxSubflowDepth+4 {
+		t.Fatalf("steps = %d, err=%v", len(steps), err)
+	}
+}
+
+func TestSubflowOutputsAreAtomicOnError(t *testing.T) {
+	child := mustCompile(t, `{
+	 "id":"child","name":"child","version":1,"start":"ret",
+	 "variables":[{"name":"good","default":"ok"}],
+	 "nodes":[{"id":"ret","runnable":"return"}]}`)
+	parent := mustCompile(t, `{
+	 "id":"parent","name":"parent","version":1,"start":"sub",
+	 "variables":[{"name":"outA","default":"old"},{"name":"outB","default":"old"}],
+	 "nodes":[
+	  {"id":"sub","runnable":"subflow","arguments":{
+	    "flow_id":"child","version":1,
+	    "outputs":{"outA":"good","outB":"missing"}},
+	   "transitions":[{"result":"@success","next":"bad"},{"result":"@error","next":"check"}]},
+	  {"id":"check","runnable":"expression","arguments":{"expression":"outA == \"old\" and outB == \"old\""},
+	   "transitions":[{"result":"@true","next":"bye"},{"result":"@false","next":"bad"},{"result":"@error","next":"bad"}]},
+	  {"id":"bad","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"bye","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`)
+	h := newFlowHarness(t)
+	h.install(child)
+	h.call(parent)
+	h.awaitAPI(hangupCommand("NO_ANSWER"))
+	assertResults(t, h, "ret:@success sub:@error check:@true bye:@hangup")
+}
+
+func TestWaitBridgeEndSeesUnbridgeDuringQueueWait(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"q",
+	 "nodes":[
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	   "transitions":[
+	    {"result":"@success","next":"wait"},
+	    {"result":"@timeout","next":"bye"},{"result":"@overflow","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"wait","runnable":"wait_bridge_end",
+	   "transitions":[{"result":"@ended","next":"survey"},{"result":"@timeout","next":"bye"}]},
+	  {"id":"survey","runnable":"playback","arguments":{"sound":"spec/survey.wav"},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef))
+	h.queue.awaitEnqueued(t)
+	h.queue.finish(nil)
+	unbridge := h.event("CHANNEL_UNBRIDGE")
+	unbridge.Set("Bridge-A-Unique-ID", testLeg)
+	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")
+	h.calls.HandleEvent(unbridge)
+	h.awaitApp("playback spec/survey.wav")
+	h.playbackDone()
+	assertResults(t, h, "q:@success wait:@ended survey:@success bye:@hangup")
+}
+
+func TestReturnInRootFlowDoesNotLeaveCallerParked(t *testing.T) {
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, `{"id":"t","name":"t","version":1,"start":"ret",
+	 "nodes":[{"id":"ret","runnable":"return"}]}`))
+	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
+	assertResults(t, h, "ret:@success")
+	runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+	if err != nil || len(runs) != 1 || runs[0].Status != RunNoRoute {
+		t.Fatalf("runs = %+v, err=%v", runs, err)
+	}
+}
+
+func TestQueueDTMFExitsWaitAndRoutesDigit(t *testing.T) {
+	const flowDef = `{
+	 "id":"t","name":"t","version":1,"start":"q",
+	 "nodes":[
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support","dtmf":true},
+	   "transitions":[
+	    {"result":"@digit","next":"sw"},
+	    {"result":"@timeout","next":"bye"},{"result":"@overflow","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"sw","runnable":"switch","arguments":{"variable":"dtmf_digit","cases":["1","2"]},
+	   "transitions":[{"result":"1","next":"yes"},{"result":"2","next":"yes"},{"result":"@success","next":"bye"}]},
+	  {"id":"yes","runnable":"hangup","arguments":{"cause":"USER_BUSY"}},
+	  {"id":"bye","runnable":"hangup","arguments":{"cause":"NO_ANSWER"}}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, flowDef))
+	h.queue.awaitEnqueued(t)
+	dtmf := h.event("DTMF")
+	dtmf.Set("DTMF-Digit", "1")
+	h.calls.HandleEvent(dtmf)
+	h.awaitAPI(hangupCommand("USER_BUSY"))
+	assertResults(t, h, "q:@digit sw:1 yes:@hangup")
+	if !h.queue.canceled() || h.queue.cancelReason() != acd.CancelByFlow {
+		t.Fatalf("queue wait was not canceled by flow: canceled=%v reason=%v",
+			h.queue.canceled(), h.queue.cancelReason())
+	}
+}
+
+func TestFlowExportsReachQueueAndTransferLegs(t *testing.T) {
+	const queueExportFlow = `{
+	 "id":"t","name":"t","version":1,"start":"set",
+	 "exports":[{"variable":"account","name":"cc_var_account"}],
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"account","value":"42"},
+	   "transitions":[{"result":"@success","next":"q"},{"result":"@error","next":"bye"}]},
+	  {"id":"q","runnable":"queue","arguments":{"queue_name":"support"},
+	   "transitions":[{"result":"@timeout","next":"bye"},{"result":"@overflow","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	h := newFlowHarness(t)
+	h.call(mustCompile(t, queueExportFlow))
+	h.queue.awaitEnqueued(t)
+	if got := h.queue.sentRequest().Vars["cc_var_account"]; got != "42" {
+		t.Fatalf("queue export vars = %+v", h.queue.sentRequest().Vars)
+	}
+	h.queue.finish(nil)
+	assertResults(t, h, "set:@success q:@success")
+
+	const transferExportFlow = `{
+	 "id":"t","name":"t","version":1,"start":"set",
+	 "exports":[{"variable":"account","name":"cc_var_account"}],
+	 "nodes":[
+	  {"id":"set","runnable":"assignment","arguments":{"variable":"account","value":"42"},
+	   "transitions":[{"result":"@success","next":"x"},{"result":"@error","next":"bye"}]},
+	  {"id":"x","runnable":"transfer","arguments":{"target":"1002","transfer_mode":"device"},
+	   "transitions":[{"result":"@no_answer","next":"bye"},{"result":"@busy","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`
+	h2 := newFlowHarness(t)
+	h2.call(mustCompile(t, transferExportFlow))
+	h2.connect.awaitEnqueued(t)
+	if got := h2.connect.sentRequest().Vars["cc_var_account"]; got != "42" {
+		t.Fatalf("transfer export vars = %+v", h2.connect.sentRequest().Vars)
+	}
+	h2.connect.finish(nil)
+	assertResults(t, h2, "set:@success x:@success")
 }

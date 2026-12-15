@@ -28,6 +28,9 @@ func executeAssignment(_ context.Context, run *Run, args *assignmentArgs) (Step,
 		run.Warn("assignment value cannot be expanded", "variable", args.Variable, "error", err)
 		return Step{Result: ResultError}, nil
 	}
-	run.Scope().Set(args.Variable, value)
+	if err := run.Scope().SetTyped(args.Variable, value); err != nil {
+		run.Warn("assignment type check failed", "variable", args.Variable, "error", err)
+		return Step{Result: ResultError}, nil
+	}
 	return Step{Result: ResultSuccess}, nil
 }

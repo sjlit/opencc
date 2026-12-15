@@ -31,6 +31,7 @@ type ConfigSnapshot struct {
 	gateways   []Trunk
 	outbound   map[string][]OutboundRoute
 	queues     map[string]map[string]acd.QueueDefinition
+	flows      map[string]map[string]int
 }
 
 type SnapshotStatus struct {
@@ -306,6 +307,7 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 		inbound  []InboundRoute
 		outbound []OutboundRoute
 		queues   []acd.QueueDefinition
+		releases []FlowRelease
 	)
 	err := m.store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -324,6 +326,9 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 		if queues, err = (&QueueRepository{db: tx}).ListAllQueues(ctx); err != nil {
 			return err
 		}
+		if releases, err = (&FlowRepository{db: tx}).ListFlowReleases(ctx); err != nil {
+			return err
+		}
 		return nil
 	}, &sql.TxOptions{
 		Isolation: sql.LevelRepeatableRead,
@@ -333,7 +338,7 @@ func (m *SnapshotManager) Reload(ctx context.Context) error {
 		return fail(err)
 	}
 
-	snapshot := buildConfigSnapshot(devices, trunks, inbound, outbound, queues)
+	snapshot := buildConfigSnapshot(devices, trunks, inbound, outbound, queues, releases)
 	current := m.current.Load()
 	snapshot.Generation = 1
 	if current != nil {
@@ -354,6 +359,7 @@ func buildConfigSnapshot(
 	inbound []InboundRoute,
 	outbound []OutboundRoute,
 	queues []acd.QueueDefinition,
+	releases []FlowRelease,
 ) *ConfigSnapshot {
 	snapshot := &ConfigSnapshot{
 		devices:  make(map[string]map[string]Device),
@@ -362,6 +368,7 @@ func buildConfigSnapshot(
 		remote:   make(map[string]map[string]Trunk),
 		outbound: make(map[string][]OutboundRoute),
 		queues:   make(map[string]map[string]acd.QueueDefinition),
+		flows:    make(map[string]map[string]int),
 	}
 	for _, device := range devices {
 		domain := normalizeFlowDomain(device.Domain)
@@ -403,6 +410,13 @@ func buildConfigSnapshot(
 			snapshot.queues[domain] = make(map[string]acd.QueueDefinition)
 		}
 		snapshot.queues[domain][queue.Name] = queue
+	}
+	for _, release := range releases {
+		domain := normalizeFlowDomain(release.Domain)
+		if snapshot.flows[domain] == nil {
+			snapshot.flows[domain] = make(map[string]int)
+		}
+		snapshot.flows[domain][release.FlowID] = release.ActiveVersion
 	}
 	for domain := range snapshot.outbound {
 		routes := snapshot.outbound[domain]
@@ -631,7 +645,44 @@ func (s *ConfigSnapshot) LookupInbound(domain, destination string) (string, int,
 	if !ok || !route.Enabled {
 		return "", 0, false, nil
 	}
-	return route.FlowID, route.FlowVersion, true, nil
+	version := route.FlowVersion
+	if version <= 0 {
+		if active, ok := s.activeFlowVersion(domain, route.FlowID); ok {
+			version = active
+		}
+	}
+	return route.FlowID, version, true, nil
+}
+
+// ActiveFlowVersion resolves the active release of flowID for domain. The
+// shared default flow falls back to the system default domain.
+func (s *ConfigSnapshot) ActiveFlowVersion(domain, flowID string) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	return s.activeFlowVersion(domain, flowID)
+}
+
+func (s *ConfigSnapshot) activeFlowVersion(domain, flowID string) (int, bool) {
+	domain = normalizeFlowDomain(domain)
+	if flows := s.flows[domain]; flows != nil {
+		if version, ok := flows[flowID]; ok && version > 0 {
+			return version, true
+		}
+	}
+	if flowID == "default" && domain != "default" {
+		if flows := s.flows["default"]; flows != nil {
+			if version, ok := flows[flowID]; ok && version > 0 {
+				return version, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// ResolveFlowActive implements the fsxml active-version resolver.
+func (m *SnapshotManager) ResolveFlowActive(_ context.Context, domain, flowID string) (int, bool) {
+	return m.Current().ActiveFlowVersion(domain, flowID)
 }
 
 func (s *ConfigSnapshot) LookupOutbound(domain, destination string) (*OutboundRoute, *Trunk, error) {

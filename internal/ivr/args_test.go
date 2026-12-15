@@ -76,6 +76,7 @@ func TestDecodeArgs(t *testing.T) {
 			codes: "INVALID_SOUND",
 		},
 		{name: "reference with a space", raw: `{"name":"a","value":"1","ref":"a b"}`, codes: "INVALID_REF"},
+		{name: "literal brace in template is data", raw: `{"name":"a","value":"{\"ok\":true}"}`, codes: ""},
 		{name: "template left open", raw: `{"name":"a","value":"${name"}`, codes: "INVALID_VALUE"},
 		{
 			name: "malformed template in another field", raw: `{"name":"a","value":"1","tpl":"${1 name}"}`,

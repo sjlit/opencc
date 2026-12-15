@@ -227,6 +227,7 @@ func TestCDRDetailAPI(t *testing.T) {
 		}},
 		Flows: []store.CDRFlow{{
 			Node:        "fs1",
+			RunID:       "run-1",
 			FlowID:      "support",
 			FlowVersion: 2,
 			FlowNodeID:  "start",
@@ -260,7 +261,7 @@ func TestCDRDetailAPI(t *testing.T) {
 		len(body.QueueAttempts) != 1 || len(body.Flows) != 1 {
 		t.Fatalf("unexpected detail: %+v", body)
 	}
-	if body.Flows[0].FlowID != "support" || body.Flows[0].FlowVersion != 2 {
+	if body.Flows[0].RunID != "run-1" || body.Flows[0].FlowID != "support" || body.Flows[0].FlowVersion != 2 {
 		t.Fatalf("unexpected flow metadata: %+v", body.Flows[0])
 	}
 	if body.QueueAttempts[0].Result != "answered" || body.QueueAttempts[0].WaitSeconds != 10 {

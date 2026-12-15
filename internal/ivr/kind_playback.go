@@ -2,8 +2,6 @@ package ivr
 
 import (
 	"context"
-
-	"github.com/sjlit/opencc/internal/esl"
 )
 
 // playbackArgs configures playback.
@@ -31,34 +29,7 @@ func executePlayback(_ context.Context, run *Run, args *playbackArgs) (Step, err
 		run.Warn("playback sound is invalid", "error", err)
 		return Step{Result: ResultError}, nil
 	}
-	status := ""
-	return run.ExecuteApp(App{
-		Name:    "playback",
-		Args:    sound,
-		Timeout: args.TimeoutS.Duration(),
-		Abort:   breakApp,
-		Settle: func(_ *Run, event *esl.Event) (Step, bool) {
-			switch event.Name() {
-			case "PLAYBACK_STOP":
-				status = event.Get("Playback-Status")
-			case "CHANNEL_EXECUTE_COMPLETE":
-				if event.Get("Application") != "playback" {
-					break
-				}
-				// Application-Response is not reliable either way, so the
-				// status decides when PLAYBACK_STOP was seen.
-				played := status == "done" || status == "break" ||
-					(status == "" && event.Get("Application-Response") == "FILE PLAYED")
-				if played {
-					return Step{Result: ResultSuccess}, true
-				}
-				run.Warn("playback failed", "status", status,
-					"response", event.Get("Application-Response"))
-				return Step{Result: ResultError}, true
-			}
-			return Step{}, false
-		},
-	})
+	return run.Session().Play(run, sound, args.TimeoutS.Duration())
 }
 
 // expandSound resolves a sound template and checks the resolved value, since
@@ -69,10 +40,4 @@ func expandSound(run *Run, template string) (string, error) {
 		return "", err
 	}
 	return sound, validateSound(sound)
-}
-
-// breakApp stops whatever application is running on the flow leg.
-func breakApp(run *Run) error {
-	_, err := run.API("uuid_break " + run.LegID() + " all")
-	return err
 }

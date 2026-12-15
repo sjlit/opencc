@@ -115,6 +115,7 @@ func (a *Actor) handleAppEvent(r *Run, app App, token string, event *esl.Event) 
 	if a.hungUp(event) {
 		return Step{}, false, ErrHungUp
 	}
+	a.stashCallEvent(event)
 	if event.Get(execTokenHeader) != token {
 		return Step{}, false, nil
 	}
@@ -223,6 +224,7 @@ func (a *Actor) awaitCompletion(token, app string, wait time.Duration) error {
 				if err := settlement(msg.event); err != errNotCompletion {
 					return err
 				}
+				a.stashCallEvent(msg.event)
 			default:
 				return errCompletionPending
 			}
@@ -242,6 +244,7 @@ func (a *Actor) awaitCompletion(token, app string, wait time.Duration) error {
 			if err := settlement(msg.event); err != errNotCompletion {
 				return err
 			}
+			a.stashCallEvent(msg.event)
 		}
 	}
 }

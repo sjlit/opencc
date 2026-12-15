@@ -96,6 +96,7 @@ type cdrQueueAttemptResponse struct {
 
 type cdrFlowResponse struct {
 	Node        string `json:"node"`
+	RunID       string `json:"run_id,omitempty"`
 	FlowID      string `json:"flow_id,omitempty"`
 	FlowVersion int    `json:"flow_version,omitempty"`
 	FlowNodeID  string `json:"flow_node_id"`
@@ -427,6 +428,7 @@ func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptR
 func cdrFlowResponseFrom(flow store.CDRFlow) cdrFlowResponse {
 	return cdrFlowResponse{
 		Node:        flow.Node,
+		RunID:       flow.RunID,
 		FlowID:      flow.FlowID,
 		FlowVersion: flow.FlowVersion,
 		FlowNodeID:  flow.FlowNodeID,

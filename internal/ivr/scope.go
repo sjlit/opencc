@@ -57,12 +57,54 @@ func (e *TemplateValueError) Error() string {
 // Scope holds the variables of one flow run. Flow variables are written by
 // input and assignment nodes; call attributes are read-only.
 type Scope struct {
-	call CallAttributes
-	flow map[string]string
+	call  CallAttributes
+	flow  map[string]string
+	types map[string]string
 }
 
 func NewScope(call CallAttributes) *Scope {
-	return &Scope{call: call, flow: make(map[string]string)}
+	return &Scope{call: call, flow: make(map[string]string), types: make(map[string]string)}
+}
+
+// Declare records the declared type of a flow variable.
+func (s *Scope) Declare(name, kind string) {
+	if kind == "" {
+		kind = "string"
+	}
+	s.types[name] = kind
+}
+
+// Type returns the declared type of a variable, defaulting to string.
+func (s *Scope) Type(name string) string {
+	if kind := s.types[name]; kind != "" {
+		return kind
+	}
+	return "string"
+}
+
+// CheckTyped validates value against the declared type of name without
+// writing it.
+func (s *Scope) CheckTyped(name, value string) error {
+	switch s.Type(name) {
+	case "number":
+		if !jsonNumberPattern.MatchString(value) {
+			return fmt.Errorf("variable %q expects a number, got %q", name, value)
+		}
+	case "bool":
+		if value != "true" && value != "false" {
+			return fmt.Errorf("variable %q expects a bool, got %q", name, value)
+		}
+	}
+	return nil
+}
+
+// SetTyped writes a variable after checking its declared type.
+func (s *Scope) SetTyped(name, value string) error {
+	if err := s.CheckTyped(name, value); err != nil {
+		return err
+	}
+	s.flow[name] = value
+	return nil
 }
 
 func (s *Scope) Call() CallAttributes { return s.call }
@@ -84,6 +126,17 @@ func (s *Scope) Lookup(ref string) (value string, ok bool) {
 	// A flow variable that was never set reads as empty; only a reference
 	// that names nothing at all is unknown.
 	return s.flow[ref], true
+}
+
+// Has reports whether ref currently has a value. Call attributes always
+// exist; flow variables exist only after a node wrote them.
+func (s *Scope) Has(ref string) bool {
+	if name, isCall := strings.CutPrefix(ref, "call."); isCall {
+		_, known := callAttributesByName[name]
+		return known
+	}
+	_, set := s.flow[ref]
+	return set
 }
 
 // FlowVars returns a copy of the flow variables.

@@ -167,7 +167,7 @@ GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 | devices / trunks / outbound-routes / inbound-routes / flows 全部 | ✅ | ❌ | ❌ |
 | queues 写操作 | ✅ | ❌ | ❌ |
 | system/config/reload、system/config/status、system/status | ✅ | ❌ | ❌ |
-| CDR、calls、monitors、queues、agents 查询 | ✅ | ✅ | ❌ |
+| CDR、flow-runs、calls、monitors、queues、agents 查询 | ✅ | ✅ | ❌ |
 | originate / hangup / transfer / hold / mute | ✅ | ✅ | ❌ |
 | 显式 `/devices/{number}/...` 控制 | ✅ | ✅ | ❌ |
 | 自服务 `/me/device/...`、`/me/agent/...` | ✅ | ✅ | ✅ |
@@ -369,8 +369,9 @@ POST /api/v1/inbound-routes
 ```
 
 - `destination` 是精确被叫号码，允许 `+ * # . @ - _` 等字符；
-- `flow_version=0` 表示该 flow 的最新 enabled 版本；
-- 创建/更新时校验 flow/version 是否存在且 enabled；
+- `flow_version=0` 表示跟随该 flow 当前的 active release，入口 dialplan 会解析成
+  具体版本；
+- 创建/更新时校验 flow 或具体版本是否存在；
 - 路由禁用或删除后，该被叫号码回到 `default` flow；
 - `/fs/xml` 读取内存配置快照，修改成功后自动重建，不需要重启；
 - `PUT` 必须带 `revision`，冲突返回 `409 CONFIG_REVISION_CONFLICT`。
@@ -500,10 +501,13 @@ GET    /api/v1/flows/{flow_id}
 GET    /api/v1/flows/{flow_id}/versions
 GET    /api/v1/flows/{flow_id}/versions/{version}
 POST   /api/v1/flows/{flow_id}/versions
-PUT    /api/v1/flows/{flow_id}/versions/{version}/enabled
-DELETE /api/v1/flows/{flow_id}/versions/{version}
-POST   /api/v1/flows/{flow_id}/reload
+POST   /api/v1/flows/{flow_id}/publish     {"version": 2}
+POST   /api/v1/flows/{flow_id}/rollback    {"version": 1}
 POST   /api/v1/flows/{flow_id}/validate
+
+GET    /api/v1/flow-runs?call_id=&flow_id=&status=&limit=
+GET    /api/v1/flow-runs/stats?flow_id=&status=&from=&to=
+GET    /api/v1/flow-runs/{run_id}
 ```
 
 创建流程：
@@ -527,14 +531,21 @@ POST /api/v1/flows
 
 `@overflow` 没有专用边时按失败结果处理：有 `@error` 边走 `@error`，否则走流程的 `fallback`。
 
-- 初始版本为 `version=1`；新版本用 `POST .../versions` 自动递增；
-- `GET /flows/{flow_id}` 默认返回最新 enabled 版本，`?version=N` 查指定版本；
+- 初始版本为 `version=1`，创建流程时自动设为 active；
+- 新版本用 `POST .../versions` 自动递增，只创建 revision，不改变 active；
+- `POST .../publish` 移动 active release 指针，`rollback` 使用同一语义发布旧
+  revision；
+- `GET /flows/{flow_id}` 默认返回 active 版本，`?version=N` 查指定 revision；
 - `GET /flows` 返回每个 flow 的 `latest_version` 和 `active_version`；
-- `PUT .../enabled` 控制版本启用；`DELETE` 是软禁用，不删除历史；
-- 写操作成功后立即清缓存，新通话生效；进行中的 FlowActor 固定使用已加载版本；
-- `POST .../reload` 用于手工改库后强制清缓存；
+- 发布/回滚后刷新配置快照，新通话使用解析出的具体版本；进行中的 FlowActor
+  固定使用已加载版本，缓存按不可变具体版本索引，无需手工失效；
 - 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
-- 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回。
+- 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回；
+- `flow-runs` 返回流程运行实例和节点执行记录，按 token 所属 domain 隔离；
+- `flow-runs/stats` 按 flow/version/status 聚合运行次数、平均/最大耗时，`from`/
+  `to` 使用 RFC3339；
+- 已结束的运行记录默认保留 7 天，由 `cdr.flow_run_retention` /
+  `cdr.flow_run_purge_interval` 控制清理。
 
 发布校验失败示例：
 
@@ -554,7 +565,7 @@ POST /api/v1/flows/{flow_id}/validate?version=2
 ```
 
 - 带 JSON body 时校验提交的定义，不落库；
-- 不带 body 时校验已存储版本，默认最新 enabled 版本；
+- 不带 body 时校验已存储版本，默认 active 版本；
 - 始终返回 `200`（存储错误除外）：
 
 ```json
@@ -1365,8 +1376,8 @@ GET /api/v1/cdr/queue-attempts
   `gateway_name`、`queue_attempt_id`、`queue_name`、`recording_id`、
   `bridged_at`、`bill_seconds`；
 - `queue_attempts`：每次排队的等待时长、结果和最终接听 leg；
-- `flows`：IVR 节点执行记录，包含 `flow_id`、`flow_version`、`flow_node_id`、
-  `runnable`、`result`；`arguments` 为 JSON 时返回对象。
+- `flows`：IVR 节点执行记录，包含 `run_id`、`flow_id`、`flow_version`、
+  `flow_node_id`、`runnable`、`result`；`arguments` 为 JSON 时返回对象。
 
 `last_agent_user_id` 是最后一次接听坐席的用户 ID，`last_agent_device_number` 是对应设备；
 `last_queue_name` 是最后一次排队队列。`answered_at` 是系统/运营商应答时间，
@@ -1464,7 +1475,7 @@ set cc_domain=<请求的 domain>
 set cc_primary_leg=true
 set cc_leg_role=caller
 set cc_flow_id=<route flow_id，fallback default>
-set cc_flow_version=<route flow_version，fallback 0>
+set cc_flow_version=<route 指定版本或 active release 解析出的具体版本>
 export cc_call_id=${call_id}
 export cc_domain=<请求的 domain>
 answer

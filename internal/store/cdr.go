@@ -84,6 +84,7 @@ func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 		Domain:       record.Domain,
 		Node:         record.Node,
 		CallID:       record.CallID,
+		RunID:        record.RunID,
 		ExecID:       nullableString(record.ExecID),
 		FlowID:       record.FlowID,
 		FlowVersion:  record.FlowVersion,
@@ -99,7 +100,7 @@ func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "node"}, {Name: "exec_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"flow_id", "flow_version", "flow_node_id", "title", "runnable", "arguments", "result", "error",
+			"run_id", "flow_id", "flow_version", "flow_node_id", "title", "runnable", "arguments", "result", "error",
 			"started_epoch", "ended_epoch",
 		}),
 	}).Create(&row).Error

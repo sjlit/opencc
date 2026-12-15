@@ -26,6 +26,11 @@ func TestFlowLoad(t *testing.T) {
 		t.Fatalf("flow version = %d, want 1", flow.Version)
 	}
 
+	active, err := st.Flows().LoadFlow(ctx, "default", "default", 0)
+	if err != nil || active.Version != 1 {
+		t.Fatalf("active default flow = %+v, err=%v", active, err)
+	}
+
 	fallback, err := st.Flows().LoadFlow(ctx, "ssa.dialme.cn", "default", 1)
 	if err != nil {
 		t.Fatalf("default domain fallback: %v", err)
@@ -51,6 +56,7 @@ func TestFlowCRUD(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		testExec(t, st, cleanupCtx, "DELETE FROM flow_releases WHERE domain = ? AND flow_id = ?", domain, flowID)
 		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ? AND flow_id = ?", domain, flowID)
 	})
 
@@ -62,7 +68,7 @@ func TestFlowCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Version != 1 || !first.Enabled {
+	if first.Version != 1 || !first.Active {
 		t.Fatalf("first version = %+v", first)
 	}
 	if _, err := st.Flows().CreateFlow(ctx, domain, flow); !errors.Is(err, ErrFlowExists) {
@@ -76,23 +82,30 @@ func TestFlowCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Version != 2 {
-		t.Fatalf("second version = %d, want 2", second.Version)
+	if second.Version != 2 || second.Active {
+		t.Fatalf("second version = %+v", second)
 	}
-	latest, err := st.Flows().LoadFlowVersion(ctx, domain, flowID, 0)
-	if err != nil || latest.Version != 2 {
-		t.Fatalf("latest = %+v, err=%v", latest, err)
+	active, err := st.Flows().LoadFlowVersion(ctx, domain, flowID, 0)
+	if err != nil || active.Version != 1 || !active.Active {
+		t.Fatalf("active before publish = %+v, err=%v", active, err)
 	}
-	if err := st.Flows().SetFlowVersionEnabled(ctx, domain, flowID, 2, false); err != nil {
+	if err := st.Flows().PublishFlowVersion(ctx, domain, flowID, 2); err != nil {
 		t.Fatal(err)
 	}
-	latest, err = st.Flows().LoadFlowVersion(ctx, domain, flowID, 0)
-	if err != nil || latest.Version != 1 {
-		t.Fatalf("after disable latest = %+v, err=%v", latest, err)
+	active, err = st.Flows().LoadFlowVersion(ctx, domain, flowID, 0)
+	if err != nil || active.Version != 2 || !active.Active {
+		t.Fatalf("active after publish = %+v, err=%v", active, err)
 	}
-	disabled, err := st.Flows().LoadFlowVersion(ctx, domain, flowID, 2)
-	if err != nil || disabled.Enabled {
-		t.Fatalf("disabled version = %+v, err=%v", disabled, err)
+	old, err := st.Flows().LoadFlowVersion(ctx, domain, flowID, 1)
+	if err != nil || old.Active {
+		t.Fatalf("old version = %+v, err=%v", old, err)
+	}
+	if err := st.Flows().PublishFlowVersion(ctx, domain, flowID, 1); err != nil {
+		t.Fatal(err)
+	}
+	active, err = st.Flows().LoadFlowVersion(ctx, domain, flowID, 0)
+	if err != nil || active.Version != 1 || !active.Active {
+		t.Fatalf("active after rollback = %+v, err=%v", active, err)
 	}
 
 	versions, err := st.Flows().ListFlowVersions(ctx, domain, flowID)

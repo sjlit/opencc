@@ -17,24 +17,14 @@ import (
 	"github.com/sjlit/opencc/internal/store"
 )
 
-type fakeFlowCache struct {
-	mutex       sync.Mutex
-	invalidated []string
-}
-
-func (f *fakeFlowCache) InvalidateFlow(domain, flowID string) {
-	f.mutex.Lock()
-	f.invalidated = append(f.invalidated, domain+"/"+flowID)
-	f.mutex.Unlock()
-}
-
 type fakeFlowStore struct {
-	mutex sync.Mutex
-	flows map[string]map[int]store.FlowVersion
+	mutex  sync.Mutex
+	flows  map[string]map[int]store.FlowVersion
+	active map[string]int
 }
 
 func newFakeFlowStore() *fakeFlowStore {
-	return &fakeFlowStore{flows: make(map[string]map[int]store.FlowVersion)}
+	return &fakeFlowStore{flows: make(map[string]map[int]store.FlowVersion), active: make(map[string]int)}
 }
 
 func flowStoreKey(domain, flowID string) string { return domain + "/" + flowID }
@@ -47,20 +37,24 @@ func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.Fl
 		return nil, store.ErrFlowExists
 	}
 	now := time.Now()
+	flow.Version = 1
 	item := store.FlowVersion{
-		Domain: domain, FlowID: flow.ID, Name: flow.Name, Version: 1,
-		Enabled: true, CreatedAt: now, UpdatedAt: now,
+		FlowVersionInfo: store.FlowVersionInfo{
+			Domain: domain, FlowID: flow.ID, Name: flow.Name, Version: 1,
+			Active: true, CreatedAt: now, UpdatedAt: now,
+		},
 		Definition: flow,
 	}
-	item.Definition.Version = 1
 	f.flows[key] = map[int]store.FlowVersion{1: item}
+	f.active[key] = 1
 	return &item, nil
 }
 
 func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	versions := f.flows[flowStoreKey(domain, flowID)]
+	key := flowStoreKey(domain, flowID)
+	versions := f.flows[key]
 	if len(versions) == 0 {
 		return nil, ivr.ErrFlowNotFound
 	}
@@ -80,8 +74,10 @@ func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID stri
 	flow.Name = name
 	flow.Version = latest + 1
 	item := store.FlowVersion{
-		Domain: domain, FlowID: flowID, Name: name, Version: flow.Version,
-		Enabled: true, CreatedAt: now, UpdatedAt: now,
+		FlowVersionInfo: store.FlowVersionInfo{
+			Domain: domain, FlowID: flowID, Name: name, Version: flow.Version,
+			Active: false, CreatedAt: now, UpdatedAt: now,
+		},
 		Definition: flow,
 	}
 	versions[flow.Version] = item
@@ -91,22 +87,22 @@ func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID stri
 func (f *fakeFlowStore) LoadFlowVersion(_ context.Context, domain, flowID string, version int) (*store.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	versions := f.flows[flowStoreKey(domain, flowID)]
+	key := flowStoreKey(domain, flowID)
+	versions := f.flows[key]
 	if len(versions) == 0 {
 		return nil, ivr.ErrFlowNotFound
 	}
 	if version == 0 {
-		for v := len(versions); v > 0; v-- {
-			if item, ok := versions[v]; ok && item.Enabled {
-				return &item, nil
-			}
+		version = f.active[key]
+		if version == 0 {
+			return nil, ivr.ErrFlowNotFound
 		}
-		return nil, ivr.ErrFlowNotFound
 	}
 	item, ok := versions[version]
 	if !ok {
 		return nil, ivr.ErrFlowNotFound
 	}
+	item.Active = version == f.active[key]
 	return &item, nil
 }
 
@@ -115,19 +111,14 @@ func (f *fakeFlowStore) ListFlows(_ context.Context, domain string) ([]store.Flo
 	defer f.mutex.Unlock()
 	result := make([]store.FlowSummary, 0)
 	for key, versions := range f.flows {
-		item, ok := f.flows[key][maxVersion(versions)]
-		if !ok || !strings.HasPrefix(key, domain+"/") {
+		if !strings.HasPrefix(key, domain+"/") {
 			continue
 		}
-		active := 0
-		for version, candidate := range versions {
-			if candidate.Enabled && version > active {
-				active = version
-			}
-		}
+		latest := maxVersion(versions)
+		item := versions[latest]
 		result = append(result, store.FlowSummary{
 			FlowID: item.FlowID, Name: item.Name, LatestVersion: item.Version,
-			ActiveVersion: active, LatestEnabled: item.Enabled, UpdatedAt: item.UpdatedAt,
+			ActiveVersion: f.active[key], UpdatedAt: item.UpdatedAt,
 		})
 	}
 	return result, nil
@@ -136,27 +127,28 @@ func (f *fakeFlowStore) ListFlows(_ context.Context, domain string) ([]store.Flo
 func (f *fakeFlowStore) ListFlowVersions(_ context.Context, domain, flowID string) ([]store.FlowVersionInfo, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	versions := f.flows[flowStoreKey(domain, flowID)]
+	key := flowStoreKey(domain, flowID)
+	versions := f.flows[key]
 	if len(versions) == 0 {
 		return nil, ivr.ErrFlowNotFound
 	}
 	result := make([]store.FlowVersionInfo, 0, len(versions))
-	for _, item := range versions {
-		result = append(result, item.FlowVersionInfo)
+	for version, item := range versions {
+		info := item.FlowVersionInfo
+		info.Active = version == f.active[key]
+		result = append(result, info)
 	}
 	return result, nil
 }
 
-func (f *fakeFlowStore) SetFlowVersionEnabled(_ context.Context, domain, flowID string, version int, enabled bool) error {
+func (f *fakeFlowStore) PublishFlowVersion(_ context.Context, domain, flowID string, version int) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	versions := f.flows[flowStoreKey(domain, flowID)]
-	item, ok := versions[version]
-	if !ok {
+	key := flowStoreKey(domain, flowID)
+	if _, ok := f.flows[key][version]; !ok {
 		return store.ErrFlowVersionNotFound
 	}
-	item.Enabled = enabled
-	versions[version] = item
+	f.active[key] = version
 	return nil
 }
 
@@ -170,10 +162,10 @@ func maxVersion(versions map[int]store.FlowVersion) int {
 	return max
 }
 
-func newFlowTestServer(flowStore FlowStore, cache FlowCache) *Server {
+func newFlowTestServer(flowStore FlowStore) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return New(Deps{Config: cfg, Logger: logger, Flows: flowStore, FlowCache: cache})
+	return New(Deps{Config: cfg, Logger: logger, Flows: flowStore})
 }
 
 func flowRequest(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -197,15 +189,15 @@ const testFlowBody = `{
 
 func TestFlowCRUDAPI(t *testing.T) {
 	flowStore := newFakeFlowStore()
-	cache := &fakeFlowCache{}
-	s := newFlowTestServer(flowStore, cache)
+	s := newFlowTestServer(flowStore)
 
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), `"version":1`) ||
-		!strings.Contains(rec.Body.String(), `"flow_id":"support"`) {
+		!strings.Contains(rec.Body.String(), `"flow_id":"support"`) ||
+		!strings.Contains(rec.Body.String(), `"active":true`) {
 		t.Fatalf("unexpected create body %s", rec.Body.String())
 	}
 
@@ -215,7 +207,7 @@ func TestFlowCRUDAPI(t *testing.T) {
 	}
 
 	rec = flowRequest(t, s, http.MethodGet, "/api/v1/flows/support", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":true`) {
 		t.Fatalf("get status %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -227,7 +219,8 @@ func TestFlowCRUDAPI(t *testing.T) {
 	  ]
 	}`
 	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/versions", versionBody)
-	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"version":2`) {
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"version":2`) ||
+		!strings.Contains(rec.Body.String(), `"active":false`) {
 		t.Fatalf("version status %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -236,31 +229,65 @@ func TestFlowCRUDAPI(t *testing.T) {
 		t.Fatalf("versions status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = flowRequest(t, s, http.MethodPut,
-		"/api/v1/flows/support/versions/2/enabled", `{"enabled":false}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
-		t.Fatalf("disable status %d: %s", rec.Code, rec.Body.String())
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/publish", `{"version":2}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":2`) ||
+		!strings.Contains(rec.Body.String(), `"active":true`) {
+		t.Fatalf("publish status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/reload", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reloaded"`) {
-		t.Fatalf("reload status %d: %s", rec.Code, rec.Body.String())
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/rollback", `{"version":1}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":1`) ||
+		!strings.Contains(rec.Body.String(), `"active":true`) {
+		t.Fatalf("rollback status %d: %s", rec.Code, rec.Body.String())
 	}
 
-	cache.mutex.Lock()
-	defer cache.mutex.Unlock()
-	if len(cache.invalidated) != 4 {
-		t.Fatalf("cache invalidations = %v", cache.invalidated)
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/publish", `{"version":9}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("publish missing version status %d: %s", rec.Code, rec.Body.String())
 	}
-	for _, item := range cache.invalidated {
-		if item != "example.com/support" {
-			t.Fatalf("unexpected invalidation %q", item)
+}
+
+func TestFlowAPIStoresVariablesAndExports(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore())
+	body := `{
+	  "flow_id":"vars",
+	  "name":"vars flow",
+	  "start":"set",
+	  "variables":[{"name":"account","type":"string","default":"guest"}],
+	  "exports":[{"variable":"account","name":"cc_var_account"}],
+	  "nodes":[
+	    {"id":"set","runnable":"assignment","arguments":{"variable":"account","value":"42"},
+	     "transitions":[{"result":"@success","next":"bye"},{"result":"@error","next":"bye"}]},
+	    {"id":"bye","runnable":"hangup"}
+	  ]
+	}`
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{`"variables"`, `"exports"`, `"cc_var_account"`, `"account"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("create body %s missing %s", rec.Body.String(), want)
 		}
+	}
+	bad := `{
+	  "flow_id":"vars-bad","name":"bad export","start":"bye",
+	  "exports":[{"variable":"account","name":"cc_call_id"}],
+	  "nodes":[{"id":"bye","runnable":"hangup"}]
+	}`
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows", bad)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_EXPORT_NAME") {
+		t.Fatalf("bad export status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/vars/validate",
+		`{"flow_id":"vars","name":"validate vars","start":"bye","variables":[{"name":"x","default":"1"}],"exports":[{"variable":"x","name":"cc_var_x"}],"nodes":[{"id":"bye","runnable":"hangup"}]}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"valid":true`) {
+		t.Fatalf("validate body status %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestFlowAPIRejectsInvalidFlow(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	body := `{"flow_id":"bad","name":"bad","start":"play","nodes":[{"id":"play","runnable":"not-a-node"}]}`
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FLOW_INVALID") {
@@ -269,7 +296,7 @@ func TestFlowAPIRejectsInvalidFlow(t *testing.T) {
 }
 
 func TestFlowAPINotFound(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	rec := flowRequest(t, s, http.MethodGet, "/api/v1/flows/missing", "")
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "FLOW_NOT_FOUND") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -301,7 +328,7 @@ const lintErrorFlowBody = `{
 }`
 
 func TestFlowCreateRejectsLintError(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", lintErrorFlowBody)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "FLOW_INVALID") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -312,7 +339,7 @@ func TestFlowCreateRejectsLintError(t *testing.T) {
 }
 
 func TestFlowCreateReturnsWarnings(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -324,7 +351,7 @@ func TestFlowCreateReturnsWarnings(t *testing.T) {
 }
 
 func TestFlowCreateAcceptsFallback(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	body := strings.Replace(lintErrorFlowBody, `"start":"play",`, `"start":"play","fallback":"hangup",`, 1)
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
 	if rec.Code != http.StatusCreated {
@@ -336,7 +363,7 @@ func TestFlowCreateAcceptsFallback(t *testing.T) {
 }
 
 func TestFlowValidateAPIWithBody(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/lintbad/validate", lintErrorFlowBody)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -352,7 +379,7 @@ func TestFlowValidateAPIWithBody(t *testing.T) {
 
 func TestFlowValidateAPIStoredVersion(t *testing.T) {
 	flowStore := newFakeFlowStore()
-	s := newFlowTestServer(flowStore, &fakeFlowCache{})
+	s := newFlowTestServer(flowStore)
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
@@ -368,7 +395,7 @@ func TestFlowValidateAPIStoredVersion(t *testing.T) {
 }
 
 func TestFlowValidateAPIRejectsMismatchedFlowID(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/other/validate", testFlowBody)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
@@ -379,11 +406,10 @@ func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := New(Deps{
-		Config:    cfg,
-		Logger:    logger,
-		Flows:     newFakeFlowStore(),
-		FlowCache: &fakeFlowCache{},
-		Queues:    newFakeQueueStore(),
+		Config: cfg,
+		Logger: logger,
+		Flows:  newFakeFlowStore(),
+		Queues: newFakeQueueStore(),
 	})
 	body := `{
 	  "flow_id":"q","name":"q","start":"queue",
@@ -406,7 +432,7 @@ func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 }
 
 func TestFlowValidateAPIReportsTooManyNodesOnce(t *testing.T) {
-	s := newFlowTestServer(newFakeFlowStore(), &fakeFlowCache{})
+	s := newFlowTestServer(newFakeFlowStore())
 	nodes := make([]string, 0, ivr.MaxFlowNodes+1)
 	for i := 0; i <= ivr.MaxFlowNodes; i++ {
 		nodes = append(nodes, fmt.Sprintf(`{"id":"n%d","runnable":"hangup"}`, i))
@@ -426,11 +452,10 @@ func TestFlowValidateAPIMalformedQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := New(Deps{
-		Config:    cfg,
-		Logger:    logger,
-		Flows:     newFakeFlowStore(),
-		FlowCache: &fakeFlowCache{},
-		Queues:    newFakeQueueStore(),
+		Config: cfg,
+		Logger: logger,
+		Flows:  newFakeFlowStore(),
+		Queues: newFakeQueueStore(),
 	})
 	body := `{
 	  "flow_id":"q","name":"q","start":"queue",

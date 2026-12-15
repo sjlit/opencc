@@ -3,6 +3,7 @@ package ivr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjlit/opencc/internal/telephony"
@@ -35,6 +36,9 @@ func (r *Run) Scope() *Scope { return r.actor.scope }
 
 func (r *Run) Call() CallAttributes { return r.actor.call }
 
+// Session returns the telephony capability port for this run.
+func (r *Run) Session() Session { return r.actor.session }
+
 func (r *Run) Connect() ConnectService { return r.actor.connect }
 
 func (r *Run) Queue() QueueService { return r.actor.queue }
@@ -52,6 +56,55 @@ func (r *Run) API(command string) (string, error) {
 
 // Hangup ends the call, making sure the caller is not left parked.
 func (r *Run) Hangup(cause string) { r.actor.hangupReliably(cause) }
+
+// ExportedVars resolves the flow's declared exports for a handoff leg. Values
+// are validated to avoid injecting control characters into originate/setvar
+// commands.
+func (r *Run) ExportedVars() (map[string]string, error) {
+	exports := r.actor.flow.Exports()
+	if len(exports) == 0 {
+		return nil, nil
+	}
+	result := make(map[string]string, len(exports))
+	for _, export := range exports {
+		value, ok := r.Scope().Lookup(export.Variable)
+		if !ok || !r.Scope().Has(export.Variable) {
+			return nil, fmt.Errorf("exported variable %q is not set", export.Variable)
+		}
+		if !validExportedValue(value) {
+			return nil, fmt.Errorf("exported variable %q has an invalid value", export.Variable)
+		}
+		result[export.Name] = value
+	}
+	return result, nil
+}
+
+func validExportedValue(value string) bool {
+	if len(value) > 256 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		switch c := value[i]; {
+		case c < 0x20, c == 0x7f, c == ',', c == '{', c == '}', c == '"', c == '\\':
+			return false
+		}
+	}
+	return true
+}
+
+// SetWait records that the current node is waiting for an external event.
+func (r *Run) SetWait(kind string, data any, timeout time.Duration) {
+	r.actor.SetWait(r.node.ID, kind, data, timeout)
+}
+
+// ClearWait clears the wait marker once the awaited operation settles.
+func (r *Run) ClearWait() { r.actor.ClearWait() }
+
+// WaitCallEvent drains call events until match returns true, the caller hangs
+// up, the flow stops, or timeout elapses.
+func (r *Run) WaitCallEvent(match func(CallEvent) bool, timeout time.Duration) error {
+	return r.actor.session.WaitCallEvent(r, match, timeout)
+}
 
 func (r *Run) fields(args []any) []any {
 	return append([]any{"call_id", r.actor.key.ID, "flow_id", r.actor.flow.ID, "node", r.node.ID}, args...)
@@ -84,8 +137,11 @@ func await[T any](r *Run, ch <-chan T, timeout time.Duration) (T, error) {
 		case <-deadline:
 			return zero, ErrWatchdog
 		case msg := <-a.inbox:
-			if msg.event != nil && a.hungUp(msg.event) {
-				return zero, ErrHungUp
+			if msg.event != nil {
+				if a.hungUp(msg.event) {
+					return zero, ErrHungUp
+				}
+				a.stashCallEvent(msg.event)
 			}
 		case value, open := <-ch:
 			if !open {

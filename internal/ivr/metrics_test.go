@@ -73,6 +73,7 @@ func TestResultLabelBoundsTheCardinality(t *testing.T) {
 		ResultSuccess: ResultSuccess, ResultError: ResultError, ResultTimeout: ResultTimeout,
 		ResultInvalid: ResultInvalid, ResultOverflow: ResultOverflow, ResultNoAnswer: ResultNoAnswer,
 		ResultBusy: ResultBusy, ResultTrue: ResultTrue, ResultFalse: ResultFalse, ResultHangup: ResultHangup,
+		ResultEnded: ResultEnded, ResultDigit: ResultDigit,
 		// A value the caller chose is data, not a Prometheus series.
 		"1":     "input",
 		"4821":  "input",

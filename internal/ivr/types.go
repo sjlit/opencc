@@ -22,6 +22,8 @@ const (
 	ResultTrue     = "@true"
 	ResultFalse    = "@false"
 	ResultHangup   = "@hangup"
+	ResultEnded    = "@ended"
+	ResultDigit    = "@digit"
 )
 
 // Transition routes one result of a node to the next node.
@@ -40,14 +42,31 @@ type NodeDef struct {
 	Transitions []Transition    `json:"transitions,omitempty"`
 }
 
+// VariableDef declares a flow variable and its default value.
+type VariableDef struct {
+	Name    string  `json:"name"`
+	Type    string  `json:"type,omitempty"`
+	Default *Scalar `json:"default,omitempty"`
+}
+
+// ExportDef exposes one flow variable to handed-off agent/callee legs under
+// an explicitly named channel variable. Names must start with cc_var_ so an
+// export can never overwrite opencc/FreeSWITCH internal channel variables.
+type ExportDef struct {
+	Variable string `json:"variable"`
+	Name     string `json:"name"`
+}
+
 // FlowDef is a flow definition as stored and exchanged. It is the input of
 // Compile; the runtime only ever sees the compiled Flow.
 type FlowDef struct {
-	ID       string    `json:"id"`
-	Domain   string    `json:"domain,omitempty"`
-	Name     string    `json:"name"`
-	Version  int       `json:"version"`
-	Start    string    `json:"start"`
-	Fallback string    `json:"fallback,omitempty"`
-	Nodes    []NodeDef `json:"nodes"`
+	ID        string        `json:"id"`
+	Domain    string        `json:"domain,omitempty"`
+	Name      string        `json:"name"`
+	Version   int           `json:"version"`
+	Start     string        `json:"start"`
+	Fallback  string        `json:"fallback,omitempty"`
+	Variables []VariableDef `json:"variables,omitempty"`
+	Exports   []ExportDef   `json:"exports,omitempty"`
+	Nodes     []NodeDef     `json:"nodes"`
 }

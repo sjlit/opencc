@@ -30,6 +30,12 @@ type InboundRouteProvider interface {
 	LookupInbound(ctx context.Context, domain, destination string) (flowID string, flowVersion int, found bool, err error)
 }
 
+// FlowVersionResolver resolves a symbolic active flow release to a concrete
+// revision. The entry dialplan pins that revision on the channel.
+type FlowVersionResolver interface {
+	ResolveFlowActive(ctx context.Context, domain, flowID string) (int, bool)
+}
+
 // DeviceProvider supplies the directory configuration stored in MySQL. It is
 // kept as a small interface so fsxml tests do not need a database.
 type DeviceProvider interface {
@@ -309,6 +315,10 @@ func (p *StaticProvider) Dialplan(ctx context.Context, params map[string]string)
 	}
 	flowID := "default"
 	flowVersion := 0
+	var resolver FlowVersionResolver
+	if candidate, ok := p.routes.(FlowVersionResolver); ok {
+		resolver = candidate
+	}
 	destination := strings.TrimSpace(params["destination"])
 	if p.routes != nil && destination != "" {
 		routeFlowID, routeVersion, found, err := p.routes.LookupInbound(ctx, domain, destination)
@@ -318,6 +328,11 @@ func (p *StaticProvider) Dialplan(ctx context.Context, params map[string]string)
 		if found && strings.TrimSpace(routeFlowID) != "" {
 			flowID = strings.TrimSpace(routeFlowID)
 			flowVersion = max(routeVersion, 0)
+		}
+	}
+	if flowVersion <= 0 && resolver != nil {
+		if active, ok := resolver.ResolveFlowActive(ctx, domain, flowID); ok {
+			flowVersion = active
 		}
 	}
 	var escaped strings.Builder

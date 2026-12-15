@@ -27,7 +27,6 @@ type FlowSummary struct {
 	Name          string
 	LatestVersion int
 	ActiveVersion int
-	LatestEnabled bool
 	UpdatedAt     time.Time
 }
 
@@ -36,7 +35,7 @@ type FlowVersionInfo struct {
 	FlowID    string
 	Name      string
 	Version   int
-	Enabled   bool
+	Active    bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -44,6 +43,15 @@ type FlowVersionInfo struct {
 type FlowVersion struct {
 	FlowVersionInfo
 	Definition ivr.FlowDef
+}
+
+// FlowRelease is the active revision pointer for one flow.
+type FlowRelease struct {
+	Domain        string
+	FlowID        string
+	ActiveVersion int
+	Revision      uint64
+	UpdatedAt     time.Time
 }
 
 type FlowRepository struct {
@@ -63,15 +71,21 @@ func checkFlow(def *ivr.FlowDef) error {
 	return nil
 }
 
-// LoadFlow loads one enabled flow version for a domain. When a
-// domain-specific default flow does not exist, it falls back to the default
-// domain so every domain can share the seeded flow without duplicating rows.
-// Non-default flow IDs never cross domains.
+// LoadFlow loads one concrete flow revision for a domain. A version of zero
+// resolves the active release first; the returned definition always carries
+// the concrete version so the manager can cache it immutably.
 func (r *FlowRepository) LoadFlow(ctx context.Context, domain, flowID string, version int) (*ivr.FlowDef, error) {
 	if flowID == "" {
 		return nil, ivr.ErrFlowNotFound
 	}
 	domain = normalizeFlowDomain(domain)
+	if version <= 0 {
+		active, err := r.activeVersion(ctx, domain, flowID)
+		if err != nil {
+			return nil, err
+		}
+		version = active
+	}
 	flow, err := r.loadFlowRow(ctx, domain, flowID, version)
 	if errors.Is(err, ivr.ErrFlowNotFound) && flowID == "default" && domain != "default" {
 		flow, err = r.loadFlowRow(ctx, "default", flowID, version)
@@ -84,7 +98,7 @@ func (r *FlowRepository) LoadFlow(ctx context.Context, domain, flowID string, ve
 
 func (r *FlowRepository) loadFlowRow(ctx context.Context, domain, flowID string, version int) (*ivr.FlowDef, error) {
 	query := r.db.WithContext(ctx).
-		Where("domain = ? AND flow_id = ? AND enabled = ?", domain, flowID, true)
+		Where("domain = ? AND flow_id = ?", domain, flowID)
 	if version > 0 {
 		query = query.Where("version = ?", version)
 	}
@@ -105,40 +119,81 @@ func (r *FlowRepository) loadFlowRow(ctx context.Context, domain, flowID string,
 	if flow.ID == "" {
 		flow.ID = flowID
 	}
-	// The database row is authoritative; a definition may omit version.
 	flow.Version = row.Version
 	return &flow, nil
 }
 
+func (r *FlowRepository) activeVersion(ctx context.Context, domain, flowID string) (int, error) {
+	version, ok, err := r.activeVersionExact(ctx, domain, flowID)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		return version, nil
+	}
+	if flowID == "default" && domain != "default" {
+		version, ok, err = r.activeVersionExact(ctx, "default", flowID)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			return version, nil
+		}
+	}
+	return 0, ivr.ErrFlowNotFound
+}
+
+func (r *FlowRepository) activeVersionExact(ctx context.Context, domain, flowID string) (int, bool, error) {
+	var row model.FlowRelease
+	err := r.db.WithContext(ctx).
+		Where("domain = ? AND flow_id = ?", normalizeFlowDomain(domain), flowID).
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("load flow release %s/%s: %w", domain, flowID, err)
+	}
+	return row.ActiveVersion, true, nil
+}
+
 // LoadFlowVersion loads an exact version for the admin API. A version of 0
-// means the latest enabled version. Explicit versions may be disabled so
-// operators can inspect history.
+// means the active release. Explicit versions may be unpublished so operators
+// can inspect history.
 func (r *FlowRepository) LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*FlowVersion, error) {
 	domain = normalizeFlowDomain(domain)
 	if flowID == "" || version < 0 {
 		return nil, ivr.ErrFlowNotFound
 	}
-	query := r.db.WithContext(ctx).Where("domain = ? AND flow_id = ?", domain, flowID)
+	active, _, err := r.activeVersionExact(ctx, domain, flowID)
+	if err != nil {
+		return nil, err
+	}
 	if version == 0 {
-		query = query.Where("enabled = ?", true).Order("version DESC")
-	} else {
-		query = query.Where("version = ?", version).Order("version DESC")
+		if active == 0 {
+			return nil, ivr.ErrFlowNotFound
+		}
+		version = active
 	}
 	var row model.Flow
-	if err := query.First(&row).Error; err != nil {
+	if err := r.db.WithContext(ctx).
+		Where("domain = ? AND flow_id = ? AND version = ?", domain, flowID, version).
+		First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ivr.ErrFlowNotFound
 		}
 		return nil, fmt.Errorf("load flow %s/%s/%d: %w", domain, flowID, version, err)
 	}
 	item := FlowVersion{
-		Domain:    row.Domain,
-		FlowID:    row.FlowID,
-		Name:      row.Name,
-		Version:   row.Version,
-		Enabled:   row.Enabled,
-		CreatedAt: row.CreatedAt,
-		UpdatedAt: row.UpdatedAt,
+		FlowVersionInfo: FlowVersionInfo{
+			Domain:    row.Domain,
+			FlowID:    row.FlowID,
+			Name:      row.Name,
+			Version:   row.Version,
+			Active:    row.Version == active,
+			CreatedAt: row.CreatedAt,
+			UpdatedAt: row.UpdatedAt,
+		},
 	}
 	if err := json.Unmarshal([]byte(row.Definition), &item.Definition); err != nil {
 		return nil, fmt.Errorf("decode flow %s/%s/%d: %w", domain, flowID, version, err)
@@ -156,13 +211,20 @@ func (r *FlowRepository) ListFlows(ctx context.Context, domain string) ([]FlowSu
 	domain = normalizeFlowDomain(domain)
 	var rows []model.Flow
 	if err := r.db.WithContext(ctx).
-		Select("flow_id", "name", "version", "enabled", "updated_at").
+		Select("flow_id", "name", "version", "updated_at").
 		Where("domain = ?", domain).
 		Order("flow_id, version DESC").
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list flows %s: %w", domain, err)
 	}
-
+	active := make(map[string]int)
+	releases, err := r.listFlowReleasesForDomain(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	for _, release := range releases {
+		active[release.FlowID] = release.ActiveVersion
+	}
 	byID := make(map[string]*FlowSummary)
 	for _, row := range rows {
 		summary := byID[row.FlowID]
@@ -171,13 +233,16 @@ func (r *FlowRepository) ListFlows(ctx context.Context, domain string) ([]FlowSu
 				FlowID:        row.FlowID,
 				Name:          row.Name,
 				LatestVersion: row.Version,
-				LatestEnabled: row.Enabled,
+				ActiveVersion: active[row.FlowID],
 				UpdatedAt:     row.UpdatedAt,
 			}
 			byID[row.FlowID] = summary
 		}
-		if row.Enabled && row.Version > summary.ActiveVersion {
-			summary.ActiveVersion = row.Version
+		if row.Version > summary.LatestVersion {
+			summary.LatestVersion = row.Version
+		}
+		if row.UpdatedAt.After(summary.UpdatedAt) {
+			summary.UpdatedAt = row.UpdatedAt
 		}
 	}
 	result := make([]FlowSummary, 0, len(byID))
@@ -185,6 +250,40 @@ func (r *FlowRepository) ListFlows(ctx context.Context, domain string) ([]FlowSu
 		result = append(result, *summary)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].FlowID < result[j].FlowID })
+	return result, nil
+}
+
+func (r *FlowRepository) listFlowReleasesForDomain(ctx context.Context, domain string) ([]FlowRelease, error) {
+	var rows []model.FlowRelease
+	if err := r.db.WithContext(ctx).
+		Where("domain = ?", normalizeFlowDomain(domain)).
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list flow releases %s: %w", domain, err)
+	}
+	result := make([]FlowRelease, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, FlowRelease{
+			Domain: row.Domain, FlowID: row.FlowID, ActiveVersion: row.ActiveVersion,
+			Revision: row.Revision, UpdatedAt: row.UpdatedAt,
+		})
+	}
+	return result, nil
+}
+
+// ListFlowReleases returns every active release pointer for the config
+// snapshot. It is called inside the snapshot read transaction.
+func (r *FlowRepository) ListFlowReleases(ctx context.Context) ([]FlowRelease, error) {
+	var rows []model.FlowRelease
+	if err := r.db.WithContext(ctx).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list flow releases: %w", err)
+	}
+	result := make([]FlowRelease, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, FlowRelease{
+			Domain: row.Domain, FlowID: row.FlowID, ActiveVersion: row.ActiveVersion,
+			Revision: row.Revision, UpdatedAt: row.UpdatedAt,
+		})
+	}
 	return result, nil
 }
 
@@ -203,6 +302,10 @@ func (r *FlowRepository) ListFlowVersions(ctx context.Context, domain, flowID st
 	if len(rows) == 0 {
 		return nil, ivr.ErrFlowNotFound
 	}
+	active, _, err := r.activeVersionExact(ctx, domain, flowID)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]FlowVersionInfo, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, FlowVersionInfo{
@@ -210,7 +313,7 @@ func (r *FlowRepository) ListFlowVersions(ctx context.Context, domain, flowID st
 			FlowID:    row.FlowID,
 			Name:      row.Name,
 			Version:   row.Version,
-			Enabled:   row.Enabled,
+			Active:    row.Version == active,
 			CreatedAt: row.CreatedAt,
 			UpdatedAt: row.UpdatedAt,
 		})
@@ -232,19 +335,37 @@ func (r *FlowRepository) CreateFlow(ctx context.Context, domain string, flow ivr
 	if err != nil {
 		return nil, fmt.Errorf("encode flow %s/%s: %w", domain, flow.ID, err)
 	}
-	row := model.Flow{
-		Domain:     domain,
-		FlowID:     flow.ID,
-		Name:       flow.Name,
-		Version:    flow.Version,
-		Definition: string(definition),
-		Enabled:    true,
-	}
-	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
-		if isDuplicateKey(err) {
-			return nil, ErrFlowExists
+	now := time.Now()
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row := model.Flow{
+			Domain:     domain,
+			FlowID:     flow.ID,
+			Name:       flow.Name,
+			Version:    flow.Version,
+			Definition: string(definition),
+			CreatedAt:  now,
+			UpdatedAt:  now,
 		}
-		return nil, fmt.Errorf("create flow %s/%s: %w", domain, flow.ID, err)
+		if err := tx.Create(&row).Error; err != nil {
+			if isDuplicateKey(err) {
+				return ErrFlowExists
+			}
+			return fmt.Errorf("create flow %s/%s: %w", domain, flow.ID, err)
+		}
+		release := model.FlowRelease{
+			Domain:        domain,
+			FlowID:        flow.ID,
+			ActiveVersion: flow.Version,
+			Revision:      1,
+			UpdatedAt:     now,
+		}
+		if err := tx.Create(&release).Error; err != nil {
+			return fmt.Errorf("create flow release %s/%s: %w", domain, flow.ID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return r.LoadFlowVersion(ctx, domain, flow.ID, flow.Version)
 }
@@ -282,13 +403,15 @@ func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID s
 			if err != nil {
 				return fmt.Errorf("encode flow %s/%s/%d: %w", domain, flowID, flow.Version, err)
 			}
+			now := time.Now()
 			row := model.Flow{
 				Domain:     domain,
 				FlowID:     flowID,
 				Name:       flow.Name,
 				Version:    flow.Version,
 				Definition: string(definition),
-				Enabled:    true,
+				CreatedAt:  now,
+				UpdatedAt:  now,
 			}
 			if err := tx.Create(&row).Error; err != nil {
 				return err
@@ -308,34 +431,43 @@ func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID s
 	return nil, fmt.Errorf("create flow version %s/%s: %w", domain, flowID, lastErr)
 }
 
-func (r *FlowRepository) SetFlowVersionEnabled(ctx context.Context, domain, flowID string, version int, enabled bool) error {
+// PublishFlowVersion moves the active release pointer to version. Publishing
+// an older version is the rollback path; revisions are immutable.
+func (r *FlowRepository) PublishFlowVersion(ctx context.Context, domain, flowID string, version int) error {
 	domain = normalizeFlowDomain(domain)
 	if flowID == "" || version <= 0 {
 		return ErrFlowVersionNotFound
 	}
-	result := r.db.WithContext(ctx).Model(&model.Flow{}).
-		Where("domain = ? AND flow_id = ? AND version = ?", domain, flowID, version).
-		Update("enabled", enabled)
-	if result.Error != nil {
-		return fmt.Errorf("set flow %s/%s/%d enabled: %w", domain, flowID, version, result.Error)
-	}
-	if result.RowsAffected > 0 {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.Flow{}).
+			Where("domain = ? AND flow_id = ? AND version = ?", domain, flowID, version).
+			Count(&count).Error; err != nil {
+			return fmt.Errorf("check flow %s/%s/%d: %w", domain, flowID, version, err)
+		}
+		if count == 0 {
+			return ErrFlowVersionNotFound
+		}
+		now := time.Now()
+		release := model.FlowRelease{
+			Domain:        domain,
+			FlowID:        flowID,
+			ActiveVersion: version,
+			Revision:      1,
+			UpdatedAt:     now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "domain"}, {Name: "flow_id"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"active_version": version,
+				"revision":       gorm.Expr("revision + 1"),
+				"updated_at":     now,
+			}),
+		}).Create(&release).Error; err != nil {
+			return fmt.Errorf("publish flow %s/%s/%d: %w", domain, flowID, version, err)
+		}
 		return nil
-	}
-	var count int64
-	if err := r.db.WithContext(ctx).Model(&model.Flow{}).
-		Where("domain = ? AND flow_id = ? AND version = ?", domain, flowID, version).
-		Count(&count).Error; err != nil {
-		return fmt.Errorf("check flow %s/%s/%d: %w", domain, flowID, version, err)
-	}
-	if count == 0 {
-		return ErrFlowVersionNotFound
-	}
-	return nil
-}
-
-func (r *FlowRepository) DeleteFlowVersion(ctx context.Context, domain, flowID string, version int) error {
-	return r.SetFlowVersionEnabled(ctx, domain, flowID, version, false)
+	})
 }
 
 func normalizeFlowDomain(domain string) string {
