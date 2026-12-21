@@ -4,7 +4,16 @@ import globals from 'globals'
 import tseslint from 'typescript-eslint'
 
 export default [
-  { ignores: ['dist/**', 'node_modules/**', 'release/**'] },
+  {
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'release/**',
+      'playwright-report/**',
+      'test-results/**',
+      'blob-report/**',
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...pluginVue.configs['flat/essential'],
@@ -31,7 +40,13 @@ export default [
     },
   },
   {
-    files: ['*.config.{js,ts}', 'vite.config.ts'],
+    files: [
+      '*.config.{js,ts}',
+      'vite.config.ts',
+      'playwright.config.ts',
+      'e2e/**/*.ts',
+      'scripts/**/*.mjs',
+    ],
     languageOptions: {
       globals: {
         ...globals.node,

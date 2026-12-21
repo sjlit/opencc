@@ -3,7 +3,7 @@
 opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下，构建产物通过
 `go:embed` 内嵌进 opencc 二进制，由 opencc 自己在 `/console/` 提供。
 
-当前已包含（阶段 0 + 阶段 1 + 阶段 2 + 阶段 3 + 阶段 4）：
+当前已包含（阶段 0–5）：
 
 - 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
   系统状态页，开发、单测、CI、单二进制构建链路；
@@ -157,7 +157,23 @@ npm run test:unit    # Vitest
 npm run build        # 类型检查 + 构建到 web/dist
 ```
 
-`make web-check` 依次执行 lint、type-check、test:unit。
+`make web-check` 依次执行 lint、type-check、test:unit；`make web-build`（以及
+`make release`）会额外执行 `npm run check:bundle` 检查构建体积预算。
+
+### 浏览器 E2E 与冒烟
+
+- `web/e2e/` 使用 Playwright 驱动构建后的 `/console/`，通过 `page.route` /
+  `page.routeWebSocket` 模拟 REST/WS，覆盖认证与角色权限、实时快照/增量/重连、
+  配置冲突与 reload pending、流程画布/校验、CDR/报表/大屏等关键路径；
+- 首次运行安装浏览器：`make web-e2e-install`；
+- 本地运行：`make web-e2e`（会先构建再启动 preview server）；
+- 真实环境只读冒烟：`scripts/run-console-smoke.sh`，或
+  `OPENCC_SMOKE_BROWSER=1 OPENCC_BASE_URL=http://... scripts/run-console-smoke.sh`
+  运行 `web/e2e/real-stack.spec.ts`（需 `OPENCC_E2E_REAL=1`，该文件默认跳过）；
+- CI 执行 lint/type-check/unit/build/bundle 检查、`make release`、Playwright E2E，
+  失败时上传 `web/playwright-report` 与 `web/test-results`；只读冒烟的用法见
+  [operations.md](operations.md)，发布前人工验收清单见
+  [console-acceptance.md](console-acceptance.md)。
 
 ## 路由与静态服务
 
@@ -172,7 +188,8 @@ npm run build        # 类型检查 + 构建到 web/dist
 - 不拦截 `/api/v1/*`、`/fs/xml`、`/internal/*`、`/healthz`、`/readyz`、`/metrics`。
 
 Vite 的 `base` 固定为 `/console/`，前端路由使用
-`createWebHistory('/console/')`。
+`createWebHistory('/console/')`。控制台服务器还设置 CSP（禁止外部脚本/内联脚本/
+frame 嵌入）与 `Permissions-Policy`，详见 `internal/httpapi/console.go`。
 
 ## 鉴权约定
 
@@ -301,15 +318,19 @@ web/src/
   和成员列表；
 - 流程创建/发布/回滚也可能触发配置快照 pending，同样走上述处理。
 
-已知限制（阶段 2）：
+已知限制（配置与流程）：
 
 - `GET /flow-runs` 只支持 `limit`，不支持分页 offset/total，页面按“最近 N 条”展示；
 - 流程画布位置通过 `flow definition.layout` 随版本保存；打开旧版本没有 layout 时自动布局；
 - 流程节点参数元数据由后端 `GET /api/v1/flow-kinds` 提供，校验以服务端 `validate` 为准；
-- 录音只在 CDR leg 中展示 `recording_id` 占位，播放/下载接口在阶段 4；
+- 报表文本单元格导出 CSV 时会中和以 `= + - @` 等开头的公式前缀；
 - 队列列表响应不包含更新时间；配置冲突加载最新数据会覆盖当前表单未保存内容；
 - CDR 列表筛选不包含队列名，队列维度请使用排队记录页；CDR 详情路由需要带
-  `node` 参数以避免 `CDR_AMBIGUOUS`。
+  `node` 参数以避免 `CDR_AMBIGUOUS`；
+- 已结束通话不再出现在 `call.state.changed` 活跃快照中，完整记录请查 CDR；
+- 事件无持久化与回放，断线期间丢失的 `call.*` 事件不会补发；
+- 实时数据依赖单实例内存态：重启会丢失坐席登录/等待队列/监控会话并中断通话（见
+  [deployment-boundaries.md](deployment-boundaries.md)）。
 
 ## 常见问题
 
@@ -324,6 +345,9 @@ web/src/
   `make release`。
 
 ## Nginx 反代示例
+
+完整示例见 `deploy/nginx/opencc.conf`（包含 TLS、WebSocket 专用 location、录音
+Range 下载、Host/转发头和安全头提示），最小片段如下：
 
 ```nginx
 server {

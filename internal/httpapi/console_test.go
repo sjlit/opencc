@@ -122,6 +122,19 @@ func TestConsoleRoutes(t *testing.T) {
 			t.Fatalf("head status = %d body len = %d", rec.Code, rec.Body.Len())
 		}
 	})
+
+	t.Run("non-read methods are rejected", func(t *testing.T) {
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, httptest.NewRequest(method, "/console/", nil))
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("%s status = %d", method, rec.Code)
+			}
+			if allow := rec.Header().Get("Allow"); allow != "GET, HEAD" {
+				t.Fatalf("%s Allow = %q", method, allow)
+			}
+		}
+	})
 }
 
 func TestConsoleDoesNotInterceptExistingRoutes(t *testing.T) {

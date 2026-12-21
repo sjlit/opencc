@@ -81,16 +81,31 @@ web-dev:
 
 .PHONY: web-build
 web-build:
-	cd web && npm ci && npm run build
+	cd web && npm ci && npm run build && npm run check:bundle
 
 .PHONY: web-check
 web-check:
 	cd web && npm run lint && npm run type-check && npm run test:unit
 
+.PHONY: web-e2e
+web-e2e:
+	cd web && npm run test:e2e
+
+.PHONY: web-e2e-install
+web-e2e-install:
+	cd web && npm run test:e2e:install
+
+.PHONY: smoke-console
+smoke-console:
+	./scripts/run-console-smoke.sh
+
 .PHONY: release
 release: web-build
 	go build -tags console -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/cc
 
+.PHONY: ci-go
+ci-go: fmt-check vet test race build
+
 .PHONY: ci
-ci: fmt-check vet test race build
+ci: ci-go web-check
 

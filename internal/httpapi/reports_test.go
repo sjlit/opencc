@@ -162,6 +162,46 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 	}
 }
 
+func TestReportsCSVFormulaCellsAreNeutralized(t *testing.T) {
+	svc := &fakeReportService{
+		queues: reports.QueueReport{
+			Summary: reports.QueueStats{Offered: 1},
+			Queues: []reports.QueueRow{
+				{QueueName: "=cmd|' /C calc'!A0", QueueStats: reports.QueueStats{Offered: 1}},
+			},
+		},
+		agents: reports.AgentReport{
+			Agents: []reports.AgentRow{
+				{UserID: 1, Username: "+sum", DisplayName: "@evil", OccupancyPct: 1},
+			},
+			Summary: reports.AgentRow{Username: "-1+1", DisplayName: "ok"},
+		},
+	}
+	server := newReportsTestServer(svc)
+	baseQuery := "?from=2026-12-21T00:00:00Z&to=2026-12-21T01:00:00Z&format=csv"
+
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, reportRequest(http.MethodGet, "/api/v1/reports/queues"+baseQuery))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("queues csv status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "'=cmd|") {
+		t.Fatalf("queue formula not neutralized: %q", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, reportRequest(http.MethodGet, "/api/v1/reports/agents"+baseQuery))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agents csv status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"'+sum", "'@evil", "'-1+1"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("agent cell %q not neutralized: %q", want, body)
+		}
+	}
+}
+
 func TestRetentionStatusAPI(t *testing.T) {
 	svc := &fakeReportService{}
 	server := newReportsTestServer(svc)

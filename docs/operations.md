@@ -1,0 +1,163 @@
+# 部署与运维
+
+本文档面向交付和运维：如何构建、首次部署、升级回滚、备份、排障，以及控制台
+相关的安全配置。部署边界（单 opencc + 单 FreeSWITCH、维护窗口重启等）以
+[deployment-boundaries.md](deployment-boundaries.md) 为准，本文不扩大支持范围。
+
+## 构建产物
+
+| 命令 | 产物 | 说明 |
+|---|---|---|
+| `make build` | `bin/cc` | Go-only 构建；`/console/` 显示“尚未构建控制台”占位页 |
+| `make release` | `bin/cc` | 构建前端并内嵌控制台（`-tags console`） |
+| `make ci` | — | 本地等价检查：Go fmt/vet/test/race/build + 前端 lint/type-check/unit |
+| `make web-check` | — | 前端 lint + type-check + Vitest |
+| `make web-e2e` | — | 构建前端并运行 Playwright UI E2E（首次需 `make web-e2e-install`） |
+| `make smoke-console` | — | 对已运行实例做只读冒烟检查（见下） |
+
+构建依赖：Go 1.27.1、Node 22+、npm；生产运行不依赖 Node。
+
+Tag `v*` 推送会触发 `.github/workflows/release.yml`，产出
+`opencc-<version>-linux-amd64.tar.gz` 与 `.sha256` 并创建 GitHub Release。
+每次 CI 构建也会上传 `opencc-linux-amd64` artifact 供验收使用。
+
+## 首次部署
+
+1. 准备 MySQL 8 或 PostgreSQL 16 数据库和账号；准备 FreeSWITCH 节点（当前推荐单节点）。
+2. 解压发布包，把 `cc` 放到 `/opt/opencc/cc`，配置放到 `/etc/opencc/config.yaml`。
+3. 至少设置以下配置/环境变量（参考 `configs/config.example.yaml`）：
+
+```bash
+# /etc/opencc/opencc.env（权限 600，不要提交到仓库）
+OPENCC_CONFIG=/etc/opencc/config.yaml
+OPENCC_JWT_SECRET=<至少 32 字节随机串>
+OPENCC_BOOTSTRAP_PASSWORD=<首次管理员密码>
+OPENCC_DB_DSN=opencc:<db-password>@tcp(127.0.0.1:3306)/opencc?charset=utf8mb4&parseTime=true&loc=Local
+```
+
+配置要点：
+
+- `database.auto_migrate`：生产默认 `false`，由部署流程管理 schema。当前仓库没有
+  独立 migration 工具；新库首次部署可临时在有备份的空库上开启一次
+  `auto_migrate: true` 建表后关闭。AutoMigrate 只增不删，修改字段/索引需人工处理；
+- `http.trusted_proxies`：Nginx 同机反代时填 `["127.0.0.1/32"]`（或实际代理 IP），
+  否则限流、审计拿不到真实 IP，且控制台 Cookie 的 `Secure` 推导失效；
+- `auth.console_cookie.secure`：生产 HTTPS 保持 `auto` 或显式 `true`；
+  反代改写 `Host` 时配置 `auth.console_cookie.allowed_origins` 为公网 Origin；
+- `fsxml.enabled`：启用时必须配置 `fsxml.allowed_cidrs`（或仅开发环境 `allow_all`）；
+- `metrics.enabled`：建议内网启用并配置 `metrics.allowed_cidrs`；
+- `recording.enabled` 与 `recording.root`：确认运行用户对目录有读写权限，且是共享存储挂载（NFS/对象存储）；
+- 清理策略（默认关闭，按容量规划显式设置）：`cdr.call_retention`、`recording.retention`、
+  `reports.agent_state_retention`、`cdr.flow_run_retention`。
+
+4. 安装服务：
+
+```bash
+# systemd
+cp deploy/systemd/opencc.service /etc/systemd/system/opencc.service
+systemctl daemon-reload
+systemctl enable --now opencc
+
+# 或容器（可选）
+docker build -f deploy/Dockerfile -t opencc:dev .
+```
+
+5. 首次登录控制台 `https://<host>/console/`，用 bootstrap 管理员登录后立即修改密码。
+   `users` 表非空后 `auth.bootstrap` 会被忽略，确认不再需要后可删除该配置段。
+
+6. 配置反向代理：参考 `deploy/nginx/opencc.conf`。关键点：
+
+- 保留 `Host` 头并传递 `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host`；
+- `/api/v1/events/ws` 必须转发 `Upgrade` / `Connection` 并设置足够长的读超时；
+- 启用 TLS，控制台登录 Cookie 才会带 `Secure`；
+- 录音下载走 `/api/v1/recordings/`，需要允许较长下载时间，保留 Range 头。
+
+## 升级与回滚
+
+当前版本只支持**维护窗口重启**，重启会中断进行中的通话并清空 ACD 等待、坐席
+登录和监控会话（见 [deployment-boundaries.md](deployment-boundaries.md)）。
+
+升级前：
+
+1. 备份数据库；确认录音目录和 `recording.root` 持久化；
+2. 在 SIP edge/trunk 停止新呼入，通知坐席结束通话；
+3. 确认 `/api/v1/calls` 无活跃通话（或明确接受中断）；
+4. 记录当前版本 `bin/cc`（或发布包），便于回滚。
+
+升级步骤：
+
+1. 停止服务：`systemctl stop opencc`；
+2. 替换二进制；如本次版本涉及 schema 变更，按发布说明执行 schema 变更（见下）；
+3. 启动服务：`systemctl start opencc`；
+4. 检查 `/healthz`、`/readyz`、`/metrics`（如启用）；
+5. 登录控制台检查：系统状态正常、节点已连接、分机注册恢复、队列/坐席可见；
+6. 运行只读冒烟：`OPENCC_BASE_URL=https://<host> OPENCC_SMOKE_USERNAME=admin OPENCC_SMOKE_PASSWORD=... scripts/run-console-smoke.sh`；
+7. 按需恢复新呼入，检查真实来电/坐席接听/CDR 写入。
+
+回滚步骤：
+
+1. 停止服务，恢复上一版本二进制；若新版本已执行不可逆 schema 变更，需要同时恢复
+   数据库备份（因此升级前备份是前提）；
+2. 启动并重复上面的健康检查与冒烟；
+3. 回滚后旧版本会按自身逻辑处理数据；不确定时先在测试环境验证。
+
+## 备份与数据保留
+
+- **数据库**：至少每日备份，升级/变更前手动备份；CDR 查询、报表、坐席状态历史、
+  录音元数据都在数据库中；
+- **录音文件**：`recording.root` 目录独立备份；保留策略开启后由后台任务删除文件
+  并标记元数据为 `purged`，不会删除备份副本；
+- **保留清理可观测**：`GET /api/v1/system/retention/status`（admin）或控制台系统状态页
+  查看最近运行/成功时间、删除行数/文件数与错误；
+- 清理任务关闭（retention 为 0）时表/文件会持续增长，需要容量监控和人工归档。
+
+## 监控与排障
+
+基础检查：
+
+```bash
+curl -fsS http://127.0.0.1:32180/healthz
+curl -fsS http://127.0.0.1:32180/readyz
+curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allowed_cidrs 内
+```
+
+日志中关注：`config_reload_failures_total`、`gateway_reload_*`、`retention_*`、
+`cdr_dropped_*`、ESL 重连/孤儿清理日志、`console auth` 拒绝日志和请求 `request_id`。
+
+控制台常见问题：
+
+- **登录后立刻跳回登录页或刷新失败**：检查是否通过 HTTPS 访问、Nginx 是否保留
+  `Host`、`http.trusted_proxies` 是否包含代理地址、`X-Forwarded-Proto=https` 是否传递；
+  跨域部署需配置 `auth.console_cookie.allowed_origins`；
+- **Cookie 未设置**：确认访问的是 `/console/` 同源部署；控制台登录走
+  `/api/v1/auth/console/login`，不要把 API 和页面拆到不同域名；
+- **WebSocket 一直重连**：Nginx 是否对 `/api/v1/events/ws` 转发 `Upgrade`/`Connection`；
+  检查 `proxy_read_timeout`；浏览器控制台是否被代理剥离 CSP/连接；
+- **多标签页被踢下线**：确认浏览器支持 Web Locks（Chrome/Edge/Safari/Firefox 新版均支持）；
+  不要同时打开多个使用同一 refresh token 的非浏览器客户端；
+- **`/console/` 显示“尚未构建控制台”**：当前二进制是 `make build` 产物，改用
+  `make release` 或发布包；
+- **录音显示“缺失/不可用”**：确认 `recording.enabled=true`、`recording.root` 在运行用户
+  下可读、文件未被保留清理或外部移动；审计中可查下载/播放记录；
+- **报表为空**：坐席报表依赖 `reports.agent_state_sample_interval` 采集，阶段 4 之前
+  的时间段没有历史数据；确认查询时间范围和时区（页面按浏览器时区显示，API 支持 `tz`）；
+- **配置保存后提示生效中**：`503 CONFIG_APPLIED_RELOAD_PENDING` 表示已落库、后台重试中，
+  不要重复提交；在系统状态页观察 `stale`/`recovery_pending` 恢复。
+
+## 非功能基线
+
+- 前端构建产物预算（`npm run check:bundle`）：所有 JS/CSS gzip 合计 ≤ 1100 KB，
+  单个 chunk gzip ≤ 320 KB。当前基线约 944 KB（最大 chunk `vendor` 约 282 KB）；
+  新增依赖后如果超预算，应拆包或按路由懒加载；
+- 控制台关键页面：登录后 `/realtime`、`/agents`、`/calls`、`/reports`、`/config/flows`
+  首屏在本地构建上应在秒级完成；大快照渲染和长列表分页应避免一次性渲染全量数据；
+- 冒烟：每次发布前后运行 `scripts/run-console-smoke.sh`；完整人工验收见
+  [console-acceptance.md](console-acceptance.md)。
+
+## 已知限制（运维视角）
+
+- 单实例、内存态：重启会丢失坐席登录/ACD 等待/监控会话，不支持优雅下线；
+- schema 变更没有内置 migration 工具，需要发布流程管理；
+- 事件不持久化、不回放，客户端重连后依赖快照恢复；
+- 录音文件依赖共享存储，未内置对象存储加密/法律保留；
+- 控制台登录/刷新限流为进程内令牌桶，重启后重置。

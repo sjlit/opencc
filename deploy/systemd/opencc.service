@@ -1,0 +1,36 @@
+# Example systemd unit for opencc. Adjust paths, user and environment file.
+# /etc/opencc/opencc.env should contain secrets and overrides, for example:
+#   OPENCC_CONFIG=/etc/opencc/config.yaml
+#   OPENCC_JWT_SECRET=replace-with-at-least-32-bytes-secret
+#   OPENCC_BOOTSTRAP_PASSWORD=initial-admin-password
+#   OPENCC_DB_DSN=opencc:change-me@tcp(127.0.0.1:3306)/opencc?charset=utf8mb4&parseTime=true&loc=Local
+
+[Unit]
+Description=opencc CTI core service
+Documentation=file:///opt/opencc/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opencc
+Group=opencc
+WorkingDirectory=/opt/opencc
+EnvironmentFile=/etc/opencc/opencc.env
+ExecStart=/opt/opencc/cc
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+LimitNOFILE=65536
+
+# The process only writes recordings/CDR via DB and the recording root.
+# Add other writable paths if recording.root differs.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/opencc
+
+[Install]
+WantedBy=multi-user.target

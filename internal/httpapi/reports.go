@@ -378,7 +378,7 @@ func queueCSVHeader(prefix string) []string {
 
 func queueCSVRow(name string, st reports.QueueStats) []string {
 	return []string{
-		name, i64(st.Offered), i64(st.Finished), i64(st.Unfinished), i64(st.Answered), i64(st.Abandoned),
+		csvSafeCell(name), i64(st.Offered), i64(st.Finished), i64(st.Unfinished), i64(st.Answered), i64(st.Abandoned),
 		i64(st.Timeout), i64(st.Overflow), i64(st.Unavailable), i64(st.Canceled), i64(st.NodeRestart),
 		i64(st.Interrupted), i64(st.Other), i64(st.AnsweredWithinTarget), f64(st.ServiceLevelPct),
 		f64(st.AnswerRatePct), f64(st.AbandonmentRatePct), f64(st.AvgWaitSeconds),
@@ -396,7 +396,7 @@ func agentCSVHeader() []string {
 
 func agentCSVRow(row reports.AgentRow) []string {
 	return []string{
-		i64(int64(row.UserID)), row.Username, row.DisplayName,
+		i64(int64(row.UserID)), csvSafeCell(row.Username), csvSafeCell(row.DisplayName),
 		i64(row.LoggedInSeconds), i64(row.IdleSeconds), i64(row.UnavailableSeconds),
 		i64(row.PausedSeconds), i64(row.RingingSeconds), i64(row.TalkingSeconds),
 		i64(row.WrapUpSeconds), f64(row.OccupancyPct), i64(row.Offered), i64(row.Answered),
@@ -406,3 +406,16 @@ func agentCSVRow(row reports.AgentRow) []string {
 
 func i64(v int64) string   { return strconv.FormatInt(v, 10) }
 func f64(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
+
+// csvSafeCell neutralizes spreadsheet formula injection for free-text cells.
+// Numeric cells and the fixed headers are controlled by the server.
+func csvSafeCell(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
+}

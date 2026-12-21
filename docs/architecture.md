@@ -662,11 +662,24 @@ Manager
   Permissions-Policy 安全头；
 - 可观测性：新增 `agent_history_*`、`recording_metadata_*`、`retention_*` 指标。
 
+## 阶段 5：测试、发布与交付收口
+
+- 控制台 E2E：`web/e2e/` 使用 Playwright 覆盖认证/会话、角色权限、实时快照与
+  增量/重连、配置冲突与 reload pending、流程画布/校验、CDR/报表/大屏等关键路径；
+  `page.routeWebSocket` 用于模拟实时协议；真实环境浏览器冒烟为显式 opt-in；
+- 发布：CI 在 `web` job 中执行 lint/type-check/Vitest/构建体积预算、内嵌构建和
+  Playwright E2E，并产出带校验和的单二进制 artifact；推送 `v*` tag 触发
+  `release.yml` 创建 GitHub Release；
+- 交付物：`scripts/run-console-smoke.sh` 只读冒烟、`deploy/` 下 Nginx/systemd/
+  Dockerfile 示例、`docs/operations.md` 部署升级回滚备份排障手册、
+  `docs/console-acceptance.md` 验收矩阵；
+- 安全加固：报表 CSV 文本单元格中和表格公式注入（`= + - @` 前缀加 `'`）。
+
 ## 后续阶段
 
-- 阶段 2：metrics 已接入（`/metrics`），继续补验收；
 - 阶段 3：CDR 查询、录音/清理、场景测试与对账；
 - 阶段 4：已完成录音闭环、报表、保留清理、实时增强与控制台安全加固；
+- 阶段 5：已完成 E2E、发布流水线、部署/验收文档与交付收口；
 - 后续：报表日汇总表、录音对象存储/加密/法律保留、坐席软电话与 WebRTC。
 
 以下能力不在当前版本范围内，需要单独设计（见 `docs/deployment-boundaries.md`）：

@@ -2,12 +2,16 @@
 
 轻量 CTI 核心服务。
 
-阶段 4 已完成：录音元数据与受控播放/下载、坐席状态历史与话务/队列/坐席报表
-（含 CSV 导出与值班大屏）、CDR/录音/状态历史保留清理与状态 API、
-`call.state.changed`/`monitor.state.changed` 快照推送、控制台 HttpOnly Cookie
-会话与 CSP 安全头。
+当前状态：阶段 0–5 已完成。Web 控制台（Vue 3 + Element Plus + Vue Flow）
+通过 `go:embed` 内嵌在单二进制中，由 `/console/` 提供，覆盖实时运营监控、呼叫
+控制、监听/耳语/强插、CDR/报表/大屏、配置管理与流程可视化编排；录音元数据与
+受控播放/下载、坐席状态历史、保留清理和 CSP/Cookie 安全头已接入。交付侧提供
+Playwright E2E、只读冒烟脚本、发布工作流和部署/验收文档：
+[docs/web-console.md](docs/web-console.md)、
+[docs/operations.md](docs/operations.md)、
+[docs/console-acceptance.md](docs/console-acceptance.md)。
 
-当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
+可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
 、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
 基础节点、Go 托管的设备 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
@@ -135,13 +139,23 @@ make web-dev
 # 构建带控制台的单二进制
 make release        # 等价于 make web-build + go build -tags console
 
-# 前端检查
+# 前端检查与浏览器 E2E
 make web-check      # lint + type-check + unit test
+make web-e2e-install  # 首次安装 Chromium
+make web-e2e        # 构建 + Playwright UI E2E
+
+# 对运行中的实例做只读冒烟（可加 OPENCC_SMOKE_BROWSER=1 跑真实浏览器）
+OPENCC_SMOKE_PASSWORD=... make smoke-console
+
+# 打 tag 发布单个带控制台的二进制
+# git tag v0.1.0 && git push origin v0.1.0
 ```
 
 `make build` 仍然是不依赖 Node 的 Go-only 构建，此时 `/console/` 显示占位页。
-鉴权、目录约定、新增页面和 Nginx 反代说明见
-[docs/web-console.md](docs/web-console.md)。
+控制台开发、鉴权、目录约定和 Nginx 反代说明见
+[docs/web-console.md](docs/web-console.md)；生产部署、升级回滚、备份和排障见
+[docs/operations.md](docs/operations.md)；发布前人工验收矩阵见
+[docs/console-acceptance.md](docs/console-acceptance.md)。
 
 ## 技术栈
 
@@ -232,6 +246,12 @@ internal/store         GORM 存储层（MySQL / PostgreSQL）
 internal/logger        日志
 internal/version       版本
 configs                配置示例
+scripts                辅助脚本（含 run-console-smoke.sh）
+deploy/                Nginx / systemd / Dockerfile 示例
+web/                   Vue 3 控制台源码与 Playwright E2E
+docs/web-console.md    控制台开发、鉴权、实时与路由约定
+docs/operations.md     部署、升级回滚、备份、监控与排障
+docs/console-acceptance.md  发布前人工验收清单
 ```
 
 ## 数据库
