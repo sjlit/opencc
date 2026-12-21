@@ -57,7 +57,10 @@ type ConnectRequest struct {
 	CallerIDNumber     string
 	Timeout            time.Duration
 	LegRole            string
-	Vars               map[string]string
+	// ConnectID lets a caller pre-allocate the connect identifier so it can be
+	// published before Connect submits the originate. Empty generates a UUID.
+	ConnectID string
+	Vars      map[string]string
 	// PreReserved means the caller already reserved the target device in
 	// DeviceRegistry (ACD does this atomically with agent selection). Connect
 	// must not create a second reservation.
@@ -211,7 +214,13 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if err != nil {
 		return ConnectResult{}, err
 	}
-	connectID := uuid.NewString()
+	connectID := strings.TrimSpace(req.ConnectID)
+	if connectID == "" {
+		connectID = uuid.NewString()
+	}
+	if len(connectID) > 64 || !legIDPattern.MatchString(connectID) {
+		return ConnectResult{}, fmt.Errorf("%w: invalid connect_id", ErrInvalidArgument)
+	}
 	result := ConnectResult{
 		ConnectID:    connectID,
 		CallID:       req.CallKey.ID,

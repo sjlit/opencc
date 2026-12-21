@@ -60,7 +60,11 @@ func RequirePrincipal(next http.Handler) http.Handler {
 
 func isPublicAuthPath(r *http.Request) bool {
 	switch r.Method + " " + r.URL.Path {
-	case "POST /api/v1/auth/login", "POST /api/v1/auth/refresh":
+	case "POST /api/v1/auth/login",
+		"POST /api/v1/auth/refresh",
+		// The WebSocket handshake cannot carry a Bearer header from a
+		// browser; the handler validates a one-time ticket instead.
+		"GET /api/v1/events/ws":
 		return true
 	default:
 		return false

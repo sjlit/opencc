@@ -2,6 +2,7 @@ package acd
 
 import (
 	"container/list"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,6 +90,7 @@ const (
 	msgRemoveQueue
 	msgReloadAll
 	msgQueueState
+	msgWaitingCalls
 	msgFinishTimeout
 	msgClose
 )
@@ -115,9 +117,10 @@ type message struct {
 }
 
 type reply struct {
-	err   error
-	state QueueState
-	def   *QueueDefinition
+	err     error
+	state   QueueState
+	def     *QueueDefinition
+	waiting []WaitingCall
 }
 
 // actorState is owned exclusively by the run goroutine: no locks needed.
@@ -216,6 +219,8 @@ func (s *actorState) handle(msg message) {
 		s.replyTo(msg, s.enqueue(msg))
 	case msgQueueState:
 		s.replyTo(msg, s.state(msg.qk))
+	case msgWaitingCalls:
+		s.replyTo(msg, reply{waiting: s.waitingCalls(msg.qk.Domain)})
 	case msgApplyQueue:
 		s.applyQueue(msg.def)
 		s.replyTo(msg, reply{})
@@ -300,6 +305,7 @@ func (s *actorState) enqueue(msg message) reply {
 		maxWait: maxWait, serviceLevel: def.ServiceLevelTarget,
 		moh: queueMediaSound(def.MOH), ttsEngine: def.TTSEngine, ttsVoice: def.TTSVoice,
 		announceTemplate: def.AnnounceTemplate, announceInterval: def.AnnounceInterval,
+		caller: req.Caller, callee: req.Callee, direction: req.Direction,
 		stats: &qs.stats,
 	}
 	s.attach(w, qs)
@@ -396,6 +402,43 @@ func (s *actorState) state(qk queueKey) reply {
 		state.LongestWaitSeconds = int64(longest / time.Second)
 	}
 	return reply{state: state, def: def}
+}
+
+// waitingCalls returns queued waiters of one domain ordered by queue name and
+// arrival sequence. Waiters in the offering phase are excluded.
+func (s *actorState) waitingCalls(domain string) []WaitingCall {
+	queues := make([]*queueState, 0, len(s.queues))
+	for qk, qs := range s.queues {
+		if qk.Domain != domain || qs == nil || qs.def == nil {
+			continue
+		}
+		queues = append(queues, qs)
+	}
+	sort.Slice(queues, func(i, j int) bool {
+		return queues[i].def.Name < queues[j].def.Name
+	})
+	result := make([]WaitingCall, 0)
+	for _, qs := range queues {
+		for e := qs.waiters.Front(); e != nil; e = e.Next() {
+			w, ok := e.Value.(*waiter)
+			if !ok || w == nil || w.phase != phaseQueued {
+				continue
+			}
+			result = append(result, WaitingCall{
+				CallID:         w.req.CallKey.ID,
+				Node:           w.req.CallKey.Node,
+				QueueAttemptID: w.attemptID,
+				QueueName:      w.req.QueueName,
+				Caller:         w.caller,
+				Callee:         w.callee,
+				Direction:      w.direction,
+				EnqueuedAt:     w.enqueuedAt,
+				MaxWait:        w.maxWait,
+				Sequence:       w.seq,
+			})
+		}
+	}
+	return result
 }
 
 // applyQueue applies one definition. A late older revision is ignored so it

@@ -15,9 +15,12 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/version"
@@ -42,6 +45,11 @@ type App struct {
 	gatewayReloader    *GatewayReloader
 	api                *httpapi.Server
 	auth               *auth.Service
+	eventBroker        *events.MemoryBroker
+	agentWatcher       *source.AgentStateWatcher
+	queueWatcher       *source.QueueWaitingWatcher
+	pushHub            *push.Hub
+	pushTickets        *push.TicketStore
 
 	loops   sync.WaitGroup
 	callsWG sync.WaitGroup
@@ -130,6 +138,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
 	})
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
+	eventBroker := events.NewMemoryBroker(8192)
+	callEventSink := source.NewCallEventSink(eventBroker, logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
 		Repository: cdrStore,
 		Channels:   nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
@@ -173,7 +183,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
 		ReconcileGrace:     cfg.Telephony.ReconcileGrace.Duration,
 		DefaultDomain:      cfg.Telephony.DefaultDomain,
-		Sink:               cdr.NewSink(cdrWriter),
+		Sink:               newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink),
 		ForceHangup:        forceHangup,
 	})
 	edgeConfig := telephony.EdgeConfig{
@@ -213,12 +223,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		acd.WithQueueProvider(st.Queues()),
 		acd.WithQueueMedia(queueMedia),
 		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
+		acd.WithAssignmentSink(source.NewAssignedSink(eventBroker, logger)),
 		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
 	// Queue definitions live only in ACD memory: seed them from the startup
 	// snapshot (already loaded above). Enqueue never reads the provider.
 	if snap := snapshots.Current(); snap != nil {
 		if err := acdMgr.ReloadAll(ctx, snap.QueueDefinitions(), snap.Generation); err != nil {
+			_ = eventBroker.Close()
 			return nil, fmt.Errorf("seed acd queues: %w", err)
 		}
 	}
@@ -240,6 +252,29 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Domains: domains,
 		Connect: connect,
 	})
+	eventDomains := pushDomains(cfg)
+	agentWatcher := source.NewAgentStateWatcher(source.AgentStateWatcherOptions{
+		Domains:   eventDomains,
+		Views:     calls.Devices(),
+		Users:     st.Users(),
+		Publisher: eventBroker,
+		Logger:    logger,
+	})
+	agentWatcher.Init(ctx)
+	queueWatcher := source.NewQueueWaitingWatcher(source.QueueWaitingWatcherOptions{
+		Domains:   eventDomains,
+		Source:    acdMgr,
+		Publisher: eventBroker,
+		Logger:    logger,
+	})
+	queueWatcher.Init(ctx)
+	pushHub := push.NewHub(push.HubOptions{
+		Broker: eventBroker,
+		Logger: logger,
+	})
+	pushHub.RegisterSnapshot(events.TypeDeviceState, agentSnapshotProvider{watcher: agentWatcher})
+	pushHub.RegisterSnapshot(events.TypeQueueWaiting, queueWaitingSnapshotProvider{watcher: queueWatcher})
+	pushTickets := push.NewTicketStore(30 * time.Second)
 	api := httpapi.New(httpapi.Deps{
 		Config:          cfg,
 		Logger:          logger,
@@ -265,6 +300,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Auth:            authService,
 		Users:           st.Users(),
 		Audit:           st.AuditLogs(),
+		Push:            pushHub,
+		Tickets:         pushTickets,
 	})
 
 	app := &App{
@@ -286,6 +323,11 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		gatewayReloader:    gatewayReloader,
 		api:                api,
 		auth:               authService,
+		eventBroker:        eventBroker,
+		agentWatcher:       agentWatcher,
+		queueWatcher:       queueWatcher,
+		pushHub:            pushHub,
+		pushTickets:        pushTickets,
 	}
 	// A failed config snapshot reload may have missed derived state (gateway
 	// configuration and ACD queue definitions). Re-apply it once the snapshot
@@ -309,6 +351,21 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.flowWriter != nil {
 		a.flowWriter.Start()
+	}
+	if a.pushHub != nil {
+		if err := a.pushHub.Start(runCtx); err != nil {
+			cancel()
+			a.close()
+			return fmt.Errorf("start push hub: %w", err)
+		}
+	}
+	if a.agentWatcher != nil {
+		watcher := a.agentWatcher
+		a.runLoop(func() { watcher.Run(runCtx) })
+	}
+	if a.queueWatcher != nil {
+		watcher := a.queueWatcher
+		a.runLoop(func() { watcher.Run(runCtx) })
 	}
 	if a.nodes != nil {
 		if err := a.nodes.Start(runCtx); err != nil {
@@ -385,6 +442,13 @@ func (a *App) Run(ctx context.Context) error {
 			a.close()
 			return serveErr
 		}
+	}
+
+	// Close push clients first: hijacked WebSocket connections are not
+	// waited on by http.Server.Shutdown, and their handlers must exit before
+	// shutdown can complete.
+	if a.pushHub != nil {
+		a.pushHub.Close()
 	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), a.cfg.HTTP.ShutdownTimeout.Duration)
@@ -572,6 +636,9 @@ func (a *App) close() {
 	// Periodic loops observe runCtx cancellation; wait briefly so they do not
 	// touch dependencies that are about to close.
 	waitTimeout(&a.loops, 5*time.Second)
+	if a.pushHub != nil {
+		a.pushHub.Close()
+	}
 
 	if a.monitors != nil {
 		a.monitors.Close()
@@ -598,6 +665,11 @@ func (a *App) close() {
 	}
 	if a.nodes != nil {
 		a.nodes.Close()
+	}
+	// All telephony/ACD producers are stopped now; close the event broker
+	// before the database and HTTP audit writers.
+	if a.eventBroker != nil {
+		_ = a.eventBroker.Close()
 	}
 
 	// Stop audit writes before the database is closed.

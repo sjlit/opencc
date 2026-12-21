@@ -82,6 +82,7 @@ type manager struct {
 
 	provider    QueueProvider
 	attemptSink QueueAttemptSink
+	assignSink  AssignmentSink
 	media       QueueMedia
 	// maxWaitingCallsPerDomain bounds waiting callers across all queues in one
 	// domain. Zero disables the domain-level guard.
@@ -128,6 +129,15 @@ func WithQueueProvider(provider QueueProvider) Option {
 func WithQueueAttemptSink(sink QueueAttemptSink) Option {
 	return func(m *manager) {
 		m.attemptSink = sink
+	}
+}
+
+// WithAssignmentSink receives successful ACD offer events. The sink is invoked
+// on the actor goroutine after an agent leg has been originated successfully;
+// implementations must never block.
+func WithAssignmentSink(sink AssignmentSink) Option {
+	return func(m *manager) {
+		m.assignSink = sink
 	}
 }
 
@@ -234,6 +244,21 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	}
 	req.Domain = domain
 	req.QueueName = queueName
+	// Capture immutable caller display fields before posting to the actor so
+	// waiting-call projections never need to touch the call manager from the
+	// actor goroutine.
+	if call, ok := m.calls.Get(req.CallKey); ok {
+		info := call.Snapshot()
+		if req.Caller == "" {
+			req.Caller = info.Caller
+		}
+		if req.Callee == "" {
+			req.Callee = info.Callee
+		}
+		if req.Direction == "" {
+			req.Direction = info.Direction
+		}
+	}
 	h := &handle{manager: m, id: m.nextID.Add(1)}
 	rep := make(chan reply, 1)
 	if !m.post(message{kind: msgEnqueue, id: h.id, qk: queueKey{Domain: domain, Name: queueName}, req: &req, reply: rep}) {
@@ -254,6 +279,33 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 		h.Cancel(CancelByFlow)
 		return nil, ErrQueueUnavailable
 	}
+}
+
+// WaitingCalls asks the actor for the current queued waiters of one domain.
+func (m *manager) WaitingCalls(ctx context.Context, domain string) ([]WaitingCall, error) {
+	if m == nil {
+		return nil, ErrQueueUnavailable
+	}
+	domain = telephony.NormalizeDomain(domain)
+	if domain == "" {
+		return nil, fmt.Errorf("%w: domain is required", telephony.ErrInvalidArgument)
+	}
+	rep := make(chan reply, 1)
+	if !m.post(message{kind: msgWaitingCalls, qk: queueKey{Domain: domain}, reply: rep}) {
+		return nil, ErrQueueUnavailable
+	}
+	var r reply
+	select {
+	case r = <-rep:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(replyTimeout):
+		return nil, ErrQueueUnavailable
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.waiting, nil
 }
 
 // QueueState asks the actor for the queue snapshot (waiting count, longest
@@ -522,6 +574,20 @@ func (m *manager) clearQueueDirty(qk queueKey) {
 	m.reloadMutex.Lock()
 	delete(m.dirtyQueues, qk)
 	m.reloadMutex.Unlock()
+}
+
+func (m *manager) emitAssigned(info AssignedCall) {
+	if m == nil || m.assignSink == nil {
+		return
+	}
+	m.assignSink.CallAssigned(info)
+}
+
+func (m *manager) emitEnded(info EndedCall) {
+	if m == nil || m.assignSink == nil {
+		return
+	}
+	m.assignSink.CallEnded(info)
 }
 
 func (m *manager) emitQueueAttempt(attempt QueueAttempt) {

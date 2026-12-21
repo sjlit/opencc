@@ -44,7 +44,11 @@ type waiter struct {
 
 	agent       agentKey
 	connectID   string
+	offeredAt   time.Time
 	answeredLeg string
+	caller      string
+	callee      string
+	direction   string
 	result      QueueAttemptResult
 	doneErr     error
 	stats       *QueueStats
@@ -72,6 +76,9 @@ func (s *actorState) finish(w *waiter, result QueueAttemptResult, err error, fau
 	// no-op and the Connect pending is gone; skipping avoids depending on
 	// those two idempotency coincidences.
 	if w.phase == phaseOffering && result != QueueAttemptAnswered {
+		if !s.offerWasAnswered(w) {
+			s.emitOfferEnded(w, string(result), time.Now())
+		}
 		s.endOffer(w, fault)
 	}
 	s.detach(w)
@@ -429,11 +436,65 @@ func (s *actorState) offerDone(id uint64, seq uint64, result telephony.ConnectRe
 	s.requeue(w, classifyConnectFailure(err), err)
 }
 
+// offerWasAnswered reports whether an agent already answered the in-flight
+// offer. Answered calls are finalized by the call lifecycle event sink; ACD
+// only emits the unanswered hangup itself.
+func (s *actorState) offerWasAnswered(w *waiter) bool {
+	if w == nil {
+		return false
+	}
+	w.mediaMu.Lock()
+	answered := w.answered
+	w.mediaMu.Unlock()
+	if answered {
+		return true
+	}
+	if s.m.calls == nil {
+		return false
+	}
+	call, ok := s.m.calls.Get(w.req.CallKey)
+	if !ok {
+		return false
+	}
+	for _, leg := range call.Snapshot().Legs {
+		if leg.UserID == w.agent.UserID && leg.AnsweredAt != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *actorState) emitOfferEnded(w *waiter, reason string, now time.Time) {
+	if w == nil || w.agent.UserID == 0 {
+		return
+	}
+	assignedAt := w.offeredAt
+	if assignedAt.IsZero() {
+		assignedAt = now
+	}
+	s.m.emitEnded(EndedCall{
+		Domain:         w.req.Domain,
+		QueueName:      w.req.QueueName,
+		QueueAttemptID: w.attemptID,
+		CallID:         w.req.CallKey.ID,
+		Node:           w.req.CallKey.Node,
+		UserID:         w.agent.UserID,
+		DeviceNumber:   w.agent.DeviceNumber,
+		Caller:         w.caller,
+		Callee:         w.callee,
+		Direction:      w.direction,
+		AssignedAt:     assignedAt,
+		HangupAt:       now,
+		EndReason:      reason,
+	})
+}
+
 // requeue puts a failed-offer caller back at the head of the queue (keeping
 // its place), restarts waiting media, and continues dispatch. The Connect
 // operation already ended, so only the agent offer is released — no
 // CancelCall. dispatchAll is left to the caller's defer.
 func (s *actorState) requeue(w *waiter, fault offerFault, cause error) {
+	now := time.Now()
 	qk := queueKey{Domain: w.req.Domain, Name: w.req.QueueName}
 	qs := s.queues[qk]
 	if qs == nil {
@@ -441,9 +502,12 @@ func (s *actorState) requeue(w *waiter, fault offerFault, cause error) {
 		return
 	}
 	cooldown, missed := offerPenalty(fault, w)
+	if w.phase == phaseOffering && !s.offerWasAnswered(w) {
+		s.emitOfferEnded(w, faultLabel(fault), now)
+	}
 	userID := w.agent.UserID
 	s.m.devices.ReleaseOffer(w.req.Domain, userID, w.req.CallKey, cooldown, missed)
-	w.phase, w.agent, w.connectID = phaseQueued, agentKey{}, ""
+	w.phase, w.agent, w.connectID, w.offeredAt = phaseQueued, agentKey{}, "", time.Time{}
 	// A failed bridge attempt may have set answered via prepareBridge;
 	// the requeued waiter is waiting again, so announcements resume.
 	w.mediaMu.Lock()

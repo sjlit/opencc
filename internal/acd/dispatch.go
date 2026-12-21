@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -267,6 +269,39 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 	id := w.id
 	w.offerSeq++
 	seq := w.offerSeq
+	connectID := uuid.NewString()
+	w.connectID = connectID
+	w.offeredAt = time.Now()
+	inboundCaller, inboundCallee, inboundDirection := w.caller, w.callee, w.direction
+	if call, ok := s.m.calls.Get(w.req.CallKey); ok {
+		info := call.Snapshot()
+		if inboundCaller == "" {
+			inboundCaller = info.Caller
+		}
+		if inboundCallee == "" {
+			inboundCallee = info.Callee
+		}
+		if inboundDirection == "" {
+			inboundDirection = info.Direction
+		}
+	}
+	// Publish call.assigned before submitting the worker so it always precedes
+	// any call.answered derived from the agent leg by the Call actor.
+	s.m.emitAssigned(AssignedCall{
+		Domain:         w.req.Domain,
+		QueueName:      w.req.QueueName,
+		QueueAttemptID: w.attemptID,
+		ConnectID:      connectID,
+		CallID:         w.req.CallKey.ID,
+		Node:           w.req.CallKey.Node,
+		UserID:         agent.UserID,
+		DeviceNumber:   agent.DeviceNumber,
+		Caller:         inboundCaller,
+		Callee:         inboundCallee,
+		Direction:      inboundDirection,
+		OfferedAt:      w.offeredAt,
+		Attempt:        seq,
+	})
 	req := telephony.ConnectRequest{
 		CallKey:            w.req.CallKey,
 		SourceLegID:        w.req.CallerLegID,
@@ -275,6 +310,7 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		TargetUserID:       agent.UserID,
 		Timeout:            timeout,
 		LegRole:            "agent",
+		ConnectID:          connectID,
 		PreReserved:        true,
 		Vars:               queueConnectVars(w.req.Vars, w.attemptID, w.req.QueueName),
 		PrepareBridge: func(ctx context.Context, _ telephony.ConnectResult) error {

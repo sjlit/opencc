@@ -1424,6 +1424,127 @@ recording:
 - `mode=dialplan` 的 `uuid_transfer`、外部 dialplan bridge 和普通
   `POST /calls` 不保证录音；这类转接不会产生新的 agent leg，第一版不拆分。
 
+## 事件推送（WebSocket）
+
+浏览器通过 WebSocket 订阅实时事件。命令仍走 REST；推送只做单向事件下发，不持久化、
+不回放，断线后客户端重新连接、重新拉快照并重新订阅。
+
+### 1. 获取一次性 ticket
+
+WebSocket 握手无法从浏览器携带 Bearer header，先用现有 JWT 换一次性 ticket：
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+
+curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
+  -H "Authorization: Bearer $TOKEN"
+# {"ticket":"...","expires_at":"2026-12-21T10:00:30Z"}
+```
+
+- ticket 默认 30 秒有效、一次性消费，绑定发放时的用户/session/domain；
+- 连接 `ws(s)://<host>/api/v1/events/ws?ticket=<ticket>`；
+- `GET /api/v1/events/ws` 不走 Bearer 中间件，由 handler 校验 ticket；
+- 每个连接只能收到 ticket 对应用户 domain 的事件；
+- 心跳：服务端每 20 秒 ping，写/握手使用 10 秒超时。
+
+### 2. 动态订阅与取消
+
+一条连接可同时维护多个订阅，每个订阅有客户端生成的唯一 `id`：
+
+```json
+// 订阅自己的通话事件和设备状态
+{"op":"subscribe","id":"self","types":["call.*","device.state.changed"],
+ "filter":{"user_ids":[12]}}
+
+// 主管批量监控坐席：首次返回全部快照，之后每 1 秒只返回变化项
+{"op":"subscribe","id":"agents","types":["device.state.changed"],
+ "filter":{"user_ids":[12,13,14]},"interval_ms":1000}
+
+// 排队电话：首次全量明细，之后增量
+{"op":"subscribe","id":"waiting","types":["queue.waiting.changed"],
+ "filter":{"queue_names":["sales"]},"interval_ms":1000}
+
+// 取消订阅
+{"op":"unsubscribe","id":"self"}
+```
+
+字段：
+
+- `types`：支持精确事件类型或尾部通配：`call.*`、`device.*`、`queue.*`。
+- `filter`：`user_ids`、`device_numbers`、`queue_names`、`call_ids`。空条件不限制；
+  同一字段多值取 OR，不同字段取 AND。过滤字段必须对订阅的某个事件类型适用
+  （例如排队电话只能用 `queue_names`，坐席状态不能用 `call_ids`），否则返回
+  `INVALID_FILTER`；对混合订阅中某个事件类型不适用的字段会被忽略。
+- `interval_ms`：状态/集合订阅的聚合窗口。省略或 `0` 表示变化即推；非零时须在
+  100–5000ms 之间。窗口内同一 key 多次变化合并为最后一次，只有变化项会出现在
+  `delta` 帧；窗口内没有变化就不推送。通话事件 `call.*` 始终实时单条推送，不受
+  `interval_ms` 影响。
+- 同一连接多个订阅匹配同一通话事件时只推一条；订阅断开自动清理。
+
+### 3. 服务端帧
+
+```json
+{"op":"ack","id":"self","action":"subscribe"}
+
+{"op":"snapshot","id":"agents","type":"device.state.changed",
+ "ts":"2026-12-21T10:00:00Z","revision":120,"data":[{"user_id":12,"...":"完整状态"}]}
+
+{"op":"delta","id":"agents","type":"device.state.changed",
+ "ts":"2026-12-21T10:00:01Z","revision":121,
+ "data":{"upsert":[{"user_id":13,"...":"最新完整状态"}],"remove":[]}}
+
+{"op":"event","id":"<event-id>","type":"call.answered",
+ "ts":"2026-12-21T10:00:02Z","data":{...}}
+
+{"op":"unsubscribed","id":"self"}
+
+{"op":"error","id":"self","code":"INVALID_FILTER","message":"..."}
+```
+
+状态类事件（`device.state.changed`、`queue.waiting.changed`）订阅成功先收到 `ack`，
+再按类型各收一帧 `snapshot`（无匹配数据也返回空数组）。之后只收 `delta`：
+
+- key：`device.state.changed` 用 `user_id`；`queue.waiting.changed` 用 `call_id`；
+- `upsert` 是完整最新项，`remove` 是离开集合的 key；
+- 快照和增量带 `revision`，客户端丢弃版本不高于已应用快照的增量。
+
+### 4. 事件目录
+
+通话事件（实时流）：
+
+| 类型 | 触发 | data 字段 |
+|---|---|---|
+| `call.assigned` | ACD 成功向坐席发起呼叫 | `call_id`、`node`、`queue_name`、`queue_attempt_id`、`connect_id`、`user_id`、`device_number`、`caller`、`callee`、`direction`、`offered_at`、`attempt` |
+| `call.answered` | 坐席 leg 记录应答 | `call_id`、`node`、`queue_name`、`queue_attempt_id`、`user_id`、`device_number`、`leg_id`、`caller`、`callee`、`direction`、`answered_at` |
+| `call.hungup` | 该坐席 leg 结束（含未接听挂断、转接）；未接听 offer 由 ACD 结束事件产生，`leg_id` 可能为空 | `call_id`、`node`、`queue_name`、`queue_attempt_id`、`user_id`、`device_number`、`leg_id`、`caller`、`callee`、`direction`、`assigned_at`、`answered_at`、`hangup_at`、`talk_seconds`、`answered`、`end_reason`、`hangup_cause` |
+
+状态/集合事件（快照 + 增量）：
+
+- `device.state.changed`：完整 `AgentState`，包含 `user_id`、`username`、
+  `display_name`、`acd_state`、`current_device_number`、`registered`、`registrar`、
+  `pause_reason`、`state_since`、`wrap_up_until`、`next_eligible_at`、
+  `last_assigned_at`、`last_call_ended_at`、`idle_since`、`assignment`、`stats`、
+  `revision`。扫描周期 200ms，覆盖登录/暂停/话后/分配/注册及话后/冷却/注册过期等
+  时间驱动变化。
+- `queue.waiting.changed`：等待电话明细，包含 `call_id`、`node`、
+  `queue_attempt_id`、`queue_name`、`caller`、`callee`、`direction`、`enqueued_at`、
+  `max_wait_seconds`。不推送等待时长和名次字段，由前端根据 `enqueued_at` 本地计算。
+
+后续 `wallboard.*` 大屏聚合事件预留同样的快照/增量订阅机制，本期未实现。
+
+### 5. 限制与错误
+
+- 入站帧最大 64KB，非法 JSON/未知 `op` 返回 `INVALID_FRAME`；
+- 每连接最多 64 个订阅、每个订阅过滤值合计最多 256 个；
+- 订阅 id 重复返回 `DUPLICATE_SUBSCRIPTION`，超限返回 `TOO_MANY_SUBSCRIPTIONS`
+  或 `LIMIT_EXCEEDED`；
+- 每连接有界发送队列（256 帧），慢客户端会直接断开（可能无法收到 close code
+  `1013`），不阻塞事件分发和其他连接；客户端重连后重新订阅并获取快照即可，
+  不补发断线期间事件；
+- 服务关闭时使用 close code `1001`。
+
 ## FreeSWITCH XML
 
 ```http

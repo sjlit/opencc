@@ -14,6 +14,7 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -162,6 +163,8 @@ type Deps struct {
 	Auth            AuthService
 	Users           UserStore
 	Audit           AuditStore
+	Push            *push.Hub
+	Tickets         *push.TicketStore
 }
 
 type Server struct {
@@ -189,6 +192,8 @@ type Server struct {
 	authService      AuthService
 	users            UserStore
 	audit            AuditStore
+	push             *push.Hub
+	tickets          *push.TicketStore
 	auditCh          chan store.AuditLog
 	auditStop        chan struct{}
 	auditDone        chan struct{}
@@ -231,6 +236,8 @@ func New(deps Deps) *Server {
 		authService:     deps.Auth,
 		users:           deps.Users,
 		audit:           deps.Audit,
+		push:            deps.Push,
+		tickets:         deps.Tickets,
 		loginLimiter:    newRateLimiter(),
 		startAt:         time.Now(),
 	}
@@ -338,6 +345,8 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/system/status", admin(s.handleSystemStatus))
 	api.HandleFunc("GET /api/v1/system/config/status", admin(s.handleConfigStatus))
 	api.HandleFunc("POST /api/v1/system/config/reload", admin(s.handleConfigReload))
+	api.HandleFunc("POST /api/v1/events/tickets", s.handleEventTicket)
+	api.HandleFunc("GET /api/v1/events/ws", s.handleEventWS)
 	if s.cfg.Debug.Enabled {
 		api.HandleFunc("POST /api/v1/system/esl/api", admin(s.handleESLAPI))
 	}

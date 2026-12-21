@@ -144,11 +144,77 @@ type Request struct {
 	Domain      string
 	QueueName   string
 	MaxWait     time.Duration
+	// Caller, Callee and Direction are captured from the call snapshot at
+	// enqueue time for waiting-call projections. Callers normally leave them
+	// empty; the manager fills them when the call snapshot is available.
+	Caller    string
+	Callee    string
+	Direction string
 	// Vars are exported flow variables passed to the offered agent leg.
 	Vars map[string]string
 	// OnDone is invoked exactly once. In the actor design it runs on the ACD
 	// actor goroutine, so implementations must not block.
 	OnDone func(error)
+}
+
+// WaitingCall is one caller currently waiting (phaseQueued) in a queue.
+// Offered waiters are no longer part of the waiting projection.
+type WaitingCall struct {
+	CallID         string
+	Node           string
+	QueueAttemptID string
+	QueueName      string
+	Caller         string
+	Callee         string
+	Direction      string
+	EnqueuedAt     time.Time
+	MaxWait        time.Duration
+	Sequence       uint64
+}
+
+// AssignedCall reports that an ACD offer successfully started an agent leg.
+// The sink is called on the ACD actor goroutine and must not block.
+type AssignedCall struct {
+	Domain         string
+	QueueName      string
+	QueueAttemptID string
+	ConnectID      string
+	CallID         string
+	Node           string
+	UserID         uint64
+	DeviceNumber   string
+	Caller         string
+	Callee         string
+	Direction      string
+	OfferedAt      time.Time
+	Attempt        uint64
+}
+
+// EndedCall reports that an offered agent did not bridge this call (no
+// answer, reject/busy, cancel, timeout or bridge failure). The sink publishes
+// a call.hungup with answered=false so a client that saw call.assigned can
+// clear its ringing state even when no agent leg was ever created.
+type EndedCall struct {
+	Domain         string
+	QueueName      string
+	QueueAttemptID string
+	CallID         string
+	Node           string
+	UserID         uint64
+	DeviceNumber   string
+	Caller         string
+	Callee         string
+	Direction      string
+	AssignedAt     time.Time
+	HangupAt       time.Time
+	EndReason      string
+}
+
+// AssignmentSink receives live offer/assignment events. Both methods run on
+// the ACD actor goroutine and must never block.
+type AssignmentSink interface {
+	CallAssigned(AssignedCall)
+	CallEnded(EndedCall)
 }
 
 // Handle is held by the flow to cancel a queue wait. The reason decides how
@@ -172,6 +238,9 @@ const (
 type Manager interface {
 	Enqueue(ctx context.Context, req Request) (Handle, error)
 	QueueState(ctx context.Context, domain, name string) (QueueState, error)
+	// WaitingCalls returns the current queued callers of one domain in queue
+	// name and arrival order. Offered waiters are excluded.
+	WaitingCalls(ctx context.Context, domain string) ([]WaitingCall, error)
 	ReloadQueue(ctx context.Context, domain, name string) error
 	// ReloadAll replaces the in-memory queue set with defs (the database's
 	// complete view): queues absent from defs are removed. generation is the

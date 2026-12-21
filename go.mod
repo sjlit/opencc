@@ -3,6 +3,7 @@ module github.com/sjlit/opencc
 go 1.27.1
 
 require (
+	github.com/coder/websocket v1.8.17
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0

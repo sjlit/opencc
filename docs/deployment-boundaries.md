@@ -28,6 +28,8 @@
   `force_close`，并向 FreeSWITCH 发送挂断。
 - 重启会中断所有正在进行的通话。
 - ACD 等待者、坐席登录/暂停状态、监控会话、队列和坐席的内存统计都会丢失。
+- WebSocket 推送订阅、未发送事件和事件 Broker 队列都会丢失；事件无持久化、
+  不补发，客户端重连后需要重新订阅并获取当前快照。
 - 启动时只重新同步 SIP 注册，不接管 FreeSWITCH 上已经存在的通话。
 - 崩溃重启后，FreeSWITCH 上的存量通话处于 opencc 失管状态；CDR 可能停留在
   进行中，或被 janitor 标记为 `interrupted`。

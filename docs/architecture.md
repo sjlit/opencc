@@ -144,6 +144,39 @@ Call Actor mailbox
   └─ CHANNEL_DESTROY → leg ended; Call ended when all legs end or forced close
 ```
 
+## 实时事件推送
+
+`internal/events` 定义事件信封、payload、过滤器和 `Broker` 接口；当前实现是进程内
+`MemoryBroker`（有界队列、单分发 goroutine、发布永不阻塞）。业务模块只依赖
+`events.Publisher.Publish`，后续接入 Redis Pub/Sub 或 NATS 只需要新增 `Broker`
+适配器，不改业务生产代码和推送协议。
+
+数据流：
+
+```text
+ACD offer 成功 ──► CallAssignedSink ──┐
+CallInfo 快照 ──► CallEventSink ──────┤
+DeviceRegistry/用户目录 ──► AgentStateWatcher ──┤──► events.Broker ──► push.Hub
+ACD 等待队列 ──► QueueWaitingWatcher ──────────┘                       │
+                                                                       ▼
+                                                      动态订阅、过滤、快照/增量聚合
+                                                                       │
+                                                                       ▼
+                                                      WebSocket (coder/websocket)
+```
+
+- `call.assigned` 在 ACD Connect 成功后产生；`call.answered` / `call.hungup` 从
+  `CallSink` 的不可变快照按坐席 leg 去重推导；`device.state.changed` 和
+  `queue.waiting.changed` 由 200ms 差异检测产生（覆盖时间驱动状态变化），Hub 订阅
+  时通过 `SnapshotProvider` 返回当前快照和 revision，再应用后续增量。
+- HTTP 端点：`POST /api/v1/events/tickets` 用 Bearer JWT 换取 30 秒一次性 ticket；
+  `GET /api/v1/events/ws?ticket=...` 升级 WebSocket。浏览器握手不携带 Bearer，
+  所以 WS 路径在 JWT 中间件中放行、由 handler 校验 ticket。
+- 事件无持久化、无回放；慢客户端（每连接 256 帧有界队列溢出）直接断开，不阻塞
+  Call/ACD Actor。断线或服务重启后客户端重新订阅并获取快照。
+- 推送模块是单实例内存实现，不改变 `docs/deployment-boundaries.md` 的单 opencc
+  部署边界；多实例共享推送状态不在当前支持范围内。
+
 ## Call ID
 
 阶段 1 的验证结果（FreeSWITCH 1.10.10）：

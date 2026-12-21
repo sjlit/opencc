@@ -415,6 +415,20 @@ func TestMiddleware(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("public path status = %d", rec.Code)
 	}
+
+	// The event WebSocket upgrade endpoint is public at the middleware layer
+	// because it authenticates with a one-time ticket inside the handler.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/events/ws?ticket=x", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("event ws public path status = %d", rec.Code)
+	}
+	// Ticket issuance still requires the Bearer token.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/events/tickets", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("ticket endpoint unauthenticated status = %d", rec.Code)
+	}
 }
 
 func TestBootstrapCreatesOnlyFirstAdmin(t *testing.T) {
