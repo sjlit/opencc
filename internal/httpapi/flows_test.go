@@ -539,3 +539,41 @@ func TestFlowSubflowReferencesAreChecked(t *testing.T) {
 		t.Fatalf("bad input status %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFlowKindsAPI(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore())
+	rec := flowRequest(t, s, http.MethodGet, "/api/v1/flow-kinds", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("flow-kinds status %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{`"kinds"`, `"limits"`, `"playback"`, `"sound"`, `"outcomes"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("flow-kinds body missing %s", want)
+		}
+	}
+}
+
+func TestFlowAPIPersistsLayoutAndValidationLocation(t *testing.T) {
+	s := newFlowTestServer(newFakeFlowStore())
+	body := `{
+	  "flow_id":"layout","name":"layout flow","start":"bye",
+	  "nodes":[{"id":"bye","runnable":"hangup"}],
+	  "layout":{"nodes":{"bye":{"x":10,"y":20}}}
+	}`
+	rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"layout"`) ||
+		!strings.Contains(rec.Body.String(), `"x":10`) {
+		t.Fatalf("layout missing from response: %s", rec.Body.String())
+	}
+	rec = flowRequest(t, s, http.MethodPost, "/api/v1/flows/layout/validate",
+		`{"name":"x","start":"play","nodes":[{"id":"play","runnable":"playback"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("validate status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"field":"sound"`) {
+		t.Fatalf("validation issue missing field: %s", rec.Body.String())
+	}
+}

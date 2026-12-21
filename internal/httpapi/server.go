@@ -391,6 +391,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/inbound-routes/{destination}", admin(s.handleInboundRoute))
 	api.HandleFunc("PUT /api/v1/inbound-routes/{destination}", admin(s.handleInboundRouteUpdate))
 	api.HandleFunc("DELETE /api/v1/inbound-routes/{destination}", admin(s.handleInboundRouteDelete))
+	api.HandleFunc("GET /api/v1/flow-kinds", admin(s.handleFlowKinds))
 	api.HandleFunc("GET /api/v1/flows", admin(s.handleFlows))
 	api.HandleFunc("POST /api/v1/flows", admin(s.handleFlowCreate))
 	api.HandleFunc("GET /api/v1/flows/{flow_id}", admin(s.handleFlow))

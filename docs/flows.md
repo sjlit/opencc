@@ -243,11 +243,32 @@ active 解析结果做短暂缓存，避免同一版本重复访问存储。
 | `HANDOFF_MEDIA_NODE` | `queue`/`transfer` 的 `@success` 边在 `wait_bridge_end` 之前到达播放/收号/TTS/交接节点 |
 | `SUBFLOW_INPUT_UNKNOWN` | `subflow.inputs` 映射的子流程变量不存在（子流程没有声明也没有节点写入） |
 
+## 编辑器布局与节点元数据
+
+流程定义可以选择携带 `layout`，只用于 Web 画布还原节点位置，引擎编译时忽略：
+
+```json
+"layout": {
+  "nodes": {
+    "welcome": {"x": 120, "y": 80},
+    "queue": {"x": 420, "y": 80}
+  }
+}
+```
+
+- 随不可变版本一起保存；旧流程没有 `layout` 时编辑器自动布局；
+- `GET /api/v1/flow-kinds` 返回所有注册节点的元数据（参数类型、必填、范围、
+  枚举、默认值、固定结果、是否结束流程、是否由主叫输入决定结果以及流程级限制），
+  与编译器的参数 tag 和注册表同源，供画布编辑器生成表单与出线口；
+- 编译错误/警告在 `node_id`、`code`、`message` 之外，参数问题带 `field`，
+  连线问题带 `transition_result`，方便前端定位。
+
 ## CRUD / reload
 
 流程通过 API 管理，版本不可变：
 
 ```http
+GET    /api/v1/flow-kinds
 GET    /api/v1/flows
 POST   /api/v1/flows
 GET    /api/v1/flows/{flow_id}

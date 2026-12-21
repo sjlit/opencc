@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 
-import { createFlow, listFlows, validateFlow } from '@/apis/flows'
-import type { FlowIssue, FlowSummary, FlowValidateResponse, FlowWriteRequest } from '@/apis/types'
-import JsonEditor from '@/components/JsonEditor.vue'
+import { createFlow, listFlows } from '@/apis/flows'
+import type { FlowSummary, FlowWriteRequest } from '@/apis/types'
 import { runConfigWrite } from '@/utils/configMutation'
 import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
@@ -20,29 +19,11 @@ const keyword = ref('')
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
-const validating = ref(false)
-const validation = ref<FlowValidateResponse | null>(null)
-const newFlowID = ref('')
-const definitionText = ref('')
 
-function starterDefinition(name = 'new flow'): string {
-  return JSON.stringify(
-    {
-      name,
-      start: 'hangup',
-      nodes: [
-        {
-          id: 'hangup',
-          title: 'hangup',
-          runnable: 'hangup',
-          arguments: { cause: 'NORMAL_CLEARING' },
-        },
-      ],
-    },
-    null,
-    2,
-  )
-}
+const form = reactive({
+  flow_id: '',
+  name: '',
+})
 
 const filteredFlows = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -64,88 +45,43 @@ async function load(): Promise<void> {
   }
 }
 
-function resetDialog(): void {
-  newFlowID.value = ''
-  definitionText.value = starterDefinition()
-  validation.value = null
-}
-
 function openCreate(): void {
-  resetDialog()
+  form.flow_id = ''
+  form.name = ''
   dialogVisible.value = true
 }
 
-function parseDefinition(): FlowWriteRequest | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(definitionText.value)
-  } catch (error) {
-    ElMessage.error(`JSON 语法错误：${error instanceof Error ? error.message : '无法解析'}`)
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    ElMessage.warning('流程定义必须是 JSON 对象')
-    return null
-  }
-  const record = parsed as Record<string, unknown>
-  if (!Array.isArray(record.nodes) || record.nodes.length === 0) {
-    ElMessage.warning('流程定义必须包含非空 nodes 数组')
-    return null
-  }
-  if (typeof record.start !== 'string' || !record.start.trim()) {
-    ElMessage.warning('流程定义必须包含 start 节点')
-    return null
-  }
+function starterDefinition(): FlowWriteRequest {
   return {
-    name: typeof record.name === 'string' ? record.name : undefined,
-    start: record.start,
-    fallback: typeof record.fallback === 'string' ? record.fallback : undefined,
-    variables: Array.isArray(record.variables) ? record.variables : undefined,
-    exports: Array.isArray(record.exports) ? record.exports : undefined,
-    nodes: record.nodes as FlowWriteRequest['nodes'],
-  }
-}
-
-async function handleValidate(): Promise<void> {
-  const flowId = newFlowID.value.trim()
-  if (!flowId) {
-    ElMessage.warning('请先填写 flow_id')
-    return
-  }
-  const body = parseDefinition()
-  if (!body) return
-  validating.value = true
-  try {
-    validation.value = await validateFlow(flowId, body)
-  } catch (error) {
-    ElMessage.error(describeError(error, '流程校验失败'))
-  } finally {
-    validating.value = false
-  }
-}
-
-function formatJSON(): void {
-  try {
-    definitionText.value = JSON.stringify(JSON.parse(definitionText.value), null, 2)
-  } catch (error) {
-    ElMessage.error(`JSON 语法错误：${error instanceof Error ? error.message : '无法解析'}`)
+    name: form.name.trim(),
+    start: 'hangup',
+    nodes: [
+      {
+        id: 'hangup',
+        title: '挂断',
+        runnable: 'hangup',
+        arguments: { cause: 'NORMAL_CLEARING' },
+      },
+    ],
   }
 }
 
 async function submit(): Promise<void> {
-  const flowId = newFlowID.value.trim()
+  const flowId = form.flow_id.trim()
   if (!flowId) {
     ElMessage.warning('请输入 flow_id（小写字母、数字、-、_）')
     return
   }
-  const body = parseDefinition()
-  if (!body) return
+  if (!form.name.trim()) {
+    ElMessage.warning('请输入流程名称')
+    return
+  }
   submitting.value = true
   try {
     const result = await runConfigWrite(
-      () => createFlow({ ...body, flow_id: flowId }),
+      () => createFlow({ ...starterDefinition(), flow_id: flowId }),
       {
-        successMessage: '流程已创建并发布为 v1',
+        successMessage: '流程已创建，可在画布中继续编排',
         pendingMessage: '流程已创建，配置快照正在后台生效；请勿重复提交。',
         fallbackError: '创建流程失败',
         onConflict: load,
@@ -159,10 +95,6 @@ async function submit(): Promise<void> {
   } finally {
     submitting.value = false
   }
-}
-
-function issueLocation(issue: FlowIssue): string {
-  return issue.node_id ? `节点 ${issue.node_id}` : '流程'
 }
 
 function openEdit(flow: FlowSummary): void {
@@ -212,58 +144,35 @@ onMounted(() => {
         <el-table-column label="更新时间" width="165">
           <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" @click="openEdit(row)">画布编辑</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <div class="hint">流程定义与校验细节见 docs/flows.md；画布可视化编辑在后续阶段提供。</div>
+      <div class="hint">
+        流程支持画布可视化编排与 JSON 编辑；校验、发布细节见 docs/flows.md。
+      </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="新建流程" width="820px" destroy-on-close>
-      <el-form label-width="90px" @submit.prevent="submit">
+    <el-dialog v-model="dialogVisible" title="新建流程" width="520px" destroy-on-close>
+      <el-form label-width="86px" @submit.prevent="submit">
         <el-form-item label="Flow ID" required>
-          <el-input v-model="newFlowID" placeholder="小写字母、数字、-、_，例如 support_main" />
+          <el-input
+            v-model="form.flow_id"
+            placeholder="小写字母、数字、-、_，例如 support_main"
+          />
         </el-form-item>
-        <el-form-item label="流程定义">
-          <div class="editor-wrap">
-            <div class="editor-toolbar">
-              <span class="hint-inline">
-                可编辑 JSON（name/start/fallback/variables/exports/nodes），flow_id 使用上方值
-              </span>
-              <el-button size="small" @click="formatJSON">格式化</el-button>
-            </div>
-            <JsonEditor v-model="definitionText" min-height="360px" aria-label="新流程定义 JSON" />
-          </div>
+        <el-form-item label="名称" required>
+          <el-input v-model="form.name" maxlength="128" placeholder="流程显示名称" />
         </el-form-item>
-        <el-form-item v-if="validation" label="校验结果">
-          <div class="validation-box">
-            <el-alert
-              :title="validation.valid ? '校验通过' : '校验未通过'"
-              :type="validation.valid ? 'success' : 'error'"
-              show-icon
-              :closable="false"
-            />
-            <div v-if="validation.errors.length" class="issue-list">
-              <div v-for="(issue, index) in validation.errors" :key="`e-${index}`" class="issue issue--error">
-                <el-tag size="small" type="danger">{{ issue.code }}</el-tag>
-                {{ issueLocation(issue) }}：{{ issue.message }}
-              </div>
-            </div>
-            <div v-if="validation.warnings.length" class="issue-list">
-              <div v-for="(issue, index) in validation.warnings" :key="`w-${index}`" class="issue issue--warning">
-                <el-tag size="small" type="warning">{{ issue.code }}</el-tag>
-                {{ issueLocation(issue) }}：{{ issue.message }}
-              </div>
-            </div>
-          </div>
-        </el-form-item>
+        <div class="dialog-hint">
+          创建后进入画布并自动发布 v1（默认包含一个挂断节点），可继续添加节点后保存为新版本再发布。
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button :loading="validating" @click="handleValidate">校验</el-button>
-        <el-button type="primary" :loading="submitting" @click="submit">创建</el-button>
+        <el-button type="primary" :loading="submitting" @click="submit">创建并编辑</el-button>
       </template>
     </el-dialog>
   </div>
@@ -271,7 +180,7 @@ onMounted(() => {
 
 <style scoped>
 .section {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .header-actions {
@@ -287,50 +196,16 @@ onMounted(() => {
   width: 260px;
 }
 
-.editor-wrap {
-  width: 100%;
-}
-
-.editor-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 6px;
-}
-
-.hint-inline {
-  color: #909399;
-  font-size: 12px;
-}
-
 .hint {
   margin-top: 10px;
   color: #909399;
   font-size: 12px;
 }
 
-.validation-box {
-  width: 100%;
-}
-
-.issue-list {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.issue {
+.dialog-hint {
+  margin-left: 86px;
+  color: #909399;
   font-size: 12px;
   line-height: 1.6;
-}
-
-.issue--error {
-  color: #f56c6c;
-}
-
-.issue--warning {
-  color: #e6a23c;
 }
 </style>

@@ -690,6 +690,8 @@ export interface OutboundRouteWriteRequest {
 
 export interface FlowIssue {
   node_id?: string
+  field?: string
+  transition_result?: string
   code: string
   message: string
 }
@@ -714,8 +716,55 @@ export interface FlowNodeDef {
   id: string
   title?: string
   runnable: string
-  arguments?: unknown
+  arguments?: Record<string, unknown>
   transitions?: FlowTransition[]
+}
+
+export interface FlowNodePosition {
+  x: number
+  y: number
+}
+
+export interface FlowLayout {
+  nodes?: Record<string, FlowNodePosition>
+}
+
+export interface FlowFieldInfo {
+  name: string
+  type: string
+  required?: boolean
+  min?: number
+  max?: number
+  enum?: string[]
+  pattern?: string
+  template?: boolean
+  ref?: boolean
+  default?: unknown
+}
+
+export interface FlowOutcomeInfo {
+  value: string
+  failure: boolean
+}
+
+export interface FlowKindInfo {
+  name: string
+  ends_run: boolean
+  takes_input: boolean
+  outcomes: FlowOutcomeInfo[]
+  fields: FlowFieldInfo[]
+}
+
+export interface FlowKindsLimits {
+  max_nodes: number
+  max_exports: number
+  node_id_pattern: string
+  call_attributes: string[]
+}
+
+export interface FlowKindsResponse {
+  limits: FlowKindsLimits
+  kinds: FlowKindInfo[]
 }
 
 export interface FlowDefinition {
@@ -728,6 +777,7 @@ export interface FlowDefinition {
   variables?: FlowVariableDef[]
   exports?: FlowExportDef[]
   nodes: FlowNodeDef[]
+  layout?: FlowLayout
 }
 
 export interface FlowWriteRequest {
@@ -738,6 +788,7 @@ export interface FlowWriteRequest {
   variables?: FlowVariableDef[]
   exports?: FlowExportDef[]
   nodes: FlowNodeDef[]
+  layout?: FlowLayout
 }
 
 export interface FlowSummary {

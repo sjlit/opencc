@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
+import {
+  ArrowLeft,
+  Check,
+  EditPen,
+  MagicStick,
+  Refresh,
+  RefreshLeft,
+  RefreshRight,
+  Upload,
+} from '@element-plus/icons-vue'
 
 import {
   createFlowVersion,
+  getFlowKinds,
   getFlowVersion,
   listFlowVersions,
   publishFlowVersion,
@@ -13,61 +23,63 @@ import {
   validateFlow,
 } from '@/apis/flows'
 import type {
-  FlowDefinition,
   FlowIssue,
-  FlowValidateResponse,
   FlowVersion,
   FlowVersionInfo,
   FlowWriteRequest,
 } from '@/apis/types'
 import JsonEditor from '@/components/JsonEditor.vue'
-import { describeError } from '@/utils/errors'
+import { useFlowEditorStore } from '@/stores/flowEditor'
 import { runConfigWrite } from '@/utils/configMutation'
+import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
+import FlowCanvas from './flow-editor/FlowCanvas.vue'
+import FlowSettingsPanel from './flow-editor/FlowSettingsPanel.vue'
+import NodePalette from './flow-editor/NodePalette.vue'
+import NodePropertyPanel from './flow-editor/NodePropertyPanel.vue'
+import ValidationPanel from './flow-editor/ValidationPanel.vue'
+import { flowAsJSONText, parseFlowJSON, serializeFlow } from './flow-editor/graph'
 
 const route = useRoute()
 const router = useRouter()
+const store = useFlowEditorStore()
 
 const flowId = computed(() => String(route.params.flowId ?? ''))
 
 const loading = ref(false)
 const errorMessage = ref('')
 const versions = ref<FlowVersionInfo[]>([])
-const currentVersion = ref<number>(0)
+const currentVersion = ref(0)
 const flowVersion = ref<FlowVersion | null>(null)
-const editorText = ref('')
-const savedText = ref('')
+const versionDialog = ref(false)
+
+const mode = ref<'canvas' | 'json'>('canvas')
+const jsonText = ref('')
+const rightTab = ref<'node' | 'flow'>('flow')
 const validating = ref(false)
 const saving = ref(false)
 const publishing = ref(false)
-const validation = ref<FlowValidateResponse | null>(null)
-
-const dirty = computed(() => editorText.value !== savedText.value)
+const canvasRef = ref<InstanceType<typeof FlowCanvas> | null>(null)
 
 const activeVersion = computed(
   () => versions.value.find((version) => version.active)?.version ?? 0,
 )
 
-function definitionToEditable(flow: FlowVersion): string {
-  const definition = flow.definition
-  const body: FlowWriteRequest = {
-    name: definition.name || flow.name,
-    start: definition.start,
-    ...(definition.fallback ? { fallback: definition.fallback } : {}),
-    ...(definition.variables ? { variables: definition.variables } : {}),
-    ...(definition.exports ? { exports: definition.exports } : {}),
-    nodes: definition.nodes ?? [],
-  }
-  return JSON.stringify(body, null, 2)
-}
+const jsonDirty = computed(() => {
+  if (mode.value !== 'json' || !store.flow) return false
+  return jsonText.value !== flowAsJSONText(store.flow)
+})
+
+const dirty = computed(() => store.dirty || jsonDirty.value)
+
+const hasValidated = computed(() => store.serverValidation !== null)
 
 function applyFlowVersion(flow: FlowVersion): void {
   flowVersion.value = flow
   currentVersion.value = flow.version
-  const text = definitionToEditable(flow)
-  editorText.value = text
-  savedText.value = text
-  validation.value = null
+  store.loadFromDefinition(flow.definition)
+  jsonText.value = store.flow ? flowAsJSONText(store.flow) : ''
+  void nextTick(() => canvasRef.value?.fitAll())
 }
 
 async function loadVersions(): Promise<void> {
@@ -80,15 +92,19 @@ async function loadVersion(version: number): Promise<void> {
   applyFlowVersion(flow)
 }
 
-async function load(initialVersion?: number): Promise<void> {
+async function load(targetVersion?: number): Promise<void> {
   loading.value = true
   errorMessage.value = ''
   try {
+    if (store.kinds.length === 0) {
+      const kinds = await getFlowKinds()
+      store.setKinds(kinds.kinds, kinds.limits)
+    }
     await loadVersions()
     const target =
-      initialVersion ||
+      targetVersion ||
       currentVersion.value ||
-      versions.value.find((item) => item.active)?.version ||
+      activeVersion.value ||
       versions.value[0]?.version ||
       0
     if (!target) {
@@ -103,82 +119,127 @@ async function load(initialVersion?: number): Promise<void> {
   }
 }
 
-function parseDefinition(): FlowWriteRequest | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(editorText.value)
-  } catch (error) {
-    ElMessage.error(`JSON 语法错误：${error instanceof Error ? error.message : '无法解析'}`)
-    return null
+function switchMode(next: 'canvas' | 'json'): void {
+  if (mode.value === next) return
+  if (next === 'json') {
+    jsonText.value = store.flow ? flowAsJSONText(store.flow) : ''
+    mode.value = 'json'
+    return
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    ElMessage.warning('流程定义必须是 JSON 对象')
-    return null
+  const error = store.applyJson(jsonText.value)
+  if (error) {
+    ElMessage.error(error)
+    return
   }
-  const record = parsed as Record<string, unknown>
-  if (!Array.isArray(record.nodes) || record.nodes.length === 0) {
-    ElMessage.warning('流程定义必须包含非空 nodes 数组')
-    return null
-  }
-  if (typeof record.start !== 'string' || !record.start.trim()) {
-    ElMessage.warning('流程定义必须包含 start 节点')
-    return null
-  }
-  return {
-    name: typeof record.name === 'string' ? record.name : undefined,
-    start: record.start,
-    fallback: typeof record.fallback === 'string' ? record.fallback : undefined,
-    variables: Array.isArray(record.variables) ? record.variables : undefined,
-    exports: Array.isArray(record.exports) ? record.exports : undefined,
-    nodes: record.nodes as FlowWriteRequest['nodes'],
-  }
+  mode.value = 'canvas'
 }
 
 function formatJSON(): void {
-  try {
-    editorText.value = JSON.stringify(JSON.parse(editorText.value), null, 2)
-  } catch (error) {
-    ElMessage.error(`JSON 语法错误：${error instanceof Error ? error.message : '无法解析'}`)
+  const parsed = parseFlowJSON(jsonText.value)
+  if ('error' in parsed) {
+    ElMessage.error(parsed.error)
+    return
   }
+  jsonText.value = JSON.stringify(serializeFlow(parsed.flow), null, 2)
 }
 
-async function handleValidate(): Promise<void> {
-  const body = parseDefinition()
-  if (!body) return
+function writePayload(): FlowWriteRequest | null {
+  if (mode.value === 'json') {
+    const parsed = parseFlowJSON(jsonText.value)
+    if ('error' in parsed) {
+      ElMessage.error(parsed.error)
+      return null
+    }
+    // Keep the canvas draft in sync so layout and validation match what is saved.
+    const error = store.applyJson(jsonText.value)
+    if (error) {
+      ElMessage.error(error)
+      return null
+    }
+  }
+  return store.serializeForSave()
+}
+
+async function validateCurrent(showMessage = true): Promise<FlowWriteRequest | null> {
+  const payload = writePayload()
+  if (!payload) return null
   validating.value = true
   try {
-    validation.value = await validateFlow(flowId.value, body)
+    const response = await validateFlow(flowId.value, payload)
+    store.applyServerValidation(response)
+    if (showMessage) {
+      if (response.valid) {
+        if (response.warnings.length > 0) {
+          ElMessage.warning(`校验通过，有 ${response.warnings.length} 条警告`)
+        } else {
+          ElMessage.success('校验通过')
+        }
+      } else {
+        ElMessage.error(`校验未通过：${response.errors.length} 个错误`)
+      }
+    }
+    return payload
   } catch (error) {
     ElMessage.error(describeError(error, '流程校验失败'))
+    return null
   } finally {
     validating.value = false
   }
 }
 
+async function handleValidate(): Promise<void> {
+  await validateCurrent(true)
+}
+
+async function confirmWarnings(warnings: FlowIssue[]): Promise<boolean> {
+  if (warnings.length === 0) return true
+  try {
+    await ElMessageBox.confirm(
+      `校验有 ${warnings.length} 条警告，仍要保存为新版本吗？`,
+      '流程存在警告',
+      { type: 'warning', confirmButtonText: '仍然保存', cancelButtonText: '取消' },
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function saveNewVersion(): Promise<void> {
-  const body = parseDefinition()
-  if (!body) return
+  if (!store.flow) return
+  const payload = await validateCurrent(false)
+  if (!payload) return
+  const validation = store.serverValidation
+  if (!validation?.valid) {
+    ElMessage.error('流程校验未通过，请先修复校验结果中的错误')
+    return
+  }
+  if (!(await confirmWarnings(validation.warnings ?? []))) return
   saving.value = true
   try {
-    const result = await runConfigWrite(() => createFlowVersion(flowId.value, body), {
+    const result = await runConfigWrite(() => createFlowVersion(flowId.value, payload), {
       successMessage: '已保存为新版本',
+      pendingMessage: '流程已保存，配置快照正在后台生效；请勿重复提交。',
       fallbackError: '保存新版本失败',
       onConflict: () => load(),
+      onPending: async () => {
+        await loadVersions()
+        const latest = Math.max(...versions.value.map((item) => item.version))
+        if (latest > 0) await load(latest)
+      },
     })
     if (result.outcome === 'saved' && result.data) {
       await loadVersions()
       applyFlowVersion(result.data)
       if (result.data.warnings?.length) {
-        validation.value = {
+        store.applyServerValidation({
           flow_id: flowId.value,
           valid: true,
           errors: [],
           warnings: result.data.warnings,
-        }
+        })
       }
-    } else if (result.outcome === 'pending') {
-      await loadVersions()
-      await load()
+      errorMessage.value = ''
     }
   } finally {
     saving.value = false
@@ -208,6 +269,7 @@ async function publish(version: number): Promise<void> {
       },
     })
     if (result.outcome === 'saved') {
+      versionDialog.value = false
       await loadVersions()
       await load(version)
     }
@@ -239,6 +301,7 @@ async function rollback(version: number): Promise<void> {
       },
     })
     if (result.outcome === 'saved') {
+      versionDialog.value = false
       await loadVersions()
       await load(version)
     }
@@ -247,8 +310,9 @@ async function rollback(version: number): Promise<void> {
   }
 }
 
-async function handleVersionChange(value: number): Promise<void> {
+async function handleVersionChange(value: number | string): Promise<void> {
   const next = Number(value)
+  if (next === currentVersion.value) return
   if (dirty.value) {
     try {
       await ElMessageBox.confirm('当前修改尚未保存为新版本，切换版本将丢弃这些修改。', '切换版本', {
@@ -271,26 +335,190 @@ async function handleVersionChange(value: number): Promise<void> {
   }
 }
 
-function issueLocation(issue: FlowIssue): string {
-  return issue.node_id ? `节点 ${issue.node_id}` : '流程'
+function viewVersion(version: number): void {
+  versionDialog.value = false
+  void handleVersionChange(version)
 }
+
+function nextAddPosition(): { x: number; y: number } {
+  const count = store.flow?.nodes.length ?? 0
+  return {
+    x: 100 + (count % 4) * 260,
+    y: 80 + Math.floor(count / 4) * 170,
+  }
+}
+
+function handlePaletteAdd(runnable: string): void {
+  const id = store.addNode(runnable, nextAddPosition())
+  if (!id) {
+    ElMessage.warning('已达到节点数量上限，无法继续添加')
+    return
+  }
+  rightTab.value = 'node'
+}
+
+function handleDropNode(payload: { runnable: string; x: number; y: number }): void {
+  const id = store.addNode(payload.runnable, { x: payload.x, y: payload.y })
+  if (!id) {
+    ElMessage.warning('已达到节点数量上限，无法继续添加')
+    return
+  }
+  rightTab.value = 'node'
+}
+
+function handleConnect(payload: { source: string; result: string; target: string }): void {
+  const error = store.connect(payload.source, payload.result, payload.target)
+  if (error) {
+    ElMessage.error(error)
+    return
+  }
+  rightTab.value = 'node'
+}
+
+function handleMoveNode(payload: { id: string; x: number; y: number }): void {
+  store.moveNode(payload.id, payload.x, payload.y)
+}
+
+function handlePaneClick(): void {
+  store.clearSelection()
+  rightTab.value = 'flow'
+}
+
+function handleAutoLayout(): void {
+  store.applyAutoLayout()
+  void nextTick(() => canvasRef.value?.fitAll())
+}
+
+async function focusIssue(issue: FlowIssue): Promise<void> {
+  if (mode.value === 'json') {
+    const error = store.applyJson(jsonText.value)
+    if (error) {
+      ElMessage.error(error)
+      return
+    }
+    jsonText.value = store.flow ? flowAsJSONText(store.flow) : ''
+    mode.value = 'canvas'
+  }
+  if (!issue.node_id) return
+  const node = store.flow?.nodes.find((item) => item.id === issue.node_id)
+  if (!node) return
+  const edgeExists =
+    issue.transition_result !== undefined &&
+    node.transitions.some((item) => item.result === issue.transition_result)
+  if (edgeExists && issue.transition_result) {
+    store.selectEdge({ nodeId: issue.node_id, result: issue.transition_result })
+  } else {
+    store.selectNode(issue.node_id)
+  }
+  rightTab.value = 'node'
+  await nextTick()
+  canvasRef.value?.focusNode(issue.node_id)
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName.toLowerCase()
+  if (['input', 'textarea', 'select'].includes(tag)) return true
+  if (target.isContentEditable) return true
+  return target.closest('.cm-editor') !== null || target.closest('.el-overlay') !== null
+}
+
+async function deleteSelection(): Promise<void> {
+  if (mode.value !== 'canvas') return
+  if (store.selectedEdge) {
+    store.removeTransition(store.selectedEdge.nodeId, store.selectedEdge.result)
+    return
+  }
+  if (store.selectedNodeId) {
+    const id = store.selectedNodeId
+    try {
+      await ElMessageBox.confirm(
+        `删除节点 ${id}？引用它的连线、入口或兜底设置会一并清理。`,
+        '删除节点',
+        { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+    store.removeNode(id)
+  }
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (versionDialog.value || isTypingTarget(event.target)) return
+  const mod = event.ctrlKey || event.metaKey
+  if (mod && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    if (!saving.value && store.flow) void saveNewVersion()
+    return
+  }
+  if (mode.value !== 'canvas') return
+  if (mod && event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    if (event.shiftKey) store.redo()
+    else store.undo()
+    return
+  }
+  if (mod && event.key.toLowerCase() === 'y') {
+    event.preventDefault()
+    store.redo()
+    return
+  }
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    event.preventDefault()
+    void deleteSelection()
+    return
+  }
+  if (event.key === 'Escape') {
+    store.clearSelection()
+  }
+}
+
+function onBeforeUnload(event: BeforeUnloadEvent): void {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+watch(
+  () => [store.selectedNodeId, store.selectedEdge] as const,
+  ([nodeId, edge]) => {
+    if (nodeId || edge) rightTab.value = 'node'
+  },
+)
+
+onBeforeRouteLeave(async () => {
+  if (!dirty.value) return true
+  try {
+    await ElMessageBox.confirm('当前流程有未保存的修改，确定离开吗？', '离开页面', {
+      type: 'warning',
+      confirmButtonText: '离开',
+      cancelButtonText: '留下',
+    })
+    return true
+  } catch {
+    return false
+  }
+})
 
 function goBack(): void {
   void router.push({ name: 'flows' })
 }
 
-function definitionSummary(def?: FlowDefinition): string {
-  if (!def) return '-'
-  return `${def.name} · ${def.nodes?.length ?? 0} 个节点 · start=${def.start}`
-}
-
 onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', onBeforeUnload)
   void load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>
 
 <template>
-  <div class="page">
+  <div class="page flow-editor-page">
     <div class="page-header">
       <div class="header-left">
         <el-button :icon="ArrowLeft" @click="goBack">返回列表</el-button>
@@ -314,6 +542,7 @@ onMounted(() => {
           />
         </el-select>
         <el-button :loading="loading" :icon="Refresh" @click="load(currentVersion)">刷新</el-button>
+        <el-button :icon="Upload" @click="versionDialog = true">版本管理</el-button>
       </div>
     </div>
 
@@ -326,118 +555,186 @@ onMounted(() => {
       class="section"
     />
 
-    <template v-if="flowVersion">
-      <el-card shadow="never" class="section">
-        <el-descriptions :column="3" border>
-          <el-descriptions-item label="Flow ID">{{ flowVersion.flow_id }}</el-descriptions-item>
-          <el-descriptions-item label="名称">{{ flowVersion.name }}</el-descriptions-item>
-          <el-descriptions-item label="版本">v{{ flowVersion.version }}</el-descriptions-item>
-          <el-descriptions-item label="定义摘要" :span="2">
-            {{ definitionSummary(flowVersion.definition) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="更新时间">
-            {{ formatDateTime(flowVersion.updated_at) }}
-          </el-descriptions-item>
-        </el-descriptions>
-      </el-card>
-
-      <el-card shadow="never" class="section" v-loading="loading">
-        <template #header>
-          <div class="card-header">
-            <span>流程定义 JSON</span>
-            <div class="toolbar">
-              <span v-if="dirty" class="dirty-hint">有未保存修改</span>
-              <el-button size="small" @click="formatJSON">格式化</el-button>
-              <el-button size="small" :loading="validating" @click="handleValidate">校 验</el-button>
-              <el-button type="primary" :loading="saving" @click="saveNewVersion">
-                保存为新版本
-              </el-button>
-            </div>
-          </div>
-        </template>
-        <JsonEditor v-model="editorText" min-height="480px" aria-label="流程定义 JSON" />
-        <div class="hint">
-          当前查看 v{{ currentVersion }}，修改内容后会创建新版本（不覆盖历史版本）；
-          保存后需发布才会对新通话生效。
+    <template v-if="flowVersion && store.flow">
+      <div class="editor-toolbar">
+        <div class="toolbar-group">
+          <el-radio-group
+            :model-value="mode"
+            size="small"
+            @change="(value: string | number | boolean) => switchMode(value as 'canvas' | 'json')"
+          >
+            <el-radio-button value="canvas">画布</el-radio-button>
+            <el-radio-button value="json">JSON</el-radio-button>
+          </el-radio-group>
+          <template v-if="mode === 'canvas'">
+            <el-divider direction="vertical" />
+            <el-button
+              size="small"
+              :icon="RefreshLeft"
+              :disabled="!store.canUndo"
+              title="撤销 (Ctrl+Z)"
+              @click="store.undo()"
+            >
+              撤销
+            </el-button>
+            <el-button
+              size="small"
+              :icon="RefreshRight"
+              :disabled="!store.canRedo"
+              title="重做 (Ctrl+Shift+Z)"
+              @click="store.redo()"
+            >
+              重做
+            </el-button>
+            <el-button size="small" :icon="MagicStick" @click="handleAutoLayout">整理布局</el-button>
+          </template>
+          <el-divider direction="vertical" />
+          <span v-if="mode === 'canvas'" class="node-count">
+            {{ store.flow.nodes.length }} / {{ store.limits?.max_nodes ?? 500 }} 个节点
+          </span>
+          <span v-if="dirty" class="dirty-hint">有未保存修改</span>
         </div>
-      </el-card>
+        <div class="toolbar-group">
+          <el-button
+            size="small"
+            :loading="validating"
+            :icon="Check"
+            @click="handleValidate"
+          >
+            校验
+          </el-button>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="saving"
+            :icon="EditPen"
+            @click="saveNewVersion"
+          >
+            保存为新版本
+          </el-button>
+        </div>
+      </div>
 
-      <el-card v-if="validation" shadow="never" class="section">
-        <template #header>校验结果</template>
-        <el-alert
-          :title="validation.valid ? '校验通过' : '校验未通过'"
-          :type="validation.valid ? 'success' : 'error'"
-          show-icon
-          :closable="false"
+      <div v-if="mode === 'canvas'" class="editor-shell">
+        <NodePalette :kinds="store.kinds" @add="handlePaletteAdd" />
+        <div class="canvas-column">
+          <div class="canvas-main">
+            <FlowCanvas
+              ref="canvasRef"
+              :flow="store.flow"
+              :layout="store.layout"
+              :kinds="store.kindMap"
+              :error-issues="store.errorIssues"
+              :warning-issues="store.warningIssues"
+              :selected-node-id="store.selectedNodeId"
+              :selected-edge="store.selectedEdge"
+              @select-node="store.selectNode"
+              @select-edge="store.selectEdge"
+              @select-pane="handlePaneClick"
+              @connect="handleConnect"
+              @move-node="handleMoveNode"
+              @drop-node="handleDropNode"
+            />
+          </div>
+          <ValidationPanel
+            :error-issues="store.errorIssues"
+            :warning-issues="store.warningIssues"
+            :stale="store.serverValidationStale"
+            :validating="validating"
+            :has-validated="hasValidated"
+            @validate="handleValidate"
+            @focus="focusIssue"
+          />
+        </div>
+        <div class="right-panel">
+          <el-tabs v-model="rightTab" class="right-tabs">
+            <el-tab-pane label="属性" name="node">
+              <NodePropertyPanel />
+            </el-tab-pane>
+            <el-tab-pane label="流程设置" name="flow">
+              <FlowSettingsPanel />
+            </el-tab-pane>
+          </el-tabs>
+        </div>
+      </div>
+
+      <div v-else class="json-shell">
+        <div class="json-toolbar">
+          <span class="hint">
+            编辑 JSON 后可点击「应用到画布」；保存/校验时会自动解析并同步画布
+          </span>
+          <el-button size="small" @click="formatJSON">格式化</el-button>
+          <el-button size="small" :disabled="!store.flow" @click="switchMode('canvas')">
+            应用到画布
+          </el-button>
+        </div>
+        <div class="json-editor-card">
+          <JsonEditor v-model="jsonText" min-height="480px" aria-label="流程定义 JSON" />
+        </div>
+        <ValidationPanel
+          :error-issues="store.errorIssues"
+          :warning-issues="store.warningIssues"
+          :stale="store.serverValidationStale"
+          :validating="validating"
+          :has-validated="hasValidated"
+          @validate="handleValidate"
+          @focus="focusIssue"
         />
-        <div v-if="validation.errors.length" class="issue-list">
-          <div v-for="(issue, index) in validation.errors" :key="`e-${index}`" class="issue issue--error">
-            <el-tag size="small" type="danger">{{ issue.code }}</el-tag>
-            {{ issueLocation(issue) }}：{{ issue.message }}
-          </div>
-        </div>
-        <div v-if="validation.warnings.length" class="issue-list">
-          <div v-for="(issue, index) in validation.warnings" :key="`w-${index}`" class="issue issue--warning">
-            <el-tag size="small" type="warning">{{ issue.code }}</el-tag>
-            {{ issueLocation(issue) }}：{{ issue.message }}
-          </div>
-        </div>
-      </el-card>
-
-      <el-card shadow="never">
-        <template #header>版本管理</template>
-        <el-table :data="versions" size="small" empty-text="没有版本记录">
-          <el-table-column label="版本" width="90">
-            <template #default="{ row }">v{{ row.version }}</template>
-          </el-table-column>
-          <el-table-column prop="name" label="名称" min-width="160" />
-          <el-table-column label="状态" width="120">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.active ? 'success' : 'info'">
-                {{ row.active ? '当前发布' : '未发布' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="创建时间" width="165">
-            <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
-          </el-table-column>
-          <el-table-column label="更新时间" width="165">
-            <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="220" fixed="right">
-            <template #default="{ row }">
-              <el-button
-                v-if="!row.active"
-                link
-                type="primary"
-                :loading="publishing"
-                @click="publish(row.version)"
-              >
-                发布
-              </el-button>
-              <el-button
-                v-if="!row.active && activeVersion > 0"
-                link
-                type="warning"
-                :loading="publishing"
-                @click="rollback(row.version)"
-              >
-                回滚到此版本
-              </el-button>
-              <el-button link @click="handleVersionChange(row.version)">查看</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-card>
+      </div>
     </template>
 
     <el-empty v-else-if="!loading && !errorMessage" description="未找到流程" />
+
+    <el-dialog v-model="versionDialog" title="版本管理" width="760px" destroy-on-close>
+      <div class="dialog-summary">
+        流程 {{ flowId }}，当前支持版本不可变保存；发布/回滚会把指定版本设为当前生效版本。
+      </div>
+      <el-table :data="versions" size="small" empty-text="没有版本记录" max-height="420">
+        <el-table-column label="版本" width="80">
+          <template #default="{ row }">v{{ row.version }}</template>
+        </el-table-column>
+        <el-table-column prop="name" label="名称" min-width="150" />
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.active ? 'success' : 'info'">
+              {{ row.active ? '当前发布' : '未发布' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" width="160">
+          <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="210" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="!row.active"
+              link
+              type="primary"
+              :loading="publishing"
+              @click="publish(row.version)"
+            >
+              发布
+            </el-button>
+            <el-button
+              v-if="!row.active && activeVersion > 0"
+              link
+              type="warning"
+              :loading="publishing"
+              @click="rollback(row.version)"
+            >
+              回滚到此版本
+            </el-button>
+            <el-button link @click="viewVersion(row.version)">查看</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .section {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .header-left {
@@ -456,18 +753,25 @@ onMounted(() => {
   width: 190px;
 }
 
-.card-header {
+.editor-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
-.toolbar {
+.toolbar-group {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.node-count {
+  color: #909399;
+  font-size: 12px;
 }
 
 .dirty-hint {
@@ -475,29 +779,91 @@ onMounted(() => {
   font-size: 12px;
 }
 
-.hint {
-  margin-top: 8px;
+.editor-shell {
+  display: flex;
+  height: calc(100vh - 220px);
+  min-height: 560px;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.canvas-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-main {
+  flex: 1;
+  min-height: 0;
+}
+
+.right-panel {
+  width: 390px;
+  flex: 0 0 390px;
+  border-left: 1px solid #e4e7ed;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #fff;
+}
+
+.right-tabs {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.right-tabs :deep(.el-tabs__header) {
+  margin: 0;
+  padding: 0 10px;
+}
+
+.right-tabs :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.right-tabs :deep(.el-tab-pane) {
+  height: 100%;
+  overflow: auto;
+}
+
+.json-shell {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.json-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #ebeef5;
+}
+
+.json-toolbar .hint {
+  margin-right: auto;
   color: #909399;
   font-size: 12px;
 }
 
-.issue-list {
-  margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.json-editor-card {
+  padding: 10px;
 }
 
-.issue {
+.dialog-summary {
+  color: #606266;
   font-size: 12px;
-  line-height: 1.6;
-}
-
-.issue--error {
-  color: #f56c6c;
-}
-
-.issue--warning {
-  color: #e6a23c;
+  margin-bottom: 10px;
 }
 </style>

@@ -1,5 +1,6 @@
 import { http } from './request'
 import type {
+  FlowKindsResponse,
   FlowsResponse,
   FlowSummary,
   FlowValidateResponse,
@@ -7,6 +8,10 @@ import type {
   FlowVersionsResponse,
   FlowWriteRequest,
 } from './types'
+
+export function getFlowKinds(): Promise<FlowKindsResponse> {
+  return http.get<FlowKindsResponse>('/flow-kinds')
+}
 
 export async function listFlows(): Promise<FlowsResponse> {
   const data = await http.get<FlowsResponse>('/flows')

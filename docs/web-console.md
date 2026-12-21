@@ -3,7 +3,7 @@
 opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下，构建产物通过
 `go:embed` 内嵌进 opencc 二进制，由 opencc 自己在 `/console/` 提供。
 
-当前已包含（阶段 0 + 阶段 1 + 阶段 2）：
+当前已包含（阶段 0 + 阶段 1 + 阶段 2 + 阶段 3）：
 
 - 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
   系统状态页，开发、单测、CI、单二进制构建链路；
@@ -35,8 +35,10 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   - `/config/trunks` Trunk 管理：peer/register/remote_register 动态表单、状态查询；
   - `/config/inbound-routes` 呼入路由：destination + 流程/版本 + enabled；
   - `/config/outbound-routes` 呼出路由：前缀/位数/trunk/主叫模式配置；
-  - `/config/flows`、`/config/flows/:flowId` 流程管理：JSON 编辑（CodeMirror 6）、
-    dry-run 校验、保存新版本、发布/回滚、版本查看；
+  - `/config/flows`、`/config/flows/:flowId` 流程管理（阶段 3 起为画布可视化编排）：
+    节点面板/画布拖拽连线、按节点类型动态渲染参数表单、结果出线口与分支、
+    变量/导出/入口/兜底设置、自动布局、撤销重做、校验错误定位到节点/字段/连线、
+    画布与 JSON 双向切换、保存新版本、发布/回滚；
 - 系统：`/audit-logs` 审计日志筛选、分页与详情抽屉（仅 admin）。
 
 默认落地页：admin / supervisor 进入 `/realtime`，agent 进入 `/dashboard`
@@ -46,6 +48,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 
 - Vue 3 + TypeScript + Vite
 - Element Plus + `@element-plus/icons-vue`
+- Vue Flow + dagre（流程可视化画布与自动布局）
 - CodeMirror 6（流程 JSON 编辑）
 - Pinia + Vue Router + Axios
 - Vitest + Vue Test Utils + jsdom
@@ -200,7 +203,7 @@ web/src/
 ├─ router/        # 路由表 + 守卫 + meta.title / meta.roles
 ├─ layouts/       # DefaultLayout（侧边栏分组、WS 状态徽标、断线提示、改密、退出）
 ├─ views/         # 页面，按功能域分目录（realtime/agents/queues/calls/monitors/
-│                 #   cdr/flow-runs/config/audit/...）
+│                 #   cdr/flow-runs/config/audit/...；config/flow-editor 为流程画布组件）
 ├─ components/    # 可跨页面复用的组件（MonitorCreateDialog、JsonEditor、
 │                 #   ConfigReloadBanner）
 ├─ utils/         # 格式化、状态标签、错误码文案、时间范围、配置写入/错误分类等纯函数
@@ -241,7 +244,8 @@ web/src/
 已知限制（阶段 2）：
 
 - `GET /flow-runs` 只支持 `limit`，不支持分页 offset/total，页面按“最近 N 条”展示；
-- 流程编辑目前是 JSON 模式（校验错误列表展示，不支持点击定位节点；可视化画布在阶段 3）；
+- 流程画布位置通过 `flow definition.layout` 随版本保存；打开旧版本没有 layout 时自动布局；
+- 流程节点参数元数据由后端 `GET /api/v1/flow-kinds` 提供，校验以服务端 `validate` 为准；
 - 录音只在 CDR leg 中展示 `recording_id` 占位，播放/下载接口在阶段 4；
 - 队列列表响应不包含更新时间；配置冲突加载最新数据会覆盖当前表单未保存内容；
 - CDR 列表筛选不包含队列名，队列维度请使用排队记录页；CDR 详情路由需要带

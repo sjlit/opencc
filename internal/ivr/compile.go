@@ -19,9 +19,11 @@ var (
 // Issue is one compile finding. NodeID is empty for flow-level findings. Code
 // is stable and safe for API clients to branch on.
 type Issue struct {
-	NodeID  string `json:"node_id,omitempty"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	NodeID           string `json:"node_id,omitempty"`
+	Field            string `json:"field,omitempty"`
+	TransitionResult string `json:"transition_result,omitempty"`
+	Code             string `json:"code"`
+	Message          string `json:"message"`
 }
 
 // LintResult separates errors, which stop a flow from compiling, from
@@ -172,6 +174,14 @@ func (c *compiler) error(nodeID, code, message string) {
 	c.lint.Errors = append(c.lint.Errors, Issue{NodeID: nodeID, Code: code, Message: message})
 }
 
+func (c *compiler) errorField(nodeID, field, code, message string) {
+	c.lint.Errors = append(c.lint.Errors, Issue{NodeID: nodeID, Field: field, Code: code, Message: message})
+}
+
+func (c *compiler) errorEdge(nodeID, result, code, message string) {
+	c.lint.Errors = append(c.lint.Errors, Issue{NodeID: nodeID, TransitionResult: result, Code: code, Message: message})
+}
+
 func (c *compiler) warning(nodeID, code, message string) {
 	c.lint.Warnings = append(c.lint.Warnings, Issue{NodeID: nodeID, Code: code, Message: message})
 }
@@ -294,8 +304,12 @@ func (c *compiler) decode() {
 			continue
 		}
 		args, errs := kind.decode(node.Arguments)
-		for _, err := range errs {
-			c.error(node.ID, err.Code, err.Message)
+		for _, issue := range errs {
+			if issue.Field != "" {
+				c.errorField(node.ID, issue.Field, issue.Code, issue.Message)
+			} else {
+				c.error(node.ID, issue.Code, issue.Message)
+			}
 		}
 		if args == nil {
 			continue
@@ -692,7 +706,7 @@ func (c *compiler) transitions() {
 		if !ok {
 			for _, transition := range node.Transitions {
 				if c.byID[transition.Next] == nil {
-					c.error(node.ID, "MISSING_TRANSITION_TARGET", fmt.Sprintf("transition %q references missing node %q", transition.Result, transition.Next))
+					c.errorEdge(node.ID, transition.Result, "MISSING_TRANSITION_TARGET", fmt.Sprintf("transition %q references missing node %q", transition.Result, transition.Next))
 				}
 			}
 			continue
@@ -715,10 +729,10 @@ func (c *compiler) nodeTransitions(node *NodeDef, decoded compiledArgs) {
 			c.error(node.ID, "EMPTY_TRANSITION_RESULT", "transition result is empty")
 			continue
 		case transition.Result != strings.TrimSpace(transition.Result):
-			c.error(node.ID, "INVALID_TRANSITION_RESULT", fmt.Sprintf("transition result %q has leading or trailing whitespace", transition.Result))
+			c.errorEdge(node.ID, transition.Result, "INVALID_TRANSITION_RESULT", fmt.Sprintf("transition result %q has leading or trailing whitespace", transition.Result))
 			continue
 		case edges[transition.Result]:
-			c.error(node.ID, "DUPLICATE_TRANSITION_RESULT", fmt.Sprintf("duplicate transition result %q", transition.Result))
+			c.errorEdge(node.ID, transition.Result, "DUPLICATE_TRANSITION_RESULT", fmt.Sprintf("duplicate transition result %q", transition.Result))
 			continue
 		}
 		edges[transition.Result] = true
@@ -728,11 +742,11 @@ func (c *compiler) nodeTransitions(node *NodeDef, decoded compiledArgs) {
 			}
 		} else {
 			unroutable = true
-			c.error(node.ID, "IMPOSSIBLE_TRANSITION",
+			c.errorEdge(node.ID, transition.Result, "IMPOSSIBLE_TRANSITION",
 				fmt.Sprintf("transition %q can never match: %s does not produce it", transition.Result, kind.Name()))
 		}
 		if c.byID[transition.Next] == nil {
-			c.error(node.ID, "MISSING_TRANSITION_TARGET", fmt.Sprintf("transition %q references missing node %q", transition.Result, transition.Next))
+			c.errorEdge(node.ID, transition.Result, "MISSING_TRANSITION_TARGET", fmt.Sprintf("transition %q references missing node %q", transition.Result, transition.Next))
 		}
 	}
 
@@ -763,7 +777,7 @@ func (c *compiler) nodeTransitions(node *NodeDef, decoded compiledArgs) {
 			}
 		}
 		if !edges[outcome.Value] && !c.hasFallback {
-			c.error(node.ID, missingEdgeCode(outcome.Value),
+			c.errorEdge(node.ID, outcome.Value, missingEdgeCode(outcome.Value),
 				fmt.Sprintf("node returns %s but has no transition for it and the flow has no fallback", outcome.Value))
 		}
 	}

@@ -67,6 +67,8 @@ type Kind interface {
 	// Warnings adds findings of the kind's own that do not stop the flow
 	// from compiling.
 	Warnings(args Args) []Issue
+	// fields describes the arguments for API clients such as the web editor.
+	fields() []FieldInfo
 	decode(raw json.RawMessage) (Args, []ArgError)
 	execute(ctx context.Context, run *Run, args Args) (Step, error)
 }
@@ -135,6 +137,10 @@ func (k *kind[A]) Warnings(args Args) []Issue {
 		return k.def.Warnings(typed)
 	}
 	return nil
+}
+
+func (k *kind[A]) fields() []FieldInfo {
+	return fieldInfosOf(reflect.TypeOf(newArgs[A]()).Elem())
 }
 
 func (k *kind[A]) decode(raw json.RawMessage) (Args, []ArgError) {

@@ -57,6 +57,19 @@ type ExportDef struct {
 	Name     string `json:"name"`
 }
 
+// NodePosition is where the web editor draws one node. The engine ignores
+// layout; it travels with the immutable flow version so reopening a flow
+// restores the same canvas.
+type NodePosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// FlowLayout stores editor-only canvas positions keyed by node id.
+type FlowLayout struct {
+	Nodes map[string]NodePosition `json:"nodes,omitempty"`
+}
+
 // FlowDef is a flow definition as stored and exchanged. It is the input of
 // Compile; the runtime only ever sees the compiled Flow.
 type FlowDef struct {
@@ -69,4 +82,5 @@ type FlowDef struct {
 	Variables []VariableDef `json:"variables,omitempty"`
 	Exports   []ExportDef   `json:"exports,omitempty"`
 	Nodes     []NodeDef     `json:"nodes"`
+	Layout    *FlowLayout   `json:"layout,omitempty"`
 }

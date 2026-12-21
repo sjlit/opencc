@@ -27,9 +27,20 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/element-plus')) return 'element-plus'
-          if (id.includes('node_modules')) return 'vendor'
-          if (id.includes('src/views')) return 'views'
+          if (id.includes('node_modules')) {
+            if (id.includes('element-plus')) return 'element-plus'
+            if (
+              id.includes('@vue-flow') ||
+              id.includes('@dagrejs') ||
+              id.includes('dagre') ||
+              id.includes('/d3-') ||
+              id.includes('d3-')
+            ) {
+              return 'flow-editor'
+            }
+            if (id.includes('codemirror') || id.includes('@lezer')) return 'codemirror'
+            return 'vendor'
+          }
           return undefined
         },
       },

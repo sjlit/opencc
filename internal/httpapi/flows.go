@@ -27,6 +27,7 @@ type flowBody struct {
 	Variables []ivr.VariableDef `json:"variables,omitempty"`
 	Exports   []ivr.ExportDef   `json:"exports,omitempty"`
 	Nodes     []ivr.NodeDef     `json:"nodes"`
+	Layout    *ivr.FlowLayout   `json:"layout,omitempty"`
 }
 
 type flowPublishBody struct {
@@ -61,6 +62,12 @@ type flowVersionResponse struct {
 	Active    bool      `json:"active"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// handleFlowKinds exposes the registered node kinds, their outcomes and
+// argument fields. It is static registry data and needs no store.
+func (s *Server) handleFlowKinds(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, ivr.Catalog())
 }
 
 func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +197,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 				if errors.Is(err, acd.ErrQueueNotFound) {
 					lint.Errors = append(lint.Errors, ivr.Issue{
 						NodeID:  ref.nodeID,
+						Field:   "queue_name",
 						Code:    "QUEUE_NOT_FOUND",
 						Message: fmt.Sprintf("queue %q not found", ref.name),
 					})
@@ -222,6 +230,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 					if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
 						lint.Errors = append(lint.Errors, ivr.Issue{
 							NodeID:  ref.nodeID,
+							Field:   "flow_id",
 							Code:    "SUBFLOW_NOT_FOUND",
 							Message: fmt.Sprintf("subflow %q (version %d) not found", ref.flowID, ref.version),
 						})
@@ -241,6 +250,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 				if !childVars[name] {
 					lint.Warnings = append(lint.Warnings, ivr.Issue{
 						NodeID:  ref.nodeID,
+						Field:   "inputs",
 						Code:    "SUBFLOW_INPUT_UNKNOWN",
 						Message: fmt.Sprintf("subflow %q has no variable %q for input", ref.flowID, name),
 					})
@@ -256,6 +266,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 				if !childVars[childName] {
 					lint.Errors = append(lint.Errors, ivr.Issue{
 						NodeID:  ref.nodeID,
+						Field:   "outputs",
 						Code:    "SUBFLOW_OUTPUT_UNKNOWN",
 						Message: fmt.Sprintf("subflow %q has no variable %q for output %q", ref.flowID, childName, caller),
 					})
@@ -490,6 +501,7 @@ func (s *Server) handleFlowValidate(w http.ResponseWriter, r *http.Request) {
 			Variables: body.Variables,
 			Exports:   body.Exports,
 			Nodes:     body.Nodes,
+			Layout:    body.Layout,
 		}
 	}
 	result, err := s.compileFlow(r.Context(), domain, &def)
@@ -562,6 +574,7 @@ func (s *Server) flowFromBody(ctx context.Context, domain, flowID string, body f
 		Variables: body.Variables,
 		Exports:   body.Exports,
 		Nodes:     body.Nodes,
+		Layout:    body.Layout,
 	}
 	lint, err := s.compileFlow(ctx, domain, &def)
 	if err != nil {

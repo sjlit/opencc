@@ -508,6 +508,7 @@ DELETE /api/v1/outbound-routes/{name}
 流程严格按 `domain + flow_id` 隔离，版本不可变。
 
 ```http
+GET    /api/v1/flow-kinds
 GET    /api/v1/flows
 POST   /api/v1/flows
 GET    /api/v1/flows/{flow_id}
@@ -601,6 +602,23 @@ POST /api/v1/flows/{flow_id}/validate?version=2
 - `400 FLOW_INVALID`：结构/参数/lint 校验失败；
 - `503 FLOW_STORE_UNAVAILABLE`：流程存储未配置；
 - `500 FLOW_STORE_ERROR`：数据库或内部错误。
+
+`GET /api/v1/flow-kinds` 返回注册的节点类型元数据（字段、类型、必填、范围、枚举、
+默认值、结果列表和流程级限制），供 Web 画布编辑器生成表单与出线口；元数据由
+`internal/ivr` 的注册表反射生成，与服务端校验同源。
+
+流程定义可选携带编辑器布局，服务端原样随版本存储、不参与编译：
+
+```json
+"layout": {"nodes": {"welcome": {"x": 120, "y": 80}}}
+```
+
+校验问题的 `errors` / `warnings` 在原有 `node_id`、`code`、`message` 基础上，
+可选携带 `field`（参数名）和 `transition_result`（结果/连线），供编辑器精确定位：
+
+```json
+{"node_id":"menu","field":"regexp","code":"INVALID_REGEXP","message":"..."}
+```
 
 节点参数、fallback 语义和 lint 规则见 `docs/flows.md`。
 
