@@ -87,15 +87,20 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     Pinia 内存；`Origin`/`Host` 不同源被拒绝，也支持
     `auth.console_cookie.allowed_origins` 和可信代理的 `X-Forwarded-Host`；
     登出会用 Cookie 中的 refresh token 撤销 session（不依赖 Bearer）；
-  - 通话列表/实时总览只在 WS 已连接且完成快照后采用 WS 数据；WS 断线后自动回退
-    REST 并恢复 5 秒轮询；通话详情在通话从快照消失时标记 ended 并尝试拉取最终
-    快照（无 `call.hungup` 事件也不会停留在旧状态）；
+  - 通话列表/实时总览/坐席监控/排队电话/监听会话/值班大屏只在 WS 已连接且完成
+    快照后采用 WS 数据；WS 断线后自动回退 REST 并恢复 5 秒轮询（等待电话明细走
+    `GET /api/v1/queues/waiting`）；通话详情在通话从快照消失时标记 ended 并尝试
+    拉取最终快照（无 `call.hungup` 事件也不会停留在旧状态）；
   - `/console/` 响应新增 CSP（禁止外部脚本、内联脚本、frame 嵌入；允许
     `'self'` 资源、`ws: wss:`、`blob:` 媒体/图片、`data:` 字体）以及
     `Permissions-Policy`；
 
 默认落地页：admin / supervisor 进入 `/realtime`，agent 进入 `/dashboard`
 （运营页面仅 admin 和 supervisor 可见；配置中心和审计日志仅 admin 可见）。
+
+范围说明：流程配置中心（含画布）当前仅 admin 可访问，不提供 supervisor 只读模式；
+流程版本暂不提供可视化 diff；agent 控制台仅展示系统状态/版本页，不包含坐席自助
+工作台（自助接口 `/api/v1/me/*` 仍可直接调用）。
 
 ## 技术栈
 
@@ -206,9 +211,10 @@ frame 嵌入）与 `Permissions-Policy`，详见 `internal/httpapi/console.go`�
   - 刷新成功（服务端轮换 Set-Cookie）后重试原请求一次；
   - 刷新失败清理内存会话并跳转登录页（带 `redirect` 参数）；
 - 路由守卫在进入受保护页面前调用 `auth.restore()`：先静默调用
-  `/auth/console/refresh`，成功后再请求 `/auth/me`；
+  `/auth/console/refresh`，成功后再请求 `/auth/me`；首次打开公开页面（如 `/login`）
+  且没有同标签页会话提示时不会发 refresh 请求，避免无会话访问消耗刷新限流；
 - 角色通过 `route.meta.roles` 控制，权限不足跳 `/403`；后端仍是最终权威；
-- 登出调用 `POST /api/v1/auth/logout`，即使请求失败也会清理本地会话。
+- 登出调用 `POST /api/v1/auth/console/logout`，即使请求失败也会清理本地会话。
 
 ## 实时事件（WebSocket）
 
@@ -229,7 +235,9 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 - 订阅由 `web/src/stores/realtime.ts` 按 id 做引用计数管理：
   - `agents-live`：`device.state.changed`，`interval_ms=1000`；
   - `waiting-live`：`queue.waiting.changed`，`interval_ms=1000`；
-  - `call-events`：`call.*`（实时逐条事件）；
+  - `call-events`：`call.*`（实时逐条离散事件）；
+  - `calls-live`：`call.state.changed`，`interval_ms=500`（活跃通话快照+增量）；
+  - `monitors-live`：`monitor.state.changed`，`interval_ms=1000`（监听会话快照+增量）；
 - 状态合并规则（`web/src/realtime/reducers.ts`）：
   - `snapshot` 永远全量替换（包括服务重启后 revision 变小的情况）；
   - `delta` 仅当 `revision` 大于已应用版本才应用，`upsert` 按 key 覆盖，
@@ -246,12 +254,13 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 
 | 数据 | 来源 | 刷新方式 |
 |---|---|---|
-| 坐席状态 | WS `device.state.changed` | snapshot + delta（1s 聚合）；初始化前回退 `/agents` |
-| 排队明细 | WS `queue.waiting.changed` | snapshot + delta（1s 聚合） |
+| 坐席状态 | WS `device.state.changed` | snapshot + delta（1s 聚合）；初始化前或断线时回退 `/agents` 5s 轮询 |
+| 排队明细 | WS `queue.waiting.changed` | snapshot + delta（1s 聚合）；初始化前或断线时回退 `GET /queues/waiting` 5s 轮询 |
 | 队列实时统计 | `GET /queues/{name}/state` | 进入页面拉取 + 约 3s 轮询 |
-| 活跃通话列表 | WS `call.state.changed` | snapshot + delta（500ms 聚合）；未初始化时回退 `GET /calls` |
+| 活跃通话列表 | WS `call.state.changed` | snapshot + delta（500ms 聚合）；未初始化或断线时回退 `GET /calls` 5s 轮询 |
 | 通话详情 | WS `call.state.changed` + `GET /calls/{id}?node=` | WS 更新快照，`call.*` 事件/操作后 REST 刷新兜底 |
-| 监听会话 | WS `monitor.state.changed` | snapshot + delta（1000ms 聚合）；未初始化时回退 `GET /monitors` |
+| 监听会话 | WS `monitor.state.changed` | snapshot + delta（1000ms 聚合）；初始化前或断线时回退 `GET /monitors` 5s 轮询 |
+| 值班大屏 | 上述 4 个 WS 频道 + 报表 API | 任一频道断线时回退对应 REST 5s 轮询；今日累计 30s 轮询 |
 | 设备/队列定义 | `GET /devices`、`GET /queues` | 进入页面拉取 + 手动刷新 |
 
 已知限制：
@@ -323,7 +332,9 @@ web/src/
 - `GET /flow-runs` 只支持 `limit`，不支持分页 offset/total，页面按“最近 N 条”展示；
 - 流程画布位置通过 `flow definition.layout` 随版本保存；打开旧版本没有 layout 时自动布局；
 - 流程节点参数元数据由后端 `GET /api/v1/flow-kinds` 提供，校验以服务端 `validate` 为准；
-- 报表文本单元格导出 CSV 时会中和以 `= + - @` 等开头的公式前缀；
+- 流程版本管理提供查看/发布/回滚，不提供版本内容可视化 diff；刷新当前版本前会确认
+  未保存修改；非 active 版本只有一个“发布/回滚到此版本”动作（后端语义一致）；
+- 报表文本单元格导出 CSV 时会中和以 `= + - @`（含前导空白/换行）开头的公式前缀；
 - 队列列表响应不包含更新时间；配置冲突加载最新数据会覆盖当前表单未保存内容；
 - CDR 列表筛选不包含队列名，队列维度请使用排队记录页；CDR 详情路由需要带
   `node` 参数以避免 `CDR_AMBIGUOUS`；

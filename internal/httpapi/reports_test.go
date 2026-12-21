@@ -173,6 +173,7 @@ func TestReportsCSVFormulaCellsAreNeutralized(t *testing.T) {
 		agents: reports.AgentReport{
 			Agents: []reports.AgentRow{
 				{UserID: 1, Username: "+sum", DisplayName: "@evil", OccupancyPct: 1},
+				{UserID: 2, Username: " =1+1", DisplayName: "\n=2+2", OccupancyPct: 1},
 			},
 			Summary: reports.AgentRow{Username: "-1+1", DisplayName: "ok"},
 		},
@@ -195,7 +196,7 @@ func TestReportsCSVFormulaCellsAreNeutralized(t *testing.T) {
 		t.Fatalf("agents csv status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"'+sum", "'@evil", "'-1+1"} {
+	for _, want := range []string{"'+sum", "'@evil", "'-1+1", "' =1+1", "'\n=2+2"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("agent cell %q not neutralized: %q", want, body)
 		}

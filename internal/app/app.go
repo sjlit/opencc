@@ -353,6 +353,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Queues:          st.Queues(),
 		ACD:             acdMgr,
 		QueueStates:     acdMgr,
+		QueueWaiting:    acdMgr,
 		Devices:         st.Devices(),
 		CDR:             cdrStore,
 		Flows:           st.Flows(),

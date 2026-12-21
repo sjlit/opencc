@@ -119,6 +119,56 @@ func (s *Server) handleQueueState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, state)
 }
 
+type queueWaitingResponse struct {
+	CallID         string    `json:"call_id"`
+	Node           string    `json:"node,omitempty"`
+	QueueAttemptID string    `json:"queue_attempt_id,omitempty"`
+	QueueName      string    `json:"queue_name"`
+	Caller         string    `json:"caller,omitempty"`
+	Callee         string    `json:"callee,omitempty"`
+	Direction      string    `json:"direction,omitempty"`
+	EnqueuedAt     time.Time `json:"enqueued_at"`
+	MaxWaitSeconds int64     `json:"max_wait_seconds"`
+}
+
+// handleQueueWaiting returns the current queued callers of the caller's
+// domain. It mirrors the queue.waiting.changed event items so the console can
+// fall back to REST polling when the WebSocket stream is unavailable.
+func (s *Server) handleQueueWaiting(w http.ResponseWriter, r *http.Request) {
+	if s.queueWaiting == nil {
+		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", "queue waiting state is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("queue_name"))
+	waiting, err := s.queueWaiting.WaitingCalls(r.Context(), domain)
+	if err != nil {
+		s.writeQueueError(w, r, err)
+		return
+	}
+	result := make([]queueWaitingResponse, 0, len(waiting))
+	for _, item := range waiting {
+		if filter != "" && item.QueueName != filter {
+			continue
+		}
+		result = append(result, queueWaitingResponse{
+			CallID:         item.CallID,
+			Node:           item.Node,
+			QueueAttemptID: item.QueueAttemptID,
+			QueueName:      item.QueueName,
+			Caller:         item.Caller,
+			Callee:         item.Callee,
+			Direction:      item.Direction,
+			EnqueuedAt:     item.EnqueuedAt,
+			MaxWaitSeconds: int64(item.MaxWait / time.Second),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"waiting": result})
+}
+
 func (s *Server) validateQueueMembers(ctx context.Context, domain string, members []acd.QueueMember) error {
 	if s.users == nil {
 		return nil

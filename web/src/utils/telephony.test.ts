@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   acdStateLabel,
   acdStateTagType,
+  agentIsBusy,
+  agentIsReady,
   callEndReasonLabel,
   callStateLabel,
   callStateTagType,
@@ -36,6 +38,45 @@ describe('telephony labels', () => {
     expect(acdStateTagType('available')).toBe('success')
     expect(acdStateTagType('paused')).toBe('warning')
     expect(acdStateTagType()).toBe('info')
+  })
+
+  it('distinguishes ready agents from busy and cooling-down agents', () => {
+    const now = Date.parse('2026-12-21T10:00:00Z')
+    const base = { acd_state: 'available', assignment: undefined }
+    expect(agentIsReady(base, now)).toBe(true)
+    expect(agentIsBusy(base)).toBe(false)
+
+    const busy = {
+      ...base,
+      assignment: {
+        queue_name: 'sales',
+        call_id: 'c1',
+        offered_at: '2026-12-21T09:59:50Z',
+      },
+    }
+    expect(agentIsBusy(busy)).toBe(true)
+    expect(agentIsReady(busy, now)).toBe(false)
+
+    expect(
+      agentIsReady(
+        { ...base, wrap_up_until: '2026-12-21T10:00:10Z' },
+        now,
+      ),
+    ).toBe(false)
+    expect(
+      agentIsReady(
+        { ...base, wrap_up_until: '2026-12-21T09:59:50Z' },
+        now,
+      ),
+    ).toBe(true)
+    expect(
+      agentIsReady(
+        { ...base, next_eligible_at: '2026-12-21T10:01:00Z' },
+        now,
+      ),
+    ).toBe(false)
+    expect(agentIsReady({ ...base, acd_state: 'paused' }, now)).toBe(false)
+    expect(agentIsReady({ ...base, acd_state: 'wrap_up' }, now)).toBe(false)
   })
 
   it('labels call and leg states', () => {

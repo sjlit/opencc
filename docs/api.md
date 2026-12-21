@@ -730,6 +730,37 @@ GET /api/v1/queues/{name}/state
 - `stats` 是进程内累计计数，服务重启或队列删除/重建后归零；`enqueued` 是成功入队数，不包含入口 overflow；`node_restart` 记录 ESL 重连清理导致的等待结束，不计入 `abandoned`；`canceled` 记录 flow 取消或平台关闭导致的未接通结束，单独计数不并入 `abandoned`；`unavailable` 记录等待中队列被禁用/删除释放的等待者，不计入 `overflow`；
 - `longest_wait_seconds` 是当前 waiting_calls 中最长等待秒数。
 
+### 等待电话（REST 回退）
+
+```http
+GET /api/v1/queues/waiting?queue_name=
+```
+
+返回当前 domain 中仍在队列等待（尚未分配）的 caller 列表，供控制台在 WebSocket
+断线时轮询回退。仅 `admin` / `supervisor` 可访问，按 token domain 隔离；可选
+`queue_name` 精确过滤。
+
+```json
+{
+  "waiting": [
+    {
+      "call_id": "...",
+      "node": "fs1",
+      "queue_attempt_id": "...",
+      "queue_name": "support",
+      "caller": "13800138000",
+      "callee": "9999",
+      "direction": "inbound",
+      "enqueued_at": "2026-12-21T10:00:00Z",
+      "max_wait_seconds": 120
+    }
+  ]
+}
+```
+
+项结构与 WebSocket `queue.waiting.changed` 快照/增量项一致；队列服务不可用时返回
+`503 QUEUE_UNAVAILABLE`。
+
 队列错误码：
 
 - `404 QUEUE_NOT_FOUND`：队列不存在；
@@ -1523,8 +1554,10 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=
   且带队列信息的 leg（按 `started_epoch` 归属），`offered` 为这些 leg 数，
   `answered` 为 `answered_epoch>0`，`talk_seconds` 为这些已应答 leg 的
   `bill_seconds` 之和；
-- 时间线接口返回单用户区间列表，最大查询窗口 7 天；用户不存在或不属于当前
-  domain 返回 `404 USER_NOT_FOUND`；
+- 时间线接口返回单用户区间列表，最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
+  `started_at`/`started_epoch` 截断到 `from`，`ended_at`/`ended_epoch`/`duration_seconds`
+  截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
+  用户不存在或不属于当前 domain 返回 `404 USER_NOT_FOUND`；
 - 单次报表查询超时 30 秒，超时返回 `504 REPORT_TIMEOUT`；服务端最多同时执行
   4 个报表查询，排队超时返回 `503 REPORT_BUSY`；原始行按批流式读取、CSV 流式
   写出；服务不可用返回 `503 REPORT_UNAVAILABLE`，参数错误返回 `400 INVALID_ARGUMENT`。
@@ -1576,6 +1609,8 @@ Cookie 名为 `opencc_refresh`，`HttpOnly`、`SameSite=Strict`、
 `Path=/api/v1/auth/console`；是否 `Secure` 由 `auth.console_cookie.secure`
 （`auto`/`true`/`false`，默认 `auto`：TLS 或可信代理 `X-Forwarded-Proto=https`）
 决定。刷新失败会清除 Cookie；控制台 access token 只保存在页面内存中。
+refresh 限流（`refresh:ip`）只在请求携带 Cookie 时计数，缺少 Cookie 的 401
+不会消耗限流额度。
 登出时即使没有 Bearer，也会用 Cookie 中的 refresh token 撤销对应 session。
 同源校验默认比较 `Origin` 与请求 Host；反代改写 Host 时可配置
 `auth.console_cookie.allowed_origins`，直接来源命中 `http.trusted_proxies` 时也接受

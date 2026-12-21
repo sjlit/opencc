@@ -42,6 +42,12 @@ type QueueStateProvider interface {
 	QueueState(ctx context.Context, domain, name string) (acd.QueueState, error)
 }
 
+// QueueWaitingProvider exposes the current queued callers for one domain. It
+// backs the REST fallback used by the console when the event stream is down.
+type QueueWaitingProvider interface {
+	WaitingCalls(ctx context.Context, domain string) ([]acd.WaitingCall, error)
+}
+
 type DeviceStore interface {
 	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
@@ -170,6 +176,7 @@ type Deps struct {
 	Queues          QueueStore
 	ACD             QueueReloader
 	QueueStates     QueueStateProvider
+	QueueWaiting    QueueWaitingProvider
 	Devices         DeviceStore
 	CDR             CDRStore
 	Flows           FlowStore
@@ -203,6 +210,7 @@ type Server struct {
 	queues           QueueStore
 	acd              QueueReloader
 	queueStates      QueueStateProvider
+	queueWaiting     QueueWaitingProvider
 	devices          DeviceStore
 	cdr              CDRStore
 	flows            FlowStore
@@ -253,6 +261,7 @@ func New(deps Deps) *Server {
 		queues:           deps.Queues,
 		acd:              deps.ACD,
 		queueStates:      deps.QueueStates,
+		queueWaiting:     deps.QueueWaiting,
 		devices:          deps.Devices,
 		cdr:              deps.CDR,
 		flows:            deps.Flows,
@@ -458,6 +467,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/reports/queues", supervisor(s.handleReportQueues))
 	api.HandleFunc("GET /api/v1/reports/agents", supervisor(s.handleReportAgents))
 	api.HandleFunc("GET /api/v1/reports/agents/{user_id}/intervals", supervisor(s.handleReportAgentIntervals))
+	api.HandleFunc("GET /api/v1/queues/waiting", supervisor(s.handleQueueWaiting))
 	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
 	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
 	api.HandleFunc("GET /api/v1/queues/{name}/state", supervisor(s.handleQueueState))

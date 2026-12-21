@@ -1,3 +1,5 @@
+import type { AgentState } from '@/apis/types'
+
 export type TagType = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
 const ACD_STATE_LABELS: Record<string, string> = {
@@ -22,6 +24,33 @@ export function acdStateLabel(state?: string): string {
 export function acdStateTagType(state?: string): TagType {
   if (!state) return 'info'
   return ACD_STATE_TAGS[state] ?? 'info'
+}
+
+function isFutureTimestamp(value: string | undefined, nowMs: number): boolean {
+  if (!value) return false
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) && parsed > nowMs
+}
+
+/** True while the agent owns a ringing/talking ACD assignment. */
+export function agentIsBusy(agent: Pick<AgentState, 'assignment'>): boolean {
+  return Boolean(agent.assignment)
+}
+
+/**
+ * True when the agent can actually receive a new ACD offer right now.
+ * `acd_state=available` alone is not enough: an agent keeps that state while
+ * assigned to a call and while in wrap-up/cooldown windows.
+ */
+export function agentIsReady(
+  agent: Pick<AgentState, 'acd_state' | 'assignment' | 'wrap_up_until' | 'next_eligible_at'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (agent.acd_state !== 'available') return false
+  if (agent.assignment) return false
+  if (isFutureTimestamp(agent.wrap_up_until, nowMs)) return false
+  if (isFutureTimestamp(agent.next_eligible_at, nowMs)) return false
+  return true
 }
 
 const CALL_STATE_LABELS: Record<string, string> = {

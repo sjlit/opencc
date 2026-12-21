@@ -408,14 +408,23 @@ func i64(v int64) string   { return strconv.FormatInt(v, 10) }
 func f64(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
 
 // csvSafeCell neutralizes spreadsheet formula injection for free-text cells.
+// Spreadsheet tools may ignore leading whitespace/tab/newline before parsing a
+// formula, so inspect the first non-whitespace character as well.
 // Numeric cells and the fixed headers are controlled by the server.
 func csvSafeCell(value string) string {
 	if value == "" {
 		return value
 	}
 	switch value[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	case '\t', '\r', '\n':
 		return "'" + value
+	}
+	trimmed := strings.TrimLeft(value, " \t\r\n")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + value
+		}
 	}
 	return value
 }

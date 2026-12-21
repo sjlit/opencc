@@ -175,10 +175,14 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
-  if (!auth.initialized) {
+  const publicPage = Boolean(to.meta.public)
+  // Opening a public page (notably /login) without a session must not trigger
+  // a silent refresh. Only restore there when a same-tab login hint exists so
+  // an already signed-in user still gets redirected automatically.
+  if (!auth.initialized && (!publicPage || (to.name === 'login' && auth.hasSessionHint()))) {
     await auth.restore()
   }
-  if (to.meta.public) {
+  if (publicPage) {
     if (to.name === 'login' && auth.isAuthenticated) {
       return { name: auth.canOperate ? 'realtime' : 'dashboard' }
     }

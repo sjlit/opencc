@@ -6,7 +6,7 @@ import { Refresh } from '@element-plus/icons-vue'
 import { listAgents } from '@/apis/agents'
 import { listCalls } from '@/apis/calls'
 import { listMonitors } from '@/apis/monitors'
-import { getQueueState, listQueues } from '@/apis/queues'
+import { getQueueState, listQueues, listWaitingCalls } from '@/apis/queues'
 import type {
   AgentState,
   CallAssignedEvent,
@@ -14,6 +14,7 @@ import type {
   CallHungupEvent,
   QueueDefinition,
   QueueState,
+  QueueWaitingCall,
 } from '@/apis/types'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
@@ -28,7 +29,12 @@ import {
   secondsSince,
   secondsUntil,
 } from '@/utils/format'
-import { callEndReasonLabel, directionLabel, queueStrategyLabel } from '@/utils/telephony'
+import {
+  agentIsReady,
+  callEndReasonLabel,
+  directionLabel,
+  queueStrategyLabel,
+} from '@/utils/telephony'
 import { mergeQueueStates } from '@/utils/queueStates'
 
 const router = useRouter()
@@ -38,18 +44,23 @@ const now = useNow(1000)
 const loading = ref(false)
 const queueListError = ref('')
 const queueStateError = ref('')
+const waitingError = ref('')
 const countsError = ref('')
 const queueError = computed(() =>
-  [queueListError.value, queueStateError.value].filter(Boolean).join('；'),
+  [queueListError.value, queueStateError.value, waitingError.value].filter(Boolean).join('；'),
 )
 
 const restAgents = ref<AgentState[]>([])
+const restWaiting = ref<QueueWaitingCall[]>([])
+const restWaitingLoaded = ref(false)
 const queues = ref<QueueDefinition[]>([])
 const queueStates = ref<Record<string, QueueState>>({})
 const restActiveCallTotal = ref<number | null>(null)
 const restActiveMonitorCount = ref<number | null>(null)
 const liveCallsActive = computed(() => realtime.callsInitialized && realtime.connected)
 const liveMonitorsActive = computed(() => realtime.monitorsInitialized && realtime.connected)
+const liveAgentsActive = computed(() => realtime.agentsInitialized && realtime.connected)
+const liveWaitingActive = computed(() => realtime.waitingInitialized && realtime.connected)
 const activeCallTotal = computed(() =>
   liveCallsActive.value ? realtime.callList.length : restActiveCallTotal.value,
 )
@@ -78,7 +89,7 @@ const queueMembership = computed<Record<number, string[]>>(() => {
 })
 
 const agents = computed<AgentState[]>(() => {
-  const source = realtime.agentsInitialized ? realtime.agentList : restAgents.value
+  const source = liveAgentsActive.value ? realtime.agentList : restAgents.value
   return source.map((agent) => ({
     ...agent,
     queues: agent.queues ?? queueMembership.value[agent.user_id] ?? [],
@@ -93,7 +104,7 @@ const summary = computed(() => {
   let busy = 0
   for (const agent of agents.value) {
     if (agent.acd_state !== 'logged_out') online += 1
-    if (agent.acd_state === 'available') available += 1
+    if (agentIsReady(agent, now.value)) available += 1
     if (agent.acd_state === 'paused') paused += 1
     if (agent.acd_state === 'wrap_up') wrapUp += 1
     if (agent.assignment) busy += 1
@@ -101,15 +112,17 @@ const summary = computed(() => {
   return { total: agents.value.length, online, available, paused, wrapUp, busy }
 })
 
-const waitingCalls = computed(() => realtime.waitingList)
+const waitingCalls = computed(() =>
+  liveWaitingActive.value ? realtime.waitingList : restWaiting.value,
+)
 
 const waitingCount = computed(() => {
-  if (realtime.waitingInitialized) return waitingCalls.value.length
+  if (liveWaitingActive.value || restWaitingLoaded.value) return waitingCalls.value.length
   return Object.values(queueStates.value).reduce((sum, item) => sum + item.waiting_calls, 0)
 })
 
 const longestWaitingSeconds = computed(() => {
-  if (realtime.waitingInitialized && waitingCalls.value.length > 0) {
+  if ((liveWaitingActive.value || restWaitingLoaded.value) && waitingCalls.value.length > 0) {
     return Math.max(
       ...waitingCalls.value.map((call) => secondsSince(call.enqueued_at, now.value)),
     )
@@ -190,7 +203,17 @@ async function loadRestAgents(): Promise<void> {
   try {
     restAgents.value = (await listAgents()).agents
   } catch {
-    // Realtime snapshot remains the primary source when available.
+    // The live snapshot remains the primary source when available.
+  }
+}
+
+async function loadRestWaiting(): Promise<void> {
+  try {
+    restWaiting.value = await listWaitingCalls()
+    restWaitingLoaded.value = true
+    waitingError.value = ''
+  } catch (error) {
+    waitingError.value = describeError(error, '加载等待电话失败')
   }
 }
 
@@ -287,8 +310,11 @@ async function refreshCounts(): Promise<void> {
 async function refreshAll(): Promise<void> {
   loading.value = true
   try {
-    await loadRestAgents()
-    await loadQueues()
+    await Promise.all([
+      loadRestAgents(),
+      liveWaitingActive.value ? Promise.resolve() : loadRestWaiting(),
+      loadQueues(),
+    ])
     await Promise.all([refreshQueueStates(), refreshCounts()])
   } finally {
     loading.value = false
@@ -301,8 +327,28 @@ const countsPolling = usePolling(refreshCounts, {
   immediate: false,
   enabled: () => !liveCallsActive.value || !liveMonitorsActive.value,
 })
+const agentsPolling = usePolling(loadRestAgents, {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveAgentsActive.value,
+})
+const waitingPolling = usePolling(loadRestWaiting, {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveWaitingActive.value,
+})
 watch([liveCallsActive, liveMonitorsActive], ([callsLive, monitorsLive]) => {
   if (!callsLive || !monitorsLive) countsPolling.refresh()
+})
+watch(liveAgentsActive, (live) => {
+  if (!live) agentsPolling.refresh()
+})
+watch(liveWaitingActive, (live) => {
+  if (live) {
+    waitingError.value = ''
+    return
+  }
+  waitingPolling.refresh()
 })
 
 watch(
@@ -319,6 +365,7 @@ onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
   realtime.ensureSubscription(REALTIME_CHANNELS.monitors.id, REALTIME_CHANNELS.monitors.spec)
   void loadRestAgents()
+  if (!liveWaitingActive.value) void loadRestWaiting()
 })
 
 onBeforeUnmount(() => {
@@ -403,7 +450,7 @@ onBeforeUnmount(() => {
       <template #header>
         <div class="card-header">
           <span>队列实时状态</span>
-          <span class="muted">每 3 秒刷新队列统计；等待电话由实时事件推送</span>
+          <span class="muted">每 3 秒刷新队列统计；等待电话实时推送，断线自动轮询</span>
         </div>
       </template>
       <el-table :data="queueRows" v-loading="loading" empty-text="暂无队列">

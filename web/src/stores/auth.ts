@@ -5,6 +5,33 @@ import * as authApi from '@/apis/auth'
 import { clearSession, refreshAccessToken, setSession } from '@/apis/session'
 import type { User } from '@/apis/types'
 
+const SESSION_HINT_KEY = 'opencc_session_hint'
+
+function readSessionHint(): boolean {
+  try {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_HINT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeSessionHint(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(SESSION_HINT_KEY, '1')
+  } catch {
+    // Session storage can be unavailable in restricted browser contexts; the
+    // cookie-based restore still works for protected routes.
+  }
+}
+
+function clearSessionHint(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(SESSION_HINT_KEY)
+  } catch {
+    // Ignore restricted storage.
+  }
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const initialized = ref(false)
@@ -20,11 +47,16 @@ export const useAuthStore = defineStore('auth', () => {
     return user.value !== null && roles.includes(user.value.role)
   }
 
+  function hasSessionHint(): boolean {
+    return readSessionHint()
+  }
+
   async function login(username: string, password: string): Promise<void> {
     const tokens = await authApi.login(username, password)
     setSession(tokens)
     user.value = tokens.user
     initialized.value = true
+    writeSessionHint()
   }
 
   async function restore(): Promise<void> {
@@ -33,9 +65,13 @@ export const useAuthStore = defineStore('auth', () => {
       const token = await refreshAccessToken()
       if (token) {
         user.value = await authApi.me()
+        writeSessionHint()
+      } else {
+        clearSessionHint()
       }
     } catch {
       clearSession()
+      clearSessionHint()
       user.value = null
     } finally {
       initialized.value = true
@@ -44,6 +80,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clearLocalSession(): void {
     clearSession()
+    clearSessionHint()
     user.value = null
     initialized.value = true
   }
@@ -73,6 +110,7 @@ export const useAuthStore = defineStore('auth', () => {
     restore,
     logout,
     clearLocalSession,
+    hasSessionHint,
     changePassword,
   }
 })

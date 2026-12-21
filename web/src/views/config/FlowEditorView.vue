@@ -19,7 +19,6 @@ import {
   getFlowVersion,
   listFlowVersions,
   publishFlowVersion,
-  rollbackFlowVersion,
   validateFlow,
 } from '@/apis/flows'
 import type {
@@ -246,12 +245,35 @@ async function saveNewVersion(): Promise<void> {
   }
 }
 
+async function refreshCurrentVersion(): Promise<void> {
+  if (dirty.value) {
+    try {
+      await ElMessageBox.confirm(
+        '当前修改尚未保存为新版本，刷新将丢弃这些修改。',
+        '刷新流程',
+        { type: 'warning', confirmButtonText: '刷新并丢弃', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+  await load(currentVersion.value)
+  errorMessage.value = ''
+}
+
 async function publish(version: number): Promise<void> {
+  const isRollback = version < activeVersion.value
   try {
     await ElMessageBox.confirm(
-      `确认将流程 ${flowId.value} 的 v${version} 发布为当前生效版本？新通话将使用该版本。`,
-      '发布流程',
-      { type: 'warning', confirmButtonText: '发布', cancelButtonText: '取消' },
+      isRollback
+        ? `确认回滚流程 ${flowId.value} 到 v${version}？将把该版本发布为当前生效版本。`
+        : `确认将流程 ${flowId.value} 的 v${version} 发布为当前生效版本？新通话将使用该版本。`,
+      isRollback ? '回滚流程' : '发布流程',
+      {
+        type: 'warning',
+        confirmButtonText: isRollback ? '回滚' : '发布',
+        cancelButtonText: '取消',
+      },
     )
   } catch {
     return
@@ -259,41 +281,9 @@ async function publish(version: number): Promise<void> {
   publishing.value = true
   try {
     const result = await runConfigWrite(() => publishFlowVersion(flowId.value, version), {
-      successMessage: `v${version} 已发布`,
+      successMessage: isRollback ? `v${version} 已回滚为当前生效版本` : `v${version} 已发布`,
       pendingMessage: '发布已保存，配置快照正在后台生效；请勿重复提交。',
-      fallbackError: '发布流程失败',
-      onConflict: () => load(),
-      onPending: async () => {
-        await loadVersions()
-        await load(version)
-      },
-    })
-    if (result.outcome === 'saved') {
-      versionDialog.value = false
-      await loadVersions()
-      await load(version)
-    }
-  } finally {
-    publishing.value = false
-  }
-}
-
-async function rollback(version: number): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      `确认回滚流程 ${flowId.value} 到 v${version}？将把该版本发布为当前生效版本。`,
-      '回滚流程',
-      { type: 'warning', confirmButtonText: '回滚', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  publishing.value = true
-  try {
-    const result = await runConfigWrite(() => rollbackFlowVersion(flowId.value, version), {
-      successMessage: `已回滚到 v${version}`,
-      pendingMessage: '回滚已保存，配置快照正在后台生效；请勿重复提交。',
-      fallbackError: '回滚流程失败',
+      fallbackError: isRollback ? '回滚流程失败' : '发布流程失败',
       onConflict: () => load(),
       onPending: async () => {
         await loadVersions()
@@ -541,7 +531,7 @@ onBeforeUnmount(() => {
             :value="version.version"
           />
         </el-select>
-        <el-button :loading="loading" :icon="Refresh" @click="load(currentVersion)">刷新</el-button>
+        <el-button :loading="loading" :icon="Refresh" @click="refreshCurrentVersion">刷新</el-button>
         <el-button :icon="Upload" @click="versionDialog = true">版本管理</el-button>
       </div>
     </div>
@@ -704,25 +694,16 @@ onBeforeUnmount(() => {
         <el-table-column label="创建时间" width="160">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="!row.active"
               link
-              type="primary"
+              :type="row.version < activeVersion ? 'warning' : 'primary'"
               :loading="publishing"
               @click="publish(row.version)"
             >
-              发布
-            </el-button>
-            <el-button
-              v-if="!row.active && activeVersion > 0"
-              link
-              type="warning"
-              :loading="publishing"
-              @click="rollback(row.version)"
-            >
-              回滚到此版本
+              {{ row.version < activeVersion ? '回滚到此版本' : '发布' }}
             </el-button>
             <el-button link @click="viewVersion(row.version)">查看</el-button>
           </template>

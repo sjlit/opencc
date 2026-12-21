@@ -469,24 +469,35 @@ func (s *Service) Timeline(ctx context.Context, domain string, userID uint64, fr
 		loc = time.Local
 	}
 	nowEpoch := s.clock().Unix()
+	fromEpoch, toEpoch := from.Unix(), to.Unix()
 	report := TimelineReport{
 		UserID:    userID,
 		From:      formatIn(from, loc),
 		To:        formatIn(to, loc),
 		Intervals: make([]TimelineInterval, 0),
 	}
-	err := s.repo.ForEachAgentInterval(ctx, domain, userID, from.Unix(), to.Unix(), func(item StateInterval) error {
-		duration := item.DurationSeconds
+	err := s.repo.ForEachAgentInterval(ctx, domain, userID, fromEpoch, toEpoch, func(item StateInterval) error {
+		startedEpoch := item.StartedEpoch
+		if startedEpoch < fromEpoch {
+			startedEpoch = fromEpoch
+		}
+		if startedEpoch >= toEpoch {
+			return nil
+		}
 		endedEpoch := item.EndedEpoch
-		endedAt := ""
 		open := endedEpoch == 0
 		if open {
-			if nowEpoch > item.StartedEpoch {
-				duration = nowEpoch - item.StartedEpoch
-			} else {
-				duration = 0
-			}
-		} else {
+			endedEpoch = nowEpoch
+		}
+		if endedEpoch > toEpoch {
+			endedEpoch = toEpoch
+		}
+		if endedEpoch <= startedEpoch {
+			return nil
+		}
+		duration := endedEpoch - startedEpoch
+		endedAt := ""
+		if !open {
 			endedAt = formatIn(time.Unix(endedEpoch, 0), loc)
 		}
 		report.Intervals = append(report.Intervals, TimelineInterval{
@@ -495,8 +506,8 @@ func (s *Service) Timeline(ctx context.Context, domain string, userID uint64, fr
 			State:           item.State,
 			PauseReason:     item.PauseReason,
 			CallID:          item.CallID,
-			StartedAt:       formatIn(time.Unix(item.StartedEpoch, 0), loc),
-			StartedEpoch:    item.StartedEpoch,
+			StartedAt:       formatIn(time.Unix(startedEpoch, 0), loc),
+			StartedEpoch:    startedEpoch,
 			EndedAt:         endedAt,
 			EndedEpoch:      endedEpoch,
 			DurationSeconds: duration,

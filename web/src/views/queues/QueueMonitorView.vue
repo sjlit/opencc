@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 
-import { getQueueState, listQueues } from '@/apis/queues'
+import { getQueueState, listQueues, listWaitingCalls } from '@/apis/queues'
 import type { QueueDefinition, QueueState, QueueWaitingCall } from '@/apis/types'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
@@ -21,11 +21,14 @@ const now = useNow(1000)
 const loading = ref(false)
 const queueListError = ref('')
 const queueStateError = ref('')
+const waitingError = ref('')
 const queueError = computed(() =>
-  [queueListError.value, queueStateError.value].filter(Boolean).join('；'),
+  [queueListError.value, queueStateError.value, waitingError.value].filter(Boolean).join('；'),
 )
 const queues = ref<QueueDefinition[]>([])
 const queueStates = ref<Record<string, QueueState>>({})
+const restWaiting = ref<QueueWaitingCall[]>([])
+const restWaitingLoaded = ref(false)
 
 let queuesSeq = 0
 let queueStateSeq = 0
@@ -42,9 +45,12 @@ const queueRows = computed(() =>
     })),
 )
 
+const liveWaiting = computed(() => realtime.waitingInitialized && realtime.connected)
+
 const waitingCalls = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return realtime.waitingList.filter((call) => {
+  const source = liveWaiting.value ? realtime.waitingList : restWaiting.value
+  return source.filter((call) => {
     if (selectedQueue.value !== 'all' && call.queue_name !== selectedQueue.value) return false
     if (!kw) return true
     const haystack = [call.caller, call.callee, call.call_id, call.queue_name]
@@ -56,8 +62,9 @@ const waitingCalls = computed(() => {
 })
 
 const totalWaiting = computed(() => {
-  if (realtime.waitingInitialized) {
-    return realtime.waitingList.filter(
+  if (liveWaiting.value || restWaitingLoaded.value) {
+    const source = liveWaiting.value ? realtime.waitingList : restWaiting.value
+    return source.filter(
       (call) => selectedQueue.value === 'all' || call.queue_name === selectedQueue.value,
     ).length
   }
@@ -132,6 +139,16 @@ async function refreshQueueStates(): Promise<void> {
   queueStateError.value = `${queueFailureSummary(merged.failed, results)}；${suffix}`
 }
 
+async function refreshRestWaiting(): Promise<void> {
+  try {
+    restWaiting.value = await listWaitingCalls()
+    restWaitingLoaded.value = true
+    waitingError.value = ''
+  } catch (error) {
+    waitingError.value = describeError(error, '加载等待电话失败')
+  }
+}
+
 async function pollQueueData(): Promise<void> {
   if (queues.value.length === 0) await loadQueues()
   await refreshQueueStates()
@@ -141,17 +158,29 @@ async function refreshAll(): Promise<void> {
   loading.value = true
   try {
     await loadQueues()
-    await refreshQueueStates()
+    await Promise.all([refreshQueueStates(), liveWaiting.value ? Promise.resolve() : refreshRestWaiting()])
   } finally {
     loading.value = false
   }
 }
 
 usePolling(pollQueueData, { intervalMs: 3000 })
+const waitingFallbackPolling = usePolling(refreshRestWaiting, {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveWaiting.value,
+})
+watch(liveWaiting, (live) => {
+  if (live) {
+    waitingError.value = ''
+    return
+  }
+  waitingFallbackPolling.refresh()
+})
 
 onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.waiting.id, REALTIME_CHANNELS.waiting.spec)
-  void loadQueues()
+  if (!liveWaiting.value) void refreshRestWaiting()
 })
 
 onBeforeUnmount(() => {

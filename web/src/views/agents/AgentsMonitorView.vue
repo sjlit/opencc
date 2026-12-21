@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
@@ -10,6 +10,7 @@ import { listQueues } from '@/apis/queues'
 import type { AgentState, DeviceConfig, QueueDefinition } from '@/apis/types'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
 import { useNow } from '@/composables/useNow'
+import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
 import { describeError } from '@/utils/errors'
@@ -19,7 +20,12 @@ import {
   secondsSince,
   secondsUntil,
 } from '@/utils/format'
-import { acdStateLabel, acdStateTagType, legRoleLabel } from '@/utils/telephony'
+import {
+  acdStateLabel,
+  acdStateTagType,
+  agentIsReady,
+  legRoleLabel,
+} from '@/utils/telephony'
 
 import AgentLoginDialog from './components/AgentLoginDialog.vue'
 import AgentPauseDialog from './components/AgentPauseDialog.vue'
@@ -63,8 +69,10 @@ const queueMembership = computed<Record<number, string[]>>(() => {
   return result
 })
 
+const liveAgents = computed(() => realtime.agentsInitialized && realtime.connected)
+
 const agents = computed<AgentState[]>(() => {
-  const source = realtime.agentsInitialized ? realtime.agentList : restAgents.value
+  const source = liveAgents.value ? realtime.agentList : restAgents.value
   return source.map((agent) => ({
     ...agent,
     queues: agent.queues ?? queueMembership.value[agent.user_id] ?? [],
@@ -78,7 +86,7 @@ const summary = computed(() => {
   let wrapUp = 0
   for (const agent of agents.value) {
     if (agent.acd_state !== 'logged_out') online += 1
-    if (agent.acd_state === 'available') available += 1
+    if (agentIsReady(agent, now.value)) available += 1
     if (agent.acd_state === 'paused') paused += 1
     if (agent.acd_state === 'wrap_up') wrapUp += 1
   }
@@ -246,6 +254,15 @@ function handleActionDone(): void {
 function talkDuration(agent: AgentState): string {
   return formatDuration(agent.stats?.talk_seconds ?? 0)
 }
+
+const fallbackPolling = usePolling(() => loadRestAgents(), {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveAgents.value,
+})
+watch(liveAgents, (live) => {
+  if (!live) fallbackPolling.refresh()
+})
 
 onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.agents.id, REALTIME_CHANNELS.agents.spec)

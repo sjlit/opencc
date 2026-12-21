@@ -6,6 +6,9 @@ BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w \
 	-X github.com/sjlit/opencc/internal/version.Version=$(VERSION) \
 	-X github.com/sjlit/opencc/internal/version.BuildDate=$(BUILD_DATE)
+# node_modules can contain unrelated Go packages shipped by npm dependencies;
+# keep them out of Go test/vet runs.
+GO_PACKAGES := $(shell go list ./... 2>/dev/null | grep -v '/node_modules/')
 
 .PHONY: build
 build:
@@ -17,23 +20,29 @@ run:
 
 .PHONY: test
 test:
-	go test ./...
+	go test $(GO_PACKAGES)
 
 .PHONY: race
 race:
-	go test -race ./...
+	go test -race $(GO_PACKAGES)
 
 .PHONY: vet
 vet:
-	go vet ./...
+	go vet $(GO_PACKAGES)
 
 .PHONY: fmt
 fmt:
-	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+	gofmt -w $$(find . -name '*.go' \
+		-not -path './vendor/*' \
+		-not -path './web/node_modules/*' \
+		-not -path './web/dist/*')
 
 .PHONY: fmt-check
 fmt-check:
-	@test -z "$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*'))"
+	@test -z "$$(gofmt -l $$(find . -name '*.go' \
+		-not -path './vendor/*' \
+		-not -path './web/node_modules/*' \
+		-not -path './web/dist/*'))"
 
 .PHONY: tidy
 tidy:

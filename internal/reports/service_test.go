@@ -301,3 +301,37 @@ func TestCallReportAnsweredAveragesExcludeUnansweredBill(t *testing.T) {
 		t.Fatalf("unexpected bucket answered averages: %+v", report.Series[0])
 	}
 }
+
+func TestTimelineClipsIntervalsToQueryWindow(t *testing.T) {
+	loc := time.UTC
+	from := time.Date(2026, 12, 21, 10, 0, 0, 0, loc)
+	to := from.Add(10 * time.Minute)
+	now := to.Add(30 * time.Minute)
+	store := &fakeQueryStore{intervals: []StateInterval{
+		// Closed interval spanning both boundaries: clipped to [from, to).
+		{ID: 1, Domain: "example.com", UserID: 1, State: StateIdle,
+			StartedEpoch: from.Add(-30 * time.Minute).Unix(), EndedEpoch: to.Add(30 * time.Minute).Unix(), DurationSeconds: 3600},
+		// Open interval that started before the window: clipped to [from, min(now,to)).
+		{ID: 2, Domain: "example.com", UserID: 1, State: StateTalking,
+			StartedEpoch: from.Add(-5 * time.Minute).Unix(), EndedEpoch: 0, DurationSeconds: 9999},
+	}}
+	svc := NewService(store)
+	svc.now = func() time.Time { return now }
+	report, err := svc.Timeline(context.Background(), "example.com", 1, from, to, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Intervals) != 2 {
+		t.Fatalf("timeline len = %d: %+v", len(report.Intervals), report.Intervals)
+	}
+	first := report.Intervals[0]
+	if first.StartedEpoch != from.Unix() || first.EndedEpoch != to.Unix() ||
+		first.DurationSeconds != 600 || first.Open {
+		t.Fatalf("closed interval not clipped: %+v", first)
+	}
+	second := report.Intervals[1]
+	if second.StartedEpoch != from.Unix() || second.DurationSeconds != 600 || !second.Open ||
+		second.EndedAt != "" || second.EndedEpoch != to.Unix() {
+		t.Fatalf("open interval not clipped: %+v", second)
+	}
+}

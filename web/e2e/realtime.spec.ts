@@ -52,6 +52,22 @@ test.describe('实时事件与运营总览', () => {
     await expect(availableCard.locator('.stat-value')).toHaveText('0')
     await expect(availableCard.getByText('暂停 1')).toBeVisible()
 
+    // 有 assignment 的坐席保持 acd_state=available，但不算可接单/可用。
+    backend.pushDelta('agent', [
+      makeAgent({
+        acd_state: 'available',
+        assignment: {
+          queue_name: 'sales',
+          call_id: 'call-1',
+          offered_at: '2026-12-21T09:59:50Z',
+          answered_at: '2026-12-21T09:59:55Z',
+        },
+        revision: 3,
+      }),
+    ])
+    await expect(availableCard.locator('.stat-value')).toHaveText('0')
+    await expect(availableCard.getByText('占用 1')).toBeVisible()
+
     // 排队增量：新增一路等待，计数变 2。
     backend.pushDelta('waiting', [makeWaitingCall({ call_id: 'call-waiting-2', caller: '13800000002' })])
     await expect(page.getByText('13800000002')).toBeVisible()
@@ -111,6 +127,90 @@ test.describe('实时事件与运营总览', () => {
     await expect(availableCard.getByText('暂停 1')).toBeVisible()
     const onlineCard = page.locator('.el-card', { hasText: '坐席在线' })
     await expect(onlineCard.getByText('2 / 2')).toBeVisible()
+  })
+
+  test('WS 断线且重连受阻时运营页面回退 REST 轮询', async ({ page }) => {
+    await page.goto('/console/agents')
+    await expect(page.getByText('实时已连接')).toBeVisible()
+    await expect(page.getByText('客服小王')).toBeVisible()
+
+    backend.intercept = (req) => {
+      if (req.method === 'POST' && req.path === '/events/tickets') {
+        return { status: 503, body: { code: 'UNAVAILABLE', message: 'events unavailable' } }
+      }
+      return undefined
+    }
+    backend.agents = [
+      makeAgent(),
+      makeAgent({
+        user_id: 4,
+        username: 'agent2',
+        display_name: '客服小李',
+        acd_state: 'paused',
+        pause_reason: 'meeting',
+        revision: 2,
+      }),
+    ]
+    backend.waiting = [
+      makeWaitingCall(),
+      makeWaitingCall({ call_id: 'call-waiting-2', caller: '13800000002' }),
+    ]
+    await backend.dropConnections()
+    await expect(
+      page.getByText('实时连接已断开，正在自动重连；当前页面数据可能不是最新。'),
+    ).toBeVisible()
+    await expect(page.getByText('客服小李')).toBeVisible({ timeout: 7_000 })
+
+    await page.getByRole('menuitem', { name: '排队电话' }).click()
+    await expect(page.getByRole('heading', { name: '排队电话' })).toBeVisible()
+    await expect(page.getByText('13800000002')).toBeVisible()
+    expect(backend.hasRequest('GET', '/queues/waiting')).toBe(true)
+  })
+
+  test('值班大屏在 WS 断线后回退 REST 并修正可接单口径', async ({ page }) => {
+    backend.agents = [
+      makeAgent(),
+      makeAgent({
+        user_id: 4,
+        username: 'agent2',
+        display_name: '客服小李',
+        acd_state: 'available',
+        assignment: {
+          queue_name: 'sales',
+          call_id: 'call-1',
+          offered_at: '2026-12-21T09:59:50Z',
+        },
+        revision: 2,
+      }),
+    ]
+    await page.goto('/console/wallboard')
+    await expect(page.getByRole('heading', { name: '值班大屏' })).toBeVisible()
+    await expect(page.getByText('客服小王')).toBeVisible()
+    const readyKpi = page.locator('.wb-kpi', { hasText: '空闲可接单' })
+    await expect(readyKpi.locator('strong')).toHaveText('1')
+    const busyKpi = page.locator('.wb-kpi', { hasText: '通话/占用' })
+    await expect(busyKpi.locator('strong')).toHaveText('1')
+
+    backend.intercept = (req) => {
+      if (req.method === 'POST' && req.path === '/events/tickets') {
+        return { status: 503, body: { code: 'UNAVAILABLE', message: 'events unavailable' } }
+      }
+      return undefined
+    }
+    backend.agents = [
+      makeAgent(),
+      makeAgent({
+        user_id: 5,
+        username: 'agent3',
+        display_name: '客服小张',
+        acd_state: 'paused',
+        pause_reason: 'break',
+        revision: 3,
+      }),
+    ]
+    await backend.dropConnections()
+    await expect(page.getByText('客服小张')).toBeVisible({ timeout: 7_000 })
+    await expect(busyKpi.locator('strong')).toHaveText('0')
   })
 
   test('通话列表使用 WS 活跃通话快照，监听页展示会话', async ({ page }) => {

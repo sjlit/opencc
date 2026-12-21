@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/config"
@@ -381,5 +382,92 @@ func TestQueueUpdateRejectsZeroRevision(t *testing.T) {
 		`{"members":[],"revision":0}`))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "VERSION_REQUIRED") {
 		t.Fatalf("zero revision members status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+type fakeQueueWaitingProvider struct {
+	waiting []acd.WaitingCall
+	err     error
+	domain  string
+}
+
+func (f *fakeQueueWaitingProvider) WaitingCalls(_ context.Context, domain string) ([]acd.WaitingCall, error) {
+	f.domain = domain
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.waiting, nil
+}
+
+func TestQueueWaitingRESTFallback(t *testing.T) {
+	enqueued := time.Unix(1700000000, 0).UTC()
+	provider := &fakeQueueWaitingProvider{waiting: []acd.WaitingCall{
+		{
+			CallID: "call-1", Node: "fs1", QueueAttemptID: "attempt-1",
+			QueueName: "sales", Caller: "13800000001", Callee: "9999",
+			Direction: "inbound", EnqueuedAt: enqueued, MaxWait: 120 * time.Second,
+		},
+		{
+			CallID: "call-2", Node: "fs1", QueueAttemptID: "attempt-2",
+			QueueName: "support", Caller: "13800000002", Callee: "9998",
+			Direction: "inbound", EnqueuedAt: enqueued.Add(time.Second), MaxWait: 300 * time.Second,
+		},
+	}}
+	cfg := config.Default()
+	s := New(Deps{
+		Config:       cfg,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		QueueWaiting: provider,
+	})
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/waiting", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("waiting status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if provider.domain != testDomain {
+		t.Fatalf("domain = %q", provider.domain)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`"call_id":"call-1"`, `"queue_name":"sales"`, `"caller":"13800000001"`,
+		`"max_wait_seconds":120`, `"enqueued_at":"2023-11-14T22:13:20Z"`,
+		`"call_id":"call-2"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("waiting body missing %s: %s", want, body)
+		}
+	}
+
+	// queue_name filters the fallback list.
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/waiting?queue_name=support", ""))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "call-1") ||
+		!strings.Contains(rec.Body.String(), "call-2") {
+		t.Fatalf("filtered waiting: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Agents cannot read queue waiting state.
+	req := authorizeTestRequestWith(httptest.NewRequest(http.MethodGet, "/api/v1/queues/waiting", nil), testDomain, "agent", "1001")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent waiting status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Provider errors map through the queue error writer.
+	provider.err = acd.ErrQueueUnavailable
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/waiting", ""))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "QUEUE_UNAVAILABLE") {
+		t.Fatalf("unavailable waiting: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Missing provider is explicitly unavailable.
+	empty := New(Deps{Config: cfg, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	rec = httptest.NewRecorder()
+	empty.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/waiting", ""))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing provider status=%d", rec.Code)
 	}
 }

@@ -90,6 +90,36 @@ test.describe('流程可视化编辑', () => {
     await expect(page.locator('.cm-editor')).toBeVisible()
   })
 
+  test('版本管理对非 active 版本只展示一个动作，刷新前确认未保存修改', async ({ page }) => {
+    const v2 = {
+      ...flowVersion,
+      version: 2,
+      active: true,
+      definition: { ...flowVersion.definition, version: 2 },
+    }
+    const v1 = { ...flowVersion, version: 1, active: false }
+    backend.flowVersions.support = { active: 2, versions: [v1, v2] }
+    backend.install(page)
+    await page.goto('/console/config/flows/support')
+    await expect(page.getByText('2 / 500 个节点')).toBeVisible()
+
+    await page.getByRole('button', { name: '整理布局' }).click()
+    await expect(page.getByText('有未保存修改')).toBeVisible()
+
+    await page.getByRole('button', { name: '刷新' }).click()
+    const confirm = page.locator('.el-message-box', { hasText: '刷新流程' })
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: '取消' }).click()
+    await expect(page.getByText('有未保存修改')).toBeVisible()
+
+    await page.getByRole('button', { name: '版本管理' }).click()
+    const dialog = page.locator('.el-dialog', { hasText: '版本管理' })
+    await expect(dialog).toBeVisible()
+    const oldRow = dialog.locator('.el-table__row', { hasText: 'v1' })
+    await expect(oldRow.getByRole('button', { name: '回滚到此版本' })).toBeVisible()
+    await expect(oldRow.getByRole('button', { name: '发布' })).toHaveCount(0)
+  })
+
   test('校验失败在面板展示错误并定位到对应节点', async ({ page }) => {
     backend.intercept = (req) => {
       if (req.method === 'POST' && req.path === '/flows/support/validate') {

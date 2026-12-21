@@ -1,5 +1,12 @@
 import { http } from './request'
-import type { QueueDefinition, QueuesResponse, QueueState, QueueWriteRequest } from './types'
+import type {
+  QueueDefinition,
+  QueueState,
+  QueueWaitingCall,
+  QueueWaitingResponse,
+  QueuesResponse,
+  QueueWriteRequest,
+} from './types'
 
 export async function listQueues(): Promise<QueuesResponse> {
   const data = await http.get<QueuesResponse>('/queues')
@@ -31,4 +38,11 @@ export function replaceQueueMembers(name: string, body: QueueWriteRequest): Prom
 
 export function getQueueState(name: string): Promise<QueueState> {
   return http.get<QueueState>(`/queues/${encodeURIComponent(name)}/state`)
+}
+
+export async function listWaitingCalls(queueName?: string): Promise<QueueWaitingCall[]> {
+  const data = await http.get<QueueWaitingResponse>('/queues/waiting', {
+    params: queueName ? { queue_name: queueName } : undefined,
+  })
+  return data.waiting ?? []
 }

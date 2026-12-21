@@ -248,3 +248,44 @@ func TestConsoleSecurityHeadersCSP(t *testing.T) {
 		t.Fatalf("Permissions-Policy = %q", policy)
 	}
 }
+
+func TestConsoleRefreshMissingCookieDoesNotConsumeRateLimit(t *testing.T) {
+	user := &store.User{
+		ID: 1, Domain: testDomain, Username: "alice", Role: store.UserRoleAdmin, Enabled: true,
+	}
+	svc := &fakeAuthService{
+		user: user,
+		pair: auth.TokenPair{
+			AccessToken: "access", TokenType: "Bearer", ExpiresIn: 900,
+			RefreshToken: "refresh-new", RefreshExpiresIn: 3600,
+		},
+	}
+	server := newAuthTestServer(svc)
+	server.cfg.Auth.LoginRateLimit.RefreshPerIPPerMinute = 1
+	server.cfg.Auth.LoginRateLimit.Burst = 1
+
+	// Repeated no-cookie refreshes are plain 401s and must not drain the
+	// refresh bucket for clients that actually have a session.
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/console/refresh", nil)
+		req.Header.Set("Origin", "http://example.com")
+		req.Host = "example.com"
+		req.RemoteAddr = "192.0.2.1:1234"
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("no-cookie refresh #%d status=%d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/console/refresh", nil)
+	req.AddCookie(&http.Cookie{Name: consoleRefreshCookie, Value: "refresh-1"})
+	req.Header.Set("Origin", "http://example.com")
+	req.Host = "example.com"
+	req.RemoteAddr = "192.0.2.1:1234"
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"access_token":"access"`) {
+		t.Fatalf("valid refresh status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

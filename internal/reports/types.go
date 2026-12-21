@@ -55,11 +55,6 @@ func Classify(view telephony.AgentView, now time.Time) Classification {
 		}
 		return result
 	}
-	if view.ACDState == telephony.AcdPaused {
-		result.State = StatePaused
-		result.PauseReason = view.PauseReason
-		return result
-	}
 	if view.WrapUpUntil != nil && now.Before(*view.WrapUpUntil) {
 		result.State = StateWrapUp
 		return result

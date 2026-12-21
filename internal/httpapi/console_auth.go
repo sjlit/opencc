@@ -200,6 +200,12 @@ func (s *Server) handleConsoleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "cross-origin refresh is not allowed", requestID(r.Context()))
 		return
 	}
+	refreshToken := s.consoleRefreshCookieValue(r)
+	if refreshToken == "" {
+		s.clearConsoleRefreshCookie(w, r)
+		writeError(w, http.StatusUnauthorized, "INVALID_REFRESH_TOKEN", "missing console session", requestID(r.Context()))
+		return
+	}
 	if s.cfg != nil && s.loginLimiter != nil {
 		limit := s.cfg.Auth.LoginRateLimit
 		if ip := s.clientIP(r); ip != "" {
@@ -209,12 +215,6 @@ func (s *Server) handleConsoleRefresh(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	}
-	refreshToken := s.consoleRefreshCookieValue(r)
-	if refreshToken == "" {
-		s.clearConsoleRefreshCookie(w, r)
-		writeError(w, http.StatusUnauthorized, "INVALID_REFRESH_TOKEN", "missing console session", requestID(r.Context()))
-		return
 	}
 	user, pair, err := s.authService.Refresh(r.Context(), refreshToken)
 	if err != nil {

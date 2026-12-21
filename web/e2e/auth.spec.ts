@@ -16,6 +16,14 @@ test.describe('认证与会话', () => {
     await expect(page.getByText('opencc 控制台')).toBeVisible()
   })
 
+  test('未登录打开登录页不触发静默 refresh', async ({ page }) => {
+    backend.install(page)
+    await page.goto('/console/login')
+    await expect(page.getByText('opencc 控制台')).toBeVisible()
+    await page.waitForTimeout(200)
+    expect(backend.hasRequest('POST', '/auth/console/refresh')).toBe(false)
+  })
+
   test('登录失败显示错误文案，429 显示限流提示', async ({ page }) => {
     backend.install(page)
     backend.loginError = {

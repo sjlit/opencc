@@ -579,6 +579,10 @@ export interface QueueWaitingCall {
   max_wait_seconds: number
 }
 
+export interface QueueWaitingResponse {
+  waiting: QueueWaitingCall[]
+}
+
 // ---------------------------------------------------------------------------
 // Trunks
 // ---------------------------------------------------------------------------

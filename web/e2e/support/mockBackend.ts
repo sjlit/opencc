@@ -397,6 +397,13 @@ export class MockBackend {
     if (method === 'GET' && path === '/queues') {
       return { status: 200, body: { queues: this.queues } }
     }
+    if (method === 'GET' && path === '/queues/waiting') {
+      const queueName = req.query.get('queue_name') || ''
+      const waiting = queueName
+        ? this.waiting.filter((item: any) => item.queue_name === queueName)
+        : this.waiting
+      return { status: 200, body: { waiting } }
+    }
     if (method === 'GET' && path.startsWith('/queues/') && path.endsWith('/state')) {
       const name = decodeURIComponent(path.slice('/queues/'.length, -'/state'.length))
       return { status: 200, body: this.queueStates[name] ?? makeQueueState({ queue_name: name, waiting_calls: 0 }) }

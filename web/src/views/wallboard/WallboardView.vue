@@ -4,13 +4,19 @@ import { useRoute, useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { Back, FullScreen } from '@element-plus/icons-vue'
 
+import { listAgents } from '@/apis/agents'
+import { listCalls } from '@/apis/calls'
+import { listMonitors } from '@/apis/monitors'
+import { listWaitingCalls } from '@/apis/queues'
 import { getCallReport, getQueueReport } from '@/apis/reports'
 import type { CallReport, QueueReport } from '@/apis/reports'
+import type { AgentState, CallInfo, MonitorState, QueueWaitingCall } from '@/apis/types'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
 import { formatDuration, secondsSince } from '@/utils/format'
+import { agentIsBusy, agentIsReady } from '@/utils/telephony'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,31 +39,54 @@ const callSummary = ref<CallReport | null>(null)
 const queueSummary = ref<QueueReport | null>(null)
 const summaryError = ref('')
 
+const restAgents = ref<AgentState[]>([])
+const restWaiting = ref<QueueWaitingCall[]>([])
+const restCalls = ref<CallInfo[]>([])
+const restMonitors = ref<MonitorState[]>([])
+const fallbackError = ref('')
+
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
 
-const activeCallList = computed(() => realtime.callList)
-const waitingCalls = computed(() =>
-  realtime.waitingList.filter((call) => allowedQueue(call.queue_name)),
+const liveAgentsActive = computed(() => realtime.agentsInitialized && realtime.connected)
+const liveWaitingActive = computed(() => realtime.waitingInitialized && realtime.connected)
+const liveCallsActive = computed(() => realtime.callsInitialized && realtime.connected)
+const liveMonitorsActive = computed(() => realtime.monitorsInitialized && realtime.connected)
+const allLive = computed(
+  () =>
+    liveAgentsActive.value &&
+    liveWaitingActive.value &&
+    liveCallsActive.value &&
+    liveMonitorsActive.value,
 )
-const agents = computed(() => realtime.agentList)
+const activeMonitorStates = new Set(['starting', 'originating', 'active', 'ending'])
+
+const activeCallList = computed(() =>
+  liveCallsActive.value ? realtime.callList : restCalls.value,
+)
+const waitingCalls = computed(() =>
+  (liveWaitingActive.value ? realtime.waitingList : restWaiting.value).filter((call) =>
+    allowedQueue(call.queue_name),
+  ),
+)
+const agents = computed(() => (liveAgentsActive.value ? realtime.agentList : restAgents.value))
 const activeMonitors = computed(() =>
-  realtime.monitorList.filter((item) =>
-    ['starting', 'originating', 'active', 'ending'].includes(item.state),
+  (liveMonitorsActive.value ? realtime.monitorList : restMonitors.value).filter((item) =>
+    activeMonitorStates.has(item.state),
   ),
 )
 
 const summary = computed(() => {
   const loggedIn = agents.value.filter((item) => item.acd_state !== 'logged_out')
-  const available = loggedIn.filter((item) => item.acd_state === 'available')
+  const available = loggedIn.filter((item) => agentIsReady(item, now.value))
   const paused = loggedIn.filter((item) => item.acd_state === 'paused')
   const wrapUp = loggedIn.filter((item) => item.acd_state === 'wrap_up')
-  const talking = loggedIn.filter((item) => item.acd_state === 'available' && item.assignment)
+  const busy = loggedIn.filter((item) => agentIsBusy(item))
   return {
     online: loggedIn.length,
     available: available.length,
     paused: paused.length,
     wrapUp: wrapUp.length,
-    talking: talking.length,
+    busy: busy.length,
     waiting: waitingCalls.value.length,
     calls: activeCallList.value.length,
     monitors: activeMonitors.value.length,
@@ -126,6 +155,25 @@ async function loadSummary(): Promise<void> {
   }
 }
 
+async function loadRestSnapshot(): Promise<void> {
+  const [agentsResult, waitingResult, callsResult, monitorsResult] = await Promise.allSettled([
+    listAgents(),
+    listWaitingCalls(),
+    listCalls({ limit: 500 }),
+    listMonitors(),
+  ])
+  const failed: string[] = []
+  if (agentsResult.status === 'fulfilled') restAgents.value = agentsResult.value.agents
+  else failed.push('坐席')
+  if (waitingResult.status === 'fulfilled') restWaiting.value = waitingResult.value
+  else failed.push('等待电话')
+  if (callsResult.status === 'fulfilled') restCalls.value = callsResult.value.items
+  else failed.push('活跃通话')
+  if (monitorsResult.status === 'fulfilled') restMonitors.value = monitorsResult.value.monitors
+  else failed.push('监听')
+  fallbackError.value = failed.length > 0 ? `实时断线回退数据刷新失败：${failed.join('、')}，显示上次值` : ''
+}
+
 function enterFullscreen(): void {
   const element = document.documentElement
   if (element.requestFullscreen) {
@@ -138,11 +186,13 @@ function leave(): void {
 }
 
 usePolling(loadSummary, { intervalMs: 30000 })
-
-watch(
-  () => realtime.agentList,
-  () => undefined,
-)
+const fallbackPolling = usePolling(loadRestSnapshot, {
+  intervalMs: 5000,
+  enabled: () => !allLive.value,
+})
+watch(allLive, (live) => {
+  if (!live) fallbackPolling.refresh()
+})
 
 onMounted(() => {
   realtime.start()
@@ -150,7 +200,6 @@ onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.waiting.id, REALTIME_CHANNELS.waiting.spec)
   realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
   realtime.ensureSubscription(REALTIME_CHANNELS.monitors.id, REALTIME_CHANNELS.monitors.spec)
-  void loadSummary()
 })
 
 onBeforeUnmount(() => {
@@ -178,6 +227,7 @@ onBeforeUnmount(() => {
     </header>
 
     <el-alert v-if="summaryError" :title="summaryError" type="warning" :closable="false" class="wb-alert" />
+    <el-alert v-if="fallbackError" :title="fallbackError" type="warning" :closable="false" class="wb-alert" />
 
     <section class="wb-kpis">
       <div class="wb-kpi"><span>当前等待</span><strong>{{ summary.waiting }}</strong></div>
@@ -185,7 +235,7 @@ onBeforeUnmount(() => {
       <div class="wb-kpi"><span>活跃通话</span><strong>{{ summary.calls }}</strong></div>
       <div class="wb-kpi"><span>在线坐席</span><strong>{{ summary.online }}</strong></div>
       <div class="wb-kpi"><span>空闲可接单</span><strong>{{ summary.available }}</strong></div>
-      <div class="wb-kpi"><span>通话/占用</span><strong>{{ summary.talking }}</strong></div>
+      <div class="wb-kpi"><span>通话/占用</span><strong>{{ summary.busy }}</strong></div>
       <div class="wb-kpi"><span>暂停</span><strong>{{ summary.paused }}</strong></div>
       <div class="wb-kpi"><span>话后/冷却</span><strong>{{ summary.wrapUp }}</strong></div>
       <div class="wb-kpi"><span>今日人工应答</span><strong>{{ todaySummary.answered ?? '-' }}</strong></div>

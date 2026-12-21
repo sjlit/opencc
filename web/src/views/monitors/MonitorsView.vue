@@ -6,6 +6,7 @@ import { Microphone, Refresh } from '@element-plus/icons-vue'
 
 import { changeMonitorMode, listMonitors, stopMonitor } from '@/apis/monitors'
 import type { MonitorModeRequest, MonitorState } from '@/apis/types'
+import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
@@ -26,8 +27,10 @@ const loading = ref(false)
 const errorMessage = ref('')
 const includeFinished = ref(false)
 
+const liveMonitors = computed(() => realtime.monitorsInitialized && realtime.connected)
+
 const monitors = computed<MonitorState[]>(() => {
-  if (!realtime.monitorsInitialized) return restMonitors.value
+  if (!liveMonitors.value) return restMonitors.value
   return realtime.monitorList.filter(
     (monitor) => includeFinished.value || !['ended', 'failed'].includes(monitor.state),
   )
@@ -136,6 +139,15 @@ async function handleStop(monitor: MonitorState): Promise<void> {
 function handleCreated(): void {
   void refresh(true)
 }
+
+const fallbackPolling = usePolling(() => refresh(true), {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveMonitors.value,
+})
+watch(liveMonitors, (live) => {
+  if (!live) fallbackPolling.refresh()
+})
 
 watch(includeFinished, () => {
   void refresh()
