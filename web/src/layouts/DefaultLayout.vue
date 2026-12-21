@@ -5,16 +5,25 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import {
   ArrowLeft,
   ArrowRight,
+  Connection,
+  DataLine,
+  Document,
+  Files,
+  Guide,
   Headset,
+  List,
   Microphone,
   Monitor,
   Odometer,
+  Operation,
   Phone,
+  Share,
   SwitchButton,
   Tickets,
   User,
 } from '@element-plus/icons-vue'
 
+import ConfigReloadBanner from '@/components/ConfigReloadBanner.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRealtimeStore } from '@/stores/realtime'
 import { formatDateTime, roleLabel } from '@/utils/format'
@@ -24,7 +33,13 @@ const router = useRouter()
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
 
-const activeMenu = computed(() => (route.path.startsWith('/calls') ? '/calls' : route.path))
+const activeMenu = computed(() => {
+  if (route.path.startsWith('/calls')) return '/calls'
+  if (route.path.startsWith('/config/flows')) return '/config/flows'
+  if (route.path.startsWith('/cdr/') && route.path !== '/cdr/queue-attempts') return '/cdr'
+  if (route.path.startsWith('/flow-runs/')) return '/flow-runs'
+  return route.path
+})
 
 const realtimeStatusLabel = computed(() => {
   switch (realtime.status) {
@@ -188,10 +203,60 @@ async function handleLogout(): Promise<void> {
             <template #title>监听会话</template>
           </el-menu-item>
         </template>
+        <template v-if="auth.canOperate">
+          <div v-if="!collapsed" class="menu-group-title">记录查询</div>
+          <el-menu-item index="/cdr">
+            <el-icon><Document /></el-icon>
+            <template #title>通话记录</template>
+          </el-menu-item>
+          <el-menu-item index="/cdr/queue-attempts">
+            <el-icon><List /></el-icon>
+            <template #title>排队记录</template>
+          </el-menu-item>
+          <el-menu-item index="/flow-runs">
+            <el-icon><DataLine /></el-icon>
+            <template #title>流程运行</template>
+          </el-menu-item>
+        </template>
+        <template v-if="auth.isAdmin">
+          <div v-if="!collapsed" class="menu-group-title">配置中心</div>
+          <el-menu-item index="/config/users">
+            <el-icon><User /></el-icon>
+            <template #title>用户管理</template>
+          </el-menu-item>
+          <el-menu-item index="/config/devices">
+            <el-icon><Monitor /></el-icon>
+            <template #title>设备管理</template>
+          </el-menu-item>
+          <el-menu-item index="/config/queues">
+            <el-icon><Tickets /></el-icon>
+            <template #title>队列管理</template>
+          </el-menu-item>
+          <el-menu-item index="/config/trunks">
+            <el-icon><Connection /></el-icon>
+            <template #title>Trunk 管理</template>
+          </el-menu-item>
+          <el-menu-item index="/config/inbound-routes">
+            <el-icon><Guide /></el-icon>
+            <template #title>呼入路由</template>
+          </el-menu-item>
+          <el-menu-item index="/config/outbound-routes">
+            <el-icon><Share /></el-icon>
+            <template #title>呼出路由</template>
+          </el-menu-item>
+          <el-menu-item index="/config/flows">
+            <el-icon><Operation /></el-icon>
+            <template #title>流程管理</template>
+          </el-menu-item>
+        </template>
         <div v-if="!collapsed" class="menu-group-title">系统</div>
         <el-menu-item index="/dashboard">
           <el-icon><Odometer /></el-icon>
           <template #title>系统状态</template>
+        </el-menu-item>
+        <el-menu-item v-if="auth.isAdmin" index="/audit-logs">
+          <el-icon><Files /></el-icon>
+          <template #title>审计日志</template>
         </el-menu-item>
       </el-menu>
     </el-aside>
@@ -251,6 +316,7 @@ async function handleLogout(): Promise<void> {
           :closable="false"
           class="connection-banner"
         />
+        <ConfigReloadBanner />
         <router-view />
       </el-main>
     </el-container>

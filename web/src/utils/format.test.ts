@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDateTime, formatUptime, roleLabel } from './format'
+import { formatDateTime, formatDurationMs, formatUptime, roleLabel } from './format'
 
 describe('format helpers', () => {
   it('formats uptime in days, hours, minutes and seconds', () => {
@@ -25,5 +25,12 @@ describe('format helpers', () => {
     expect(roleLabel('agent')).toBe('坐席')
     expect(roleLabel('custom')).toBe('custom')
     expect(roleLabel()).toBe('-')
+  })
+
+  it('formats durations in milliseconds', () => {
+    expect(formatDurationMs(undefined)).toBe('-')
+    expect(formatDurationMs(250)).toBe('250ms')
+    expect(formatDurationMs(1500)).toBe('1秒')
+    expect(formatDurationMs(65000)).toBe('1分05秒')
   })
 })

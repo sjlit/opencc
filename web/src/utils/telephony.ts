@@ -190,3 +190,128 @@ export function deviceStateLabel(state?: string): string {
       return state || '-'
   }
 }
+
+const CDR_STATE_LABELS: Record<string, string> = {
+  initiated: '发起中',
+  ringing: '振铃',
+  answered: '已应答',
+  bridged: '已桥接',
+  ending: '结束中',
+  ended: '已结束',
+  interrupted: '已中断',
+}
+
+const CDR_STATE_TAGS: Record<string, TagType> = {
+  initiated: 'info',
+  ringing: 'warning',
+  answered: 'primary',
+  bridged: 'success',
+  ending: 'warning',
+  ended: 'info',
+  interrupted: 'danger',
+}
+
+export function cdrStateLabel(state?: string): string {
+  if (!state) return '-'
+  return CDR_STATE_LABELS[state] ?? CALL_STATE_LABELS[state] ?? state
+}
+
+export function cdrStateTagType(state?: string): TagType {
+  if (!state) return 'info'
+  return CDR_STATE_TAGS[state] ?? CALL_STATE_TAGS[state] ?? 'info'
+}
+
+const QUEUE_RESULT_LABELS: Record<string, string> = {
+  in_progress: '排队中',
+  answered: '已接听',
+  abandoned: '已放弃',
+  timeout: '等待超时',
+  overflow: '队列溢出',
+  canceled: '已取消',
+  unavailable: '队列不可用',
+  node_restart: '节点重启',
+  error: '错误',
+  interrupted: '已中断',
+}
+
+const QUEUE_RESULT_TAGS: Record<string, TagType> = {
+  in_progress: 'warning',
+  answered: 'success',
+  abandoned: 'danger',
+  timeout: 'warning',
+  overflow: 'warning',
+  canceled: 'info',
+  unavailable: 'danger',
+  node_restart: 'danger',
+  error: 'danger',
+  interrupted: 'info',
+}
+
+export function queueResultLabel(result?: string): string {
+  if (!result) return '-'
+  return QUEUE_RESULT_LABELS[result] ?? result
+}
+
+export function queueResultTagType(result?: string): TagType {
+  if (!result) return 'info'
+  return QUEUE_RESULT_TAGS[result] ?? 'info'
+}
+
+const FLOW_RUN_STATUS_LABELS: Record<string, string> = {
+  running: '运行中',
+  waiting: '等待中',
+  handed_off: '已转交',
+  completed: '已完成',
+  fallback_failed: 'fallback 失败',
+  no_route: '无路由',
+  max_steps: '超过最大步数',
+  canceled: '已取消',
+  interrupted: '已中断',
+}
+
+const FLOW_RUN_STATUS_TAGS: Record<string, TagType> = {
+  running: 'warning',
+  waiting: 'warning',
+  handed_off: 'primary',
+  completed: 'success',
+  fallback_failed: 'danger',
+  no_route: 'danger',
+  max_steps: 'danger',
+  canceled: 'info',
+  interrupted: 'danger',
+}
+
+export function flowRunStatusLabel(status?: string): string {
+  if (!status) return '-'
+  return FLOW_RUN_STATUS_LABELS[status] ?? status
+}
+
+export function flowRunStatusTagType(status?: string): TagType {
+  if (!status) return 'info'
+  return FLOW_RUN_STATUS_TAGS[status] ?? 'info'
+}
+
+const TRUNK_MODE_LABELS: Record<string, string> = {
+  peer: 'IP 白名单',
+  register: 'FS 注册到线路',
+  remote_register: '外部网关注册到 FS',
+}
+
+export function trunkModeLabel(mode?: string): string {
+  if (!mode) return '-'
+  return TRUNK_MODE_LABELS[mode] ?? mode
+}
+
+const FLOW_RESULT_LABELS: Record<string, string> = {
+  '@success': '成功',
+  '@error': '错误',
+  '@timeout': '超时',
+  '@overflow': '溢出',
+  '@hangup': '挂机',
+  '@canceled': '取消',
+}
+
+export function flowResultLabel(result?: string): string {
+  if (!result) return '-'
+  return FLOW_RESULT_LABELS[result] ?? result
+}

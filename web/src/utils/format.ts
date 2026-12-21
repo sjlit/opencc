@@ -81,3 +81,10 @@ export function roleLabel(role?: string): string {
   if (!role) return '-'
   return ROLE_LABELS[role] ?? role
 }
+
+export function formatDurationMs(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms)) return '-'
+  const value = Math.max(0, Math.round(ms))
+  if (value < 1000) return `${value}ms`
+  return formatDuration(Math.floor(value / 1000))
+}

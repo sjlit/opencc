@@ -1,0 +1,355 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+
+import { listDevices } from '@/apis/devices'
+import { createUser, deleteUser, listUsers, updateUser } from '@/apis/users'
+import type { DeviceConfig, User } from '@/apis/types'
+import { describeError } from '@/utils/errors'
+import { runConfigWrite } from '@/utils/configMutation'
+import { formatDateTime, roleLabel } from '@/utils/format'
+
+const loading = ref(false)
+const errorMessage = ref('')
+const users = ref<User[]>([])
+const devices = ref<DeviceConfig[]>([])
+const keyword = ref('')
+const roleFilter = ref('')
+const enabledFilter = ref('')
+
+const dialogVisible = ref(false)
+const submitting = ref(false)
+const editingId = ref<number | null>(null)
+const form = reactive({
+  username: '',
+  password: '',
+  display_name: '',
+  role: 'agent',
+  primary_device_number: '',
+  acd_enabled: true,
+  enabled: true,
+  revision: 0,
+})
+
+const filteredUsers = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return users.value.filter((user) => {
+    if (roleFilter.value && user.role !== roleFilter.value) return false
+    if (enabledFilter.value === 'enabled' && !user.enabled) return false
+    if (enabledFilter.value === 'disabled' && user.enabled) return false
+    if (!kw) return true
+    return [user.username, user.display_name, user.primary_device_number]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+      .includes(kw)
+  })
+})
+
+const deviceOptions = computed(() =>
+  devices.value.filter(
+    (device) =>
+      device.enabled ||
+      (form.primary_device_number !== '' && device.number === form.primary_device_number),
+  ),
+)
+
+async function load(): Promise<void> {
+  loading.value = true
+  try {
+    const [usersResponse, devicesResponse] = await Promise.all([listUsers(), listDevices()])
+    users.value = usersResponse.users
+    devices.value = devicesResponse.devices
+    errorMessage.value = ''
+  } catch (error) {
+    errorMessage.value = describeError(error, '加载用户列表失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function resetForm(): void {
+  editingId.value = null
+  form.username = ''
+  form.password = ''
+  form.display_name = ''
+  form.role = 'agent'
+  form.primary_device_number = ''
+  form.acd_enabled = true
+  form.enabled = true
+  form.revision = 0
+}
+
+function openCreate(): void {
+  resetForm()
+  dialogVisible.value = true
+}
+
+function fillUser(user: User): void {
+  editingId.value = user.id
+  form.username = user.username
+  form.password = ''
+  form.display_name = user.display_name ?? ''
+  form.role = user.role
+  form.primary_device_number = user.primary_device_number ?? ''
+  form.acd_enabled = user.acd_enabled ?? false
+  form.enabled = user.enabled
+  form.revision = user.revision ?? 0
+}
+
+function openEdit(user: User): void {
+  fillUser(user)
+  dialogVisible.value = true
+}
+
+async function reloadCurrentUser(): Promise<void> {
+  await load()
+  if (editingId.value != null) {
+    const fresh = users.value.find((item) => item.id === editingId.value)
+    if (fresh) fillUser(fresh)
+  }
+}
+
+async function submit(): Promise<void> {
+  if (!editingId.value && !form.username.trim()) {
+    ElMessage.warning('请输入用户名')
+    return
+  }
+  if (!editingId.value && form.password.length < 8) {
+    ElMessage.warning('密码长度需为 8–72 字节')
+    return
+  }
+  if (editingId.value && form.password && form.password.length < 8) {
+    ElMessage.warning('密码长度需为 8–72 字节')
+    return
+  }
+  submitting.value = true
+  try {
+    const result = editingId.value
+      ? await runConfigWrite(
+          () =>
+            updateUser(editingId.value as number, {
+              display_name: form.display_name.trim(),
+              ...(form.password ? { password: form.password } : {}),
+              role: form.role,
+              primary_device_number: form.primary_device_number.trim(),
+              acd_enabled: form.acd_enabled,
+              enabled: form.enabled,
+              revision: form.revision,
+            }),
+          {
+            successMessage: '用户已保存',
+            fallbackError: '保存用户失败',
+            conflictMessage: '该用户已被其他人修改。加载最新数据会覆盖当前未保存的内容。',
+            onConflict: reloadCurrentUser,
+          },
+        )
+      : await runConfigWrite(
+          () =>
+            createUser({
+              username: form.username.trim(),
+              password: form.password,
+              display_name: form.display_name.trim(),
+              role: form.role,
+              primary_device_number: form.primary_device_number.trim(),
+              acd_enabled: form.acd_enabled,
+              enabled: form.enabled,
+            }),
+          {
+            successMessage: '用户已创建',
+            fallbackError: '创建用户失败',
+            onConflict: load,
+          },
+        )
+    if (result.outcome === 'saved' || result.outcome === 'pending') {
+      dialogVisible.value = false
+      await load()
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function handleDelete(user: User): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除用户 ${user.display_name || user.username}？其会话会被撤销。`,
+      '删除用户',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  const result = await runConfigWrite(() => deleteUser(user.id), {
+    successMessage: '用户已删除',
+    fallbackError: '删除用户失败',
+    onConflict: load,
+  })
+  if (result.outcome === 'saved') await load()
+}
+
+onMounted(() => {
+  void load()
+})
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <h2 class="page-title">用户管理</h2>
+      <div class="header-actions">
+        <el-button :loading="loading" :icon="Refresh" @click="load">刷新</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增用户</el-button>
+      </div>
+    </div>
+
+    <el-alert
+      v-if="errorMessage"
+      :title="errorMessage"
+      type="warning"
+      show-icon
+      :closable="false"
+      class="section"
+    />
+
+    <el-card shadow="never">
+      <div class="filters">
+        <el-input v-model="keyword" placeholder="搜索用户名 / 显示名 / 分机" clearable class="filter-input">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="roleFilter" placeholder="角色" clearable class="filter-input-sm">
+          <el-option label="管理员" value="admin" />
+          <el-option label="主管" value="supervisor" />
+          <el-option label="坐席" value="agent" />
+        </el-select>
+        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+          <el-option label="已启用" value="enabled" />
+          <el-option label="已禁用" value="disabled" />
+        </el-select>
+      </div>
+
+      <el-table :data="filteredUsers" v-loading="loading" empty-text="暂无用户">
+        <el-table-column prop="id" label="ID" width="70" />
+        <el-table-column prop="username" label="用户名" min-width="130" />
+        <el-table-column prop="display_name" label="显示名" min-width="130" />
+        <el-table-column label="角色" width="90">
+          <template #default="{ row }">{{ roleLabel(row.role) }}</template>
+        </el-table-column>
+        <el-table-column label="绑定分机" width="120">
+          <template #default="{ row }">{{ row.primary_device_number || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="ACD" width="80">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.acd_enabled ? 'success' : 'info'">
+              {{ row.acd_enabled ? '启用' : '关闭' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="80">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.enabled ? 'success' : 'danger'">
+              {{ row.enabled ? '启用' : '禁用' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近登录" width="160">
+          <template #default="{ row }">{{ formatDateTime(row.last_login_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="130" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editingId ? '编辑用户' : '新增用户'"
+      width="520px"
+      destroy-on-close
+    >
+      <el-form label-width="100px" @submit.prevent="submit">
+        <el-form-item label="用户名" required>
+          <el-input
+            v-model="form.username"
+            :disabled="editingId !== null"
+            placeholder="字母、数字、_.@+-，最长 64"
+          />
+        </el-form-item>
+        <el-form-item label="密码" :required="editingId === null">
+          <el-input
+            v-model="form.password"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            :placeholder="editingId ? '留空表示不修改密码' : '8–72 字节'"
+          />
+        </el-form-item>
+        <el-form-item label="显示名">
+          <el-input v-model="form.display_name" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="form.role" class="full-width">
+            <el-option label="管理员" value="admin" />
+            <el-option label="主管" value="supervisor" />
+            <el-option label="坐席" value="agent" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="绑定分机">
+          <el-select v-model="form.primary_device_number" clearable filterable class="full-width" placeholder="不绑定">
+            <el-option
+              v-for="device in deviceOptions"
+              :key="device.number"
+              :label="`${device.number}${device.display_name ? ` (${device.display_name})` : ''}`"
+              :value="device.number"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="ACD 坐席">
+          <el-switch v-model="form.acd_enabled" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="form.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.section {
+  margin-bottom: 16px;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.filter-input {
+  width: 240px;
+}
+
+.filter-input-sm {
+  width: 140px;
+}
+
+.full-width {
+  width: 100%;
+}
+</style>

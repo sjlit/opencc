@@ -7,7 +7,34 @@ export interface User {
   primary_device_number?: string
   acd_enabled?: boolean
   enabled: boolean
+  revision?: number
   last_login_at?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface UsersResponse {
+  users: User[]
+}
+
+export interface CreateUserRequest {
+  username: string
+  password: string
+  display_name?: string
+  role: string
+  primary_device_number?: string
+  acd_enabled?: boolean
+  enabled?: boolean
+}
+
+export interface UpdateUserRequest {
+  display_name?: string
+  password?: string
+  role?: string
+  primary_device_number?: string
+  acd_enabled?: boolean
+  enabled?: boolean
+  revision: number
 }
 
 export interface TokenResponse {
@@ -188,6 +215,28 @@ export interface DevicesResponse {
   devices: DeviceConfig[]
 }
 
+export interface CreateDeviceRequest {
+  number: string
+  display_name?: string
+  password: string
+  call_timeout: number
+  user_context: string
+  caller_id_name?: string
+  caller_id_number?: string
+  enabled?: boolean
+}
+
+export interface UpdateDeviceRequest {
+  display_name?: string
+  password?: string
+  call_timeout: number
+  user_context: string
+  caller_id_name?: string
+  caller_id_number?: string
+  enabled?: boolean
+  revision: number
+}
+
 // ---------------------------------------------------------------------------
 // Queues
 // ---------------------------------------------------------------------------
@@ -220,6 +269,25 @@ export interface QueueDefinition {
 
 export interface QueuesResponse {
   queues: QueueDefinition[]
+}
+
+export interface QueueWriteRequest {
+  name: string
+  strategy: string
+  max_wait_seconds: number
+  ring_timeout_seconds: number
+  retry_delay_seconds: number
+  wrap_up_seconds: number
+  max_waiting_calls: number
+  service_level_target_seconds: number
+  moh: string
+  tts_engine: string
+  tts_voice: string
+  announce_template: string
+  announce_interval_seconds: number
+  enabled: boolean
+  members?: QueueMember[]
+  revision?: number
 }
 
 export interface QueueAgentCounts {
@@ -483,4 +551,489 @@ export interface QueueWaitingCall {
   direction?: string
   enqueued_at: string
   max_wait_seconds: number
+}
+
+// ---------------------------------------------------------------------------
+// Trunks
+// ---------------------------------------------------------------------------
+
+export type TrunkMode = 'peer' | 'register' | 'remote_register'
+
+export interface Trunk {
+  domain: string
+  name: string
+  trunk_mode: TrunkMode | string
+  profile: string
+  gateway_name?: string
+  proxy?: string
+  transport: string
+  username?: string
+  password_set: boolean
+  from_domain?: string
+  from_user?: string
+  register_user?: string
+  register_password_set: boolean
+  caller_id_name?: string
+  caller_id_number?: string
+  expire_seconds: number
+  retry_seconds: number
+  codec_prefs?: string
+  enabled: boolean
+  revision: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface TrunksResponse {
+  trunks: Trunk[]
+}
+
+export interface TrunkWriteRequest {
+  name: string
+  trunk_mode: string
+  profile?: string
+  gateway_name?: string
+  proxy?: string
+  transport?: string
+  username?: string
+  password?: string
+  from_domain?: string
+  from_user?: string
+  register_user?: string
+  register_password?: string
+  caller_id_name?: string
+  caller_id_number?: string
+  expire_seconds?: number
+  retry_seconds?: number
+  codec_prefs?: string
+  enabled?: boolean
+  revision?: number
+}
+
+export interface TrunkState {
+  domain: string
+  name: string
+  trunk_mode: string
+  enabled: boolean
+  register_user?: string
+  registered?: boolean
+  registration?: DeviceRegistration
+  gateway_name?: string
+  node?: string
+  gateway_status?: string
+  error?: string
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+export interface InboundRoute {
+  domain: string
+  destination: string
+  flow_id: string
+  flow_version: number
+  enabled: boolean
+  revision: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface InboundRoutesResponse {
+  routes: InboundRoute[]
+}
+
+export interface InboundRouteWriteRequest {
+  destination: string
+  flow_id: string
+  flow_version: number
+  enabled?: boolean
+  revision?: number
+}
+
+export interface OutboundRoute {
+  domain: string
+  name: string
+  priority: number
+  match_prefix: string
+  strip_digits: number
+  prepend?: string
+  trunk_name: string
+  caller_id_mode: string
+  caller_id_number?: string
+  enabled: boolean
+  revision: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface OutboundRoutesResponse {
+  routes: OutboundRoute[]
+}
+
+export interface OutboundRouteWriteRequest {
+  name: string
+  priority: number
+  match_prefix: string
+  strip_digits: number
+  prepend?: string
+  trunk_name: string
+  caller_id_mode: string
+  caller_id_number?: string
+  enabled?: boolean
+  revision?: number
+}
+
+// ---------------------------------------------------------------------------
+// Flows
+// ---------------------------------------------------------------------------
+
+export interface FlowIssue {
+  node_id?: string
+  code: string
+  message: string
+}
+
+export interface FlowVariableDef {
+  name: string
+  type?: string
+  default?: unknown
+}
+
+export interface FlowExportDef {
+  variable: string
+  name: string
+}
+
+export interface FlowTransition {
+  result: string
+  next: string
+}
+
+export interface FlowNodeDef {
+  id: string
+  title?: string
+  runnable: string
+  arguments?: unknown
+  transitions?: FlowTransition[]
+}
+
+export interface FlowDefinition {
+  id: string
+  domain?: string
+  name: string
+  version?: number
+  start: string
+  fallback?: string
+  variables?: FlowVariableDef[]
+  exports?: FlowExportDef[]
+  nodes: FlowNodeDef[]
+}
+
+export interface FlowWriteRequest {
+  flow_id?: string
+  name?: string
+  start: string
+  fallback?: string
+  variables?: FlowVariableDef[]
+  exports?: FlowExportDef[]
+  nodes: FlowNodeDef[]
+}
+
+export interface FlowSummary {
+  flow_id: string
+  name: string
+  latest_version: number
+  active_version: number
+  updated_at?: string
+}
+
+export interface FlowsResponse {
+  flows: FlowSummary[]
+}
+
+export interface FlowVersionInfo {
+  domain: string
+  flow_id: string
+  name: string
+  version: number
+  active: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface FlowVersionsResponse {
+  flow_id: string
+  versions: FlowVersionInfo[]
+}
+
+export interface FlowVersion {
+  domain: string
+  flow_id: string
+  name: string
+  version: number
+  active: boolean
+  definition: FlowDefinition
+  warnings?: FlowIssue[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface FlowValidateResponse {
+  flow_id: string
+  valid: boolean
+  errors: FlowIssue[]
+  warnings: FlowIssue[]
+}
+
+// ---------------------------------------------------------------------------
+// CDR
+// ---------------------------------------------------------------------------
+
+export interface CDRCall {
+  node: string
+  call_id: string
+  domain: string
+  direction?: string
+  caller?: string
+  callee?: string
+  caller_device_number?: string
+  last_agent_user_id?: number
+  last_agent_username?: string
+  last_agent_device_number?: string
+  last_queue_name?: string
+  state: string
+  end_reason?: string
+  started_at?: string
+  answered_at?: string
+  first_agent_answered_at?: string
+  hangup_at?: string
+  bill_seconds: number
+  agent_talk_seconds: number
+  queue_wait_seconds: number
+  transfer_count: number
+  hangup_cause?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CDRLeg {
+  node: string
+  call_id: string
+  leg_id: string
+  domain?: string
+  device_number?: string
+  user_id?: number
+  leg_role?: string
+  trunk_name?: string
+  gateway_name?: string
+  direction?: string
+  state: string
+  queue_attempt_id?: string
+  queue_name?: string
+  recording_id?: string
+  primary?: boolean
+  started_at?: string
+  answered_at?: string
+  bridged_at?: string
+  hangup_at?: string
+  bill_seconds: number
+  hangup_cause?: string
+}
+
+export interface CDRQueueAttempt {
+  id: string
+  domain: string
+  node: string
+  call_id: string
+  queue_name: string
+  enqueued_at?: string
+  dequeued_at?: string
+  wait_seconds: number
+  max_wait_seconds: number
+  service_level_target_seconds: number
+  result: string
+  answered_leg_id?: string
+  answered_device_number?: string
+  answered_user_id?: number
+  finished: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CDRFlow {
+  node: string
+  run_id?: string
+  flow_id?: string
+  flow_version?: number
+  flow_node_id: string
+  title?: string
+  runnable?: string
+  arguments?: unknown
+  result?: string
+  error?: string
+  started_at?: string
+  ended_at?: string
+}
+
+export interface CDRCallDetail {
+  call: CDRCall
+  legs: CDRLeg[]
+  queue_attempts: CDRQueueAttempt[]
+  flows: CDRFlow[]
+}
+
+export interface CDRCallListQuery {
+  node?: string
+  caller?: string
+  callee?: string
+  caller_device_number?: string
+  last_agent_device_number?: string
+  last_agent_user_id?: number
+  state?: string
+  end_reason?: string
+  direction?: string
+  from?: string
+  to?: string
+  limit?: number
+  offset?: number
+}
+
+export interface CDRCallListResponse {
+  items: CDRCall[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface CDRQueueAttemptQuery {
+  node?: string
+  queue_name?: string
+  result?: string
+  device_number?: string
+  user_id?: number
+  from?: string
+  to?: string
+  limit?: number
+  offset?: number
+}
+
+export interface CDRQueueAttemptListResponse {
+  items: CDRQueueAttempt[]
+  total: number
+  limit: number
+  offset: number
+}
+
+// ---------------------------------------------------------------------------
+// Flow runs
+// ---------------------------------------------------------------------------
+
+export interface FlowRunFrame {
+  flow_id?: string
+  flow_version?: number
+  return_node?: string
+  current_node?: string
+  variables?: Record<string, string>
+  started_at?: string
+}
+
+export interface FlowRun {
+  id: string
+  domain: string
+  node: string
+  call_id: string
+  leg_id: string
+  flow_id: string
+  flow_version: number
+  status: string
+  current_node: string
+  wait_kind?: string
+  wait_data?: string
+  deadline_at?: string
+  variables?: Record<string, string>
+  frames?: FlowRunFrame[]
+  end_reason?: string
+  duration_ms?: number
+  started_at: string
+  updated_at?: string
+  ended_at?: string
+}
+
+export interface FlowRunStep {
+  id: string
+  run_id: string
+  seq: number
+  node_id: string
+  title?: string
+  runnable: string
+  arguments?: string
+  result: string
+  error?: string
+  started_at: string
+  ended_at: string
+}
+
+export interface FlowRunDetail {
+  run: FlowRun
+  steps: FlowRunStep[]
+}
+
+export interface FlowRunStats {
+  flow_id: string
+  flow_version: number
+  status: string
+  count: number
+  avg_duration_ms: number
+  max_duration_ms: number
+}
+
+export interface FlowRunListQuery {
+  call_id?: string
+  flow_id?: string
+  status?: string
+  limit?: number
+}
+
+export interface FlowRunStatsQuery {
+  flow_id?: string
+  status?: string
+  from?: string
+  to?: string
+}
+
+// ---------------------------------------------------------------------------
+// Audit logs
+// ---------------------------------------------------------------------------
+
+export interface AuditLog {
+  id: number
+  request_id: string
+  user_id: number
+  username: string
+  domain: string
+  method: string
+  path: string
+  status: number
+  remote_addr: string
+  user_agent: string
+  duration_ms: number
+  created_at: string
+}
+
+export interface AuditLogQuery {
+  from?: string
+  to?: string
+  username?: string
+  method?: string
+  path?: string
+  limit?: number
+  offset?: number
+}
+
+export interface AuditLogsResponse {
+  logs: AuditLog[]
+  total: number
+  limit: number
+  offset: number
 }

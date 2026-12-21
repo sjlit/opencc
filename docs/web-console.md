@@ -3,7 +3,7 @@
 opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下，构建产物通过
 `go:embed` 内嵌进 opencc 二进制，由 opencc 自己在 `/console/` 提供。
 
-当前已包含（阶段 0 + 阶段 1）：
+当前已包含（阶段 0 + 阶段 1 + 阶段 2）：
 
 - 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
   系统状态页，开发、单测、CI、单二进制构建链路；
@@ -20,15 +20,33 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   - `/monitors` 监听会话：创建（按分机或 Call ID）、模式切换
     （listen / whisper / barge）、停止、包含最近结束会话。
 
-CDR、配置管理、Flow 编辑等页面在后续阶段加入。
+阶段 2 新增：
+
+- 记录查询（admin / supervisor）：
+  - `/cdr` 通话记录：时间范围/节点/方向/状态/号码/坐席等筛选与分页；
+  - `/cdr/:node/:callId` 通话记录详情：主单、leg、排队尝试、流程执行；
+  - `/cdr/queue-attempts` 排队记录：时间/节点/队列/结果/接听分机筛选与分页；
+  - `/flow-runs` 流程运行：最近 N 条查询与运行统计；
+  - `/flow-runs/:runId` 流程运行详情：状态、变量、节点执行步骤；
+- 配置中心（仅 admin）：
+  - `/config/users` 用户管理：CRUD、角色、绑定分机、ACD/启用状态、改密；
+  - `/config/devices` 设备管理：CRUD、SIP 密码（编辑留空保留）、注册状态；
+  - `/config/queues` 队列管理：完整参数与成员/Penalty 编辑（保存时提交完整定义）；
+  - `/config/trunks` Trunk 管理：peer/register/remote_register 动态表单、状态查询；
+  - `/config/inbound-routes` 呼入路由：destination + 流程/版本 + enabled；
+  - `/config/outbound-routes` 呼出路由：前缀/位数/trunk/主叫模式配置；
+  - `/config/flows`、`/config/flows/:flowId` 流程管理：JSON 编辑（CodeMirror 6）、
+    dry-run 校验、保存新版本、发布/回滚、版本查看；
+- 系统：`/audit-logs` 审计日志筛选、分页与详情抽屉（仅 admin）。
 
 默认落地页：admin / supervisor 进入 `/realtime`，agent 进入 `/dashboard`
-（运营页面仅 admin 和 supervisor 可见）。
+（运营页面仅 admin 和 supervisor 可见；配置中心和审计日志仅 admin 可见）。
 
 ## 技术栈
 
 - Vue 3 + TypeScript + Vite
 - Element Plus + `@element-plus/icons-vue`
+- CodeMirror 6（流程 JSON 编辑）
 - Pinia + Vue Router + Axios
 - Vitest + Vue Test Utils + jsdom
 - ESLint 9 flat config + `vue-tsc`
@@ -178,12 +196,14 @@ web/src/
 ├─ apis/          # request.ts、session.ts、按业务域拆分的 API 模块与类型
 ├─ realtime/      # WS 协议解析、重连客户端、状态归并纯函数、订阅频道常量
 ├─ composables/   # usePolling、useNow 等组合式工具
-├─ stores/        # Pinia store（auth、realtime）
+├─ stores/        # Pinia store（auth、realtime、configStatus）
 ├─ router/        # 路由表 + 守卫 + meta.title / meta.roles
 ├─ layouts/       # DefaultLayout（侧边栏分组、WS 状态徽标、断线提示、改密、退出）
-├─ views/         # 页面，按功能域分目录（realtime/agents/queues/calls/monitors/...）
-├─ components/    # 可跨页面复用的组件（MonitorCreateDialog）
-├─ utils/         # 格式化、状态标签、错误码文案等纯函数
+├─ views/         # 页面，按功能域分目录（realtime/agents/queues/calls/monitors/
+│                 #   cdr/flow-runs/config/audit/...）
+├─ components/    # 可跨页面复用的组件（MonitorCreateDialog、JsonEditor、
+│                 #   ConfigReloadBanner）
+├─ utils/         # 格式化、状态标签、错误码文案、时间范围、配置写入/错误分类等纯函数
 └─ styles/        # 全局样式
 ```
 
@@ -201,8 +221,31 @@ web/src/
 8. 补充 Vitest 单测；涉及后端新接口时同步更新 `docs/api.md`。
 
 错误提示统一使用 `web/src/utils/errors.ts` 的 `describeError`（优先映射常见
-业务错误码为中文文案，未命中时回退后端 `message`）。后续阶段需要特别处理
-`409 CONFIG_VERSION_CONFLICT` 与 `503 CONFIG_APPLIED_RELOAD_PENDING`。
+业务错误码为中文文案，未命中时回退后端 `message`）。
+
+### 配置写入约定（阶段 2）
+
+配置类写操作统一使用 `web/src/utils/configMutation.ts` 的 `runConfigWrite`：
+
+- 更新接口必须携带 `revision`（用户为 `USER_REVISION_CONFLICT`，其他配置为
+  `CONFIG_REVISION_CONFLICT` / `CONFIG_VERSION_CONFLICT`）。收到冲突时**不自动重试**，
+  弹窗询问是否加载最新数据；确认后调用 `onConflict` 刷新列表/表单并覆盖未保存内容；
+- `503 CONFIG_APPLIED_RELOAD_PENDING` 表示配置已经落库、只是配置快照/gateway/队列
+  后台生效中：按已提交处理，不重复提交；`configStatus` store 标记 pending，并在布局
+  顶部显示恢复横幅，每 2 秒轮询 `/system/config/status` 直到 `stale`、
+  `recovery_pending`、`consecutive_failures` 恢复；错误时保留错误信息继续重试；
+- 队列 `PUT` 是完整替换且省略 `members` 会清空成员，因此队列表单始终提交完整字段
+  和成员列表；
+- 流程创建/发布/回滚也可能触发配置快照 pending，同样走上述处理。
+
+已知限制（阶段 2）：
+
+- `GET /flow-runs` 只支持 `limit`，不支持分页 offset/total，页面按“最近 N 条”展示；
+- 流程编辑目前是 JSON 模式（校验错误列表展示，不支持点击定位节点；可视化画布在阶段 3）；
+- 录音只在 CDR leg 中展示 `recording_id` 占位，播放/下载接口在阶段 4；
+- 队列列表响应不包含更新时间；配置冲突加载最新数据会覆盖当前表单未保存内容；
+- CDR 列表筛选不包含队列名，队列维度请使用排队记录页；CDR 详情路由需要带
+  `node` 参数以避免 `CDR_AMBIGUOUS`。
 
 ## 常见问题
 
