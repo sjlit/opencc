@@ -104,6 +104,12 @@ auth:
     burst: 5
   # 仅在 users 表为空时创建首个管理员；创建后请删除整个 bootstrap 配置段，或改用
   # OPENCC_BOOTSTRAP_PASSWORD。表非空时该配置会被忽略。
+  console_cookie:
+    # auto = TLS 或可信代理 X-Forwarded-Proto=https 时加 Secure；也可显式 true/false。
+    secure: auto
+    # 控制台 Cookie 轮换/登出的 Origin 白名单；反代改写 Host 时配置公网 Origin，
+    # 或保留 Host 头/由可信代理传 X-Forwarded-Host。
+    allowed_origins: []
   bootstrap:
     domain: "default"
     username: "admin"
@@ -131,6 +137,10 @@ recording:
   # root 必须是 API 进程可读的共享目录（NFS/对象存储挂载），否则只能看到 id。
   enabled: false
   root: "/var/lib/opencc/recordings"
+  # 录音文件与元数据保留时长；0 关闭清理（默认关闭，避免误删）。
+  retention: 0s
+  # 清理任务执行间隔。
+  purge_interval: 1h
 
 cdr:
   # 超过该时长仍为 in_progress 的记录进入清理流程；清理前会用 ESL 核对通道。
@@ -140,6 +150,10 @@ cdr:
   # finished flow_runs / flow_run_steps 保留时长；0 关闭清理。
   flow_run_retention: 168h
   flow_run_purge_interval: 1h
+  # CDR calls/legs/queue_attempts/flows 保留时长；0 关闭清理。
+  call_retention: 0s
+  call_purge_interval: 1h
+  purge_batch_size: 1000
   # 异步 writer 参数；全部可省略，省略时使用下列默认值。
   writer:
     queue_size: 4096
@@ -150,3 +164,12 @@ cdr:
     max_pending_records: 50000
     # 单次 flush 最多写入的记录数。
     max_flush_records: 500
+
+reports:
+  # 报表按小时/天分桶使用的时区；留空使用服务器本地时区。
+  timezone: ""
+  # 坐席状态历史保留时长；0 关闭清理。
+  agent_state_retention: 0s
+  agent_state_purge_interval: 1h
+  # 运行时坐席状态采样间隔，决定状态时长的采样精度（默认 1s，范围 100ms~1h）。
+  agent_state_sample_interval: 1s

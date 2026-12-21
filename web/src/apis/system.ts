@@ -2,6 +2,7 @@ import { http } from './request'
 import type {
   ConfigReloadResponse,
   ConfigStatus,
+  RetentionStatusResponse,
   SystemNodesResponse,
   SystemStatus,
   VersionResponse,
@@ -22,6 +23,10 @@ export async function getSystemNodes(): Promise<SystemNodesResponse> {
 
 export function getConfigStatus(): Promise<ConfigStatus> {
   return http.get<ConfigStatus>('/system/config/status')
+}
+
+export function getRetentionStatus(): Promise<RetentionStatusResponse> {
+  return http.get<RetentionStatusResponse>('/system/retention/status')
 }
 
 export function requestConfigReload(): Promise<ConfigReloadResponse> {

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Microphone, Refresh } from '@element-plus/icons-vue'
 
 import { changeMonitorMode, listMonitors, stopMonitor } from '@/apis/monitors'
 import type { MonitorModeRequest, MonitorState } from '@/apis/types'
+import { REALTIME_CHANNELS } from '@/realtime/channels'
+import { useRealtimeStore } from '@/stores/realtime'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
-import { usePolling } from '@/composables/usePolling'
 import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 import {
@@ -18,11 +19,19 @@ import {
 } from '@/utils/telephony'
 
 const router = useRouter()
+const realtime = useRealtimeStore()
 
-const monitors = ref<MonitorState[]>([])
+const restMonitors = ref<MonitorState[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 const includeFinished = ref(false)
+
+const monitors = computed<MonitorState[]>(() => {
+  if (!realtime.monitorsInitialized) return restMonitors.value
+  return realtime.monitorList.filter(
+    (monitor) => includeFinished.value || !['ended', 'failed'].includes(monitor.state),
+  )
+})
 const createVisible = ref(false)
 const actionLoading = ref<Record<string, boolean>>({})
 
@@ -63,7 +72,7 @@ async function refresh(silent = false): Promise<void> {
   try {
     const response = await listMonitors(includeFinished.value)
     if (seq !== requestSeq) return
-    monitors.value = response.monitors
+    restMonitors.value = response.monitors
     errorMessage.value = ''
   } catch (error) {
     if (seq !== requestSeq) return
@@ -132,15 +141,13 @@ watch(includeFinished, () => {
   void refresh()
 })
 
-usePolling(
-  async () => {
-    await refresh(true)
-  },
-  { intervalMs: 2000, immediate: false },
-)
-
 onMounted(() => {
+  realtime.ensureSubscription(REALTIME_CHANNELS.monitors.id, REALTIME_CHANNELS.monitors.spec)
   void refresh()
+})
+
+onBeforeUnmount(() => {
+  realtime.releaseSubscription(REALTIME_CHANNELS.monitors.id)
 })
 </script>
 

@@ -46,8 +46,20 @@ const queueError = computed(() =>
 const restAgents = ref<AgentState[]>([])
 const queues = ref<QueueDefinition[]>([])
 const queueStates = ref<Record<string, QueueState>>({})
-const activeCallTotal = ref<number | null>(null)
-const activeMonitorCount = ref<number | null>(null)
+const restActiveCallTotal = ref<number | null>(null)
+const restActiveMonitorCount = ref<number | null>(null)
+const liveCallsActive = computed(() => realtime.callsInitialized && realtime.connected)
+const liveMonitorsActive = computed(() => realtime.monitorsInitialized && realtime.connected)
+const activeCallTotal = computed(() =>
+  liveCallsActive.value ? realtime.callList.length : restActiveCallTotal.value,
+)
+const activeMonitorCount = computed(() =>
+  liveMonitorsActive.value
+    ? realtime.monitorList.filter((item) =>
+        ['starting', 'originating', 'active', 'ending'].includes(item.state),
+      ).length
+    : restActiveMonitorCount.value,
+)
 
 let queuesSeq = 0
 let queueStateSeq = 0
@@ -240,17 +252,26 @@ async function pollQueueData(): Promise<void> {
 
 async function refreshCounts(): Promise<void> {
   const seq = ++countsSeq
+  const needCalls = !liveCallsActive.value
+  const needMonitors = !liveMonitorsActive.value
+  if (!needCalls && !needMonitors) {
+    countsError.value = ''
+    return
+  }
   const [callsResult, monitorsResult] = await Promise.allSettled([
-    listCalls({ limit: 1 }),
-    listMonitors(false),
+    needCalls ? listCalls({ limit: 1 }) : Promise.resolve(null),
+    needMonitors ? listMonitors(false) : Promise.resolve(null),
   ])
   if (seq !== countsSeq) return
   const failed: string[] = []
-  if (callsResult.status === 'fulfilled') activeCallTotal.value = callsResult.value.total
-  else failed.push('活跃通话')
-  if (monitorsResult.status === 'fulfilled') {
-    activeMonitorCount.value = monitorsResult.value.monitors.length
-  } else {
+  if (needCalls && callsResult.status === 'fulfilled' && callsResult.value) {
+    restActiveCallTotal.value = callsResult.value.total
+  } else if (needCalls) {
+    failed.push('活跃通话')
+  }
+  if (needMonitors && monitorsResult.status === 'fulfilled' && monitorsResult.value) {
+    restActiveMonitorCount.value = monitorsResult.value.monitors.length
+  } else if (needMonitors) {
     failed.push('活跃监听')
   }
   if (failed.length === 0) {
@@ -275,7 +296,14 @@ async function refreshAll(): Promise<void> {
 }
 
 usePolling(pollQueueData, { intervalMs: 3000 })
-usePolling(refreshCounts, { intervalMs: 5000 })
+const countsPolling = usePolling(refreshCounts, {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveCallsActive.value || !liveMonitorsActive.value,
+})
+watch([liveCallsActive, liveMonitorsActive], ([callsLive, monitorsLive]) => {
+  if (!callsLive || !monitorsLive) countsPolling.refresh()
+})
 
 watch(
   () => realtime.callEventSeq,
@@ -288,6 +316,8 @@ onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.agents.id, REALTIME_CHANNELS.agents.spec)
   realtime.ensureSubscription(REALTIME_CHANNELS.waiting.id, REALTIME_CHANNELS.waiting.spec)
   realtime.ensureSubscription(REALTIME_CHANNELS.callEvents.id, REALTIME_CHANNELS.callEvents.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.monitors.id, REALTIME_CHANNELS.monitors.spec)
   void loadRestAgents()
 })
 
@@ -295,6 +325,8 @@ onBeforeUnmount(() => {
   realtime.releaseSubscription(REALTIME_CHANNELS.agents.id)
   realtime.releaseSubscription(REALTIME_CHANNELS.waiting.id)
   realtime.releaseSubscription(REALTIME_CHANNELS.callEvents.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.calls.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.monitors.id)
 })
 </script>
 

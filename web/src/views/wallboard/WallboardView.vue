@@ -1,0 +1,479 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import dayjs from 'dayjs'
+import { Back, FullScreen } from '@element-plus/icons-vue'
+
+import { getCallReport, getQueueReport } from '@/apis/reports'
+import type { CallReport, QueueReport } from '@/apis/reports'
+import { useNow } from '@/composables/useNow'
+import { usePolling } from '@/composables/usePolling'
+import { REALTIME_CHANNELS } from '@/realtime/channels'
+import { useRealtimeStore } from '@/stores/realtime'
+import { formatDuration, secondsSince } from '@/utils/format'
+
+const route = useRoute()
+const router = useRouter()
+const realtime = useRealtimeStore()
+const now = useNow(1000)
+
+const queueFilter = computed(() => {
+  const raw = String(route.query.queues ?? '')
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+})
+const allowedQueue = (name?: string): boolean => {
+  if (queueFilter.value.length === 0) return true
+  return Boolean(name && queueFilter.value.includes(name))
+}
+
+const callSummary = ref<CallReport | null>(null)
+const queueSummary = ref<QueueReport | null>(null)
+const summaryError = ref('')
+
+const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+
+const activeCallList = computed(() => realtime.callList)
+const waitingCalls = computed(() =>
+  realtime.waitingList.filter((call) => allowedQueue(call.queue_name)),
+)
+const agents = computed(() => realtime.agentList)
+const activeMonitors = computed(() =>
+  realtime.monitorList.filter((item) =>
+    ['starting', 'originating', 'active', 'ending'].includes(item.state),
+  ),
+)
+
+const summary = computed(() => {
+  const loggedIn = agents.value.filter((item) => item.acd_state !== 'logged_out')
+  const available = loggedIn.filter((item) => item.acd_state === 'available')
+  const paused = loggedIn.filter((item) => item.acd_state === 'paused')
+  const wrapUp = loggedIn.filter((item) => item.acd_state === 'wrap_up')
+  const talking = loggedIn.filter((item) => item.acd_state === 'available' && item.assignment)
+  return {
+    online: loggedIn.length,
+    available: available.length,
+    paused: paused.length,
+    wrapUp: wrapUp.length,
+    talking: talking.length,
+    waiting: waitingCalls.value.length,
+    calls: activeCallList.value.length,
+    monitors: activeMonitors.value.length,
+  }
+})
+
+const longestWaitingSeconds = computed(() => {
+  if (waitingCalls.value.length === 0) return 0
+  return Math.max(...waitingCalls.value.map((call) => secondsSince(call.enqueued_at, now.value)))
+})
+
+const waitProgress = (enqueuedAt: string, maxWaitSeconds: number): number => {
+  if (!maxWaitSeconds || maxWaitSeconds <= 0) return 0
+  return Math.min(100, Math.round((secondsSince(enqueuedAt, now.value) / maxWaitSeconds) * 100))
+}
+
+const STATE_LABELS: Record<string, string> = {
+  logged_out: '未登录',
+  available: '空闲',
+  paused: '暂停',
+  wrap_up: '话后/冷却',
+}
+
+function agentStateLabel(acdState: string): string {
+  return STATE_LABELS[acdState] ?? acdState
+}
+
+function agentStatusClass(acdState: string, hasAssignment: boolean): string {
+  if (acdState === 'logged_out') return 'offline'
+  if (acdState === 'paused') return 'paused'
+  if (acdState === 'wrap_up') return 'wrapup'
+  if (hasAssignment) return 'busy'
+  return 'available'
+}
+
+function agentAssignmentLabel(assignment?: { call_id?: string; queue_name?: string }): string {
+  if (!assignment) return ''
+  return assignment.queue_name ? `队列 ${assignment.queue_name}` : '通话中'
+}
+
+const todaySummary = computed(() => {
+  const queue = queueSummary.value?.summary
+  const calls = callSummary.value?.summary
+  return {
+    answered: calls?.answered ?? null,
+    offered: queue?.offered ?? null,
+    sla: queue?.service_level_pct ?? null,
+    abandon: queue?.abandonment_rate_pct ?? null,
+  }
+})
+
+async function loadSummary(): Promise<void> {
+  const from = dayjs().startOf('day')
+  const to = dayjs().add(1, 'second')
+  const base = { from: from.toISOString(), to: to.toISOString(), tz: browserTimezone }
+  try {
+    const [calls, queues] = await Promise.all([
+      getCallReport({ ...base, interval: 'hour' }),
+      getQueueReport({ ...base, interval: 'hour' }),
+    ])
+    callSummary.value = calls
+    queueSummary.value = queues
+    summaryError.value = ''
+  } catch {
+    summaryError.value = '今日累计数据刷新失败，显示上次值'
+  }
+}
+
+function enterFullscreen(): void {
+  const element = document.documentElement
+  if (element.requestFullscreen) {
+    void element.requestFullscreen().catch(() => undefined)
+  }
+}
+
+function leave(): void {
+  void router.push({ name: 'realtime' })
+}
+
+usePolling(loadSummary, { intervalMs: 30000 })
+
+watch(
+  () => realtime.agentList,
+  () => undefined,
+)
+
+onMounted(() => {
+  realtime.start()
+  realtime.ensureSubscription(REALTIME_CHANNELS.agents.id, REALTIME_CHANNELS.agents.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.waiting.id, REALTIME_CHANNELS.waiting.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.monitors.id, REALTIME_CHANNELS.monitors.spec)
+  void loadSummary()
+})
+
+onBeforeUnmount(() => {
+  realtime.releaseSubscription(REALTIME_CHANNELS.agents.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.waiting.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.calls.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.monitors.id)
+  realtime.stop()
+})
+</script>
+
+<template>
+  <div class="wallboard">
+    <header class="wb-header">
+      <div class="wb-title">
+        <span class="wb-dot" :class="{ connected: realtime.connected }" />
+        <h1>值班大屏</h1>
+        <span class="wb-time">{{ dayjs(now).format('YYYY-MM-DD HH:mm:ss') }}</span>
+      </div>
+      <div class="wb-actions">
+        <span v-if="!realtime.connected" class="wb-disconnected">实时连接已断开，数据可能过期</span>
+        <el-button size="small" :icon="FullScreen" @click="enterFullscreen">全屏</el-button>
+        <el-button size="small" :icon="Back" @click="leave">返回控制台</el-button>
+      </div>
+    </header>
+
+    <el-alert v-if="summaryError" :title="summaryError" type="warning" :closable="false" class="wb-alert" />
+
+    <section class="wb-kpis">
+      <div class="wb-kpi"><span>当前等待</span><strong>{{ summary.waiting }}</strong></div>
+      <div class="wb-kpi highlight"><span>最长等待</span><strong>{{ formatDuration(longestWaitingSeconds) }}</strong></div>
+      <div class="wb-kpi"><span>活跃通话</span><strong>{{ summary.calls }}</strong></div>
+      <div class="wb-kpi"><span>在线坐席</span><strong>{{ summary.online }}</strong></div>
+      <div class="wb-kpi"><span>空闲可接单</span><strong>{{ summary.available }}</strong></div>
+      <div class="wb-kpi"><span>通话/占用</span><strong>{{ summary.talking }}</strong></div>
+      <div class="wb-kpi"><span>暂停</span><strong>{{ summary.paused }}</strong></div>
+      <div class="wb-kpi"><span>话后/冷却</span><strong>{{ summary.wrapUp }}</strong></div>
+      <div class="wb-kpi"><span>今日人工应答</span><strong>{{ todaySummary.answered ?? '-' }}</strong></div>
+      <div class="wb-kpi"><span>今日队列进入</span><strong>{{ todaySummary.offered ?? '-' }}</strong></div>
+      <div class="wb-kpi"><span>今日 SLA</span><strong>{{ todaySummary.sla != null ? `${todaySummary.sla}%` : '-' }}</strong></div>
+      <div class="wb-kpi"><span>今日放弃率</span><strong>{{ todaySummary.abandon != null ? `${todaySummary.abandon}%` : '-' }}</strong></div>
+    </section>
+
+    <section class="wb-main">
+      <div class="wb-panel">
+        <h2>排队电话（{{ waitingCalls.length }}）</h2>
+        <div class="wb-scroll">
+          <div v-if="waitingCalls.length === 0" class="wb-empty">当前没有排队电话</div>
+          <div v-for="call in waitingCalls" :key="call.call_id" class="wb-waiting-row">
+            <div class="wb-waiting-top">
+              <span class="wb-queue">{{ call.queue_name }}</span>
+              <span class="wb-caller">{{ call.caller || call.call_id }}</span>
+              <span class="wb-wait-time">{{ formatDuration(secondsSince(call.enqueued_at, now)) }}</span>
+            </div>
+            <div class="wb-progress"><div class="wb-progress-bar" :style="{ width: `${waitProgress(call.enqueued_at, call.max_wait_seconds)}%` }" /></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wb-panel">
+        <h2>坐席状态（{{ agents.length }}）</h2>
+        <div class="wb-agent-grid">
+          <div
+            v-for="agent in agents"
+            :key="agent.user_id"
+            class="wb-agent"
+            :class="agentStatusClass(agent.acd_state, Boolean(agent.assignment))"
+          >
+            <div class="wb-agent-name">{{ agent.display_name || agent.username || `#${agent.user_id}` }}</div>
+            <div class="wb-agent-state">
+              {{ agentStateLabel(agent.acd_state) }}
+              <template v-if="agent.pause_reason"> · {{ agent.pause_reason }}</template>
+            </div>
+            <div class="wb-agent-meta">
+              {{ agent.current_device_number || '-' }}
+              <template v-if="agent.registered"> · 已注册</template>
+            </div>
+            <div v-if="agent.assignment" class="wb-agent-assign">
+              {{ agentAssignmentLabel(agent.assignment) }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wb-panel">
+        <h2>活跃通话（{{ activeCallList.length }}）· 监听 {{ summary.monitors }}</h2>
+        <div class="wb-scroll">
+          <div v-if="activeCallList.length === 0" class="wb-empty">当前没有活跃通话</div>
+          <div v-for="call in activeCallList" :key="`${call.node}:${call.call_id}`" class="wb-call-row">
+            <span class="wb-caller">{{ call.caller || '-' }} → {{ call.callee || '-' }}</span>
+            <span class="wb-call-meta">{{ call.node }} · {{ call.state }} · {{ formatDuration(secondsSince(call.started_at, now)) }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.wallboard {
+  min-height: 100vh;
+  background: #10151f;
+  color: #e6edf7;
+  padding: 16px 20px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wb-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wb-title h1 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: 2px;
+}
+
+.wb-time {
+  color: #8fa3bf;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #f56c6c;
+}
+
+.wb-dot.connected {
+  background: #67c23a;
+}
+
+.wb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-disconnected {
+  color: #f56c6c;
+  font-weight: 600;
+}
+
+.wb-alert {
+  margin-bottom: 0;
+}
+
+.wb-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.wb-kpi {
+  background: #182234;
+  border: 1px solid #253349;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-kpi span {
+  color: #8fa3bf;
+  font-size: 13px;
+}
+
+.wb-kpi strong {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-kpi.highlight strong {
+  color: #ffb74d;
+}
+
+.wb-main {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 1fr;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+.wb-panel {
+  background: #182234;
+  border: 1px solid #253349;
+  border-radius: 8px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  min-height: 340px;
+}
+
+.wb-panel h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+  color: #b9c8dd;
+}
+
+.wb-scroll {
+  overflow: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-empty {
+  color: #6f8099;
+  padding: 20px 0;
+  text-align: center;
+}
+
+.wb-waiting-row {
+  background: #1e2b40;
+  border-radius: 6px;
+  padding: 10px;
+}
+
+.wb-waiting-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.wb-queue {
+  color: #ffb74d;
+}
+
+.wb-caller {
+  flex: 1;
+}
+
+.wb-wait-time {
+  color: #f56c6c;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-progress {
+  height: 4px;
+  background: #2a3a52;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.wb-progress-bar {
+  height: 100%;
+  background: #ffb74d;
+}
+
+.wb-agent-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  overflow: auto;
+  align-content: start;
+  flex: 1;
+}
+
+.wb-agent {
+  border-radius: 6px;
+  padding: 10px;
+  background: #1e2b40;
+  border-left: 4px solid #6f8099;
+}
+
+.wb-agent.available { border-left-color: #67c23a; }
+.wb-agent.busy { border-left-color: #409eff; }
+.wb-agent.paused { border-left-color: #e6a23c; }
+.wb-agent.wrapup { border-left-color: #b88230; }
+.wb-agent.offline { opacity: 0.55; }
+
+.wb-agent-name {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.wb-agent-state {
+  font-size: 12px;
+  color: #b9c8dd;
+}
+
+.wb-agent-meta,
+.wb-agent-assign {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #8fa3bf;
+}
+
+.wb-call-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: #1e2b40;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.wb-call-meta {
+  color: #8fa3bf;
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .wb-main {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

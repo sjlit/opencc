@@ -35,6 +35,8 @@ var autoMigrateModels = []any{
 	&model.CDRLeg{},
 	&model.CDRQueueAttempt{},
 	&model.CDRFlow{},
+	&model.Recording{},
+	&model.AgentStateInterval{},
 }
 
 // Migrate creates or updates the schema from the models. It is a no-op when

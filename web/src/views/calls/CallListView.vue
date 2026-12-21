@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Phone, Refresh } from '@element-plus/icons-vue'
@@ -48,6 +48,38 @@ const hangupLoading = ref<Record<string, boolean>>({})
 
 let requestSeq = 0
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const liveCallsActive = computed(() => realtime.callsInitialized && realtime.connected)
+
+const filteredRealtimeCalls = computed(() => {
+  const filters = applied.value
+  const userId = filters.userId.trim() ? Number(filters.userId.trim()) : 0
+  return realtime.callList.filter((call) => {
+    if (filters.node && call.node !== filters.node) return false
+    if (
+      filters.deviceNumber.trim() &&
+      !(call.legs ?? []).some((leg) => leg.device_number === filters.deviceNumber.trim())
+    ) {
+      return false
+    }
+    if (userId > 0 && !(call.legs ?? []).some((leg) => leg.user_id === userId)) {
+      return false
+    }
+    return true
+  })
+})
+
+const displayCalls = computed(() => {
+  if (liveCallsActive.value) {
+    const start = (page.value - 1) * pageSize.value
+    return filteredRealtimeCalls.value.slice(start, start + pageSize.value)
+  }
+  return calls.value
+})
+
+const displayTotal = computed(() =>
+  liveCallsActive.value ? filteredRealtimeCalls.value.length : total.value,
+)
 
 function callKey(call: CallInfo): string {
   return `${call.node}:${call.call_id}`
@@ -135,6 +167,7 @@ function handleSizeChange(nextSize: number): void {
 }
 
 function scheduleRefresh(): void {
+  if (liveCallsActive.value) return
   if (refreshTimer) clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => {
     refreshTimer = null
@@ -180,22 +213,25 @@ function handleOriginated(): void {
   scheduleRefresh()
 }
 
-usePolling(
-  async () => {
-    await fetchCalls(true)
-  },
-  { intervalMs: 5000 },
-)
-
 watch(() => realtime.callEventSeq, scheduleRefresh)
 
+const fallbackPolling = usePolling(() => fetchCalls(true), {
+  intervalMs: 5000,
+  immediate: false,
+  enabled: () => !liveCallsActive.value,
+})
+watch(liveCallsActive, (active) => {
+  if (!active) fallbackPolling.refresh()
+})
+
 onMounted(() => {
-  realtime.ensureSubscription(REALTIME_CHANNELS.callEvents.id, REALTIME_CHANNELS.callEvents.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
   void loadNodes()
+  void fetchCalls()
 })
 
 onBeforeUnmount(() => {
-  realtime.releaseSubscription(REALTIME_CHANNELS.callEvents.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.calls.id)
   if (refreshTimer) {
     clearTimeout(refreshTimer)
     refreshTimer = null
@@ -252,7 +288,7 @@ onBeforeUnmount(() => {
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="calls" v-loading="loading" empty-text="当前没有活跃通话">
+      <el-table :data="displayCalls" v-loading="loading && !realtime.callsInitialized" empty-text="当前没有活跃通话">
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="callStateTagType(row.state)">
@@ -309,7 +345,7 @@ onBeforeUnmount(() => {
           :current-page="page"
           :page-size="pageSize"
           :page-sizes="[20, 50, 100]"
-          :total="total"
+          :total="displayTotal"
           layout="total, sizes, prev, pager, next"
           background
           @current-change="handlePageChange"

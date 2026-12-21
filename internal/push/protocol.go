@@ -107,13 +107,18 @@ var allowedTypes = map[string]struct{}{
 	events.TypeCallAssigned: {},
 	events.TypeCallAnswered: {},
 	events.TypeCallHungup:   {},
+	events.TypeCallState:    {},
 	"call.*":                {},
+	"call.state.*":          {},
 	events.TypeDeviceState:  {},
 	"device.*":              {},
 	"device.state.*":        {},
 	events.TypeQueueWaiting: {},
 	"queue.*":               {},
 	"queue.waiting.*":       {},
+	events.TypeMonitorState: {},
+	"monitor.*":             {},
+	"monitor.state.*":       {},
 }
 
 func decodeClientFrame(data []byte) (clientFrame, error) {
@@ -216,6 +221,7 @@ func validateFilterApplicability(types []string, filter events.Filter) error {
 	for _, pattern := range types {
 		for _, callType := range []string{
 			events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup,
+			events.TypeCallState,
 		} {
 			if events.MatchType(pattern, callType) {
 				allowUsers, allowDevices, allowQueues, allowCalls = true, true, true, true
@@ -226,6 +232,9 @@ func validateFilterApplicability(types []string, filter events.Filter) error {
 		}
 		if events.MatchType(pattern, events.TypeQueueWaiting) {
 			allowQueues = true
+		}
+		if events.MatchType(pattern, events.TypeMonitorState) {
+			allowDevices, allowCalls = true, true
 		}
 	}
 	switch {

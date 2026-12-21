@@ -31,6 +31,28 @@ type Options struct {
 	// application persist recording_id even if the Call actor has already
 	// written its final CDR snapshot.
 	OnRecording func(CallKey, string, string)
+	// OnStart and OnStop report recording lifecycle metadata. Callbacks run on
+	// the recording worker goroutine and must not block for long.
+	OnStart func(RecordingMeta)
+	OnStop  func(RecordingMeta)
+}
+
+// RecordingMeta is the lifecycle metadata of one recording.
+type RecordingMeta struct {
+	Key          CallKey
+	Domain       string
+	Node         string
+	CallID       string
+	AgentLegID   string
+	CallerLegID  string
+	DeviceNumber string
+	UserID       uint64
+	RecordingID  string
+	Path         string
+	RelPath      string
+	StartedAt    time.Time
+	StoppedAt    time.Time
+	Err          error
 }
 
 type commandKind int
@@ -41,20 +63,30 @@ const (
 )
 
 type command struct {
-	kind        commandKind
-	key         CallKey
-	agentLeg    string
-	callerLeg   string
-	recordingID string
-	path        string
+	kind         commandKind
+	key          CallKey
+	agentLeg     string
+	callerLeg    string
+	recordingID  string
+	path         string
+	relPath      string
+	domain       string
+	deviceNumber string
+	userID       uint64
+	startedAt    time.Time
 }
 
 type session struct {
-	key         CallKey
-	agentLeg    string
-	callerLeg   string
-	recordingID string
-	path        string
+	key          CallKey
+	agentLeg     string
+	callerLeg    string
+	recordingID  string
+	path         string
+	relPath      string
+	domain       string
+	deviceNumber string
+	userID       uint64
+	startedAt    time.Time
 }
 
 // Manager is a CallEventSink. It starts one recording per bridged agent
@@ -231,24 +263,44 @@ func (m *Manager) handleBridge(key CallKey, event *esl.Event) {
 	if domain == "" {
 		domain = event.Get("variable_cc_domain")
 	}
-	path := m.recordingPath(domain, key, recordingID)
+	now := time.Now()
+	path, relPath := m.recordingPaths(domain, key, recordingID, now)
+	deviceNumber := ""
+	var userID uint64
+	for _, leg := range info.Legs {
+		if leg.LegID == agentLeg {
+			deviceNumber = leg.DeviceNumber
+			userID = leg.UserID
+			break
+		}
+	}
 	item := &session{
-		key:         key,
-		agentLeg:    agentLeg,
-		callerLeg:   callerLeg,
-		recordingID: recordingID,
-		path:        path,
+		key:          key,
+		agentLeg:     agentLeg,
+		callerLeg:    callerLeg,
+		recordingID:  recordingID,
+		path:         path,
+		relPath:      relPath,
+		domain:       domain,
+		deviceNumber: deviceNumber,
+		userID:       userID,
+		startedAt:    now,
 	}
 	m.sessions[agentKey] = item
 	m.mutex.Unlock()
 
 	if !m.enqueue(command{
-		kind:        commandStart,
-		key:         key,
-		agentLeg:    agentLeg,
-		callerLeg:   callerLeg,
-		recordingID: recordingID,
-		path:        path,
+		kind:         commandStart,
+		key:          key,
+		agentLeg:     agentLeg,
+		callerLeg:    callerLeg,
+		recordingID:  recordingID,
+		path:         path,
+		relPath:      relPath,
+		domain:       domain,
+		deviceNumber: deviceNumber,
+		userID:       userID,
+		startedAt:    now,
 	}) {
 		m.mutex.Lock()
 		if m.sessions[agentKey] == item {
@@ -293,11 +345,17 @@ func (m *Manager) enqueueStop(item *session) {
 		return
 	}
 	m.enqueue(command{
-		kind:      commandStop,
-		key:       item.key,
-		agentLeg:  item.agentLeg,
-		callerLeg: item.callerLeg,
-		path:      item.path,
+		kind:         commandStop,
+		key:          item.key,
+		agentLeg:     item.agentLeg,
+		callerLeg:    item.callerLeg,
+		recordingID:  item.recordingID,
+		path:         item.path,
+		relPath:      item.relPath,
+		domain:       item.domain,
+		deviceNumber: item.deviceNumber,
+		userID:       item.userID,
+		startedAt:    item.startedAt,
 	})
 }
 
@@ -356,10 +414,12 @@ func (m *Manager) execute(cmd command) {
 		}
 		m.attachRecording(cmd)
 	case commandStop:
-		if err := m.stopRecording(cmd); err != nil {
+		err := m.stopRecording(cmd)
+		if err != nil {
 			m.logger.Debug("recording stop failed",
 				"call_id", cmd.key.ID, "agent_leg", cmd.agentLeg, "error", err)
 		}
+		m.notifyStop(cmd, err)
 	}
 }
 
@@ -406,18 +466,50 @@ func (m *Manager) attachRecording(cmd command) {
 	if m.opts.OnRecording != nil {
 		m.opts.OnRecording(cmd.key, cmd.agentLeg, cmd.recordingID)
 	}
+	if m.opts.OnStart != nil {
+		m.opts.OnStart(metaFromCommand(cmd, time.Time{}, nil))
+	}
 }
 
-func (m *Manager) recordingPath(domain string, key CallKey, recordingID string) string {
-	date := time.Now().UTC().Format("20060102")
-	return filepath.Join(
-		m.opts.Root,
+func metaFromCommand(cmd command, stoppedAt time.Time, err error) RecordingMeta {
+	return RecordingMeta{
+		Key:          cmd.key,
+		Domain:       cmd.domain,
+		Node:         cmd.key.Node,
+		CallID:       cmd.key.ID,
+		AgentLegID:   cmd.agentLeg,
+		CallerLegID:  cmd.callerLeg,
+		DeviceNumber: cmd.deviceNumber,
+		UserID:       cmd.userID,
+		RecordingID:  cmd.recordingID,
+		Path:         cmd.path,
+		RelPath:      cmd.relPath,
+		StartedAt:    cmd.startedAt,
+		StoppedAt:    stoppedAt,
+		Err:          err,
+	}
+}
+
+func (m *Manager) notifyStop(cmd command, err error) {
+	if m.opts.OnStop != nil {
+		m.opts.OnStop(metaFromCommand(cmd, time.Now(), err))
+	}
+}
+
+func (m *Manager) recordingPaths(domain string, key CallKey, recordingID string, now time.Time) (string, string) {
+	rel := filepath.Join(
 		safePathComponent(domain),
 		safePathComponent(key.Node),
-		date,
+		now.UTC().Format("20060102"),
 		safePathComponent(key.ID),
 		recordingID+".wav",
 	)
+	return filepath.Join(m.opts.Root, rel), rel
+}
+
+func (m *Manager) recordingPath(domain string, key CallKey, recordingID string) string {
+	path, _ := m.recordingPaths(domain, key, recordingID, time.Now())
+	return path
 }
 
 func findLeg(legs []LegInfo, id string) *LegInfo {
@@ -501,12 +593,24 @@ func (m *Manager) Close() {
 	m.sessions = make(map[LegKey]*session)
 	m.mutex.Unlock()
 	for _, item := range stopping {
-		_ = m.stopRecording(command{
-			kind:      commandStop,
-			key:       item.key,
-			agentLeg:  item.agentLeg,
-			callerLeg: item.callerLeg,
-			path:      item.path,
-		})
+		cmd := command{
+			kind:         commandStop,
+			key:          item.key,
+			agentLeg:     item.agentLeg,
+			callerLeg:    item.callerLeg,
+			recordingID:  item.recordingID,
+			path:         item.path,
+			relPath:      item.relPath,
+			domain:       item.domain,
+			deviceNumber: item.deviceNumber,
+			userID:       item.userID,
+			startedAt:    item.startedAt,
+		}
+		err := m.stopRecording(cmd)
+		if err != nil {
+			m.logger.Debug("recording stop failed",
+				"call_id", item.key.ID, "agent_leg", item.agentLeg, "error", err)
+		}
+		m.notifyStop(cmd, err)
 	}
 }

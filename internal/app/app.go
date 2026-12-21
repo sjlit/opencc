@@ -21,6 +21,8 @@ import (
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/push"
+	"github.com/sjlit/opencc/internal/reports"
+	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/version"
@@ -37,6 +39,10 @@ type App struct {
 	connect            *telephony.ConnectManager
 	monitors           *telephony.MonitorManager
 	recording          *telephony.RecordingManager
+	recordingMeta      *recordingMetaWriter
+	reportCollector    *reports.Collector
+	reportService      *reports.Service
+	retention          *retention.Manager
 	acdMgr             acd.Manager
 	cdrWriter          *cdr.Writer
 	queueAttemptWriter *cdr.QueueAttemptWriter
@@ -49,6 +55,8 @@ type App struct {
 	eventBroker        *events.MemoryBroker
 	agentWatcher       *source.AgentStateWatcher
 	queueWatcher       *source.QueueWaitingWatcher
+	callWatcher        *source.CallStateWatcher
+	monitorWatcher     *source.MonitorStateWatcher
 	pushHub            *push.Hub
 	pushTickets        *push.TicketStore
 
@@ -68,6 +76,12 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	if err = st.FlowRuns().MarkInterrupted(ctx); err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("mark interrupted flow runs: %w", err)
+	}
+	if interrupted, err := st.Recordings().MarkInProgressInterrupted(ctx, time.Now()); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("mark interrupted recordings: %w", err)
+	} else if interrupted > 0 {
+		logger.Info("marked interrupted recordings", "count", interrupted)
 	}
 	authService := auth.NewService(
 		auth.NewTokens(
@@ -207,6 +221,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	calls.Devices().SetRequireRegistration(requireRegistration)
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
 	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger, telephony.WithMonitorEdge(edgeConfig))
+	recordingMetaWriter := newRecordingMetaWriter(st, cfg.Recording.Root, logger)
 	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
 		Enabled: cfg.Recording.Enabled,
 		Root:    cfg.Recording.Root,
@@ -217,6 +232,12 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 				logger.Warn("persist recording id failed",
 					"call_id", key.ID, "leg_id", agentLeg, "error", err)
 			}
+		},
+		OnStart: func(meta telephony.RecordingMeta) {
+			recordingMetaWriter.Enqueue(meta, true)
+		},
+		OnStop: func(meta telephony.RecordingMeta) {
+			recordingMetaWriter.Enqueue(meta, false)
 		},
 	})
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
@@ -254,6 +275,29 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Connect: connect,
 	})
 	eventDomains := pushDomains(cfg)
+	reportRepo := st.Reports()
+	reportCollector := reports.NewCollector(reports.CollectorOptions{
+		Domains:  eventDomains,
+		Views:    calls.Devices(),
+		Store:    reportRepo,
+		Logger:   logger,
+		Interval: cfg.Reports.AgentStateSampleInterval.Duration,
+	})
+	reportService := reports.NewService(reportRepo)
+	retentionMgr := retention.New(retention.Options{
+		Logger:                logger,
+		CDRStore:              cdrStore,
+		CDRRetention:          cfg.CDR.CallRetention.Duration,
+		CDRInterval:           cfg.CDR.CallPurgeInterval.Duration,
+		BatchSize:             cfg.CDR.PurgeBatchSize,
+		RecordingStore:        st.Recordings(),
+		RecordingRoot:         cfg.Recording.Root,
+		RecordingRetention:    cfg.Recording.Retention.Duration,
+		RecordingInterval:     cfg.Recording.PurgeInterval.Duration,
+		AgentHistoryStore:     reportRepo,
+		AgentHistoryRetention: cfg.Reports.AgentStateRetention.Duration,
+		AgentHistoryInterval:  cfg.Reports.AgentStatePurgeInterval.Duration,
+	})
 	agentWatcher := source.NewAgentStateWatcher(source.AgentStateWatcherOptions{
 		Domains:   eventDomains,
 		Views:     calls.Devices(),
@@ -269,12 +313,34 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Logger:    logger,
 	})
 	queueWatcher.Init(ctx)
+	callWatcher := source.NewCallStateWatcher(source.CallStateWatcherOptions{
+		Domains:   eventDomains,
+		Source:    calls,
+		Publisher: eventBroker,
+		Logger:    logger,
+	})
+	callWatcher.Init(ctx)
+	monitorWatcher := source.NewMonitorStateWatcher(source.MonitorStateWatcherOptions{
+		Domains:   eventDomains,
+		Source:    monitors,
+		Publisher: eventBroker,
+		Logger:    logger,
+	})
+	monitorWatcher.Init(ctx)
 	pushHub := push.NewHub(push.HubOptions{
 		Broker: eventBroker,
 		Logger: logger,
 	})
 	pushHub.RegisterSnapshot(events.TypeDeviceState, agentSnapshotProvider{watcher: agentWatcher})
 	pushHub.RegisterSnapshot(events.TypeQueueWaiting, queueWaitingSnapshotProvider{watcher: queueWatcher})
+	pushHub.RegisterSnapshot(events.TypeCallState, push.SnapshotProviderFunc(func(_ context.Context, domain, _ string, filter events.Filter) (push.Snapshot, error) {
+		items, revision := callWatcher.Snapshot(domain, filter)
+		return push.Snapshot{Items: items, Revision: revision}, nil
+	}))
+	pushHub.RegisterSnapshot(events.TypeMonitorState, push.SnapshotProviderFunc(func(_ context.Context, domain, _ string, filter events.Filter) (push.Snapshot, error) {
+		items, revision := monitorWatcher.Snapshot(domain, filter)
+		return push.Snapshot{Items: items, Revision: revision}, nil
+	}))
 	pushTickets := push.NewTicketStore(30 * time.Second)
 	api := httpapi.New(httpapi.Deps{
 		Config:          cfg,
@@ -304,6 +370,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Push:            pushHub,
 		Tickets:         pushTickets,
 		Console:         webassets.Assets(),
+		Recordings:      st.Recordings(),
+		Retention:       retentionMgr,
+		ReportService:   reportService,
 	})
 
 	app := &App{
@@ -316,6 +385,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		connect:            connect,
 		monitors:           monitors,
 		recording:          recordingMgr,
+		recordingMeta:      recordingMetaWriter,
+		reportCollector:    reportCollector,
+		reportService:      reportService,
+		retention:          retentionMgr,
 		acdMgr:             acdMgr,
 		cdrWriter:          cdrWriter,
 		queueAttemptWriter: queueAttemptWriter,
@@ -328,6 +401,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		eventBroker:        eventBroker,
 		agentWatcher:       agentWatcher,
 		queueWatcher:       queueWatcher,
+		callWatcher:        callWatcher,
+		monitorWatcher:     monitorWatcher,
 		pushHub:            pushHub,
 		pushTickets:        pushTickets,
 	}
@@ -354,6 +429,15 @@ func (a *App) Run(ctx context.Context) error {
 	if a.flowWriter != nil {
 		a.flowWriter.Start()
 	}
+	if a.recordingMeta != nil {
+		go a.recordingMeta.Run()
+	}
+	if a.reportCollector != nil {
+		a.runLoop(func() { a.reportCollector.Run(runCtx) })
+	}
+	if a.retention != nil {
+		a.runLoop(func() { a.retention.Run(runCtx) })
+	}
 	if a.pushHub != nil {
 		if err := a.pushHub.Start(runCtx); err != nil {
 			cancel()
@@ -367,6 +451,14 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.queueWatcher != nil {
 		watcher := a.queueWatcher
+		a.runLoop(func() { watcher.Run(runCtx) })
+	}
+	if a.callWatcher != nil {
+		watcher := a.callWatcher
+		a.runLoop(func() { watcher.Run(runCtx) })
+	}
+	if a.monitorWatcher != nil {
+		watcher := a.monitorWatcher
 		a.runLoop(func() { watcher.Run(runCtx) })
 	}
 	if a.nodes != nil {
@@ -647,6 +739,11 @@ func (a *App) close() {
 	}
 	if a.recording != nil {
 		a.recording.Close()
+	}
+	if a.recordingMeta != nil {
+		metaCtx, metaCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		a.recordingMeta.Close(metaCtx)
+		metaCancel()
 	}
 	if a.flow != nil {
 		a.flow.Close()

@@ -6,6 +6,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Connection,
+  DataAnalysis,
+  DataBoard,
   DataLine,
   Document,
   Files,
@@ -201,6 +203,14 @@ async function handleLogout(): Promise<void> {
           <el-menu-item index="/monitors">
             <el-icon><Microphone /></el-icon>
             <template #title>监听会话</template>
+          </el-menu-item>
+          <el-menu-item index="/reports">
+            <el-icon><DataAnalysis /></el-icon>
+            <template #title>运营报表</template>
+          </el-menu-item>
+          <el-menu-item index="/wallboard">
+            <el-icon><DataBoard /></el-icon>
+            <template #title>值班大屏</template>
           </el-menu-item>
         </template>
         <template v-if="auth.canOperate">

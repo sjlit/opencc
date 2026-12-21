@@ -62,13 +62,30 @@ func isPublicAuthPath(r *http.Request) bool {
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/auth/login",
 		"POST /api/v1/auth/refresh",
+		"POST /api/v1/auth/console/login",
+		"POST /api/v1/auth/console/refresh",
+		"POST /api/v1/auth/console/logout",
 		// The WebSocket handshake cannot carry a Bearer header from a
 		// browser; the handler validates a one-time ticket instead.
 		"GET /api/v1/events/ws":
 		return true
-	default:
+	}
+	// Recording media cannot carry an Authorization header from an <audio>
+	// element; the handler validates either a short-lived playback ticket or
+	// a Bearer token itself.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isRecordingStreamPath(r.URL.Path) {
+		return true
+	}
+	return false
+}
+
+func isRecordingStreamPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) != 5 {
 		return false
 	}
+	return parts[0] == "api" && parts[1] == "v1" && parts[2] == "recordings" &&
+		parts[3] != "" && parts[4] == "stream"
 }
 
 func bearerToken(r *http.Request) (string, bool) {

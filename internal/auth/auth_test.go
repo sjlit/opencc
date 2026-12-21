@@ -138,6 +138,20 @@ func (f *fakeSessions) validateLocked(id string) (*store.AuthSession, *store.Use
 	return session, &user, nil
 }
 
+func (f *fakeSessions) RevokeRefreshToken(_ context.Context, tokenHash string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, session := range f.sessions {
+		if session.TokenHash == tokenHash || (session.PreviousTokenHash != "" && session.PreviousTokenHash == tokenHash) {
+			now := time.Now()
+			if session.RevokedAt == nil {
+				session.RevokedAt = &now
+			}
+		}
+	}
+	return nil
+}
+
 func (f *fakeSessions) ConsumeRefreshToken(_ context.Context, tokenHash, newTokenHash string) (*store.AuthSession, *store.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

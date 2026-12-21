@@ -21,6 +21,8 @@ const (
 	TypeCallHungup    = "call.hungup"
 	TypeDeviceState   = "device.state.changed"
 	TypeQueueWaiting  = "queue.waiting.changed"
+	TypeCallState     = "call.state.changed"
+	TypeMonitorState  = "monitor.state.changed"
 	ActionUpsert      = "upsert"
 	ActionRemove      = "remove"
 	StateSnapshotKind = "snapshot"
@@ -133,6 +135,58 @@ func (f Filter) MatchCall(userID uint64, deviceNumber, queueName, callID string)
 // MatchAgent checks agent state event fields.
 func (f Filter) MatchAgent(userID uint64, deviceNumber string) bool {
 	return f.matchUser(userID) && f.matchDevice(deviceNumber)
+}
+
+// MatchCallState matches a full call snapshot against the filter fields. The
+// call state carries the union of its legs' users/devices/queues.
+func (f Filter) MatchCallState(callID string, userIDs []uint64, deviceNumbers, queueNames []string) bool {
+	if len(f.CallIDs) > 0 && !containsString(f.CallIDs, callID) {
+		return false
+	}
+	if len(f.UserIDs) > 0 && !containsUint64(f.UserIDs, userIDs) {
+		return false
+	}
+	if len(f.DeviceNumbers) > 0 && !intersectsStrings(f.DeviceNumbers, deviceNumbers) {
+		return false
+	}
+	if len(f.QueueNames) > 0 && !intersectsStrings(f.QueueNames, queueNames) {
+		return false
+	}
+	return true
+}
+
+// MatchMonitorState matches a monitor session snapshot. Monitor filters can
+// use call_ids (target call) and device_numbers (supervisor/target device).
+func (f Filter) MatchMonitorState(callID string, deviceNumbers []string) bool {
+	if len(f.CallIDs) > 0 && !containsString(f.CallIDs, callID) {
+		return false
+	}
+	if len(f.DeviceNumbers) > 0 && !intersectsStrings(f.DeviceNumbers, deviceNumbers) {
+		return false
+	}
+	return true
+}
+
+func containsUint64(values []uint64, candidates []uint64) bool {
+	for _, want := range values {
+		for _, candidate := range candidates {
+			if want == candidate {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func intersectsStrings(want, candidates []string) bool {
+	for _, value := range want {
+		for _, candidate := range candidates {
+			if value != "" && value == candidate {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MatchQueue checks queue waiting event fields.

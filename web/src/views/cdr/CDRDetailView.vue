@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
 
 import { getCDRCall } from '@/apis/cdr'
+import RecordingPlayer from '@/components/RecordingPlayer.vue'
 import type { CDRCallDetail } from '@/apis/types'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration } from '@/utils/format'
@@ -165,9 +166,9 @@ onMounted(() => {
           <el-table-column label="线路" min-width="130">
             <template #default="{ row }">{{ row.trunk_name || row.gateway_name || '-' }}</template>
           </el-table-column>
-          <el-table-column label="录音" min-width="120">
+          <el-table-column label="录音" min-width="260">
             <template #default="{ row }">
-              <span v-if="row.recording_id" class="mono">{{ row.recording_id }}</span>
+              <RecordingPlayer v-if="row.recording_id" :recording-id="row.recording_id" />
               <span v-else class="muted">-</span>
             </template>
           </el-table-column>

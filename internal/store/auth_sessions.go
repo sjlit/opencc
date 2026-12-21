@@ -152,6 +152,21 @@ func (r *SessionRepository) ConsumeRefreshToken(ctx context.Context, tokenHash, 
 	return &session, user, nil
 }
 
+// RevokeRefreshToken revokes the session matching the current or previous
+// refresh token hash. Missing tokens are a no-op so logout is idempotent.
+func (r *SessionRepository) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
+	if tokenHash == "" {
+		return nil
+	}
+	if err := r.db.WithContext(ctx).Model(&model.AuthSession{}).
+		Where("(token_hash = ? OR (previous_token_hash <> '' AND previous_token_hash = ?)) AND revoked_at IS NULL",
+			tokenHash, tokenHash).
+		Updates(map[string]any{"revoked_at": time.Now()}).Error; err != nil {
+		return fmt.Errorf("revoke refresh token session: %w", err)
+	}
+	return nil
+}
+
 func (r *SessionRepository) RevokeSession(ctx context.Context, id string) error {
 	if err := r.db.WithContext(ctx).Model(&model.AuthSession{}).
 		Where("id = ? AND revoked_at IS NULL", id).

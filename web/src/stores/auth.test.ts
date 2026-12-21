@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   changePassword: vi.fn(),
   setSession: vi.fn(),
   clearSession: vi.fn(),
-  hasRefreshToken: vi.fn(),
   refreshAccessToken: vi.fn(),
 }))
 
@@ -22,7 +21,6 @@ vi.mock('@/apis/auth', () => ({
 vi.mock('@/apis/session', () => ({
   setSession: mocks.setSession,
   clearSession: mocks.clearSession,
-  hasRefreshToken: mocks.hasRefreshToken,
   refreshAccessToken: mocks.refreshAccessToken,
 }))
 
@@ -46,7 +44,6 @@ describe('auth store', () => {
   it('logs in and stores tokens and user', async () => {
     mocks.login.mockResolvedValue({
       access_token: 'access',
-      refresh_token: 'refresh',
       user: adminUser,
     })
     const auth = useAuthStore()
@@ -54,7 +51,7 @@ describe('auth store', () => {
 
     expect(mocks.login).toHaveBeenCalledWith('admin', 'secret')
     expect(mocks.setSession).toHaveBeenCalledWith(
-      expect.objectContaining({ access_token: 'access', refresh_token: 'refresh' }),
+      expect.objectContaining({ access_token: 'access' }),
     )
     expect(auth.user).toEqual(adminUser)
     expect(auth.isAuthenticated).toBe(true)
@@ -66,7 +63,6 @@ describe('auth store', () => {
   })
 
   it('restores a session by refreshing and loading /auth/me', async () => {
-    mocks.hasRefreshToken.mockReturnValue(true)
     mocks.refreshAccessToken.mockResolvedValue('access')
     mocks.me.mockResolvedValue(adminUser)
 
@@ -79,7 +75,6 @@ describe('auth store', () => {
   })
 
   it('clears session when restore fails', async () => {
-    mocks.hasRefreshToken.mockReturnValue(true)
     mocks.refreshAccessToken.mockResolvedValue(null)
 
     const auth = useAuthStore()
@@ -93,7 +88,6 @@ describe('auth store', () => {
   it('logs out even when revoke request fails', async () => {
     mocks.login.mockResolvedValue({
       access_token: 'access',
-      refresh_token: 'refresh',
       user: adminUser,
     })
     mocks.logout.mockRejectedValue(new Error('network down'))

@@ -2,6 +2,11 @@
 
 轻量 CTI 核心服务。
 
+阶段 4 已完成：录音元数据与受控播放/下载、坐席状态历史与话务/队列/坐席报表
+（含 CSV 导出与值班大屏）、CDR/录音/状态历史保留清理与状态 API、
+`call.state.changed`/`monitor.state.changed` 快照推送、控制台 HttpOnly Cookie
+会话与 CSP 安全头。
+
 当前进度：阶段 1 已完成；可靠性底座（心跳、重连对账、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
 、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -172,6 +173,15 @@ type Auth struct {
 	JWT            JWT            `yaml:"jwt"`
 	Bootstrap      Bootstrap      `yaml:"bootstrap"`
 	LoginRateLimit LoginRateLimit `yaml:"login_rate_limit"`
+	ConsoleCookie  ConsoleCookie  `yaml:"console_cookie"`
+}
+
+// ConsoleCookie controls the HttpOnly refresh cookie used by the embedded
+// console. Secure is "auto", "true" or "false"; auto enables Secure when the
+// request is TLS or arrives through a trusted proxy with X-Forwarded-Proto.
+type ConsoleCookie struct {
+	Secure         string   `yaml:"secure"`
+	AllowedOrigins []string `yaml:"allowed_origins"`
 }
 
 // LoginRateLimit throttles credential endpoints. A zero per-minute value
@@ -218,8 +228,29 @@ type CDR struct {
 	// this duration. Zero disables flow run purging.
 	FlowRunRetention Duration `yaml:"flow_run_retention"`
 	// FlowRunPurgeInterval is how often the flow run purge runs.
-	FlowRunPurgeInterval Duration  `yaml:"flow_run_purge_interval"`
-	Writer               CDRWriter `yaml:"writer"`
+	FlowRunPurgeInterval Duration `yaml:"flow_run_purge_interval"`
+	// CallRetention removes CDR calls/legs/queue attempts/flow rows older
+	// than this duration. Zero disables call-data purging.
+	CallRetention Duration `yaml:"call_retention"`
+	// CallPurgeInterval is how often call-data purge runs.
+	CallPurgeInterval Duration `yaml:"call_purge_interval"`
+	// PurgeBatchSize bounds rows removed per batch.
+	PurgeBatchSize int       `yaml:"purge_batch_size"`
+	Writer         CDRWriter `yaml:"writer"`
+}
+
+// Reports configures historical agent state collection and report queries.
+type Reports struct {
+	// Timezone is the IANA location used for report day/hour buckets. Empty
+	// uses the server local timezone.
+	Timezone string `yaml:"timezone"`
+	// AgentStateRetention removes closed agent state intervals older than
+	// this duration. Zero disables history purging.
+	AgentStateRetention Duration `yaml:"agent_state_retention"`
+	// AgentStatePurgeInterval is how often history purge runs.
+	AgentStatePurgeInterval Duration `yaml:"agent_state_purge_interval"`
+	// AgentStateSampleInterval is how often runtime agent states are sampled.
+	AgentStateSampleInterval Duration `yaml:"agent_state_sample_interval"`
 }
 
 // CDRWriter bounds the asynchronous CDR writer. The zero value is replaced by
@@ -244,6 +275,11 @@ type Metrics struct {
 type Recording struct {
 	Enabled bool   `yaml:"enabled"`
 	Root    string `yaml:"root"`
+	// Retention removes recording files and marks metadata purged after this
+	// duration. Zero disables recording purging.
+	Retention Duration `yaml:"retention"`
+	// PurgeInterval is how often recording purge runs.
+	PurgeInterval Duration `yaml:"purge_interval"`
 }
 
 type Config struct {
@@ -259,6 +295,7 @@ type Config struct {
 	Metrics    Metrics    `yaml:"metrics"`
 	CDR        CDR        `yaml:"cdr"`
 	Recording  Recording  `yaml:"recording"`
+	Reports    Reports    `yaml:"reports"`
 }
 
 // ACD bounds queue admission. Per-queue limits live in the queue definition;
@@ -315,6 +352,8 @@ func Default() *Config {
 			JanitorInterval:      Duration{5 * time.Minute},
 			FlowRunRetention:     Duration{7 * 24 * time.Hour},
 			FlowRunPurgeInterval: Duration{time.Hour},
+			CallPurgeInterval:    Duration{time.Hour},
+			PurgeBatchSize:       1000,
 			Writer: CDRWriter{
 				QueueSize:         4096,
 				BatchSize:         100,
@@ -337,9 +376,17 @@ func Default() *Config {
 				RefreshPerIPPerMinute: 60,
 				Burst:                 5,
 			},
+			ConsoleCookie: ConsoleCookie{Secure: "auto"},
 		},
 		FSXML: FSXML{
 			Enabled: false,
+		},
+		Recording: Recording{
+			PurgeInterval: Duration{time.Hour},
+		},
+		Reports: Reports{
+			AgentStatePurgeInterval:  Duration{time.Hour},
+			AgentStateSampleInterval: Duration{time.Second},
 		},
 	}
 }
@@ -527,8 +574,62 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("acd.max_waiting_calls_per_domain must not be negative")
 	}
 	if c.CDR.StaleAfter.Duration < 0 || c.CDR.JanitorInterval.Duration < 0 ||
-		c.CDR.FlowRunRetention.Duration < 0 || c.CDR.FlowRunPurgeInterval.Duration < 0 {
+		c.CDR.FlowRunRetention.Duration < 0 || c.CDR.FlowRunPurgeInterval.Duration < 0 ||
+		c.CDR.CallRetention.Duration < 0 || c.CDR.CallPurgeInterval.Duration < 0 {
 		return fmt.Errorf("cdr durations must not be negative")
+	}
+	if c.CDR.PurgeBatchSize == 0 {
+		c.CDR.PurgeBatchSize = 1000
+	}
+	if c.CDR.PurgeBatchSize < 0 || c.CDR.PurgeBatchSize > 10000 {
+		return fmt.Errorf("cdr.purge_batch_size must be between 1 and 10000")
+	}
+	if c.Recording.Retention.Duration < 0 || c.Recording.PurgeInterval.Duration < 0 {
+		return fmt.Errorf("recording retention durations must not be negative")
+	}
+	if c.Recording.Retention.Duration > 0 && strings.TrimSpace(c.Recording.Root) == "" {
+		return fmt.Errorf("recording.root is required when recording.retention is enabled")
+	}
+	if c.Recording.PurgeInterval.Duration == 0 {
+		c.Recording.PurgeInterval = Duration{time.Hour}
+	}
+	if c.Reports.AgentStateRetention.Duration < 0 || c.Reports.AgentStatePurgeInterval.Duration < 0 ||
+		c.Reports.AgentStateSampleInterval.Duration < 0 {
+		return fmt.Errorf("reports durations must not be negative")
+	}
+	if c.Reports.AgentStatePurgeInterval.Duration == 0 {
+		c.Reports.AgentStatePurgeInterval = Duration{time.Hour}
+	}
+	if c.Reports.AgentStateSampleInterval.Duration == 0 {
+		c.Reports.AgentStateSampleInterval = Duration{time.Second}
+	}
+	if c.Reports.AgentStateSampleInterval.Duration < 100*time.Millisecond ||
+		c.Reports.AgentStateSampleInterval.Duration > time.Hour {
+		return fmt.Errorf("reports.agent_state_sample_interval must be between 100ms and 1h")
+	}
+	c.Reports.Timezone = strings.TrimSpace(c.Reports.Timezone)
+	if c.Reports.Timezone != "" {
+		if _, err := time.LoadLocation(c.Reports.Timezone); err != nil {
+			return fmt.Errorf("reports.timezone is invalid: %w", err)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Auth.ConsoleCookie.Secure)) {
+	case "", "auto", "true", "false":
+	default:
+		return fmt.Errorf("auth.console_cookie.secure must be auto/true/false")
+	}
+	if len(c.Auth.ConsoleCookie.AllowedOrigins) > 0 {
+		normalized := make([]string, 0, len(c.Auth.ConsoleCookie.AllowedOrigins))
+		for i, raw := range c.Auth.ConsoleCookie.AllowedOrigins {
+			raw = strings.TrimSpace(raw)
+			parsed, err := url.Parse(raw)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+				(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+				return fmt.Errorf("auth.console_cookie.allowed_origins[%d] must be an http(s) origin", i)
+			}
+			normalized = append(normalized, parsed.Scheme+"://"+parsed.Host)
+		}
+		c.Auth.ConsoleCookie.AllowedOrigins = normalized
 	}
 	if err := validateCDRWriter(&c.CDR.Writer); err != nil {
 		return err

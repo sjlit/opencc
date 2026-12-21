@@ -38,7 +38,12 @@ client.interceptors.request.use((config) => {
   return config
 })
 
-const AUTH_PATHS = ['/auth/login', '/auth/refresh']
+const AUTH_PATHS = [
+  '/auth/login',
+  '/auth/refresh',
+  '/auth/console/login',
+  '/auth/console/refresh',
+]
 
 function toApiError(error: AxiosError<Partial<ApiErrorBody>>): ApiError {
   if (error.response) {

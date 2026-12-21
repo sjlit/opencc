@@ -4,10 +4,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 
 import { ApiError } from '@/apis/request'
-import { getConfigStatus, getSystemStatus, getVersion, requestConfigReload } from '@/apis/system'
-import type { ConfigStatus, SystemStatus } from '@/apis/types'
+import { getConfigStatus, getRetentionStatus, getSystemStatus, getVersion, requestConfigReload } from '@/apis/system'
+import type { ConfigStatus, RetentionStatusItem, SystemStatus } from '@/apis/types'
 import { useAuthStore } from '@/stores/auth'
-import { formatDateTime, formatUptime } from '@/utils/format'
+import { formatDateTime, formatDuration, formatUptime } from '@/utils/format'
 
 const auth = useAuthStore()
 
@@ -17,6 +17,8 @@ const version = ref('-')
 const status = ref<SystemStatus | null>(null)
 const configStatus = ref<ConfigStatus | null>(null)
 const configError = ref('')
+const retentionStatus = ref<RetentionStatusItem[]>([])
+const retentionError = ref('')
 const reloading = ref(false)
 const reloadingConfig = ref(false)
 
@@ -58,8 +60,31 @@ async function loadConfigStatus(): Promise<void> {
   }
 }
 
+async function loadRetentionStatus(): Promise<void> {
+  if (!auth.isAdmin) return
+  retentionError.value = ''
+  try {
+    retentionStatus.value = (await getRetentionStatus()).targets
+  } catch (error) {
+    retentionError.value = describeError(error)
+  }
+}
+
 async function loadAll(): Promise<void> {
-  await Promise.all([loadStatus(), loadConfigStatus()])
+  await Promise.all([loadStatus(), loadConfigStatus(), loadRetentionStatus()])
+}
+
+function retentionTargetLabel(target: string): string {
+  switch (target) {
+    case 'cdr':
+      return 'CDR 通话数据'
+    case 'recordings':
+      return '录音文件'
+    case 'agent_history':
+      return '坐席状态历史'
+    default:
+      return target
+  }
 }
 
 async function handleReloadConfig(): Promise<void> {
@@ -262,6 +287,56 @@ onMounted(() => {
       </template>
       <el-empty v-else-if="!configError" description="暂无配置状态" :image-size="60" />
     </el-card>
+
+    <el-card v-if="auth.isAdmin" shadow="never" class="section">
+      <template #header>
+        <div class="card-header">
+          <span>数据保留与清理</span>
+          <el-button size="small" @click="loadRetentionStatus">刷新状态</el-button>
+        </div>
+      </template>
+      <el-alert
+        v-if="retentionError"
+        :title="retentionError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="section"
+      />
+      <el-table :data="retentionStatus" size="small" empty-text="暂无保留策略状态">
+        <el-table-column label="数据" min-width="140">
+          <template #default="{ row }">{{ retentionTargetLabel(row.target) }}</template>
+        </el-table-column>
+        <el-table-column label="策略" width="130">
+          <template #default="{ row }">
+            <el-tag :type="row.configured ? 'success' : 'info'" size="small">
+              {{ row.configured ? `保留 ${formatDuration(row.retention_seconds)}` : '未启用' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="执行间隔" width="110">
+          <template #default="{ row }">
+            {{ row.configured ? formatDuration(row.interval_seconds) : '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="最近运行" width="160">
+          <template #default="{ row }">{{ formatDateTime(row.last_run_at) }}</template>
+        </el-table-column>
+        <el-table-column label="最近成功" width="160">
+          <template #default="{ row }">{{ formatDateTime(row.last_success_at) }}</template>
+        </el-table-column>
+        <el-table-column label="最近删除" width="120">
+          <template #default="{ row }">{{ row.last_deleted_rows }} 行 / {{ row.last_deleted_files }} 文件</template>
+        </el-table-column>
+        <el-table-column label="累计删除" width="120">
+          <template #default="{ row }">{{ row.total_deleted_rows }} 行 / {{ row.total_deleted_files }} 文件</template>
+        </el-table-column>
+        <el-table-column prop="last_error" label="最近错误" min-width="160" />
+      </el-table>
+      <div class="hint muted retention-hint">
+        后台清理会永久删除超出保留期的数据与录音文件，请谨慎配置；进程重启后“最近运行”统计会归零。
+      </div>
+    </el-card>
   </div>
 </template>
 
@@ -302,5 +377,11 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.retention-hint {
+  margin-top: 10px;
+  color: #909399;
+  font-size: 12px;
 }
 </style>

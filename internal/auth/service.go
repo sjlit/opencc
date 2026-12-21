@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -36,6 +37,7 @@ type SessionRepository interface {
 	ValidateSession(ctx context.Context, id string) (*store.AuthSession, *store.User, error)
 	ConsumeRefreshToken(ctx context.Context, tokenHash, newTokenHash string) (*store.AuthSession, *store.User, error)
 	RevokeSession(ctx context.Context, id string) error
+	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 	RevokeUserSessions(ctx context.Context, userID uint64, exceptID string) error
 	DeleteExpiredSessions(ctx context.Context, before time.Time) error
 }
@@ -190,6 +192,16 @@ func (s *Service) Logout(ctx context.Context, sessionID string) error {
 		return nil
 	}
 	return s.sessions.RevokeSession(ctx, sessionID)
+}
+
+// LogoutRefreshToken revokes the session that owns a raw refresh token. It is
+// used by the embedded console whose refresh token lives only in an HttpOnly
+// cookie; the operation is idempotent and does not rotate the token.
+func (s *Service) LogoutRefreshToken(ctx context.Context, refreshToken string) error {
+	if strings.TrimSpace(refreshToken) == "" {
+		return nil
+	}
+	return s.sessions.RevokeRefreshToken(ctx, hashToken(strings.TrimSpace(refreshToken)))
 }
 
 // RevokeUserSessions invalidates all sessions for a user, optionally keeping

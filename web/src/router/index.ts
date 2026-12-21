@@ -84,6 +84,12 @@ const router = createRouter({
           meta: { title: '流程运行详情', roles: ['admin', 'supervisor'] },
         },
         {
+          path: 'reports',
+          name: 'reports',
+          component: () => import('@/views/reports/ReportsView.vue'),
+          meta: { title: '运营报表', roles: ['admin', 'supervisor'] },
+        },
+        {
           path: 'config/users',
           name: 'config-users',
           component: () => import('@/views/config/UsersView.vue'),
@@ -144,6 +150,12 @@ const router = createRouter({
           meta: { title: '系统状态' },
         },
       ],
+    },
+    {
+      path: '/wallboard',
+      name: 'wallboard',
+      component: () => import('@/views/wallboard/WallboardView.vue'),
+      meta: { title: '值班大屏', roles: ['admin', 'supervisor'] },
     },
     {
       path: '/403',

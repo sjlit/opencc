@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { issueEventTicket } from '@/apis/events'
-import type { AgentState, QueueWaitingCall } from '@/apis/types'
+import type { AgentState, CallInfo, MonitorState, QueueWaitingCall } from '@/apis/types'
 import { EventSocketClient, buildEventWsUrl } from '@/realtime/client'
 import {
   appendCallEvent,
@@ -31,6 +31,14 @@ const agentKey = (item: AgentState): string =>
 const waitingKey = (item: QueueWaitingCall): string =>
   typeof item.call_id === 'string' ? item.call_id : ''
 
+const callKeyOf = (item: CallInfo): string =>
+  typeof item.call_id === 'string' && item.call_id
+    ? `${typeof item.node === 'string' ? item.node : ''}:${item.call_id}`
+    : ''
+
+const monitorKeyOf = (item: MonitorState): string =>
+  typeof item.id === 'string' ? item.id : ''
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -43,6 +51,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
 
   const agentState = ref<StateCollection<AgentState>>(emptyCollection())
   const waitingState = ref<StateCollection<QueueWaitingCall>>(emptyCollection())
+  const callState = ref<StateCollection<CallInfo>>(emptyCollection())
+  const monitorState = ref<StateCollection<MonitorState>>(emptyCollection())
   const callEvents = ref<CallEventEntry[]>([])
   const callEventSeq = ref(0)
 
@@ -55,8 +65,22 @@ export const useRealtimeStore = defineStore('realtime', () => {
       return diff !== 0 ? diff : a.call_id.localeCompare(b.call_id)
     }),
   )
+  const callList = computed(() =>
+    Object.values(callState.value.items).sort((a, b) => {
+      const diff = Date.parse(a.started_at) - Date.parse(b.started_at)
+      return diff !== 0 ? diff : callKeyOf(a).localeCompare(callKeyOf(b))
+    }),
+  )
+  const monitorList = computed(() =>
+    Object.values(monitorState.value.items).sort((a, b) => {
+      const diff = Date.parse(b.requested_at) - Date.parse(a.requested_at)
+      return diff !== 0 ? diff : a.id.localeCompare(b.id)
+    }),
+  )
   const agentsInitialized = computed(() => agentState.value.initialized)
   const waitingInitialized = computed(() => waitingState.value.initialized)
+  const callsInitialized = computed(() => callState.value.initialized)
+  const monitorsInitialized = computed(() => monitorState.value.initialized)
   const connected = computed(() => status.value === 'connected')
 
   const subscriptions = new Map<string, SubscriptionEntry>()
@@ -145,6 +169,10 @@ export const useRealtimeStore = defineStore('realtime', () => {
           agentState.value = snapshotCollection<AgentState>(frame, agentKey)
         } else if (frame.type === 'queue.waiting.changed') {
           waitingState.value = snapshotCollection<QueueWaitingCall>(frame, waitingKey)
+        } else if (frame.type === 'call.state.changed') {
+          callState.value = snapshotCollection<CallInfo>(frame, callKeyOf)
+        } else if (frame.type === 'monitor.state.changed') {
+          monitorState.value = snapshotCollection<MonitorState>(frame, monitorKeyOf)
         }
         lastMessageAt.value = frame.ts ?? new Date().toISOString()
         return
@@ -155,6 +183,10 @@ export const useRealtimeStore = defineStore('realtime', () => {
           agentState.value = applyDelta<AgentState>(agentState.value, frame, agentKey)
         } else if (frame.type === 'queue.waiting.changed') {
           waitingState.value = applyDelta<QueueWaitingCall>(waitingState.value, frame, waitingKey)
+        } else if (frame.type === 'call.state.changed') {
+          callState.value = applyDelta<CallInfo>(callState.value, frame, callKeyOf)
+        } else if (frame.type === 'monitor.state.changed') {
+          monitorState.value = applyDelta<MonitorState>(monitorState.value, frame, monitorKeyOf)
         }
         lastMessageAt.value = frame.ts ?? new Date().toISOString()
         return
@@ -206,6 +238,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
     errorSeq.value = 0
     agentState.value = emptyCollection()
     waitingState.value = emptyCollection()
+    callState.value = emptyCollection()
+    monitorState.value = emptyCollection()
     callEvents.value = []
     callEventSeq.value = 0
   }
@@ -241,6 +275,10 @@ export const useRealtimeStore = defineStore('realtime', () => {
     agentsInitialized,
     waitingList,
     waitingInitialized,
+    callList,
+    callsInitialized,
+    monitorList,
+    monitorsInitialized,
     callEvents,
     callEventSeq,
     start,

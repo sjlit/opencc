@@ -15,15 +15,16 @@ import (
 )
 
 type fakeAuthService struct {
-	user        *store.User
-	pair        auth.TokenPair
-	loginErr    error
-	refreshErr  error
-	logoutID    string
-	changeErr   error
-	changedOld  string
-	changedNew  string
-	revokedUser uint64
+	user               *store.User
+	pair               auth.TokenPair
+	loginErr           error
+	refreshErr         error
+	logoutID           string
+	changeErr          error
+	changedOld         string
+	changedNew         string
+	revokedUser        uint64
+	logoutRefreshToken string
 }
 
 func (f *fakeAuthService) Middleware(next http.Handler) http.Handler { return next }
@@ -42,6 +43,11 @@ func (f *fakeAuthService) Authenticate(context.Context, string) (auth.Principal,
 
 func (f *fakeAuthService) Logout(_ context.Context, sessionID string) error {
 	f.logoutID = sessionID
+	return nil
+}
+
+func (f *fakeAuthService) LogoutRefreshToken(_ context.Context, refreshToken string) error {
+	f.logoutRefreshToken = refreshToken
 	return nil
 }
 

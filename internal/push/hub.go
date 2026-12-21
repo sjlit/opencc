@@ -421,11 +421,16 @@ func (h *Hub) handleUnsubscribe(client *Client, id string) {
 }
 
 func matchedStateTypes(patterns []string) []string {
-	candidates := []string{events.TypeDeviceState, events.TypeQueueWaiting}
+	candidates := []string{
+		events.TypeDeviceState,
+		events.TypeQueueWaiting,
+		events.TypeCallState,
+		events.TypeMonitorState,
+	}
 	result := make([]string, 0, len(candidates))
 	for _, eventType := range candidates {
 		for _, pattern := range patterns {
-			if events.MatchType(pattern, eventType) {
+			if typeMatches(pattern, eventType) {
 				result = append(result, eventType)
 				break
 			}
@@ -434,12 +439,23 @@ func matchedStateTypes(patterns []string) []string {
 	return result
 }
 
+// typeMatches keeps the historical call.* wildcard scoped to discrete call
+// events. Full call snapshots require call.state.changed (or call.state.*),
+// which also avoids forcing a snapshot provider on existing call.* clients.
+func typeMatches(pattern, eventType string) bool {
+	if eventType == events.TypeCallState {
+		pattern = strings.TrimSpace(pattern)
+		return pattern == eventType || pattern == "call.state.*"
+	}
+	return events.MatchType(pattern, eventType)
+}
+
 func (s *subscription) matchesType(eventType string) bool {
 	if s == nil {
 		return false
 	}
 	for _, pattern := range s.types {
-		if events.MatchType(pattern, eventType) {
+		if typeMatches(pattern, eventType) {
 			return true
 		}
 	}
@@ -510,7 +526,50 @@ func (h *Hub) onBrokerEvent(event events.Event) {
 		h.handleQueueWaitingEvent(event)
 	case events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup:
 		h.handleCallEvent(event)
+	case events.TypeCallState:
+		h.handleCallStateEvent(event)
+	case events.TypeMonitorState:
+		h.handleMonitorStateEvent(event)
 	}
+}
+
+func (h *Hub) handleCallStateEvent(event events.Event) {
+	var change events.CallStateChange
+	if err := json.Unmarshal(event.Data, &change); err != nil {
+		return
+	}
+	remove := change.Action == events.ActionRemove
+	if !remove && len(change.State) == 0 {
+		return
+	}
+	key := strings.TrimSpace(change.Key)
+	if key == "" {
+		key = change.Node + ":" + change.CallID
+	}
+	if key == "" {
+		return
+	}
+	h.dispatchState(event, change.Revision, change.State, key, remove, func(filter events.Filter) bool {
+		return filter.MatchCallState(change.CallID, change.UserIDs, change.DeviceNumbers, change.QueueNames)
+	})
+}
+
+func (h *Hub) handleMonitorStateEvent(event events.Event) {
+	var change events.MonitorStateChange
+	if err := json.Unmarshal(event.Data, &change); err != nil {
+		return
+	}
+	remove := change.Action == events.ActionRemove
+	if !remove && len(change.State) == 0 {
+		return
+	}
+	key := strings.TrimSpace(change.Key)
+	if key == "" {
+		return
+	}
+	h.dispatchState(event, change.Revision, change.State, key, remove, func(filter events.Filter) bool {
+		return filter.MatchMonitorState(change.CallID, change.DeviceNumbers)
+	})
 }
 
 func (h *Hub) handleCallEvent(event events.Event) {

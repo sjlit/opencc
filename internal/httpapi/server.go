@@ -16,6 +16,8 @@ import (
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/push"
+	"github.com/sjlit/opencc/internal/reports"
+	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -128,6 +130,25 @@ type MonitorService interface {
 	List(ctx context.Context, domain string, all bool) []telephony.MonitorState
 }
 
+// RecordingStore is the recording metadata surface used by playback handlers.
+type RecordingStore interface {
+	GetRecording(ctx context.Context, domain, recordingID string) (*store.Recording, error)
+	MarkRecordingMissing(ctx context.Context, domain, recordingID string) error
+}
+
+// RetentionStatusProvider exposes configured retention job status.
+type RetentionStatusProvider interface {
+	Status() []retention.Status
+}
+
+// ReportService computes call-center reports.
+type ReportService interface {
+	Calls(ctx context.Context, q reports.Query) (reports.CallReport, error)
+	Queues(ctx context.Context, q reports.Query) (reports.QueueReport, error)
+	Agents(ctx context.Context, q reports.Query) (reports.AgentReport, error)
+	Timeline(ctx context.Context, domain string, userID uint64, from, to time.Time, loc *time.Location) (reports.TimelineReport, error)
+}
+
 // AuthService is the authentication surface used by HTTP handlers.
 type AuthService interface {
 	Middleware(http.Handler) http.Handler
@@ -167,6 +188,9 @@ type Deps struct {
 	Push            *push.Hub
 	Tickets         *push.TicketStore
 	Console         fs.FS
+	Recordings      RecordingStore
+	Retention       RetentionStatusProvider
+	ReportService   ReportService
 }
 
 type Server struct {
@@ -197,11 +221,16 @@ type Server struct {
 	push             *push.Hub
 	tickets          *push.TicketStore
 	console          fs.FS
+	recordings       RecordingStore
+	retention        RetentionStatusProvider
+	reportService    ReportService
+	recordingTickets *recordingTicketStore
 	auditCh          chan store.AuditLog
 	auditStop        chan struct{}
 	auditDone        chan struct{}
 	auditCloseOnce   sync.Once
 	loginLimiter     *rateLimiter
+	reportSem        chan struct{}
 	trustedProxies   []*net.IPNet
 	edgeToken        string
 	edgeAllowedCIDRs []*net.IPNet
@@ -215,35 +244,40 @@ func New(deps Deps) *Server {
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:             deps.Config,
-		logger:          logger,
-		nodes:           deps.Nodes,
-		calls:           deps.Calls,
-		service:         deps.Service,
-		deviceControl:   deps.DeviceControl,
-		queues:          deps.Queues,
-		acd:             deps.ACD,
-		queueStates:     deps.QueueStates,
-		devices:         deps.Devices,
-		cdr:             deps.CDR,
-		flows:           deps.Flows,
-		flowRuns:        deps.FlowRuns,
-		inboundRoutes:   deps.InboundRoutes,
-		trunks:          deps.Trunks,
-		outboundRoutes:  deps.OutboundRoutes,
-		monitors:        deps.Monitors,
-		configSnapshot:  deps.ConfigSnapshot,
-		gatewayReloader: deps.GatewayReloader,
-		fsxml:           deps.FSXML,
-		store:           deps.Store,
-		authService:     deps.Auth,
-		users:           deps.Users,
-		audit:           deps.Audit,
-		push:            deps.Push,
-		tickets:         deps.Tickets,
-		console:         deps.Console,
-		loginLimiter:    newRateLimiter(),
-		startAt:         time.Now(),
+		cfg:              deps.Config,
+		logger:           logger,
+		nodes:            deps.Nodes,
+		calls:            deps.Calls,
+		service:          deps.Service,
+		deviceControl:    deps.DeviceControl,
+		queues:           deps.Queues,
+		acd:              deps.ACD,
+		queueStates:      deps.QueueStates,
+		devices:          deps.Devices,
+		cdr:              deps.CDR,
+		flows:            deps.Flows,
+		flowRuns:         deps.FlowRuns,
+		inboundRoutes:    deps.InboundRoutes,
+		trunks:           deps.Trunks,
+		outboundRoutes:   deps.OutboundRoutes,
+		monitors:         deps.Monitors,
+		configSnapshot:   deps.ConfigSnapshot,
+		gatewayReloader:  deps.GatewayReloader,
+		fsxml:            deps.FSXML,
+		store:            deps.Store,
+		authService:      deps.Auth,
+		users:            deps.Users,
+		audit:            deps.Audit,
+		push:             deps.Push,
+		tickets:          deps.Tickets,
+		console:          deps.Console,
+		recordings:       deps.Recordings,
+		retention:        deps.Retention,
+		reportService:    deps.ReportService,
+		recordingTickets: newRecordingTicketStore(),
+		loginLimiter:     newRateLimiter(),
+		reportSem:        make(chan struct{}, 4),
+		startAt:          time.Now(),
 	}
 	if s.cfg != nil {
 		s.trustedProxies = parseTrustedProxies(s.cfg.HTTP.TrustedProxies)
@@ -346,6 +380,9 @@ func (s *Server) routes() http.Handler {
 
 	api.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	api.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
+	api.HandleFunc("POST /api/v1/auth/console/login", s.handleConsoleLogin)
+	api.HandleFunc("POST /api/v1/auth/console/refresh", s.handleConsoleRefresh)
+	api.HandleFunc("POST /api/v1/auth/console/logout", s.handleConsoleLogout)
 	api.HandleFunc("GET /api/v1/auth/me", s.handleMe)
 	api.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	api.HandleFunc("POST /api/v1/auth/password", s.handlePasswordChange)
@@ -355,6 +392,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/system/nodes", supervisor(s.handleSystemNodes))
 	api.HandleFunc("GET /api/v1/system/config/status", admin(s.handleConfigStatus))
 	api.HandleFunc("POST /api/v1/system/config/reload", admin(s.handleConfigReload))
+	api.HandleFunc("GET /api/v1/system/retention/status", admin(s.handleRetentionStatus))
 	api.HandleFunc("POST /api/v1/events/tickets", s.handleEventTicket)
 	api.HandleFunc("GET /api/v1/events/ws", s.handleEventWS)
 	if s.cfg.Debug.Enabled {
@@ -413,6 +451,13 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/cdr/calls", supervisor(s.handleCDRCalls))
 	api.HandleFunc("GET /api/v1/cdr/calls/{call_id}", supervisor(s.handleCDRCall))
 	api.HandleFunc("GET /api/v1/cdr/queue-attempts", supervisor(s.handleCDRQueueAttempts))
+	api.HandleFunc("GET /api/v1/recordings/{recording_id}", supervisor(s.handleRecordingGet))
+	api.HandleFunc("POST /api/v1/recordings/{recording_id}/ticket", supervisor(s.handleRecordingTicket))
+	api.HandleFunc("GET /api/v1/recordings/{recording_id}/stream", s.handleRecordingStream)
+	api.HandleFunc("GET /api/v1/reports/calls", supervisor(s.handleReportCalls))
+	api.HandleFunc("GET /api/v1/reports/queues", supervisor(s.handleReportQueues))
+	api.HandleFunc("GET /api/v1/reports/agents", supervisor(s.handleReportAgents))
+	api.HandleFunc("GET /api/v1/reports/agents/{user_id}/intervals", supervisor(s.handleReportAgentIntervals))
 	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
 	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
 	api.HandleFunc("GET /api/v1/queues/{name}/state", supervisor(s.handleQueueState))

@@ -1442,6 +1442,8 @@ ESL `show channels` 核对通话是否真实存在，确认不存在才标记为
 recording:
   enabled: true
   root: "/var/lib/opencc/recordings"
+  retention: 0s            # 0 关闭清理
+  purge_interval: 1h
 ```
 
 行为：
@@ -1453,10 +1455,131 @@ recording:
 - 文件路径为
   `{root}/{domain}/{node}/{YYYYMMDD}/{call_id}/{recording_id}.wav`，
   其中 domain/node/call_id 会做路径安全处理；
-- 录音元数据不落库；列表用 `recording_id` 判断是否有录音，文件是否存在、
-  时长、格式和清理由外部存储负责；
+- 录音生命周期元数据异步写入 `recordings` 表（`recording` / `completed` /
+  `failed` / `interrupted` / `missing` / `purged`）；启动时遗留的 `recording`
+  行标记为 `interrupted`；
 - `transfer_mode=dialplan` 的 `uuid_transfer`、外部 dialplan bridge 和普通
   `POST /calls` 不保证录音；这类转接不会产生新的 agent leg，第一版不拆分。
+
+录音 API（`admin` / `supervisor`，按 token domain 隔离，跨 domain 返回 404）：
+
+```http
+GET  /api/v1/recordings/{recording_id}
+POST /api/v1/recordings/{recording_id}/ticket
+GET  /api/v1/recordings/{recording_id}/stream?ticket=...&download=1
+```
+
+- `GET` 返回元数据：`recording_id/domain/node/call_id/leg_id/user_id/device_number/
+  status/available/started_at/stopped_at/size_bytes/error/purged_at`；文件不存在
+  时会把可清理状态标记为 `missing`；
+- `POST .../ticket` body 可省略或 `{"download":true}`，返回
+  `{"ticket":"rt_...","expires_at":"...","stream_url":"/api/v1/recordings/.../stream?ticket=..."}`；
+  票据默认 2 分钟有效，同一录音的 Range/seek 请求可在有效期内复用；票据绑定
+  录音、用户与 domain，不跨录音使用；
+- `GET .../stream` 支持 `Range`（`206`/`416`）与 `HEAD`，默认
+  `Content-Disposition: inline`，`download=1` 返回 `attachment`；也支持直接
+  `Authorization: Bearer` 调用；响应带 `Cache-Control: private, no-store`；
+- 票据签发（POST）与流访问写审计日志；`recording` 状态返回
+  `409 RECORDING_NOT_READY`，已清理返回 `410 RECORDING_PURGED`，文件缺失返回
+  `404 RECORDING_FILE_MISSING`；
+- 错误码：`RECORDING_NOT_FOUND`、`RECORDING_UNAVAILABLE`、
+  `RECORDING_FILE_MISSING`、`RECORDING_NOT_READY`、`RECORDING_PURGED`、
+  `RECORDING_TICKET_INVALID`、`RECORDING_STORAGE_ERROR`；只有确认文件不存在
+  才会标记 `missing`，root 未挂载/权限或路径非法等存储错误返回
+  `503/500` 且不修改元数据状态；解析后的真实路径必须位于 recording.root
+  之内（拒绝符号链接逃逸）。
+
+## 报表
+
+报表按 token domain 隔离，仅 `admin` / `supervisor` 可访问，时间参数 `from`/`to`
+必填（RFC3339 或 unix 秒，`to` 不含），单次查询最大 366 天；`tz` 为 IANA 时区名，
+省略时使用 `reports.timezone` 或服务器本地时区。`interval` 为 `hour`（默认）或 `day`。
+`format=csv` 返回 UTF-8 BOM CSV，并写审计。
+
+```http
+GET /api/v1/reports/calls?from=&to=&interval=hour|day&direction=&tz=
+GET /api/v1/reports/queues?from=&to=&interval=hour|day&queue_name=&tz=
+GET /api/v1/reports/agents?from=&to=&user_id=&tz=
+GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=
+```
+
+口径：
+
+- 话务报表：来源 `cdr_calls`，按 `started_epoch` 归属时段；`answered` 表示首次
+  坐席应答（`first_agent_answered_epoch > 0`），`system_answered` 表示
+  `answered_epoch > 0`；`total_bill_seconds/total_agent_talk_seconds` 统计全部通话，
+  `answered_bill_seconds/answered_agent_talk_seconds` 只统计首次坐席应答的通话；
+  平均时长 = 对应 answered 累计值 / `answered`（Summary 与分桶口径一致）；
+- 队列报表：来源 `cdr_queue_attempts`，按 `enqueued_epoch` 归属；`offered` 为
+  入队尝试总数，`unfinished` 为尚未结束的尝试；`service_level_pct =
+  answered_within_target / answered`（`wait_seconds <= service_level_target_seconds`）；
+  `answer_rate_pct = answered / offered`，`abandonment_rate_pct = abandoned / offered`；
+  `avg_wait_seconds` 仅统计已结束尝试，`avg_answered_wait_seconds` 分母为 `answered`，
+  `max_wait_seconds` 取已结束尝试最大等待秒数；未知结果归入 `other` 并保留 `by_result`；
+- 坐席报表：状态时长来自 `agent_state_intervals`（1 秒采样精度），查询时按
+  `[from,to)` 裁剪区间，未结束区间截到 `min(now,to)`；`logged_in_seconds` 为全部
+  非 `logged_out` 状态之和；`occupancy_pct = (ringing + talking + wrap_up) /
+  logged_in`；暂停按 `pause_reason` 汇总；话务量来自 `cdr_legs` 中 `leg_role=agent`
+  且带队列信息的 leg（按 `started_epoch` 归属），`offered` 为这些 leg 数，
+  `answered` 为 `answered_epoch>0`，`talk_seconds` 为这些已应答 leg 的
+  `bill_seconds` 之和；
+- 时间线接口返回单用户区间列表，最大查询窗口 7 天；用户不存在或不属于当前
+  domain 返回 `404 USER_NOT_FOUND`；
+- 单次报表查询超时 30 秒，超时返回 `504 REPORT_TIMEOUT`；服务端最多同时执行
+  4 个报表查询，排队超时返回 `503 REPORT_BUSY`；原始行按批流式读取、CSV 流式
+  写出；服务不可用返回 `503 REPORT_UNAVAILABLE`，参数错误返回 `400 INVALID_ARGUMENT`。
+
+## 数据保留与清理
+
+```yaml
+cdr:
+  call_retention: 0s          # cdr_calls/cdr_legs/cdr_queue_attempts/cdr_flow
+  call_purge_interval: 1h
+  purge_batch_size: 1000
+recording:
+  retention: 0s
+  purge_interval: 1h
+reports:
+  agent_state_retention: 0s
+  agent_state_purge_interval: 1h
+  agent_state_sample_interval: 1s   # 100ms ~ 1h
+```
+
+所有 retention 为 `0s` 时关闭对应清理，默认不删除任何数据。清理按批删除，
+CDR 先删子表再删主表；录音只在 `completed/failed/interrupted/missing` 且超过
+保留期时删除文件并标记 `purged`（`recording` 状态永不清理，删除文件失败会保留
+行等待下次重试）；坐席历史只删除已结束区间。`flow_runs` 仍使用
+`cdr.flow_run_retention`。
+
+```http
+GET /api/v1/system/retention/status   # admin
+```
+
+响应 `{"targets":[{"target":"cdr","configured":true,"retention_seconds":...,
+"last_run_at":...,"last_success_at":...,"last_error":...,"last_deleted_rows":...,
+"last_deleted_files":...,"total_deleted_rows":...,"total_deleted_files":...}]}`；
+进程重启后运行统计归零，指标见 `/metrics` 的 `retention_*`。
+
+## 控制台 Cookie 会话
+
+外部 API 的 `POST /api/v1/auth/login`、`/auth/refresh` 保持 JSON token 语义不变；
+内置控制台使用以下同源 Cookie 端点（均校验 `Origin` 与 `Host` 同源，跨站返回
+`403 FORBIDDEN`；请求限流与普通登录/刷新共享）：
+
+```http
+POST /api/v1/auth/console/login    # 返回 access_token + user，不返回 refresh_token
+POST /api/v1/auth/console/refresh  # 读取 Cookie 并轮换
+POST /api/v1/auth/console/logout   # 清除 Cookie；可选 Bearer 撤销当前 session
+```
+
+Cookie 名为 `opencc_refresh`，`HttpOnly`、`SameSite=Strict`、
+`Path=/api/v1/auth/console`；是否 `Secure` 由 `auth.console_cookie.secure`
+（`auto`/`true`/`false`，默认 `auto`：TLS 或可信代理 `X-Forwarded-Proto=https`）
+决定。刷新失败会清除 Cookie；控制台 access token 只保存在页面内存中。
+登出时即使没有 Bearer，也会用 Cookie 中的 refresh token 撤销对应 session。
+同源校验默认比较 `Origin` 与请求 Host；反代改写 Host 时可配置
+`auth.console_cookie.allowed_origins`，直接来源命中 `http.trusted_proxies` 时也接受
+`X-Forwarded-Host`。
 
 ## 事件推送（WebSocket）
 
@@ -1553,6 +1676,18 @@ curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
 | `call.assigned` | ACD 成功向坐席发起呼叫 | `call_id`、`node`、`queue_name`、`queue_attempt_id`、`connect_id`、`user_id`、`device_number`、`caller`、`callee`、`direction`、`offered_at`、`attempt` |
 | `call.answered` | 坐席 leg 记录应答 | `call_id`、`node`、`queue_name`、`queue_attempt_id`、`user_id`、`device_number`、`leg_id`、`caller`、`callee`、`direction`、`answered_at` |
 | `call.hungup` | 该坐席 leg 结束（含未接听挂断、转接）；未接听 offer 由 ACD 结束事件产生，`leg_id` 可能为空 | `call_id`、`node`、`queue_name`、`queue_attempt_id`、`user_id`、`device_number`、`leg_id`、`caller`、`callee`、`direction`、`assigned_at`、`answered_at`、`hangup_at`、`talk_seconds`、`answered`、`end_reason`、`hangup_cause` |
+
+状态型事件：
+
+- `call.state.changed`：完整 `CallInfo` 快照 + 增量。key 为 `node:call_id`，
+  `snapshot`/`delta` 的 item 与 `GET /calls` 的返回项一致；通话进入 `ended`
+  或从管理器移除时发 `remove`。过滤字段可组合 `call_ids`、`user_ids`、
+  `device_numbers`、`queue_names`（匹配任意 leg）。`call.*` 通配只匹配离散通话
+  事件，完整通话状态需显式订阅 `call.state.changed` 或 `call.state.*`；
+- `monitor.state.changed`：完整 `MonitorState` 快照 + 增量，key 为 `monitor.id`；
+  支持 `call_ids`（target call）与 `device_numbers`（班长/目标分机）过滤。
+  订阅 `monitor.state.changed`/`monitor.*` 时先收到快照，之后变化按 `interval_ms`
+  聚合；会话被清理后发 `remove`。
 
 状态/集合事件（快照 + 增量）：
 

@@ -8,7 +8,7 @@ vi.mock('axios', () => ({
   },
 }))
 
-import { clearSession, getAccessToken, getRefreshToken, hasRefreshToken, refreshAccessToken, setSession } from './session'
+import { clearSession, getAccessToken, refreshAccessToken, setSession } from './session'
 
 describe('session token handling', () => {
   beforeEach(() => {
@@ -17,19 +17,16 @@ describe('session token handling', () => {
     post.mockReset()
   })
 
-  it('stores access and refresh tokens', () => {
-    setSession({ access_token: 'access-1', refresh_token: 'refresh-1' })
+  it('stores only the in-memory access token', () => {
+    setSession({ access_token: 'access-1' })
     expect(getAccessToken()).toBe('access-1')
-    expect(getRefreshToken()).toBe('refresh-1')
-    expect(hasRefreshToken()).toBe(true)
+    expect(localStorage.getItem('opencc.console.refresh_token')).toBeNull()
 
     clearSession()
     expect(getAccessToken()).toBe('')
-    expect(hasRefreshToken()).toBe(false)
   })
 
-  it('shares one refresh request among concurrent callers and persists rotation', async () => {
-    setSession({ access_token: 'old-access', refresh_token: 'old-refresh' })
+  it('shares one cookie refresh request among concurrent callers', async () => {
     let resolveRequest: (value: unknown) => void = () => undefined
     post.mockReturnValue(
       new Promise((resolve) => {
@@ -40,34 +37,25 @@ describe('session token handling', () => {
     const first = refreshAccessToken()
     const second = refreshAccessToken()
     expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith('/auth/refresh', { refresh_token: 'old-refresh' })
+    expect(post).toHaveBeenCalledWith('/auth/console/refresh')
 
     resolveRequest({
-      data: { access_token: 'new-access', refresh_token: 'new-refresh', user: {} },
+      data: { access_token: 'new-access', user: {} },
     })
     await expect(Promise.all([first, second])).resolves.toEqual(['new-access', 'new-access'])
     expect(getAccessToken()).toBe('new-access')
-    expect(getRefreshToken()).toBe('new-refresh')
 
-    // A later refresh uses the rotated token.
     post.mockResolvedValueOnce({
-      data: { access_token: 'next-access', refresh_token: 'next-refresh', user: {} },
+      data: { access_token: 'next-access', user: {} },
     })
     await expect(refreshAccessToken()).resolves.toBe('next-access')
-    expect(post).toHaveBeenLastCalledWith('/auth/refresh', { refresh_token: 'new-refresh' })
   })
 
   it('clears the session when refresh fails', async () => {
-    setSession({ access_token: 'old-access', refresh_token: 'old-refresh' })
-    post.mockRejectedValue(new Error('invalid refresh token'))
+    setSession({ access_token: 'old-access' })
+    post.mockRejectedValue(new Error('invalid refresh cookie'))
 
     await expect(refreshAccessToken()).resolves.toBeNull()
     expect(getAccessToken()).toBe('')
-    expect(hasRefreshToken()).toBe(false)
-  })
-
-  it('returns null without a refresh token', async () => {
-    await expect(refreshAccessToken()).resolves.toBeNull()
-    expect(post).not.toHaveBeenCalled()
   })
 })

@@ -1,8 +1,8 @@
 import { http } from './request'
-import type { TokenResponse, User } from './types'
+import type { ConsoleTokenResponse, User } from './types'
 
-export function login(username: string, password: string): Promise<TokenResponse> {
-  return http.post<TokenResponse>('/auth/login', { username, password })
+export function login(username: string, password: string): Promise<ConsoleTokenResponse> {
+  return http.post<ConsoleTokenResponse>('/auth/console/login', { username, password })
 }
 
 export function me(): Promise<User> {
@@ -10,7 +10,7 @@ export function me(): Promise<User> {
 }
 
 export function logout(): Promise<unknown> {
-  return http.post('/auth/logout')
+  return http.post('/auth/console/logout')
 }
 
 export function changePassword(oldPassword: string, newPassword: string): Promise<unknown> {

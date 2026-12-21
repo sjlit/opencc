@@ -46,6 +46,14 @@ export interface TokenResponse {
   user: User
 }
 
+export interface ConsoleTokenResponse {
+  access_token: string
+  token_type: string
+  expires_in: number
+  refresh_expires_in?: number
+  user: User
+}
+
 export interface ApiErrorBody {
   code: string
   message: string
@@ -54,6 +62,24 @@ export interface ApiErrorBody {
 
 export interface VersionResponse {
   version: string
+}
+
+export interface RetentionStatusItem {
+  target: string
+  configured: boolean
+  retention_seconds: number
+  interval_seconds: number
+  last_run_at?: string
+  last_success_at?: string
+  last_error?: string
+  last_deleted_rows: number
+  last_deleted_files: number
+  total_deleted_rows: number
+  total_deleted_files: number
+}
+
+export interface RetentionStatusResponse {
+  targets: RetentionStatusItem[]
 }
 
 export interface NodeStat {

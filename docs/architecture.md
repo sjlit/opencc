@@ -338,7 +338,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 当前按单 FS/数据库 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；多节点不属于当前生产边界
   （见 `docs/deployment-boundaries.md`）；
-- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/canceled/timeout/overflow/unavailable/node_restart）；持久化报表后续补；单进程内状态，不引入 Redis/NATS。
+- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/canceled/timeout/overflow/unavailable/node_restart）；阶段 4 起基于 CDR 与 `agent_state_intervals` 提供实时聚合报表（话务/队列/坐席），单进程内状态不引入 Redis/NATS。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由
@@ -459,9 +459,10 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 录音只覆盖 opencc `ConnectManager` 建立的 agent bridge：`RecordingManager`
 监听 `CHANNEL_BRIDGE`，在 caller leg 上执行 `uuid_record start`，把
 `recording_id` 通过 `CC_SET_RECORDING` 写回 agent leg；`CHANNEL_UNBRIDGE`、
-转接或挂断时执行 stop。录音元数据不落库，文件路径由
-`{root}/{domain}/{node}/{date}/{call_uuid}/{recording_id}.wav` 约定，
-保留和清理由外部存储负责。
+转接或挂断时执行 stop。录音元数据由 `recordings` 表保存（异步写入，重启把
+遗留 recording 标记 interrupted），文件路径为
+`{root}/{domain}/{node}/{date}/{call_uuid}/{recording_id}.wav`；阶段 4 提供
+短期票据的 Range 流播放/下载与按保留策略的清理。
 
 查询通过 `GET /api/v1/cdr/calls`、`/cdr/calls/{call_uuid}` 和
 `GET /api/v1/cdr/queue-attempts` 提供，支持时间、号码、设备、队列、
@@ -635,11 +636,38 @@ Manager
 
 指标是进程内累计值，重启后归零；需要持久化报表时再落库。
 
+## 阶段 4：录音闭环、报表、保留策略与实时增强
+
+- 录音：`recording.Manager` 通过 `OnStart`/`OnStop` 回调上报生命周期元数据，
+  app 内的 `recordingMetaWriter` 有界队列异步写入 `recordings` 表（失败重试、
+  重启时把遗留 `recording` 标记 `interrupted`）；HTTP 层提供元数据、短期票据、
+  `http.ServeContent` 流（Range/下载）和审计，路径限制在 `recording.root` 内；
+- 报表：`internal/reports` 的 `Collector` 以采样间隔读取 `DeviceRegistry.Agents`
+  并归类（logged_out/idle/unavailable/paused/ringing/talking/wrap_up），区间写入
+  `agent_state_intervals` 并在启动时关闭遗留 open 行；`Service` 从 CDR 与状态
+  区间实时聚合话务/队列/坐席报表，时间桶按请求时区在 Go 内切分，支持 CSV 导出；
+  采集器为独立 goroutine，写失败只记日志/指标，不阻塞呼叫路径；关闭旧区间失败时
+  保留内存句柄并标记 `closing` 下轮重试，避免同时创建新的 open 行造成重复计时；
+- 保留策略：`internal/retention.Manager` 为 CDR 表、录音文件+元数据、坐席历史
+  提供按批清理任务，retention 为 0 时禁用；状态通过
+  `GET /api/v1/system/retention/status` 暴露，指标为 `retention_*`；录音清理会解析
+  真实路径并校验必须位于 recording.root 内；
+- 实时：`source.CallStateWatcher` 轮询 `telephony.Manager.Snapshots` 并发布
+  `call.state.changed`（key=`node:call_id`，快照/增量）；`source.MonitorStateWatcher`
+  轮询 `MonitorManager.List` 并发布 `monitor.state.changed`；push Hub 为两种状态
+  型事件注册 snapshot provider 并支持过滤；`call.*` 通配保持离散事件语义，
+  call 状态需显式订阅；前端新增 `calls-live`/`monitors-live` 频道和值班大屏；
+- 安全：控制台新增 `/api/v1/auth/console/*` Cookie 会话端点（HttpOnly、
+  SameSite=Strict、同源 Origin 校验、可配 Secure），`/console/` 增加 CSP 与
+  Permissions-Policy 安全头；
+- 可观测性：新增 `agent_history_*`、`recording_metadata_*`、`retention_*` 指标。
+
 ## 后续阶段
 
 - 阶段 2：metrics 已接入（`/metrics`），继续补验收；
 - 阶段 3：CDR 查询、录音/清理、场景测试与对账；
-- 阶段 4：outbound route/trunk、配置版本/审计、reloadxml 策略。
+- 阶段 4：已完成录音闭环、报表、保留清理、实时增强与控制台安全加固；
+- 后续：报表日汇总表、录音对象存储/加密/法律保留、坐席软电话与 WebRTC。
 
 以下能力不在当前版本范围内，需要单独设计（见 `docs/deployment-boundaries.md`）：
 

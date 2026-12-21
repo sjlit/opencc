@@ -92,11 +92,13 @@ describe('request interceptors', () => {
     expect(mocks.request).not.toHaveBeenCalled()
   })
 
-  it('does not refresh for login failures', async () => {
-    await expect(responseErrorHandler(unauthorizedError('/auth/login'))).rejects.toMatchObject({
-      status: 401,
-      code: 'UNAUTHORIZED',
-    })
+  it('does not refresh for login or console login failures', async () => {
+    for (const path of ['/auth/login', '/auth/console/login', '/auth/console/refresh']) {
+      await expect(responseErrorHandler(unauthorizedError(path))).rejects.toMatchObject({
+        status: 401,
+        code: 'UNAUTHORIZED',
+      })
+    }
     expect(mocks.refreshAccessToken).not.toHaveBeenCalled()
   })
 

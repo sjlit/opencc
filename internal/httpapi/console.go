@@ -23,6 +23,8 @@ func consoleHandler(assets fs.FS) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", consoleContentSecurityPolicy)
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 
 		raw := strings.TrimPrefix(r.URL.Path, "/console/")
 		for _, segment := range strings.Split(raw, "/") {
@@ -79,6 +81,8 @@ func setConsoleCacheHeaders(w http.ResponseWriter, rel string) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 }
+
+const consoleContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
 
 func redirectToConsole(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/console/", http.StatusFound)

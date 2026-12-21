@@ -1,7 +1,7 @@
 import type { SubscribeSpec } from './protocol'
 
 export const REALTIME_CHANNELS: Record<
-  'agents' | 'waiting' | 'callEvents',
+  'agents' | 'waiting' | 'callEvents' | 'calls' | 'monitors',
   { id: string; spec: SubscribeSpec }
 > = {
   agents: {
@@ -15,5 +15,13 @@ export const REALTIME_CHANNELS: Record<
   callEvents: {
     id: 'call-events',
     spec: { types: ['call.*'] },
+  },
+  calls: {
+    id: 'calls-live',
+    spec: { types: ['call.state.changed'], intervalMs: 500 },
+  },
+  monitors: {
+    id: 'monitors-live',
+    spec: { types: ['monitor.state.changed'], intervalMs: 1000 },
   },
 }

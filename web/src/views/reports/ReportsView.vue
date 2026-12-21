@@ -1,0 +1,556 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import dayjs from 'dayjs'
+import { ElMessage } from 'element-plus'
+import { Download, Refresh } from '@element-plus/icons-vue'
+
+import { listAgents } from '@/apis/agents'
+import { listQueues } from '@/apis/queues'
+import {
+  exportAgentReport,
+  exportCallReport,
+  exportQueueReport,
+  getAgentReport,
+  getAgentTimeline,
+  getCallReport,
+  getQueueReport,
+  type AgentReport,
+  type AgentRow,
+  type CallReport,
+  type QueueReport,
+  type TimelineInterval,
+} from '@/apis/reports'
+import type { AgentState, QueueDefinition } from '@/apis/types'
+import ReportChart from '@/components/ReportChart.vue'
+import { describeError } from '@/utils/errors'
+import { formatDateTime, formatDuration } from '@/utils/format'
+
+type ReportTab = 'calls' | 'queues' | 'agents'
+
+const activeTab = ref<ReportTab>('calls')
+const range = ref<[Date, Date] | null>([
+  dayjs().startOf('day').toDate(),
+  dayjs().add(1, 'second').toDate(),
+])
+const interval = ref<'hour' | 'day'>('hour')
+const direction = ref('')
+const queueName = ref('')
+const agentUserId = ref<number | undefined>(undefined)
+
+const queues = ref<QueueDefinition[]>([])
+const agents = ref<AgentState[]>([])
+
+const loading = ref(false)
+const exporting = ref(false)
+const errorMessage = ref('')
+
+const callReport = ref<CallReport | null>(null)
+const queueReport = ref<QueueReport | null>(null)
+const agentReport = ref<AgentReport | null>(null)
+
+const timelineVisible = ref(false)
+const timelineLoading = ref(false)
+const timelineError = ref('')
+const timelineTitle = ref('')
+const timelineNote = ref('')
+const timelineRows = ref<TimelineInterval[]>([])
+
+const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+
+const STATE_LABELS: Record<string, string> = {
+  logged_out: '未登录',
+  idle: '空闲',
+  unavailable: '未注册',
+  paused: '暂停',
+  ringing: '振铃',
+  talking: '通话中',
+  wrap_up: '话后/冷却',
+}
+
+const STATE_TAG_TYPES: Record<string, 'success' | 'warning' | 'info' | 'danger' | 'primary'> = {
+  idle: 'success',
+  unavailable: 'info',
+  paused: 'warning',
+  ringing: 'primary',
+  talking: 'danger',
+  wrap_up: 'warning',
+}
+
+const activeReportRange = computed(() => {
+  const value = range.value
+  if (!value || value.length !== 2 || !value[0] || !value[1]) return null
+  const from = dayjs(value[0])
+  const to = dayjs(value[1])
+  if (!from.isValid() || !to.isValid() || !from.isBefore(to)) return null
+  return { from, to }
+})
+
+function queryBase(): { from: string; to: string; tz?: string } | null {
+  const current = activeReportRange.value
+  if (!current) {
+    ElMessage.warning('请选择有效的时间范围（开始时间需早于结束时间）')
+    return null
+  }
+  return {
+    from: current.from.toISOString(),
+    to: current.to.toISOString(),
+    tz: browserTimezone,
+  }
+}
+
+function startOfDay(date: Date): Date {
+  return dayjs(date).startOf('day').toDate()
+}
+
+function setPreset(preset: number | 'today' | 'yesterday'): void {
+  const now = dayjs()
+  if (preset === 'today') {
+    range.value = [now.startOf('day').toDate(), now.add(1, 'second').toDate()]
+  } else if (preset === 'yesterday') {
+    const start = now.subtract(1, 'day').startOf('day')
+    range.value = [start.toDate(), now.startOf('day').toDate()]
+  } else {
+    range.value = [
+      startOfDay(now.subtract(preset - 1, 'day').toDate()),
+      now.add(1, 'second').toDate(),
+    ]
+  }
+  void loadActiveTab()
+}
+
+function prettyBucket(value: string): string {
+  const parsed = dayjs(value)
+  if (!parsed.isValid()) return value
+  return interval.value === 'day' ? parsed.format('MM-DD') : parsed.format('MM-DD HH:mm')
+}
+
+const callChartOption = computed(() => {
+  const report = callReport.value
+  if (!report) return {}
+  const labels = report.series.map((item) => prettyBucket(item.bucket))
+  const empty = labels.length === 0
+  return {
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['总量', '已应答', '未应答'] },
+    grid: { left: 40, right: 20, top: 40, bottom: 40 },
+    xAxis: { type: 'category', data: empty ? ['无数据'] : labels },
+    yAxis: { type: 'value', minInterval: 1 },
+    series: [
+      { name: '总量', type: 'bar', emphasis: { focus: 'series' }, data: empty ? [0] : report.series.map((item) => item.total), itemStyle: { color: '#409eff' } },
+      { name: '已应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.answered), itemStyle: { color: '#67c23a' } },
+      { name: '未应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.unanswered), itemStyle: { color: '#e6a23c' } },
+    ],
+  }
+})
+
+const queueChartOption = computed(() => {
+  const report = queueReport.value
+  if (!report) return {}
+  const labels = report.series.map((item) => prettyBucket(item.bucket))
+  const empty = labels.length === 0
+  const axis = empty ? ['无数据'] : labels
+  return {
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['应答', '放弃', '超时', 'SLA%'] },
+    grid: { left: 44, right: 48, top: 44, bottom: 40 },
+    xAxis: { type: 'category', data: axis },
+    yAxis: [
+      { type: 'value', name: '次数', minInterval: 1 },
+      { type: 'value', name: 'SLA%', min: 0, max: 100, axisLabel: { formatter: '{value}%' } },
+    ],
+    series: [
+      { name: '应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.answered), itemStyle: { color: '#67c23a' } },
+      { name: '放弃', type: 'bar', data: empty ? [0] : report.series.map((item) => item.abandoned), itemStyle: { color: '#e6a23c' } },
+      { name: '超时', type: 'bar', data: empty ? [0] : report.series.map((item) => item.timeout), itemStyle: { color: '#f56c6c' } },
+      { name: 'SLA%', type: 'line', yAxisIndex: 1, data: empty ? [0] : report.series.map((item) => item.service_level_pct), itemStyle: { color: '#409eff' } },
+    ],
+  }
+})
+
+const agentChartOption = computed(() => {
+  const report = agentReport.value
+  if (!report) return {}
+  const rows = report.agents.filter((row) => row.logged_in_seconds > 0 || row.offered > 0)
+  const labels = rows.map((row) => row.display_name || row.username || `#${row.user_id}`)
+  const minutes = (value: number) => Math.round((value / 60) * 10) / 10
+  const states: Array<[keyof AgentRow, string, string]> = [
+    ['idle_seconds', '空闲', '#67c23a'],
+    ['unavailable_seconds', '未注册', '#909399'],
+    ['paused_seconds', '暂停', '#e6a23c'],
+    ['ringing_seconds', '振铃', '#409eff'],
+    ['talking_seconds', '通话', '#f56c6c'],
+    ['wrap_up_seconds', '话后/冷却', '#b88230'],
+  ]
+  return {
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      valueFormatter: (value: number) => `${value} 分钟`,
+    },
+    legend: { data: states.map((item) => item[1]) },
+    grid: { left: 44, right: 24, top: 48, bottom: 48 },
+    xAxis: { type: 'category', data: labels.length > 0 ? labels : ['无数据'], axisLabel: { rotate: labels.length > 8 ? 30 : 0 } },
+    yAxis: { type: 'value', name: '分钟' },
+    series: states.map(([key, name, color]) => ({
+      name,
+      type: 'bar',
+      stack: 'state',
+      barMaxWidth: 36,
+      itemStyle: { color },
+      data: rows.length > 0 ? rows.map((row) => minutes(Number(row[key] ?? 0))) : [0],
+    })),
+  }
+})
+
+async function loadDirectories(): Promise<void> {
+  const [queueResult, agentResult] = await Promise.allSettled([listQueues(), listAgents()])
+  if (queueResult.status === 'fulfilled') queues.value = queueResult.value.queues
+  if (agentResult.status === 'fulfilled') agents.value = agentResult.value.agents
+}
+
+async function loadActiveTab(): Promise<void> {
+  const base = queryBase()
+  if (!base) return
+  loading.value = true
+  errorMessage.value = ''
+  try {
+    if (activeTab.value === 'calls') {
+      callReport.value = await getCallReport({
+        ...base,
+        interval: interval.value,
+        direction: direction.value || undefined,
+      })
+    } else if (activeTab.value === 'queues') {
+      queueReport.value = await getQueueReport({
+        ...base,
+        interval: interval.value,
+        queue_name: queueName.value || undefined,
+      })
+    } else {
+      agentReport.value = await getAgentReport({
+        ...base,
+        user_id: agentUserId.value,
+      })
+    }
+  } catch (error) {
+    errorMessage.value = describeError(error, '加载报表失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function handleExport(): Promise<void> {
+  const base = queryBase()
+  if (!base || exporting.value) return
+  exporting.value = true
+  try {
+    if (activeTab.value === 'calls') {
+      await exportCallReport({ ...base, interval: interval.value, direction: direction.value || undefined })
+    } else if (activeTab.value === 'queues') {
+      await exportQueueReport({ ...base, interval: interval.value, queue_name: queueName.value || undefined })
+    } else {
+      await exportAgentReport({ ...base, user_id: agentUserId.value })
+    }
+    ElMessage.success('CSV 导出已开始')
+  } catch (error) {
+    ElMessage.error(describeError(error, '导出报表失败'))
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function openTimeline(row: AgentRow): Promise<void> {
+  const current = activeReportRange.value
+  if (!current) return
+  let from = current.from
+  const to = current.to
+  timelineNote.value = ''
+  if (to.diff(from, 'hour', true) > 7 * 24) {
+    from = to.subtract(7, 'day')
+    timelineNote.value = '状态时间线最多查询 7 天，已自动截取范围末尾 7 天。'
+  }
+  timelineVisible.value = true
+  timelineLoading.value = true
+  timelineError.value = ''
+  timelineRows.value = []
+  timelineTitle.value = `${row.display_name || row.username || `用户 #${row.user_id}`} · 状态时间线`
+  try {
+    const result = await getAgentTimeline(row.user_id, {
+      from: from.toISOString(),
+      to: to.toISOString(),
+      tz: browserTimezone,
+    })
+    timelineRows.value = result.intervals
+  } catch (error) {
+    timelineError.value = describeError(error, '加载状态时间线失败')
+  } finally {
+    timelineLoading.value = false
+  }
+}
+
+function rowLabel(row: AgentRow): string {
+  return row.display_name || row.username || `#${row.user_id}`
+}
+
+watch([activeTab, interval, direction, queueName, agentUserId], () => {
+  void loadActiveTab()
+})
+
+onMounted(() => {
+  void loadDirectories()
+  void loadActiveTab()
+})
+
+function handleSearch(): void {
+  void loadActiveTab()
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <h2 class="page-title">运营报表</h2>
+      <div class="header-actions">
+        <el-button :loading="loading" :icon="Refresh" @click="loadActiveTab">刷新</el-button>
+        <el-button :loading="exporting" :icon="Download" @click="handleExport">导出 CSV</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never" class="section">
+      <div class="filters">
+        <el-date-picker
+          v-model="range"
+          type="datetimerange"
+          range-separator="至"
+          start-placeholder="开始时间"
+          end-placeholder="结束时间"
+          :clearable="false"
+        />
+        <el-button-group>
+          <el-button @click="setPreset('today')">今天</el-button>
+          <el-button @click="setPreset('yesterday')">昨天</el-button>
+          <el-button @click="setPreset(7)">近7天</el-button>
+          <el-button @click="setPreset(30)">近30天</el-button>
+        </el-button-group>
+        <el-select v-if="activeTab !== 'agents'" v-model="interval" style="width: 110px">
+          <el-option label="按小时" value="hour" />
+          <el-option label="按天" value="day" />
+        </el-select>
+        <el-select v-if="activeTab === 'calls'" v-model="direction" clearable placeholder="全部方向" style="width: 140px">
+          <el-option label="呼入" value="inbound" />
+          <el-option label="呼出" value="outbound" />
+        </el-select>
+        <el-select v-if="activeTab === 'queues'" v-model="queueName" clearable filterable placeholder="全部队列" style="width: 180px">
+          <el-option v-for="queue in queues" :key="queue.name" :label="queue.name" :value="queue.name" />
+        </el-select>
+        <el-select v-if="activeTab === 'agents'" v-model="agentUserId" clearable filterable placeholder="全部坐席" style="width: 200px">
+          <el-option
+            v-for="agent in agents"
+            :key="agent.user_id"
+            :label="agent.display_name || agent.username || `#${agent.user_id}`"
+            :value="agent.user_id"
+          />
+        </el-select>
+        <el-button type="primary" @click="handleSearch">查询</el-button>
+      </div>
+      <div class="hint muted">
+        统计按选择的结束时间（不含）归属；时区 {{ browserTimezone || '服务器本地' }}。坐席状态时长来自 1 秒采样历史，SLA 口径为“已应答且等待不超过目标秒数 / 已应答”。
+      </div>
+    </el-card>
+
+    <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon :closable="false" class="section" />
+
+    <el-tabs v-model="activeTab" class="section">
+      <el-tab-pane label="话务报表" name="calls">
+        <template v-if="callReport">
+          <div class="kpi-grid">
+            <el-card shadow="never"><div class="kpi-label">通话总量</div><div class="kpi-value">{{ callReport.summary.total }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">人工应答</div><div class="kpi-value success">{{ callReport.summary.answered }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">未应答</div><div class="kpi-value warning">{{ callReport.summary.unanswered }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">系统应答</div><div class="kpi-value">{{ callReport.summary.system_answered }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">平均计费时长</div><div class="kpi-value">{{ formatDuration(Math.round(callReport.summary.avg_bill_seconds)) }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">平均坐席通话</div><div class="kpi-value">{{ formatDuration(Math.round(callReport.summary.avg_agent_talk_seconds)) }}</div></el-card>
+          </div>
+          <el-card shadow="never" class="section" v-loading="loading">
+            <template #header>话务趋势</template>
+            <ReportChart :option="callChartOption" :height="300" />
+          </el-card>
+          <el-card shadow="never" class="section">
+            <template #header>分时段明细</template>
+            <el-table :data="callReport.series" size="small" empty-text="暂无数据">
+              <el-table-column label="时段" min-width="160">
+                <template #default="{ row }">{{ prettyBucket(row.bucket) }}</template>
+              </el-table-column>
+              <el-table-column prop="total" label="总量" width="90" />
+              <el-table-column prop="answered" label="人工应答" width="100" />
+              <el-table-column prop="unanswered" label="未应答" width="90" />
+              <el-table-column prop="system_answered" label="系统应答" width="100" />
+              <el-table-column label="平均计费" width="110">
+                <template #default="{ row }">{{ formatDuration(Math.round(row.avg_bill_seconds)) }}</template>
+              </el-table-column>
+              <el-table-column label="平均坐席通话" width="120">
+                <template #default="{ row }">{{ formatDuration(Math.round(row.avg_agent_talk_seconds)) }}</template>
+              </el-table-column>
+            </el-table>
+          </el-card>
+        </template>
+        <el-empty v-else-if="!loading" description="暂无话务报表" />
+      </el-tab-pane>
+
+      <el-tab-pane label="队列报表" name="queues">
+        <template v-if="queueReport">
+          <div class="kpi-grid">
+            <el-card shadow="never"><div class="kpi-label">进入队列</div><div class="kpi-value">{{ queueReport.summary.offered }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">已应答</div><div class="kpi-value success">{{ queueReport.summary.answered }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">放弃率</div><div class="kpi-value warning">{{ queueReport.summary.abandonment_rate_pct }}%</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">SLA</div><div class="kpi-value">{{ queueReport.summary.service_level_pct }}%</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">平均等待</div><div class="kpi-value">{{ formatDuration(Math.round(queueReport.summary.avg_wait_seconds)) }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">最长等待</div><div class="kpi-value">{{ formatDuration(queueReport.summary.max_wait_seconds) }}</div></el-card>
+          </div>
+          <el-card shadow="never" class="section" v-loading="loading">
+            <template #header>队列趋势</template>
+            <ReportChart :option="queueChartOption" :height="300" />
+          </el-card>
+          <el-card shadow="never" class="section">
+            <template #header>队列汇总</template>
+            <el-table :data="queueReport.queues" size="small" empty-text="暂无数据">
+              <el-table-column prop="queue_name" label="队列" min-width="140" />
+              <el-table-column prop="offered" label="进入" width="80" />
+              <el-table-column prop="answered" label="应答" width="80" />
+              <el-table-column prop="abandoned" label="放弃" width="80" />
+              <el-table-column prop="timeout" label="超时" width="80" />
+              <el-table-column prop="overflow" label="溢出" width="80" />
+              <el-table-column prop="unavailable" label="不可用" width="90" />
+              <el-table-column prop="unfinished" label="进行中" width="80" />
+              <el-table-column label="SLA%" width="90">
+                <template #default="{ row }">{{ row.service_level_pct }}%</template>
+              </el-table-column>
+              <el-table-column label="应答率%" width="90">
+                <template #default="{ row }">{{ row.answer_rate_pct }}%</template>
+              </el-table-column>
+              <el-table-column label="放弃率%" width="90">
+                <template #default="{ row }">{{ row.abandonment_rate_pct }}%</template>
+              </el-table-column>
+              <el-table-column label="平均等待" width="100">
+                <template #default="{ row }">{{ formatDuration(Math.round(row.avg_wait_seconds)) }}</template>
+              </el-table-column>
+              <el-table-column label="平均应答等待" width="120">
+                <template #default="{ row }">{{ formatDuration(Math.round(row.avg_answered_wait_seconds)) }}</template>
+              </el-table-column>
+              <el-table-column label="最长等待" width="100">
+                <template #default="{ row }">{{ formatDuration(row.max_wait_seconds) }}</template>
+              </el-table-column>
+            </el-table>
+          </el-card>
+        </template>
+        <el-empty v-else-if="!loading" description="暂无队列报表" />
+      </el-tab-pane>
+
+      <el-tab-pane label="坐席报表" name="agents">
+        <template v-if="agentReport">
+          <div class="kpi-grid">
+            <el-card shadow="never"><div class="kpi-label">坐席数</div><div class="kpi-value">{{ agentReport.agents.length }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">登录总时长</div><div class="kpi-value">{{ formatDuration(agentReport.summary.logged_in_seconds) }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">通话总时长</div><div class="kpi-value">{{ formatDuration(agentReport.summary.talking_seconds) }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">排队应答量</div><div class="kpi-value success">{{ agentReport.summary.answered }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">未接量</div><div class="kpi-value warning">{{ agentReport.summary.missed }}</div></el-card>
+            <el-card shadow="never"><div class="kpi-label">综合占用率</div><div class="kpi-value">{{ agentReport.summary.occupancy_pct }}%</div></el-card>
+          </div>
+          <el-card shadow="never" class="section" v-loading="loading">
+            <template #header>坐席状态时长结构（分钟）</template>
+            <ReportChart :option="agentChartOption" :height="320" />
+          </el-card>
+          <el-card shadow="never" class="section">
+            <template #header>坐席明细</template>
+            <el-table :data="agentReport.agents" size="small" empty-text="暂无数据">
+              <el-table-column label="坐席" min-width="150">
+                <template #default="{ row }">{{ rowLabel(row) }}</template>
+              </el-table-column>
+              <el-table-column label="登录时长" width="110">
+                <template #default="{ row }">{{ formatDuration(row.logged_in_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="空闲" width="100">
+                <template #default="{ row }">{{ formatDuration(row.idle_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="暂停" width="100">
+                <template #default="{ row }">{{ formatDuration(row.paused_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="振铃" width="100">
+                <template #default="{ row }">{{ formatDuration(row.ringing_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="通话" width="100">
+                <template #default="{ row }">{{ formatDuration(row.talking_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="话后/冷却" width="110">
+                <template #default="{ row }">{{ formatDuration(row.wrap_up_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="未注册" width="100">
+                <template #default="{ row }">{{ formatDuration(row.unavailable_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="占用率" width="90">
+                <template #default="{ row }">{{ row.occupancy_pct }}%</template>
+              </el-table-column>
+              <el-table-column prop="offered" label="派单" width="80" />
+              <el-table-column prop="answered" label="应答" width="80" />
+              <el-table-column prop="missed" label="未接" width="80" />
+              <el-table-column label="应答通话时长" width="130">
+                <template #default="{ row }">{{ formatDuration(row.talk_seconds) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="110" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="openTimeline(row)">状态时间线</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-card>
+        </template>
+        <el-empty v-else-if="!loading" description="暂无坐席报表" />
+      </el-tab-pane>
+    </el-tabs>
+
+    <el-drawer v-model="timelineVisible" :title="timelineTitle" size="60%" destroy-on-close>
+      <el-alert v-if="timelineNote" :title="timelineNote" type="info" :closable="false" class="section" />
+      <el-alert v-if="timelineError" :title="timelineError" type="error" :closable="false" class="section" />
+      <el-table v-loading="timelineLoading" :data="timelineRows" size="small" empty-text="暂无状态记录">
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="STATE_TAG_TYPES[row.state] || 'info'">
+              {{ STATE_LABELS[row.state] || row.state }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="pause_reason" label="暂停原因" width="110">
+          <template #default="{ row }">{{ row.pause_reason || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="call_id" label="Call ID" min-width="150">
+          <template #default="{ row }">{{ row.call_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="开始" width="160">
+          <template #default="{ row }">{{ formatDateTime(row.started_at) }}</template>
+        </el-table-column>
+        <el-table-column label="结束" width="160">
+          <template #default="{ row }">{{ row.open ? '进行中' : formatDateTime(row.ended_at) }}</template>
+        </el-table-column>
+        <el-table-column label="时长" width="100">
+          <template #default="{ row }">{{ formatDuration(row.duration_seconds) }}</template>
+        </el-table-column>
+        <el-table-column prop="end_reason" label="结束方式" width="110" />
+      </el-table>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.section { margin-bottom: 16px; }
+.page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.header-actions { display: flex; gap: 8px; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi-label { color: #909399; font-size: 12px; margin-bottom: 6px; }
+.kpi-value { font-size: 22px; font-weight: 600; }
+.kpi-value.success { color: #67c23a; }
+.kpi-value.warning { color: #e6a23c; }
+.muted { color: #909399; }
+.page-title { margin: 0; }
+</style>

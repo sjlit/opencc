@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import * as authApi from '@/apis/auth'
-import { clearSession, hasRefreshToken, refreshAccessToken, setSession } from '@/apis/session'
+import { clearSession, refreshAccessToken, setSession } from '@/apis/session'
 import type { User } from '@/apis/types'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -30,11 +30,9 @@ export const useAuthStore = defineStore('auth', () => {
   async function restore(): Promise<void> {
     if (initialized.value) return
     try {
-      if (hasRefreshToken()) {
-        const token = await refreshAccessToken()
-        if (token) {
-          user.value = await authApi.me()
-        }
+      const token = await refreshAccessToken()
+      if (token) {
+        user.value = await authApi.me()
       }
     } catch {
       clearSession()

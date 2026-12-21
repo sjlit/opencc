@@ -141,3 +141,29 @@ type Delta struct {
 	Upsert []json.RawMessage `json:"upsert,omitempty"`
 	Remove []string          `json:"remove,omitempty"`
 }
+
+// CallStateChange is the payload of a call.state.changed broker event. State
+// is the JSON-encoded CallInfo snapshot. Meta fields are repeated at the top
+// level so remove events can still match subscription filters.
+type CallStateChange struct {
+	Action        string          `json:"action"`
+	Key           string          `json:"key"`
+	CallID        string          `json:"call_id"`
+	Node          string          `json:"node,omitempty"`
+	Revision      uint64          `json:"revision"`
+	UserIDs       []uint64        `json:"user_ids,omitempty"`
+	DeviceNumbers []string        `json:"device_numbers,omitempty"`
+	QueueNames    []string        `json:"queue_names,omitempty"`
+	State         json.RawMessage `json:"state,omitempty"`
+}
+
+// MonitorStateChange is the payload of a monitor.state.changed broker event.
+// State is the JSON-encoded MonitorState snapshot.
+type MonitorStateChange struct {
+	Action        string          `json:"action"`
+	Key           string          `json:"key"`
+	CallID        string          `json:"call_id,omitempty"`
+	DeviceNumbers []string        `json:"device_numbers,omitempty"`
+	Revision      uint64          `json:"revision"`
+	State         json.RawMessage `json:"state,omitempty"`
+}

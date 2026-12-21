@@ -73,6 +73,7 @@ type (
 
 	RecordingManager = recording.Manager
 	RecordingOptions = recording.Options
+	RecordingMeta    = recording.RecordingMeta
 
 	MonitorManager = monitor.MonitorManager
 	MonitorOption  = monitor.MonitorOption

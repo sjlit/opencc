@@ -16,7 +16,6 @@ import { listMonitors, stopMonitor } from '@/apis/monitors'
 import type { CallInfo, MonitorState } from '@/apis/types'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
 import { useNow } from '@/composables/useNow'
-import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { matchNewCallEvents } from '@/realtime/reducers'
 import { useRealtimeStore } from '@/stores/realtime'
@@ -57,6 +56,7 @@ const monitorVisible = ref(false)
 let requestSeq = 0
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let seenEventIds = new Set(realtime.callEvents.map((entry) => entry.id))
+let callGoneFromLive = false
 
 const legs = computed(() => call.value?.legs ?? [])
 
@@ -99,6 +99,15 @@ async function refreshAll(silent = false): Promise<void> {
     if (seq !== requestSeq) return
     if (callResult.status === 'fulfilled') {
       call.value = callResult.value
+      if (callResult.value.state === 'ended') {
+        callGoneFromLive = true
+      } else {
+        callGoneFromLive = false
+      }
+      errorMessage.value = ''
+    } else if (callGoneFromLive) {
+      // The call has left the live snapshot (normally ended or expired); keep
+      // the last rendered snapshot instead of replacing it with an error.
       errorMessage.value = ''
     } else {
       errorMessage.value = describeError(callResult.reason, '加载通话详情失败')
@@ -215,6 +224,49 @@ function handleCallEventChange(): void {
   if (result.matched) scheduleRefresh()
 }
 
+function syncLiveCall(): void {
+  if (!realtime.callsInitialized) return
+  const live = realtime.callList.find(
+    (item) => item.node === node.value && item.call_id === callId.value,
+  )
+  if (live) {
+    callGoneFromLive = false
+    call.value = live
+    return
+  }
+  if (!call.value || callGoneFromLive) return
+  callGoneFromLive = true
+  if (call.value.state !== 'ended') {
+    call.value = {
+      ...call.value,
+      state: 'ended',
+      active_leg_count: 0,
+      legs: (call.value.legs ?? []).map((leg) =>
+        leg.state === 'ended' ? leg : { ...leg, state: 'ended' },
+      ),
+    }
+  }
+  // Finalize the snapshot once; the actor may still exist for a short while
+  // or may already be gone (in which case the local ended state is retained).
+  scheduleRefresh()
+}
+
+function syncLiveMonitors(): void {
+  if (!realtime.monitorsInitialized) return
+  monitors.value = realtime.monitorList.filter(
+    (monitor) => monitor.target_call_id === callId.value && activeMonitorStates.has(monitor.state),
+  )
+}
+
+watch(
+  () => realtime.callList,
+  () => syncLiveCall(),
+)
+watch(
+  () => realtime.monitorList,
+  () => syncLiveMonitors(),
+)
+
 function resetForRouteChange(): void {
   requestSeq += 1
   if (refreshTimer) {
@@ -222,6 +274,7 @@ function resetForRouteChange(): void {
     refreshTimer = null
   }
   call.value = null
+  callGoneFromLive = false
   monitors.value = []
   errorMessage.value = ''
   transferVisible.value = false
@@ -229,21 +282,27 @@ function resetForRouteChange(): void {
   actionLoading.value = {}
   seenEventIds = new Set(realtime.callEvents.map((entry) => entry.id))
   void refreshAll()
+  syncLiveCall()
+  syncLiveMonitors()
 }
 
 watch([node, callId], resetForRouteChange)
 watch(() => realtime.callEventSeq, handleCallEventChange)
 
-usePolling(() => refreshAll(true), { intervalMs: 3000, immediate: false })
-
 onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.callEvents.id, REALTIME_CHANNELS.callEvents.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
+  realtime.ensureSubscription(REALTIME_CHANNELS.monitors.id, REALTIME_CHANNELS.monitors.spec)
   void refreshAll()
+  syncLiveCall()
+  syncLiveMonitors()
 })
 
 onBeforeUnmount(() => {
   requestSeq += 1
   realtime.releaseSubscription(REALTIME_CHANNELS.callEvents.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.calls.id)
+  realtime.releaseSubscription(REALTIME_CHANNELS.monitors.id)
   if (refreshTimer) {
     clearTimeout(refreshTimer)
     refreshTimer = null

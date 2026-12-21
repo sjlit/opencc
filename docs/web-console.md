@@ -3,7 +3,7 @@
 opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下，构建产物通过
 `go:embed` 内嵌进 opencc 二进制，由 opencc 自己在 `/console/` 提供。
 
-当前已包含（阶段 0 + 阶段 1 + 阶段 2 + 阶段 3）：
+当前已包含（阶段 0 + 阶段 1 + 阶段 2 + 阶段 3 + 阶段 4）：
 
 - 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
   系统状态页，开发、单测、CI、单二进制构建链路；
@@ -40,6 +40,59 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     变量/导出/入口/兜底设置、自动布局、撤销重做、校验错误定位到节点/字段/连线、
     画布与 JSON 双向切换、保存新版本、发布/回滚；
 - 系统：`/audit-logs` 审计日志筛选、分页与详情抽屉（仅 admin）。
+
+阶段 4 新增：
+
+- 录音闭环：
+  - CDR 详情每条 leg 的 `recording_id` 渲染 `RecordingPlayer`：展示状态
+    （录制中/可播放/失败/中断/缺失/已清理）、文件大小和起止时间；
+  - “加载播放”通过短期票据获取 `<audio>` 地址（支持 Range/拖动进度），
+    “下载”获取 attachment 票据；错误状态给出明确提示，不自动播放；
+  - 前端 API 在 `src/apis/recordings.ts`，组件在
+    `src/components/RecordingPlayer.vue`；
+- 运营报表 `/reports`（admin / supervisor）：
+  - Tab：话务报表 / 队列报表 / 坐席报表；时间范围支持今天/昨天/近 7 天/
+    近 30 天和自定义 datetimerange；支持按小时/天分桶、方向/队列/坐席筛选；
+  - KPI 卡片 + ECharts 柱状/折线/堆叠图 + Element Plus 明细表；CSV 导出
+    （BOM、带格式文件名，走 Bearer 下载，401 自动刷新重试一次）；
+  - 坐席报表“状态时间线”抽屉展示单用户状态区间，最多查询 7 天，超出自动
+    截取范围末尾 7 天并提示；
+  - 前端 API/类型在 `src/apis/reports.ts`，图表封装
+    `src/components/ReportChart.vue`，页面 `src/views/reports/ReportsView.vue`；
+  - 口径与后端接口见 `docs/api.md` 的“报表”；
+- 值班大屏 `/wallboard`（admin / supervisor，独立全屏页面，不在默认布局内）：
+  展示当前等待、最长等待、活跃通话、在线/空闲/占用/暂停/话后坐席数、今日人工
+  应答/队列进入/SLA/放弃率、排队电话进度、坐席状态墙、活跃通话列表；支持
+  `?queues=sales,support` 过滤排队电话；`全屏` 按钮调用浏览器 Fullscreen API；
+  实时数据来自 WS 四个频道（`agents-live`、`waiting-live`、`calls-live`、
+  `monitors-live`），今日累计来自报表 API 每 30 秒刷新；
+- 实时通道增强：
+  - 新增频道 `calls-live`（`call.state.changed`，500ms 聚合）和
+    `monitors-live`（`monitor.state.changed`，1000ms 聚合）；realtime store
+    增加 `callState` / `monitorState` 快照/增量集合以及 `callList` /
+    `monitorList` 导出；
+  - 通话列表改为 WS 活跃通话快照 + 前端筛选/分页（未初始化时回退 REST），
+    取消 5 秒兜底轮询；通话详情合并 WS 实时通话与监听会话；监听会话列表合并
+    WS 实时会话（未初始化回退 REST），取消 2 秒轮询；实时总览的活跃通话/监听
+    数以 WS 为准，队列实时统计仍按 3 秒轮询 `/queues/{name}/state`；
+  - `call.*` 通配仅用于离散事件流，`call.state.changed` 需显式订阅（见
+    `docs/api.md` 事件目录）；
+- 数据保留状态：Dashboard 管理员区域新增“数据保留与清理”表格，展示
+  `GET /api/v1/system/retention/status` 的策略、最近运行/成功时间、删除行数/
+  文件数和错误；
+- 安全加固：
+  - 控制台登录/刷新/登出改走 `/api/v1/auth/console/*`，refresh token 不再写入
+    localStorage，而是服务端 `HttpOnly; SameSite=Strict; Path=/api/v1/auth/console`
+    Cookie（`Secure` 由 `auth.console_cookie.secure` 控制）；access token 仍只在
+    Pinia 内存；`Origin`/`Host` 不同源被拒绝，也支持
+    `auth.console_cookie.allowed_origins` 和可信代理的 `X-Forwarded-Host`；
+    登出会用 Cookie 中的 refresh token 撤销 session（不依赖 Bearer）；
+  - 通话列表/实时总览只在 WS 已连接且完成快照后采用 WS 数据；WS 断线后自动回退
+    REST 并恢复 5 秒轮询；通话详情在通话从快照消失时标记 ended 并尝试拉取最终
+    快照（无 `call.hungup` 事件也不会停留在旧状态）；
+  - `/console/` 响应新增 CSP（禁止外部脚本、内联脚本、frame 嵌入；允许
+    `'self'` 资源、`ws: wss:`、`blob:` 媒体/图片、`data:` 字体）以及
+    `Permissions-Policy`；
 
 默认落地页：admin / supervisor 进入 `/realtime`，agent 进入 `/dashboard`
 （运营页面仅 admin 和 supervisor 可见；配置中心和审计日志仅 admin 可见）。
@@ -124,17 +177,19 @@ Vite 的 `base` 固定为 `/console/`，前端路由使用
 ## 鉴权约定
 
 - 登录接口：`POST /api/v1/auth/login`；
-- access token 只保存在内存（Pinia store），刷新 token 保存在
-  `localStorage` 的 `opencc.console.refresh_token`；
+- access token 只保存在内存（Pinia store），refresh token 不暴露给 JS：控制台
+  使用 `POST /api/v1/auth/console/login` 设置 `HttpOnly` Cookie
+  `opencc_refresh`（`SameSite=Strict`、`Path=/api/v1/auth/console`），刷新走
+  `/api/v1/auth/console/refresh`，登出走 `/api/v1/auth/console/logout`；
 - 请求头由 `web/src/apis/request.ts` 自动注入 `Authorization: Bearer`；
 - 收到 401 时调用 `refreshAccessToken()`：
   - 同页并发请求共享一个刷新 promise；
   - 跨标签页用 `navigator.locks` 串行化（refresh token 每次刷新都会轮换，
     重放旧 token 会撤销全部 session）；
-  - 刷新成功持久化新 refresh token 并重试原请求一次；
-  - 刷新失败清理本地会话并跳转登录页（带 `redirect` 参数）；
-- 路由守卫在进入受保护页面前调用 `auth.restore()`：有 refresh token 时先静默
-  刷新，再请求 `/auth/me`；
+  - 刷新成功（服务端轮换 Set-Cookie）后重试原请求一次；
+  - 刷新失败清理内存会话并跳转登录页（带 `redirect` 参数）；
+- 路由守卫在进入受保护页面前调用 `auth.restore()`：先静默调用
+  `/auth/console/refresh`，成功后再请求 `/auth/me`；
 - 角色通过 `route.meta.roles` 控制，权限不足跳 `/403`；后端仍是最终权威；
 - 登出调用 `POST /api/v1/auth/logout`，即使请求失败也会清理本地会话。
 
@@ -177,20 +232,25 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 | 坐席状态 | WS `device.state.changed` | snapshot + delta（1s 聚合）；初始化前回退 `/agents` |
 | 排队明细 | WS `queue.waiting.changed` | snapshot + delta（1s 聚合） |
 | 队列实时统计 | `GET /queues/{name}/state` | 进入页面拉取 + 约 3s 轮询 |
-| 活跃通话列表 | `GET /calls` | 进入页面拉取 + `call.*` 事件 debounce 刷新 + 5s 兜底轮询 |
-| 通话详情 | `GET /calls/{id}?node=` | 进入页面拉取 + 相关事件触发 + 3s 兜底轮询 |
-| 监听会话 | `GET /monitors` | 进入页面拉取 + 约 2s 轮询（操作后立即刷新） |
+| 活跃通话列表 | WS `call.state.changed` | snapshot + delta（500ms 聚合）；未初始化时回退 `GET /calls` |
+| 通话详情 | WS `call.state.changed` + `GET /calls/{id}?node=` | WS 更新快照，`call.*` 事件/操作后 REST 刷新兜底 |
+| 监听会话 | WS `monitor.state.changed` | snapshot + delta（1000ms 聚合）；未初始化时回退 `GET /monitors` |
 | 设备/队列定义 | `GET /devices`、`GET /queues` | 进入页面拉取 + 手动刷新 |
 
 已知限制：
 
-- 服务端暂无全量 Call 快照推送，通话列表/详情依赖事件触发 + 轮询兜底；
-- 监听会话无推送事件，模式切换和结束状态最多约 2 秒后才在页面反映
-  （话机上 DTMF 切换同理）；
+- 已结束通话不再出现在 `call.state.changed` 活跃快照中；详情页在通话结束
+  后保留最后一次内容并依靠 `call.*` 事件/REST 刷新最终状态，完整记录请查 CDR；
+- 监听会话 WS 快照包含最近结束/失败会话（`MonitorManager.List(all=true)` 保留
+  10 分钟），页面默认按“包含最近结束”开关过滤；
 - `GET /agents` 只返回当前运行时注册过的坐席；完整的 ACD 坐席目录来自
   `device.state.changed` 快照（默认 `logged_out`）；
 - 事件无持久化与回放；断线期间丢失的事件在重连后通过 snapshot 恢复状态，
-  但不会补发 `call.*` 事件流。
+  但不会补发 `call.*` 事件流；
+- 坐席状态历史使用 1 秒采样（`reports.agent_state_sample_interval`），精度为
+  ±1 秒；阶段 4 之前的时段没有状态历史，报表只统计采集启用后的数据；
+- 报表按查询实时聚合（上限 366 天，时间线 7 天），数据量很大时未来再考虑
+  日汇总表。
 
 ## 目录约定
 
