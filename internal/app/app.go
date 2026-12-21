@@ -24,6 +24,7 @@ import (
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/version"
+	webassets "github.com/sjlit/opencc/web"
 )
 
 type App struct {
@@ -302,6 +303,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Audit:           st.AuditLogs(),
 		Push:            pushHub,
 		Tickets:         pushTickets,
+		Console:         webassets.Assets(),
 	})
 
 	app := &App{

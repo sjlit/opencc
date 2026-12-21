@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -165,6 +166,7 @@ type Deps struct {
 	Audit           AuditStore
 	Push            *push.Hub
 	Tickets         *push.TicketStore
+	Console         fs.FS
 }
 
 type Server struct {
@@ -194,6 +196,7 @@ type Server struct {
 	audit            AuditStore
 	push             *push.Hub
 	tickets          *push.TicketStore
+	console          fs.FS
 	auditCh          chan store.AuditLog
 	auditStop        chan struct{}
 	auditDone        chan struct{}
@@ -238,6 +241,7 @@ func New(deps Deps) *Server {
 		audit:           deps.Audit,
 		push:            deps.Push,
 		tickets:         deps.Tickets,
+		console:         deps.Console,
 		loginLimiter:    newRateLimiter(),
 		startAt:         time.Now(),
 	}
@@ -330,6 +334,11 @@ func (s *Server) routes() http.Handler {
 		AllowedCIDRs: s.cfg.FSXML.AllowedCIDRs,
 	}))
 	public.Handle("POST /internal/sip/registrations", s.edgeAuth(http.HandlerFunc(s.handleEdgeRegistration)))
+	if s.console != nil {
+		public.Handle("GET /console/", consoleHandler(s.console))
+		public.HandleFunc("GET /console", redirectToConsole)
+		public.HandleFunc("GET /{$}", redirectToConsole)
+	}
 
 	api := http.NewServeMux()
 	admin := s.requireRoles(store.UserRoleAdmin)

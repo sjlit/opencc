@@ -75,6 +75,22 @@ sipp-agent-uas:
 sipp-caller:
 	./scripts/run-sipp-caller-queue.sh
 
+.PHONY: web-dev
+web-dev:
+	cd web && npm run dev
+
+.PHONY: web-build
+web-build:
+	cd web && npm ci && npm run build
+
+.PHONY: web-check
+web-check:
+	cd web && npm run lint && npm run type-check && npm run test:unit
+
+.PHONY: release
+release: web-build
+	go build -tags console -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/cc
+
 .PHONY: ci
 ci: fmt-check vet test race build
 

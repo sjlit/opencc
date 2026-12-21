@@ -6,3 +6,5 @@ tmp/
 AGENTS.md
 configs/config.local.yaml
 coverage.out
+web/node_modules/
+web/dist/
