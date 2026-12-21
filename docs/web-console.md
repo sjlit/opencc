@@ -3,14 +3,27 @@
 opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下，构建产物通过
 `go:embed` 内嵌进 opencc 二进制，由 opencc 自己在 `/console/` 提供。
 
-当前阶段（阶段 0）只包含基础设施：
+当前已包含（阶段 0 + 阶段 1）：
 
-- 登录 / 登出 / 刷新 token / 修改密码；
-- 角色感知的布局与路由守卫；
-- 系统状态页（版本、运行时长、活跃通话、ESL 节点、配置快照状态与 reload）；
-- 开发、单测、CI、单二进制构建链路。
+- 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
+  系统状态页，开发、单测、CI、单二进制构建链路；
+- 运营监控：
+  - `/realtime` 实时总览：坐席/队列/等待/通话/监听摘要，队列实时统计，
+    排队电话，最近 `call.*` 事件流；
+  - `/agents` 坐席监控：WS 实时坐席状态、分机注册、当前分配、统计、详情抽屉；
+  - `/agents` 坐席操作：登录（选择分机）、暂停（原因）、恢复、登出；活跃通话可
+    直接发起监听；
+  - `/queues` 排队电话：各队列状态卡片 + 等待明细（本地计时、最大等待进度）；
+  - `/calls` 通话列表：筛选（节点/分机/用户）、分页、发起呼叫、挂断；
+  - `/calls/:node/:callId` 通话详情：leg 明细、保持/静音/转接/挂断、
+    监听会话状态与停止入口；
+  - `/monitors` 监听会话：创建（按分机或 Call ID）、模式切换
+    （listen / whisper / barge）、停止、包含最近结束会话。
 
-业务页面（实时看板、配置管理、CDR、Flow 编辑）在后续阶段加入。
+CDR、配置管理、Flow 编辑等页面在后续阶段加入。
+
+默认落地页：admin / supervisor 进入 `/realtime`，agent 进入 `/dashboard`
+（运营页面仅 admin 和 supervisor 可见）。
 
 ## 技术栈
 
@@ -104,17 +117,73 @@ Vite 的 `base` 固定为 `/console/`，前端路由使用
 - 角色通过 `route.meta.roles` 控制，权限不足跳 `/403`；后端仍是最终权威；
 - 登出调用 `POST /api/v1/auth/logout`，即使请求失败也会清理本地会话。
 
+## 实时事件（WebSocket）
+
+前端通过现有事件接口建立单向推送连接，命令仍走 REST：
+
+```text
+POST /api/v1/events/tickets        → 30 秒一次性 ticket
+WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
+```
+
+- 后端连接管理、ticket 和协议见 `docs/api.md` 的“事件推送（WebSocket）”；
+- 每个标签页独占一条连接，由 `web/src/realtime/client.ts` 管理：
+  - 断线后指数退避重连（1s → 2s → 4s … 上限 15s，加 jitter），
+    每次重连都重新申请 ticket；
+  - 浏览器 `online` / 页面重新可见时立即尝试重连；
+  - 重连成功后自动重发当前有效订阅；
+  - 登出或布局卸载时停止连接并清空内存状态；
+- 订阅由 `web/src/stores/realtime.ts` 按 id 做引用计数管理：
+  - `agents-live`：`device.state.changed`，`interval_ms=1000`；
+  - `waiting-live`：`queue.waiting.changed`，`interval_ms=1000`；
+  - `call-events`：`call.*`（实时逐条事件）；
+- 状态合并规则（`web/src/realtime/reducers.ts`）：
+  - `snapshot` 永远全量替换（包括服务重启后 revision 变小的情况）；
+  - `delta` 仅当 `revision` 大于已应用版本才应用，`upsert` 按 key 覆盖，
+    `remove` 删除 key；
+  - 坐席 key 为 `user_id`，排队 key 为 `call_id`；
+  - 通话事件按事件 `id` 去重，最多保留最近 100 条；
+- 顶栏显示连接徽标（实时已连接 / 实时连接中 / 实时重连中 / 实时未连接）；
+  断线时内容区顶部显示“数据可能不是最新”的提示条，重连后由 snapshot 覆盖恢复。
+
+### 刷新策略
+
+没有 WS 推送的数据使用可见性感知的短轮询（`web/src/composables/usePolling.ts`）：
+页面隐藏时暂停、恢复可见立即刷新，请求串行不重叠，卸载时清理。
+
+| 数据 | 来源 | 刷新方式 |
+|---|---|---|
+| 坐席状态 | WS `device.state.changed` | snapshot + delta（1s 聚合）；初始化前回退 `/agents` |
+| 排队明细 | WS `queue.waiting.changed` | snapshot + delta（1s 聚合） |
+| 队列实时统计 | `GET /queues/{name}/state` | 进入页面拉取 + 约 3s 轮询 |
+| 活跃通话列表 | `GET /calls` | 进入页面拉取 + `call.*` 事件 debounce 刷新 + 5s 兜底轮询 |
+| 通话详情 | `GET /calls/{id}?node=` | 进入页面拉取 + 相关事件触发 + 3s 兜底轮询 |
+| 监听会话 | `GET /monitors` | 进入页面拉取 + 约 2s 轮询（操作后立即刷新） |
+| 设备/队列定义 | `GET /devices`、`GET /queues` | 进入页面拉取 + 手动刷新 |
+
+已知限制：
+
+- 服务端暂无全量 Call 快照推送，通话列表/详情依赖事件触发 + 轮询兜底；
+- 监听会话无推送事件，模式切换和结束状态最多约 2 秒后才在页面反映
+  （话机上 DTMF 切换同理）；
+- `GET /agents` 只返回当前运行时注册过的坐席；完整的 ACD 坐席目录来自
+  `device.state.changed` 快照（默认 `logged_out`）；
+- 事件无持久化与回放；断线期间丢失的事件在重连后通过 snapshot 恢复状态，
+  但不会补发 `call.*` 事件流。
+
 ## 目录约定
 
 ```text
 web/src/
 ├─ apis/          # request.ts、session.ts、按业务域拆分的 API 模块与类型
-├─ stores/        # Pinia store（当前：auth）
+├─ realtime/      # WS 协议解析、重连客户端、状态归并纯函数、订阅频道常量
+├─ composables/   # usePolling、useNow 等组合式工具
+├─ stores/        # Pinia store（auth、realtime）
 ├─ router/        # 路由表 + 守卫 + meta.title / meta.roles
-├─ layouts/       # DefaultLayout（侧边栏、顶栏、改密、退出）
-├─ views/         # 页面，按功能域分目录
-├─ components/    # 可复用组件
-├─ utils/         # 格式化等纯函数
+├─ layouts/       # DefaultLayout（侧边栏分组、WS 状态徽标、断线提示、改密、退出）
+├─ views/         # 页面，按功能域分目录（realtime/agents/queues/calls/monitors/...）
+├─ components/    # 可跨页面复用的组件（MonitorCreateDialog）
+├─ utils/         # 格式化、状态标签、错误码文案等纯函数
 └─ styles/        # 全局样式
 ```
 
@@ -126,11 +195,14 @@ web/src/
 4. 在 `web/src/router/index.ts` 注册路由，填写 `meta.title`，必要时填写
    `meta.roles`（如 `['admin']` 或 `['admin', 'supervisor']`）；
 5. 在 `web/src/layouts/DefaultLayout.vue` 的菜单中增加入口；
-6. 补充 Vitest 单测；涉及后端新接口时同步更新 `docs/api.md`。
+6. 需要实时数据时优先复用 `useRealtimeStore` + `realtime/channels.ts` 的频道
+   约定；新增订阅 id 时同时在 `stores/realtime.ts` 处理对应帧类型；
+7. 需要短轮询时使用 `usePolling`，不要用裸 `setInterval`；
+8. 补充 Vitest 单测；涉及后端新接口时同步更新 `docs/api.md`。
 
-错误处理统一使用 `ApiError`（包含 `status`、`code`、`message`、`requestId`）。
-后续阶段需要特别处理 `409 CONFIG_VERSION_CONFLICT` 与
-`503 CONFIG_APPLIED_RELOAD_PENDING`。
+错误提示统一使用 `web/src/utils/errors.ts` 的 `describeError`（优先映射常见
+业务错误码为中文文案，未命中时回退后端 `message`）。后续阶段需要特别处理
+`409 CONFIG_VERSION_CONFLICT` 与 `503 CONFIG_APPLIED_RELOAD_PENDING`。
 
 ## 常见问题
 

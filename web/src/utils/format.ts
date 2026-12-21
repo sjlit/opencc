@@ -3,7 +3,57 @@ import dayjs from 'dayjs'
 export function formatDateTime(value?: string | null): string {
   if (!value) return '-'
   const parsed = dayjs(value)
-  return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : '-'
+  if (!parsed.isValid() || parsed.year() <= 1) return '-'
+  return parsed.format('YYYY-MM-DD HH:mm:ss')
+}
+
+export function formatTime(value?: string | null): string {
+  if (!value) return '-'
+  const parsed = dayjs(value)
+  if (!parsed.isValid() || parsed.year() <= 1) return '-'
+  return parsed.format('HH:mm:ss')
+}
+
+/** Formats a duration in seconds as a compact Chinese/clock string. */
+export function formatDuration(totalSeconds?: number | null): string {
+  if (totalSeconds == null || !Number.isFinite(totalSeconds)) return '-'
+  const seconds = Math.max(0, Math.floor(totalSeconds))
+  if (seconds < 60) return `${seconds}秒`
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const rest = seconds % 60
+  if (hours > 0) {
+    return `${hours}小时${String(minutes).padStart(2, '0')}分${String(rest).padStart(2, '0')}秒`
+  }
+  return `${minutes}分${String(rest).padStart(2, '0')}秒`
+}
+
+export function formatSecondsClock(totalSeconds?: number | null): string {
+  if (totalSeconds == null || !Number.isFinite(totalSeconds)) return '-'
+  const seconds = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const rest = seconds % 60
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+/** Seconds elapsed since an RFC3339 timestamp, never negative. */
+export function secondsSince(value?: string | null, now = Date.now()): number {
+  if (!value) return 0
+  const parsed = dayjs(value)
+  if (!parsed.isValid() || parsed.year() <= 1) return 0
+  return Math.max(0, Math.floor((now - parsed.valueOf()) / 1000))
+}
+
+/** Remaining seconds before a deadline; 0 once the deadline has passed. */
+export function secondsUntil(value?: string | null, now = Date.now()): number {
+  if (!value) return 0
+  const parsed = dayjs(value)
+  if (!parsed.isValid() || parsed.year() <= 1) return 0
+  return Math.max(0, Math.ceil((parsed.valueOf() - now) / 1000))
 }
 
 export function formatUptime(totalSeconds: number): string {

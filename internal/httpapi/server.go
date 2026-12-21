@@ -352,6 +352,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/version", s.handleVersion)
 
 	api.HandleFunc("GET /api/v1/system/status", admin(s.handleSystemStatus))
+	api.HandleFunc("GET /api/v1/system/nodes", supervisor(s.handleSystemNodes))
 	api.HandleFunc("GET /api/v1/system/config/status", admin(s.handleConfigStatus))
 	api.HandleFunc("POST /api/v1/system/config/reload", admin(s.handleConfigReload))
 	api.HandleFunc("POST /api/v1/events/tickets", s.handleEventTicket)

@@ -167,6 +167,7 @@ GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 | devices / trunks / outbound-routes / inbound-routes / flows 全部 | ✅ | ❌ | ❌ |
 | queues 写操作 | ✅ | ❌ | ❌ |
 | system/config/reload、system/config/status、system/status | ✅ | ❌ | ❌ |
+| system/nodes | ✅ | ✅ | ❌ |
 | CDR、flow-runs、calls、monitors、queues、agents 查询 | ✅ | ✅ | ❌ |
 | originate / hangup / transfer / hold / mute | ✅ | ✅ | ❌ |
 | 显式 `/devices/{number}/...` 控制 | ✅ | ✅ | ❌ |
@@ -237,9 +238,21 @@ Content-Type: application/json
 ```http
 GET  /api/v1/version
 GET  /api/v1/system/status
+GET  /api/v1/system/nodes
 GET  /api/v1/system/config/status
 POST /api/v1/system/config/reload
 POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
+```
+
+`GET /api/v1/system/nodes` 返回当前配置的节点名称与连接状态，供 supervisor
+在 Originate / 转接中选择 `node`（不暴露节点地址）：
+
+```json
+{
+  "nodes": [
+    {"name": "fs1", "connected": true}
+  ]
+}
 ```
 
 `GET /api/v1/system/config/status` 返回配置快照：
@@ -881,7 +894,8 @@ Content-Type: application/json
 
 {
   "target": "1002",
-  "target_domain": "ssa.dialme.cn"
+  "target_domain": "ssa.dialme.cn",
+  "transfer_mode": "device"
 }
 ```
 
@@ -889,10 +903,11 @@ Content-Type: application/json
 转接，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`；跨 domain 能力后续
 配合平台管理员角色再开放。
 
-默认 `mode=device`：opencc 自己 originate 目标分机，目标应答后执行
-`uuid_bridge`，不依赖 `default` context 或外部 Lua/dialplan。目标 leg 会带上
-`cc_device_number`、`cc_domain` 和当前 `cc_call_id`，因此分机 API 可以直接看到
-目标分机。
+`transfer_mode` 可选（`device` / `dialplan`）。省略时：纯数字分机目标按
+`device` 处理，其他目标按 `dialplan` 处理。`device` 模式由 opencc 自己 originate
+目标分机，目标应答后执行 `uuid_bridge`，不依赖 `default` context 或外部
+Lua/dialplan。目标 leg 会带上 `cc_device_number`、`cc_domain` 和当前
+`cc_call_id`，因此分机 API 可以直接看到目标分机。
 
 - 分机有两方通话时：目标分机桥接到分机的对端 leg，桥接完成后释放分机自己的
   leg（blind transfer 语义）；
@@ -905,7 +920,7 @@ Content-Type: application/json
 {
   "target": "some-destination",
   "context": "default",
-  "mode": "dialplan"
+  "transfer_mode": "dialplan"
 }
 ```
 
@@ -1081,6 +1096,7 @@ Content-Type: application/json
   "target": "2000",
   "target_domain": "ssa.dialme.cn",
   "context": "default",
+  "transfer_mode": "dialplan",
   "leg_preference": "both"
 }
 ```
@@ -1088,12 +1104,12 @@ Content-Type: application/json
 - `target` 必填，扩展号/目的地。
 - `target_domain` 可选；默认当前 Call 的 owner domain。当前版本只允许同
   domain，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`。
-- `mode` 可选：默认 `dialplan`；`device` 时走 opencc originate + bridge，
+- `transfer_mode` 可选：默认 `dialplan`；`device` 时走 opencc originate + bridge，
   `target` 必须是分机号。
-- `context` 可选；仅 `mode=dialplan` 时使用 `XML` dialplan 和该 context。
+- `context` 可选；仅 `transfer_mode=dialplan` 时使用 `XML` dialplan 和该 context。
 - `leg_preference` 可选：`a`（默认）、`b`、`both`。
 - 成功返回 `{"result":"transfer_requested","call_id":"...","node":"..."}`；
-  `mode=device` 的 `connect_id` 目前只写入日志。
+  `transfer_mode=device` 的 `connect_id` 目前只写入日志。
 
 ### 保持 / 静音
 
@@ -1421,7 +1437,7 @@ recording:
   其中 domain/node/call_id 会做路径安全处理；
 - 录音元数据不落库；列表用 `recording_id` 判断是否有录音，文件是否存在、
   时长、格式和清理由外部存储负责；
-- `mode=dialplan` 的 `uuid_transfer`、外部 dialplan bridge 和普通
+- `transfer_mode=dialplan` 的 `uuid_transfer`、外部 dialplan bridge 和普通
   `POST /calls` 不保证录音；这类转接不会产生新的 agent leg，第一版不拆分。
 
 ## 事件推送（WebSocket）

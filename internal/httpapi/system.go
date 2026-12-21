@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
@@ -49,6 +50,22 @@ func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": version.String(),
 	})
+}
+
+func (s *Server) handleSystemNodes(w http.ResponseWriter, _ *http.Request) {
+	type nodeSummary struct {
+		Name      string `json:"name"`
+		Connected bool   `json:"connected"`
+	}
+	summaries := []nodeSummary{}
+	if s.nodes != nil {
+		stats := s.nodes.Stats()
+		sort.Slice(stats, func(i, j int) bool { return stats[i].Name < stats[j].Name })
+		for _, stat := range stats {
+			summaries = append(summaries, nodeSummary{Name: stat.Name, Connected: stat.Connected})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": summaries})
 }
 
 func (s *Server) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {

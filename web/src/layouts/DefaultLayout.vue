@@ -1,21 +1,84 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
   ArrowLeft,
   ArrowRight,
+  Headset,
+  Microphone,
+  Monitor,
   Odometer,
+  Phone,
   SwitchButton,
+  Tickets,
   User,
 } from '@element-plus/icons-vue'
 
 import { useAuthStore } from '@/stores/auth'
-import { roleLabel } from '@/utils/format'
+import { useRealtimeStore } from '@/stores/realtime'
+import { formatDateTime, roleLabel } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const realtime = useRealtimeStore()
+
+const activeMenu = computed(() => (route.path.startsWith('/calls') ? '/calls' : route.path))
+
+const realtimeStatusLabel = computed(() => {
+  switch (realtime.status) {
+    case 'connected':
+      return '实时已连接'
+    case 'connecting':
+      return '实时连接中'
+    case 'reconnecting':
+      return '实时重连中'
+    default:
+      return '实时未连接'
+  }
+})
+
+const realtimeStatusTag = computed<'success' | 'warning' | 'info' | 'danger'>(() => {
+  switch (realtime.status) {
+    case 'connected':
+      return 'success'
+    case 'connecting':
+    case 'reconnecting':
+      return 'warning'
+    case 'closed':
+      return 'danger'
+    default:
+      return 'info'
+  }
+})
+
+const realtimeHint = computed(() => {
+  if (realtime.lastMessageAt) {
+    return `实时事件通道，最近消息：${formatDateTime(realtime.lastMessageAt)}`
+  }
+  return '实时事件通道'
+})
+
+watch(
+  () => auth.canOperate,
+  (canOperate) => {
+    if (canOperate) realtime.start()
+    else realtime.stop()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => realtime.errorSeq,
+  () => {
+    if (realtime.lastError) ElMessage.error(realtime.lastError)
+  },
+)
+
+onBeforeUnmount(() => {
+  realtime.stop()
+})
 
 const collapsed = ref(false)
 const passwordDialogVisible = ref(false)
@@ -83,6 +146,7 @@ async function handleLogout(): Promise<void> {
   } catch {
     return
   }
+  await realtime.stop()
   await auth.logout()
   await router.replace({ name: 'login' })
 }
@@ -93,7 +157,7 @@ async function handleLogout(): Promise<void> {
     <el-aside :width="collapsed ? '64px' : '208px'" class="layout-aside">
       <div class="logo">{{ collapsed ? 'cc' : 'opencc 控制台' }}</div>
       <el-menu
-        :default-active="route.path"
+        :default-active="activeMenu"
         :collapse="collapsed"
         router
         background-color="#1f2d3d"
@@ -101,6 +165,30 @@ async function handleLogout(): Promise<void> {
         active-text-color="#409eff"
         class="layout-menu"
       >
+        <template v-if="auth.canOperate">
+          <div v-if="!collapsed" class="menu-group-title">运营监控</div>
+          <el-menu-item index="/realtime">
+            <el-icon><Monitor /></el-icon>
+            <template #title>实时总览</template>
+          </el-menu-item>
+          <el-menu-item index="/agents">
+            <el-icon><Headset /></el-icon>
+            <template #title>坐席监控</template>
+          </el-menu-item>
+          <el-menu-item index="/queues">
+            <el-icon><Tickets /></el-icon>
+            <template #title>排队电话</template>
+          </el-menu-item>
+          <el-menu-item index="/calls">
+            <el-icon><Phone /></el-icon>
+            <template #title>通话</template>
+          </el-menu-item>
+          <el-menu-item index="/monitors">
+            <el-icon><Microphone /></el-icon>
+            <template #title>监听会话</template>
+          </el-menu-item>
+        </template>
+        <div v-if="!collapsed" class="menu-group-title">系统</div>
         <el-menu-item index="/dashboard">
           <el-icon><Odometer /></el-icon>
           <template #title>系统状态</template>
@@ -118,6 +206,12 @@ async function handleLogout(): Promise<void> {
         </el-button>
 
         <div class="header-right">
+          <el-tooltip v-if="auth.canOperate" :content="realtimeHint" placement="bottom">
+            <el-tag size="small" :type="realtimeStatusTag" effect="plain" class="realtime-tag">
+              <span class="status-dot" :class="`status-dot--${realtimeStatusTag}`"></span>
+              {{ realtimeStatusLabel }}
+            </el-tag>
+          </el-tooltip>
           <el-dropdown trigger="click">
             <span class="user-trigger">
               <el-icon><User /></el-icon>
@@ -141,6 +235,22 @@ async function handleLogout(): Promise<void> {
       </el-header>
 
       <el-main class="layout-content">
+        <el-alert
+          v-if="auth.canOperate && realtime.status === 'reconnecting'"
+          title="实时连接已断开，正在自动重连；当前页面数据可能不是最新。"
+          type="warning"
+          show-icon
+          :closable="false"
+          class="connection-banner"
+        />
+        <el-alert
+          v-else-if="auth.canOperate && realtime.status === 'connecting'"
+          title="正在连接实时事件通道…"
+          type="info"
+          show-icon
+          :closable="false"
+          class="connection-banner"
+        />
         <router-view />
       </el-main>
     </el-container>
@@ -199,6 +309,43 @@ async function handleLogout(): Promise<void> {
 .layout-menu {
   flex: 1;
   border-right: none;
+}
+
+.menu-group-title {
+  padding: 12px 20px 4px;
+  color: #7d8ba1;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.realtime-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #909399;
+}
+
+.status-dot--success {
+  background: #67c23a;
+}
+
+.status-dot--warning {
+  background: #e6a23c;
+}
+
+.status-dot--danger {
+  background: #f56c6c;
+}
+
+.connection-banner {
+  margin: 12px 20px 0;
 }
 
 .layout-main {

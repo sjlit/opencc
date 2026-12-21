@@ -1,5 +1,11 @@
 import { http } from './request'
-import type { ConfigReloadResponse, ConfigStatus, SystemStatus, VersionResponse } from './types'
+import type {
+  ConfigReloadResponse,
+  ConfigStatus,
+  SystemNodesResponse,
+  SystemStatus,
+  VersionResponse,
+} from './types'
 
 export function getVersion(): Promise<VersionResponse> {
   return http.get<VersionResponse>('/version')
@@ -7,6 +13,11 @@ export function getVersion(): Promise<VersionResponse> {
 
 export function getSystemStatus(): Promise<SystemStatus> {
   return http.get<SystemStatus>('/system/status')
+}
+
+export async function getSystemNodes(): Promise<SystemNodesResponse> {
+  const data = await http.get<SystemNodesResponse>('/system/nodes')
+  return { nodes: data.nodes ?? [] }
 }
 
 export function getConfigStatus(): Promise<ConfigStatus> {

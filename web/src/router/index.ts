@@ -16,7 +16,43 @@ const router = createRouter({
       path: '/',
       component: DefaultLayout,
       children: [
-        { path: '', redirect: { name: 'dashboard' } },
+        { path: '', redirect: { name: 'realtime' } },
+        {
+          path: 'realtime',
+          name: 'realtime',
+          component: () => import('@/views/realtime/RealtimeOverviewView.vue'),
+          meta: { title: '实时总览', roles: ['admin', 'supervisor'] },
+        },
+        {
+          path: 'agents',
+          name: 'agents',
+          component: () => import('@/views/agents/AgentsMonitorView.vue'),
+          meta: { title: '坐席监控', roles: ['admin', 'supervisor'] },
+        },
+        {
+          path: 'queues',
+          name: 'queues',
+          component: () => import('@/views/queues/QueueMonitorView.vue'),
+          meta: { title: '排队电话', roles: ['admin', 'supervisor'] },
+        },
+        {
+          path: 'calls',
+          name: 'calls',
+          component: () => import('@/views/calls/CallListView.vue'),
+          meta: { title: '通话', roles: ['admin', 'supervisor'] },
+        },
+        {
+          path: 'calls/:node/:callId',
+          name: 'call-detail',
+          component: () => import('@/views/calls/CallDetailView.vue'),
+          meta: { title: '通话详情', roles: ['admin', 'supervisor'] },
+        },
+        {
+          path: 'monitors',
+          name: 'monitors',
+          component: () => import('@/views/monitors/MonitorsView.vue'),
+          meta: { title: '监听会话', roles: ['admin', 'supervisor'] },
+        },
         {
           path: 'dashboard',
           name: 'dashboard',
@@ -48,7 +84,7 @@ router.beforeEach(async (to) => {
   }
   if (to.meta.public) {
     if (to.name === 'login' && auth.isAuthenticated) {
-      return { name: 'dashboard' }
+      return { name: auth.canOperate ? 'realtime' : 'dashboard' }
     }
     return true
   }
@@ -60,6 +96,9 @@ router.beforeEach(async (to) => {
   }
   const roles = to.meta.roles as string[] | undefined
   if (roles && roles.length > 0 && !auth.hasRole(roles)) {
+    if (to.name === 'realtime' && !auth.canOperate) {
+      return { name: 'dashboard' }
+    }
     return { name: 'forbidden' }
   }
   return true

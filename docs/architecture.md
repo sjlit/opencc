@@ -247,7 +247,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - `transfer` 的 `target_domain` 默认当前 domain；目标 domain 不在当前 Call
   的 node 上时返回 `CROSS_NODE_TRANSFER_UNSUPPORTED`；
 - 分机转接默认由 `ConnectManager` originate 目标分机并 `uuid_bridge`，不依赖
-  `default` context、`router.lua` 或其他外部 dialplan；显式 `mode=dialplan`
+  `default` context、`router.lua` 或其他外部 dialplan；显式 `transfer_mode=dialplan`
   才走 `uuid_transfer`。
 
 ## 分机 Connect

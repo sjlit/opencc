@@ -11,6 +11,9 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isAuthenticated = computed(() => user.value !== null)
   const isAdmin = computed(() => user.value?.role === 'admin')
+  const canOperate = computed(
+    () => user.value?.role === 'admin' || user.value?.role === 'supervisor',
+  )
 
   function hasRole(roles?: readonly string[]): boolean {
     if (!roles || roles.length === 0) return true
@@ -66,6 +69,7 @@ export const useAuthStore = defineStore('auth', () => {
     initialized,
     isAuthenticated,
     isAdmin,
+    canOperate,
     hasRole,
     login,
     restore,

@@ -65,7 +65,7 @@ domain 可以跨多个 FreeSWITCH 节点，但一个 Call 只属于一个节点�
 
 分机目标的转接默认走 `ConnectManager`：opencc 自己 originate 目标分机，
 目标应答后 `uuid_bridge`，不依赖 `default` context 或外部 Lua/dialplan。
-只有显式 `mode=dialplan` 才使用 `uuid_transfer`。
+只有显式 `transfer_mode=dialplan` 才使用 `uuid_transfer`。
 
 ## `/fs/xml` 入口
 

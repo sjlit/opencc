@@ -117,7 +117,8 @@ freeswitch:
 ## Web 控制台
 
 仓库 `web/` 下是 Vue 3 管理后台源码，构建产物通过 `go:embed` 内嵌进单二进制，
-由 opencc 在 `/console/` 提供：
+由 opencc 在 `/console/` 提供。当前已包含实时总览、坐席监控与操作、排队电话、
+通话列表/详情/控制、监听/耳语/强插会话管理（admin/supervisor 角色）。
 
 ```bash
 # 开发：终端 1 启动 opencc，终端 2 启动 Vite（代理 /api 到 32180）

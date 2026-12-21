@@ -1,0 +1,560 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowLeft, Microphone, Refresh } from '@element-plus/icons-vue'
+
+import {
+  getCall,
+  hangupCall,
+  holdCall,
+  muteCall,
+  unholdCall,
+  unmuteCall,
+} from '@/apis/calls'
+import { listMonitors, stopMonitor } from '@/apis/monitors'
+import type { CallInfo, MonitorState } from '@/apis/types'
+import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
+import { useNow } from '@/composables/useNow'
+import { usePolling } from '@/composables/usePolling'
+import { REALTIME_CHANNELS } from '@/realtime/channels'
+import { matchNewCallEvents } from '@/realtime/reducers'
+import { useRealtimeStore } from '@/stores/realtime'
+import { describeError } from '@/utils/errors'
+import { formatDateTime } from '@/utils/format'
+import {
+  callEndReasonLabel,
+  callStateLabel,
+  callStateTagType,
+  directionLabel,
+  legRoleLabel,
+  legStateLabel,
+  legStateTagType,
+  monitorModeLabel,
+  monitorStateLabel,
+  monitorStateTagType,
+  whisperSideLabel,
+} from '@/utils/telephony'
+
+import TransferDialog from './components/TransferDialog.vue'
+
+const route = useRoute()
+const router = useRouter()
+const realtime = useRealtimeStore()
+const now = useNow(1000)
+
+const node = computed(() => String(route.params.node ?? ''))
+const callId = computed(() => String(route.params.callId ?? ''))
+
+const call = ref<CallInfo | null>(null)
+const monitors = ref<MonitorState[]>([])
+const loading = ref(false)
+const errorMessage = ref('')
+const actionLoading = ref<Record<string, boolean>>({})
+const transferVisible = ref(false)
+const monitorVisible = ref(false)
+
+let requestSeq = 0
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+let seenEventIds = new Set(realtime.callEvents.map((entry) => entry.id))
+
+const legs = computed(() => call.value?.legs ?? [])
+
+const activeMonitorStates = new Set(['starting', 'originating', 'active', 'ending'])
+
+const activeCall = computed(
+  () =>
+    Boolean(call.value) &&
+    call.value?.state !== 'ended' &&
+    (call.value?.active_leg_count ?? 0) > 0,
+)
+
+const canMonitor = computed(() => activeCall.value && call.value?.state === 'bridged')
+
+function isActionLoading(key: string): boolean {
+  return Boolean(actionLoading.value[key])
+}
+
+function shortId(id?: string): string {
+  if (!id) return '-'
+  return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id
+}
+
+function legUser(leg: { device_number?: string; username?: string; user_id?: number }): string {
+  const parts: string[] = []
+  if (leg.device_number) parts.push(leg.device_number)
+  if (leg.username) parts.push(leg.username)
+  else if (leg.user_id) parts.push(`#${leg.user_id}`)
+  return parts.length > 0 ? parts.join(' / ') : '-'
+}
+
+async function refreshAll(silent = false): Promise<void> {
+  const seq = ++requestSeq
+  if (!silent) loading.value = true
+  try {
+    const [callResult, monitorsResult] = await Promise.allSettled([
+      getCall(callId.value, node.value),
+      listMonitors(false),
+    ])
+    if (seq !== requestSeq) return
+    if (callResult.status === 'fulfilled') {
+      call.value = callResult.value
+      errorMessage.value = ''
+    } else {
+      errorMessage.value = describeError(callResult.reason, '加载通话详情失败')
+    }
+    if (monitorsResult.status === 'fulfilled') {
+      monitors.value = monitorsResult.value.monitors.filter(
+        (monitor) => monitor.target_call_id === callId.value,
+      )
+    }
+  } finally {
+    if (seq === requestSeq) loading.value = false
+  }
+}
+
+function scheduleRefresh(): void {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null
+    void refreshAll(true)
+  }, 200)
+}
+
+async function runAction(
+  key: string,
+  action: () => Promise<unknown>,
+  successMessage: string,
+): Promise<void> {
+  if (actionLoading.value[key]) return
+  actionLoading.value = { ...actionLoading.value, [key]: true }
+  try {
+    await action()
+    ElMessage.success(successMessage)
+    scheduleRefresh()
+  } catch (error) {
+    ElMessage.error(describeError(error))
+  } finally {
+    const next = { ...actionLoading.value }
+    delete next[key]
+    actionLoading.value = next
+  }
+}
+
+async function handleHangup(): Promise<void> {
+  const current = call.value
+  if (!current) return
+  try {
+    await ElMessageBox.confirm(
+      `确认挂断 ${current.caller || '-'} → ${current.callee || '-'} 整通电话？`,
+      '挂断通话',
+      { type: 'warning', confirmButtonText: '确认挂断', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  await runAction('hangup', () => hangupCall(current.call_id, current.node), '挂断请求已提交')
+}
+
+async function stopActiveMonitor(monitor: MonitorState): Promise<void> {
+  const key = `stop-monitor:${monitor.id}`
+  if (actionLoading.value[key]) return
+  actionLoading.value = { ...actionLoading.value, [key]: true }
+  try {
+    await stopMonitor(monitor.id)
+    ElMessage.success('监听停止请求已提交')
+    scheduleRefresh()
+  } catch (error) {
+    ElMessage.error(describeError(error, '停止监听失败'))
+  } finally {
+    const next = { ...actionLoading.value }
+    delete next[key]
+    actionLoading.value = next
+  }
+}
+
+function handleTransferDone(): void {
+  scheduleRefresh()
+}
+
+function handleMonitorCreated(): void {
+  scheduleRefresh()
+}
+
+function handleHold(): void {
+  const current = call.value
+  if (!current) return
+  void runAction('hold', () => holdCall(current.call_id, current.node), '保持请求已提交')
+}
+
+function handleUnhold(): void {
+  const current = call.value
+  if (!current) return
+  void runAction('unhold', () => unholdCall(current.call_id, current.node), '取消保持请求已提交')
+}
+
+function handleMute(): void {
+  const current = call.value
+  if (!current) return
+  void runAction('mute', () => muteCall(current.call_id, current.node), '静音请求已提交')
+}
+
+function handleUnmute(): void {
+  const current = call.value
+  if (!current) return
+  void runAction('unmute', () => unmuteCall(current.call_id, current.node), '取消静音请求已提交')
+}
+
+function backToList(): void {
+  void router.push({ name: 'calls' })
+}
+
+function handleCallEventChange(): void {
+  const result = matchNewCallEvents(realtime.callEvents, seenEventIds, callId.value)
+  seenEventIds = result.seenIDs
+  if (result.matched) scheduleRefresh()
+}
+
+function resetForRouteChange(): void {
+  requestSeq += 1
+  if (refreshTimer) {
+    clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
+  call.value = null
+  monitors.value = []
+  errorMessage.value = ''
+  transferVisible.value = false
+  monitorVisible.value = false
+  actionLoading.value = {}
+  seenEventIds = new Set(realtime.callEvents.map((entry) => entry.id))
+  void refreshAll()
+}
+
+watch([node, callId], resetForRouteChange)
+watch(() => realtime.callEventSeq, handleCallEventChange)
+
+usePolling(() => refreshAll(true), { intervalMs: 3000, immediate: false })
+
+onMounted(() => {
+  realtime.ensureSubscription(REALTIME_CHANNELS.callEvents.id, REALTIME_CHANNELS.callEvents.spec)
+  void refreshAll()
+})
+
+onBeforeUnmount(() => {
+  requestSeq += 1
+  realtime.releaseSubscription(REALTIME_CHANNELS.callEvents.id)
+  if (refreshTimer) {
+    clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
+})
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <div class="title-row">
+        <el-button :icon="ArrowLeft" circle plain aria-label="返回通话列表" @click="backToList" />
+        <h2 class="page-title">通话详情</h2>
+        <el-tag v-if="call" size="small" :type="callStateTagType(call.state)">
+          {{ callStateLabel(call.state) }}
+        </el-tag>
+      </div>
+      <el-button :loading="loading" :icon="Refresh" @click="refreshAll()">刷新</el-button>
+    </div>
+
+    <el-alert
+      v-if="errorMessage"
+      :title="errorMessage"
+      type="error"
+      show-icon
+      :closable="false"
+      class="section"
+    />
+
+    <el-skeleton v-if="loading && !call" :rows="6" animated class="section" />
+
+    <template v-if="call">
+      <el-card shadow="never" class="section" v-loading="loading">
+        <template #header>
+          <div class="card-header">
+            <div class="mono-title">{{ call.call_id }}</div>
+            <div class="header-actions">
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                :disabled="!activeCall"
+                :loading="isActionLoading('hangup')"
+                @click="handleHangup"
+              >
+                挂断
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="!activeCall"
+                @click="transferVisible = true"
+              >
+                转接
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="!activeCall"
+                :loading="isActionLoading('hold')"
+                @click="handleHold"
+              >
+                保持
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="!activeCall"
+                :loading="isActionLoading('unhold')"
+                @click="handleUnhold"
+              >
+                取消保持
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="!activeCall"
+                :loading="isActionLoading('mute')"
+                @click="handleMute"
+              >
+                静音
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="!activeCall"
+                :loading="isActionLoading('unmute')"
+                @click="handleUnmute"
+              >
+                取消静音
+              </el-button>
+              <el-button
+                size="small"
+                type="warning"
+                plain
+                :icon="Microphone"
+                :disabled="!canMonitor"
+                @click="monitorVisible = true"
+              >
+                监听 / 耳语 / 强插
+              </el-button>
+            </div>
+          </div>
+        </template>
+
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item label="状态">
+            <el-tag size="small" :type="callStateTagType(call.state)">
+              {{ callStateLabel(call.state) }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="方向">{{ directionLabel(call.direction) }}</el-descriptions-item>
+          <el-descriptions-item label="节点 / domain">
+            {{ call.node || '-' }} / {{ call.domain || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="主叫">{{ call.caller || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="被叫">{{ call.callee || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="Leg（活跃 / 总数）">
+            {{ call.active_leg_count }} / {{ call.leg_count }}
+          </el-descriptions-item>
+          <el-descriptions-item label="开始时间">{{ formatDateTime(call.started_at) }}</el-descriptions-item>
+          <el-descriptions-item label="应答时间">{{ formatDateTime(call.answered_at) }}</el-descriptions-item>
+          <el-descriptions-item label="挂断时间">{{ formatDateTime(call.hangup_at) }}</el-descriptions-item>
+          <el-descriptions-item label="结束原因">
+            {{ call.end_reason ? callEndReasonLabel(call.end_reason) : '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="Hangup Cause">{{ call.hangup_cause || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="当前时间">{{ formatDateTime(new Date(now).toISOString()) }}</el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+
+      <el-card v-if="monitors.length > 0" shadow="never" class="section">
+        <template #header>
+          <div class="card-header">
+            <span>本通话的监听会话</span>
+            <el-button link type="primary" @click="router.push({ name: 'monitors' })">
+              前往监听会话
+            </el-button>
+          </div>
+        </template>
+        <el-table :data="monitors" size="small" empty-text="暂无监听会话">
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="monitorStateTagType(row.state)">
+                {{ monitorStateLabel(row.state) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="模式" min-width="160">
+            <template #default="{ row }">
+              {{ monitorModeLabel(row.mode) }}
+              <span v-if="row.mode === 'whisper'" class="muted">
+                （{{ whisperSideLabel(row.whisper_side) }}）
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="班长分机" width="120">
+            <template #default="{ row }">{{ row.supervisor_device_number || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="请求时间" width="165">
+            <template #default="{ row }">{{ formatDateTime(row.requested_at) }}</template>
+          </el-table-column>
+          <el-table-column label="接听时间" width="165">
+            <template #default="{ row }">{{ formatDateTime(row.answered_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-button
+                v-if="activeMonitorStates.has(row.state)"
+                link
+                type="danger"
+                :loading="isActionLoading(`stop-monitor:${row.id}`)"
+                @click="stopActiveMonitor(row)"
+              >
+                停止
+              </el-button>
+              <span v-else class="muted">{{ row.end_reason || '-' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+
+      <el-card shadow="never" class="section">
+        <template #header>
+          <span>Leg 明细（{{ legs.length }}）</span>
+        </template>
+        <el-table :data="legs" size="small" empty-text="暂无 Leg">
+          <el-table-column label="角色" min-width="130">
+            <template #default="{ row }">
+              <div class="tag-row">
+                <el-tag v-if="row.primary" size="small" type="primary">Primary</el-tag>
+                <span>{{ legRoleLabel(row.leg_role) }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="95">
+            <template #default="{ row }">
+              <el-tag size="small" :type="legStateTagType(row.state)">
+                {{ legStateLabel(row.state) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="Leg ID" min-width="150">
+            <template #default="{ row }">
+              <el-tooltip :content="row.leg_id" placement="top">
+                <span class="mono">{{ shortId(row.leg_id) }}</span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column label="分机 / 用户" min-width="140">
+            <template #default="{ row }">{{ legUser(row) }}</template>
+          </el-table-column>
+          <el-table-column label="队列 / 录音" min-width="150">
+            <template #default="{ row }">
+              <div v-if="row.queue_name">
+                <el-tag size="small" type="warning">{{ row.queue_name }}</el-tag>
+              </div>
+              <div v-if="row.recording_id" class="muted small mono">
+                录音 {{ shortId(row.recording_id) }}
+              </div>
+              <span v-if="!row.queue_name && !row.recording_id" class="muted">-</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="保持" width="80">
+            <template #default="{ row }">
+              <el-tag v-if="row.held" size="small" type="warning">保持中</el-tag>
+              <span v-else class="muted">否</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="开始" width="155">
+            <template #default="{ row }">{{ formatDateTime(row.started_at) }}</template>
+          </el-table-column>
+          <el-table-column label="应答" width="155">
+            <template #default="{ row }">{{ formatDateTime(row.answered_at) }}</template>
+          </el-table-column>
+          <el-table-column label="桥接" width="155">
+            <template #default="{ row }">{{ formatDateTime(row.bridged_at) }}</template>
+          </el-table-column>
+          <el-table-column label="挂断" width="155">
+            <template #default="{ row }">{{ formatDateTime(row.hangup_at) }}</template>
+          </el-table-column>
+          <el-table-column label="Hangup Cause" min-width="140">
+            <template #default="{ row }">
+              {{ row.hangup_cause || '-' }}
+              <span v-if="row.force_closed" class="muted">（强制结束）</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+    </template>
+
+    <TransferDialog v-model="transferVisible" :call="call" @done="handleTransferDone" />
+    <MonitorCreateDialog
+      v-model="monitorVisible"
+      :target-call-id="callId"
+      :node="node"
+      title="监听 / 耳语 / 强插"
+      @created="handleMonitorCreated"
+    />
+  </div>
+</template>
+
+<style scoped>
+.section {
+  margin-bottom: 16px;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.header-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.mono-title {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.muted {
+  color: #909399;
+  font-size: 12px;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.tag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+</style>

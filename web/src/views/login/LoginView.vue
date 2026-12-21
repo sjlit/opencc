@@ -41,10 +41,11 @@ async function submit(): Promise<void> {
   try {
     await auth.login(form.username.trim(), form.password)
     ElMessage.success('登录成功')
+    const fallback = auth.canOperate ? '/realtime' : '/dashboard'
     const redirect =
       typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
         ? route.query.redirect
-        : '/dashboard'
+        : fallback
     await router.replace(redirect)
   } catch (error) {
     errorMessage.value = describeLoginError(error)
