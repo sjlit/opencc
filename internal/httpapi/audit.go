@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -105,19 +104,13 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, err := parseAuditTime(r.URL.Query().Get("from"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid from: "+err.Error(), requestID(r.Context()))
-		return
-	}
-	to, err := parseAuditTime(r.URL.Query().Get("to"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid to: "+err.Error(), requestID(r.Context()))
-		return
-	}
 	limit, offset, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	window, ok := s.parseTimeWindow(w, r, policyAuditLogs, time.Now())
+	if !ok {
 		return
 	}
 	logs, total, err := s.audit.List(r.Context(), store.AuditLogFilter{
@@ -125,8 +118,8 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		Username: strings.TrimSpace(r.URL.Query().Get("username")),
 		Method:   strings.TrimSpace(r.URL.Query().Get("method")),
 		Path:     strings.TrimSpace(r.URL.Query().Get("path")),
-		From:     from,
-		To:       to,
+		From:     window.From,
+		To:       window.To,
 		Limit:    limit,
 		Offset:   offset,
 	})
@@ -152,16 +145,5 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:  entry.CreatedAt,
 		})
 	}
-	writePage(w, http.StatusOK, result, total, limit, offset)
-}
-
-func parseAuditTime(raw string) (time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return time.Time{}, nil
-	}
-	if epoch, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		return time.Unix(epoch, 0), nil
-	}
-	return time.Parse(time.RFC3339, raw)
+	writeTimeWindowPage(w, http.StatusOK, result, total, limit, offset, window)
 }

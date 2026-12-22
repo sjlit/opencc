@@ -102,6 +102,18 @@ func TestCDRCallUpsertAndQuery(t *testing.T) {
 	if total != 1 || len(filtered) != 1 {
 		t.Fatalf("filtered calls = %d total = %d", len(filtered), total)
 	}
+	// To is exclusive: a range ending exactly at started_epoch excludes it.
+	excluded, total, err := repo.ListCalls(ctx, CDRCallFilter{
+		Domain: domain,
+		From:   1699999999,
+		To:     1700000000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 0 || len(excluded) != 0 {
+		t.Fatalf("half-open upper bound included row: total=%d rows=%d", total, len(excluded))
+	}
 
 	detail, err := repo.GetCall(ctx, domain, node, "call-1")
 	if err != nil {

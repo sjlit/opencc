@@ -1,44 +1,115 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveTimeRange } from './timeRange'
+import type { QueryPolicy } from '@/apis/types'
+import {
+  buildShortcuts,
+  disabledDate,
+  formatSpanSeconds,
+  resolveDefaultWindow,
+  resolvePreset,
+  toRFC3339,
+  validateWindow,
+} from './timeRange'
+
+const cdrPolicy: QueryPolicy = {
+  default_preset: 'last24h',
+  default_span_seconds: 24 * 3600,
+  max_span_seconds: 31 * 24 * 3600,
+  max_lookback_seconds: 180 * 24 * 3600,
+  presets: ['today', 'last24h', 'last7d', 'last30d'],
+}
+
+const auditPolicy: QueryPolicy = {
+  default_preset: 'last7d',
+  default_span_seconds: 7 * 24 * 3600,
+  max_span_seconds: 30 * 24 * 3600,
+  max_lookback_seconds: 90 * 24 * 3600,
+  presets: ['last24h', 'last7d', 'last30d'],
+}
 
 function isoSeconds(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
-describe('resolveTimeRange', () => {
+describe('timeRange', () => {
   const now = new Date(2026, 11, 21, 15, 30, 45, 123)
 
-  it('returns an empty range for all time', () => {
-    expect(resolveTimeRange('all', null, now)).toEqual({})
-  })
-
   it('resolves presets relative to local day and now', () => {
-    const today = resolveTimeRange('today', null, now)
+    const today = resolvePreset('today', now)
     expect(today.from).toBe(isoSeconds(new Date(2026, 11, 21, 0, 0, 0, 0)))
     expect(today.to).toBe(isoSeconds(now))
 
-    const last24h = resolveTimeRange('last24h', null, now)
-    expect(new Date(last24h.to as string).getTime() - new Date(last24h.from as string).getTime()).toBe(
+    const last24h = resolvePreset('last24h', now)
+    expect(new Date(last24h.to).getTime() - new Date(last24h.from).getTime()).toBe(
       24 * 3600 * 1000,
     )
 
-    const last7d = resolveTimeRange('last7d', null, now)
-    expect(new Date(last7d.to as string).getTime() - new Date(last7d.from as string).getTime()).toBe(
+    const last7d = resolvePreset('last7d', now)
+    expect(new Date(last7d.to).getTime() - new Date(last7d.from).getTime()).toBe(
       7 * 24 * 3600 * 1000,
     )
+
+    const yesterday = resolvePreset('yesterday', now)
+    expect(yesterday.from).toBe(isoSeconds(new Date(2026, 11, 20, 0, 0, 0, 0)))
+    expect(yesterday.to).toBe(isoSeconds(new Date(2026, 11, 21, 0, 0, 0, 0)))
   })
 
-  it('accepts custom ranges and rejects invalid ones', () => {
-    const from = new Date('2026-12-01T00:00:00Z')
-    const to = new Date('2026-12-02T00:00:00Z')
-    expect(resolveTimeRange('custom', [from, to], now)).toEqual({
-      from: '2026-12-01T00:00:00Z',
-      to: '2026-12-02T00:00:00Z',
-    })
+  it('resolves the default window from the policy', () => {
+    const value = resolveDefaultWindow(cdrPolicy, now)
+    expect(value).toEqual(resolvePreset('last24h', now))
+    expect(toRFC3339(now)).toBe(isoSeconds(now))
+  })
 
-    expect(resolveTimeRange('custom', null, now).error).toBeTruthy()
-    expect(resolveTimeRange('custom', [to, from], now).error).toBeTruthy()
-    expect(resolveTimeRange('custom', ['bad', to], now).error).toBeTruthy()
+  it('validates span, lookback and ordering', () => {
+    const valid = { from: toRFC3339(now.getTime() - 3600_000), to: toRFC3339(now) }
+    expect(validateWindow(cdrPolicy, valid, now)).toEqual({ ok: true })
+
+    const tooLarge = {
+      from: toRFC3339(now.getTime() - 40 * 86400_000),
+      to: toRFC3339(now),
+    }
+    expect(validateWindow(cdrPolicy, tooLarge, now)).toMatchObject({ ok: false })
+
+    const tooOld = {
+      from: toRFC3339(now.getTime() - 200 * 86400_000),
+      to: toRFC3339(now.getTime() - 199 * 86400_000),
+    }
+    expect(validateWindow(cdrPolicy, tooOld, now)).toMatchObject({ ok: false })
+
+    const reversed = { from: valid.to, to: valid.from }
+    expect(validateWindow(cdrPolicy, reversed, now)).toMatchObject({ ok: false })
+
+    const future = {
+      from: toRFC3339(now.getTime() + 3600_000),
+      to: toRFC3339(now.getTime() + 7200_000),
+    }
+    expect(validateWindow(cdrPolicy, future, now)).toMatchObject({ ok: false })
+  })
+
+  it('builds shortcuts filtered by the policy', () => {
+    const shortcuts = buildShortcuts(cdrPolicy, now)
+    expect(shortcuts.map((item) => item.text)).toEqual([
+      '今天',
+      '最近 24 小时',
+      '最近 7 天',
+      '最近 30 天',
+    ])
+    const [from, to] = shortcuts[1].value()
+    expect(to.getTime() - from.getTime()).toBe(24 * 3600 * 1000)
+
+    const auditShortcuts = buildShortcuts(auditPolicy, now)
+    expect(auditShortcuts.map((item) => item.text)).toEqual(['最近 24 小时', '最近 7 天', '最近 30 天'])
+  })
+
+  it('disables dates outside the lookback and future dates', () => {
+    const disabled = disabledDate(cdrPolicy, now)
+    expect(disabled(new Date(2026, 11, 21))).toBe(false)
+    expect(disabled(new Date(2026, 11, 22))).toBe(true)
+    expect(disabled(new Date(2026, 0, 1))).toBe(true)
+  })
+
+  it('formats span seconds', () => {
+    expect(formatSpanSeconds(31 * 86400)).toBe('31 天')
+    expect(formatSpanSeconds(3600)).toBe('1 小时')
   })
 })

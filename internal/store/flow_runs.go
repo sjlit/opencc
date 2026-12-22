@@ -179,6 +179,12 @@ func flowRunQuery(db *gorm.DB, filter ivr.FlowRunFilter) *gorm.DB {
 	if filter.Status != "" {
 		query = query.Where("status = ?", string(filter.Status))
 	}
+	if !filter.From.IsZero() {
+		query = query.Where("started_at >= ?", filter.From)
+	}
+	if !filter.To.IsZero() {
+		query = query.Where("started_at < ?", filter.To)
+	}
 	return query
 }
 

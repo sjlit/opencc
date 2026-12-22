@@ -286,7 +286,7 @@ describe('phase 2 API modules', () => {
     getMock.mockResolvedValueOnce({ items: [], total: 0, limit: 50, offset: 0 })
     await listFlowRuns({ call_id: ' c1 ', flow_id: '', status: 'completed', limit: 50 })
     expect(getMock).toHaveBeenCalledWith('/flow-runs', {
-      params: { call_id: 'c1', flow_id: undefined, status: 'completed', limit: 50, offset: undefined },
+      params: { call_id: 'c1', status: 'completed', limit: 50 },
     })
 
     getMock.mockResolvedValueOnce({ stats: [] })
@@ -300,6 +300,6 @@ describe('phase 2 API modules', () => {
     expect(getMock).toHaveBeenCalledWith('/audit-logs', {
       params: { username: 'admin', method: 'PUT', limit: 50 },
     })
-    expect(audit).toEqual({ logs: [], total: 0, limit: 50, offset: 0 })
+    expect(audit).toEqual({ items: [], total: 0, limit: 50, offset: 0, window: undefined })
   })
 })

@@ -3,6 +3,7 @@ defineOptions({ name: 'reports' })
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
+import { useTimeWindowPolicy } from '@/composables/useTimeWindowPolicy'
 import dayjs from 'dayjs'
 import { ElMessage } from 'element-plus'
 import { Download, Refresh, View } from '@element-plus/icons-vue'
@@ -24,25 +25,33 @@ import {
   type TimelineInterval,
 } from '@/apis/reports'
 import type { AgentState, QueueOptionItem } from '@/apis/types'
+import PolicyErrorAlert from '@/components/PolicyErrorAlert.vue'
 import ReportChart from '@/components/ReportChart.vue'
 import StatCard from '@/components/StatCard.vue'
 import TablePagination from '@/components/TablePagination.vue'
 import RowActionButton from '@/components/RowActionButton.vue'
+import TimeRangePicker from '@/components/TimeRangePicker.vue'
 import { useThemeStore } from '@/stores/theme'
 import { getChartPalette } from '@/utils/chartTheme'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration } from '@/utils/format'
+import {
+  resolveDefaultWindow,
+  toRFC3339,
+  validateWindow,
+  type TimeWindowValue,
+} from '@/utils/timeRange'
 
 type ReportTab = 'calls' | 'queues' | 'agents'
 
 const theme = useThemeStore()
 const palette = computed(() => getChartPalette(theme.resolved))
 
+const { policy, policyLoading, policyError, ensurePolicy, retryPolicy } = useTimeWindowPolicy('reports')
+const { policy: timelinePolicy } = useTimeWindowPolicy('report_timeline')
+
 const activeTab = ref<ReportTab>('calls')
-const range = ref<[Date, Date] | null>([
-  dayjs().startOf('day').toDate(),
-  dayjs().add(1, 'second').toDate(),
-])
+const timeRange = ref<TimeWindowValue | null>(null)
 const interval = ref<'hour' | 'day'>('hour')
 const direction = ref('')
 const queueName = ref('')
@@ -68,7 +77,8 @@ const timelineRows = ref<TimelineInterval[]>([])
 const timelineTotal = ref(0)
 const timelinePage = ref(1)
 const timelinePageSize = ref(20)
-let timelineQuery: { userId: number; from: string; to: string } | null = null
+let timelineUserId: number | null = null
+const timelineRange = ref<TimeWindowValue | null>(null)
 
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
 
@@ -91,46 +101,18 @@ const STATE_TAG_TYPES: Record<string, 'success' | 'warning' | 'info' | 'danger' 
   wrap_up: 'warning',
 }
 
-const activeReportRange = computed(() => {
-  const value = range.value
-  if (!value || value.length !== 2 || !value[0] || !value[1]) return null
-  const from = dayjs(value[0])
-  const to = dayjs(value[1])
-  if (!from.isValid() || !to.isValid() || !from.isBefore(to)) return null
-  return { from, to }
-})
-
 function queryBase(): { from: string; to: string; tz?: string } | null {
-  const current = activeReportRange.value
-  if (!current) {
-    ElMessage.warning('请选择有效的时间范围（开始时间需早于结束时间）')
+  if (!policy.value || !timeRange.value) return null
+  const validation = validateWindow(policy.value, timeRange.value, new Date())
+  if (!validation.ok) {
+    ElMessage.warning(validation.error)
     return null
   }
   return {
-    from: current.from.toISOString(),
-    to: current.to.toISOString(),
+    from: timeRange.value.from,
+    to: timeRange.value.to,
     tz: browserTimezone,
   }
-}
-
-function startOfDay(date: Date): Date {
-  return dayjs(date).startOf('day').toDate()
-}
-
-function setPreset(preset: number | 'today' | 'yesterday'): void {
-  const now = dayjs()
-  if (preset === 'today') {
-    range.value = [now.startOf('day').toDate(), now.add(1, 'second').toDate()]
-  } else if (preset === 'yesterday') {
-    const start = now.subtract(1, 'day').startOf('day')
-    range.value = [start.toDate(), now.startOf('day').toDate()]
-  } else {
-    range.value = [
-      startOfDay(now.subtract(preset - 1, 'day').toDate()),
-      now.add(1, 'second').toDate(),
-    ]
-  }
-  void loadActiveTab()
 }
 
 function prettyBucket(value: string): string {
@@ -278,13 +260,13 @@ async function handleExport(): Promise<void> {
 }
 
 async function loadTimeline(): Promise<void> {
-  if (!timelineQuery) return
+  if (!timelineUserId || !timelineRange.value) return
   timelineLoading.value = true
   timelineError.value = ''
   try {
-    const result = await getAgentTimeline(timelineQuery.userId, {
-      from: timelineQuery.from,
-      to: timelineQuery.to,
+    const result = await getAgentTimeline(timelineUserId, {
+      from: timelineRange.value.from,
+      to: timelineRange.value.to,
       tz: browserTimezone,
       limit: timelinePageSize.value,
       offset: (timelinePage.value - 1) * timelinePageSize.value,
@@ -299,13 +281,14 @@ async function loadTimeline(): Promise<void> {
 }
 
 async function openTimeline(row: AgentRow): Promise<void> {
-  const current = activeReportRange.value
-  if (!current) return
-  let from = current.from
-  const to = current.to
+  if (!timeRange.value || !timelinePolicy.value) return
+  const fromDate = dayjs(timeRange.value.from)
+  const toDate = dayjs(timeRange.value.to)
+  if (!fromDate.isValid() || !toDate.isValid() || !fromDate.isBefore(toDate)) return
+  let from = fromDate
   timelineNote.value = ''
-  if (to.diff(from, 'hour', true) > 7 * 24) {
-    from = to.subtract(7, 'day')
+  if (toDate.diff(fromDate, 'hour', true) > 7 * 24) {
+    from = toDate.subtract(7, 'day')
     timelineNote.value = '状态时间线最多查询 7 天，已自动截取范围末尾 7 天。'
   }
   timelineVisible.value = true
@@ -314,9 +297,17 @@ async function openTimeline(row: AgentRow): Promise<void> {
   timelineRows.value = []
   timelineTotal.value = 0
   timelinePage.value = 1
+  timelineUserId = row.user_id
+  timelineRange.value = { from: toRFC3339(from.toDate()), to: toRFC3339(toDate.toDate()) }
   timelineTitle.value = `${row.display_name || row.username || `用户 #${row.user_id}`} · 状态时间线`
-  timelineQuery = { userId: row.user_id, from: from.toISOString(), to: to.toISOString() }
   await loadTimeline()
+}
+
+function handleTimelineRangeChange(value: TimeWindowValue): void {
+  timelineRange.value = value
+  timelinePage.value = 1
+  timelineNote.value = ''
+  void loadTimeline()
 }
 
 function handleTimelinePageChange(next: number): void {
@@ -338,9 +329,16 @@ watch([activeTab, interval, direction, queueName, agentUserId], () => {
   void loadActiveTab()
 })
 
-onMounted(() => {
+async function initialize(force = false): Promise<void> {
+  const loaded = force ? await retryPolicy() : await ensurePolicy()
+  if (!loaded) return
+  if (!timeRange.value) timeRange.value = resolveDefaultWindow(loaded)
   void loadDirectories()
-  void loadActiveTab()
+  await loadActiveTab()
+}
+
+onMounted(() => {
+  void initialize()
 })
 
 useRefreshOnActivated(() => {
@@ -365,20 +363,11 @@ function handleSearch(): void {
 
     <el-card shadow="never" class="section">
       <div class="filters">
-        <label class="filter-field"><span class="filter-field__label">时间范围</span><el-date-picker
-          v-model="range"
-          type="datetimerange"
-          range-separator="至"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          :clearable="false"
+        <label class="filter-field"><span class="filter-field__label">时间范围</span><TimeRangePicker
+          v-if="policy && timeRange"
+          v-model="timeRange"
+          :policy="policy"
         /></label>
-        <el-button-group>
-          <el-button @click="setPreset('today')">今天</el-button>
-          <el-button @click="setPreset('yesterday')">昨天</el-button>
-          <el-button @click="setPreset(7)">近7天</el-button>
-          <el-button @click="setPreset(30)">近30天</el-button>
-        </el-button-group>
         <label v-if="activeTab !== 'agents'" class="filter-field"><span class="filter-field__label">间隔</span><el-select v-model="interval" style="width: 110px">
           <el-option label="按小时" value="hour" />
           <el-option label="按天" value="day" />
@@ -405,6 +394,12 @@ function handleSearch(): void {
       </div>
     </el-card>
 
+    <PolicyErrorAlert
+      v-if="policyError"
+      :message="policyError"
+      :loading="policyLoading"
+      @retry="initialize(true)"
+    />
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon :closable="false" class="section" />
 
     <el-tabs v-model="activeTab" class="section">
@@ -556,6 +551,13 @@ function handleSearch(): void {
     </el-tabs>
 
     <el-drawer v-model="timelineVisible" :title="timelineTitle" size="60%" destroy-on-close>
+      <div v-if="timelinePolicy && timelineRange" class="filters">
+        <label class="filter-field"><span class="filter-field__label">时间范围</span><TimeRangePicker
+          v-model="timelineRange"
+          :policy="timelinePolicy"
+          @change="handleTimelineRangeChange"
+        /></label>
+      </div>
       <el-alert v-if="timelineNote" :title="timelineNote" type="info" :closable="false" class="section" />
       <el-alert v-if="timelineError" :title="timelineError" type="error" :closable="false" class="section" />
       <el-table border v-loading="timelineLoading" :data="timelineRows" size="small" empty-text="暂无状态记录">

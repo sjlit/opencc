@@ -23,10 +23,10 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 阶段 2 新增：
 
 - 记录查询（admin / supervisor）：
-  - `/cdr` 通话记录：时间范围/节点/方向/状态/号码/坐席等筛选与分页；
+  - `/cdr` 通话记录：默认最近 24 小时，节点/方向/状态/号码/坐席等筛选与分页；
   - `/cdr/:node/:callId` 通话记录详情：主单、leg、排队尝试、流程执行；
-  - `/cdr/queue-attempts` 排队记录：时间/节点/队列/结果/接听分机筛选与分页；
-  - `/flow-runs` 流程记录：最近 N 条查询与运行统计；
+  - `/cdr/queue-attempts` 排队记录：默认最近 24 小时，节点/队列/结果/接听分机筛选与分页；
+  - `/flow-runs` 流程记录：默认最近 7 天，列表与运行统计共用时间窗；
   - `/flow-runs/:runId` 流程记录详情：状态、变量、节点执行步骤；
 - 配置中心（仅 admin）：
   - `/config/users` 用户管理：CRUD、角色、绑定分机、ACD/启用状态、改密；
@@ -39,7 +39,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     节点面板/画布拖拽连线、按节点类型动态渲染参数表单、结果出线口与分支、
     变量/导出/入口/兜底设置、自动布局、撤销重做、校验错误定位到节点/字段/连线、
     画布与 JSON 双向切换、保存新版本、发布/回滚；
-- 系统：`/audit-logs` 审计日志筛选、分页与详情抽屉（仅 admin）。
+- 系统：`/audit-logs` 审计日志筛选、分页与详情抽屉（仅 admin），默认最近 7 天。
 
 阶段 4 新增：
 
@@ -106,6 +106,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 
 - 所有 `/api/v1` JSON 响应统一为 `{code,message,data,request_id}`；`src/apis/request.ts` 负责解包 `data`，业务 API 模块不重复处理信封；错误仍通过 `ApiError.code/message/request_id` 暴露。
 - 持久化列表页使用服务端分页：`src/composables/usePagedList.ts` 统一管理页码、页大小、筛选、加载状态和请求竞态；分页条统一使用 `src/components/TablePagination.vue`（20/50/100/200）。
+- 记录类页面统一使用 `src/components/TimeRangePicker.vue`（`el-date-picker` datetimerange + `shortcuts`）作为唯一时间控件，不再提供“全部时间”或拆分快捷下拉；默认窗口、最大跨度、最早可查时间和快捷项来自 `/api/v1/query-policies`，由 `src/stores/queryPolicy.ts` 缓存、`src/utils/timeRange.ts` 校验，服务端仍做最终校验。
 - 服务端筛选条件通过 `q` 和各资源过滤参数提交；列表页不再对当前页数据做客户端过滤。创建成功后回到第一页并清空筛选，删除后当前页为空会自动回退上一页；编辑冲突通过详情接口刷新表单。
 - 表单/监控等下拉数据走 `src/apis/options.ts` 对应的 `/api/v1/<resource>/options` 接口，不依赖分页表格接口。
 - 实时快照列表（坐席、等待队列、通话、监听）不分页请求服务端，必要时在完整快照上做前端分页。

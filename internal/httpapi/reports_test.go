@@ -133,13 +133,23 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 		t.Fatalf("timeline: %d %s last=%+v", rec.Code, rec.Body.String(), svc.last)
 	}
 
+	// Missing from/to now falls back to the default report window.
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, reportRequest(http.MethodGet, "/api/v1/reports/calls"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default report window status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.last.From.IsZero() || svc.last.To.IsZero() || !svc.last.From.Before(svc.last.To) {
+		t.Fatalf("default report window not applied: %+v", svc.last)
+	}
+
 	// Validation failures.
 	badPaths := []string{
-		"/api/v1/reports/calls",
-		"/api/v1/reports/calls?from=" + from,
+		"/api/v1/reports/calls?from=bad",
 		"/api/v1/reports/calls?from=" + to + "&to=" + from,
 		"/api/v1/reports/calls" + baseQuery + "&interval=minute",
 		"/api/v1/reports/calls?from=2025-01-01T00:00:00Z&to=2026-12-21T00:00:00Z",
+		"/api/v1/reports/agents/7/intervals?from=2026-12-01T00:00:00Z&to=2026-12-21T00:00:00Z",
 		"/api/v1/reports/calls" + baseQuery + "&tz=Bad/Zone",
 		"/api/v1/reports/agents" + baseQuery + "&user_id=abc",
 		"/api/v1/reports/agents/abc/intervals" + baseQuery,

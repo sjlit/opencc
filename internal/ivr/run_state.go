@@ -123,12 +123,15 @@ type FlowRunStatFilter struct {
 	To     time.Time
 }
 
-// FlowRunFilter narrows ListRuns.
+// FlowRunFilter narrows ListRuns. From/To form a half-open started_at range
+// [From, To) when set.
 type FlowRunFilter struct {
 	Domain string
 	CallID string
 	FlowID string
 	Status RunStatus
+	From   time.Time
+	To     time.Time
 	Limit  int
 	Offset int
 }
@@ -261,6 +264,12 @@ func (s *memoryRunStore) ListRuns(_ context.Context, filter FlowRunFilter) ([]Fl
 			continue
 		}
 		if filter.Status != "" && run.Status != filter.Status {
+			continue
+		}
+		if !filter.From.IsZero() && run.StartedAt.Before(filter.From) {
+			continue
+		}
+		if !filter.To.IsZero() && !run.StartedAt.Before(filter.To) {
 			continue
 		}
 		result = append(result, *cloneRun(run))

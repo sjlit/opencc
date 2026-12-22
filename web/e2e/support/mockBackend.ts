@@ -394,6 +394,57 @@ export class MockBackend {
         body: { ticket: `ticket-${this.wsTicketCount}`, expires_at: new Date(Date.now() + 30_000).toISOString() },
       }
     }
+    if (method === 'GET' && path === '/query-policies') {
+      return {
+        status: 200,
+        body: {
+          policies: {
+            cdr_calls: {
+              default_preset: 'last24h',
+              default_span_seconds: 86400,
+              max_span_seconds: 31 * 86400,
+              max_lookback_seconds: 180 * 86400,
+              presets: ['today', 'last24h', 'last7d', 'last30d'],
+            },
+            cdr_queue_attempts: {
+              default_preset: 'last24h',
+              default_span_seconds: 86400,
+              max_span_seconds: 31 * 86400,
+              max_lookback_seconds: 180 * 86400,
+              presets: ['today', 'last24h', 'last7d', 'last30d'],
+            },
+            audit_logs: {
+              default_preset: 'last7d',
+              default_span_seconds: 7 * 86400,
+              max_span_seconds: 30 * 86400,
+              max_lookback_seconds: 90 * 86400,
+              presets: ['last24h', 'last7d', 'last30d'],
+            },
+            flow_runs: {
+              default_preset: 'last7d',
+              default_span_seconds: 7 * 86400,
+              max_span_seconds: 30 * 86400,
+              max_lookback_seconds: 31 * 86400,
+              presets: ['last24h', 'last7d', 'last30d'],
+            },
+            reports: {
+              default_preset: 'today',
+              default_span_seconds: 86400,
+              max_span_seconds: 366 * 86400,
+              max_lookback_seconds: 0,
+              presets: ['today', 'yesterday', 'last7d', 'last30d'],
+            },
+            report_timeline: {
+              default_preset: 'last7d',
+              default_span_seconds: 7 * 86400,
+              max_span_seconds: 7 * 86400,
+              max_lookback_seconds: 0,
+              presets: ['last24h', 'last7d'],
+            },
+          },
+        },
+      }
+    }
     if (method === 'GET' && path === '/version') {
       return { status: 200, body: { version: this.systemStatus.version } }
     }
@@ -560,13 +611,25 @@ export class MockBackend {
     if (method === 'GET' && path === '/audit-logs') {
       return {
         status: 200,
-        body: { items: this.auditLogs, total: this.auditLogs.length, limit: 50, offset: 0 },
+        body: {
+          items: this.auditLogs,
+          total: this.auditLogs.length,
+          limit: 50,
+          offset: 0,
+          window: { from: req.query.get('from') ?? '', to: req.query.get('to') ?? '' },
+        },
       }
     }
     if (method === 'GET' && path === '/cdr/calls') {
       return {
         status: 200,
-        body: { items: this.cdrCalls, total: this.cdrCalls.length, limit: 50, offset: 0 },
+        body: {
+          items: this.cdrCalls,
+          total: this.cdrCalls.length,
+          limit: 50,
+          offset: 0,
+          window: { from: req.query.get('from') ?? '', to: req.query.get('to') ?? '' },
+        },
       }
     }
     if (method === 'GET' && path.startsWith('/cdr/calls/')) {
@@ -577,7 +640,37 @@ export class MockBackend {
         : { status: 404, body: { code: 'CDR_NOT_FOUND', message: 'CDR 不存在' } }
     }
     if (method === 'GET' && path === '/cdr/queue-attempts') {
-      return { status: 200, body: { items: [], total: 0, limit: 50, offset: 0 } }
+      return {
+        status: 200,
+        body: {
+          items: [],
+          total: 0,
+          limit: 50,
+          offset: 0,
+          window: { from: req.query.get('from') ?? '', to: req.query.get('to') ?? '' },
+        },
+      }
+    }
+    if (method === 'GET' && path === '/flow-runs') {
+      return {
+        status: 200,
+        body: {
+          items: [],
+          total: 0,
+          limit: 20,
+          offset: 0,
+          window: { from: req.query.get('from') ?? '', to: req.query.get('to') ?? '' },
+        },
+      }
+    }
+    if (method === 'GET' && path === '/flow-runs/stats') {
+      return {
+        status: 200,
+        body: {
+          stats: [],
+          window: { from: req.query.get('from') ?? '', to: req.query.get('to') ?? '' },
+        },
+      }
     }
     if (method === 'GET' && path === '/flow-kinds') {
       return { status: 200, body: { kinds: this.flowKinds, limits: this.flowLimits } }

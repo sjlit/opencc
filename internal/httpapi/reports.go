@@ -15,11 +15,7 @@ import (
 	"github.com/sjlit/opencc/internal/store"
 )
 
-const (
-	maxReportRange     = 366 * 24 * time.Hour
-	maxTimelineRange   = 7 * 24 * time.Hour
-	reportQueryTimeout = 30 * time.Second
-)
+const reportQueryTimeout = 30 * time.Second
 
 func (s *Server) reportLocation(w http.ResponseWriter, r *http.Request) (*time.Location, bool) {
 	raw := strings.TrimSpace(r.URL.Query().Get("tz"))
@@ -35,35 +31,6 @@ func (s *Server) reportLocation(w http.ResponseWriter, r *http.Request) (*time.L
 		return nil, false
 	}
 	return loc, true
-}
-
-func parseReportRange(w http.ResponseWriter, r *http.Request, maxRange time.Duration) (time.Time, time.Time, bool) {
-	rawFrom := strings.TrimSpace(r.URL.Query().Get("from"))
-	rawTo := strings.TrimSpace(r.URL.Query().Get("to"))
-	if rawFrom == "" || rawTo == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from and to are required", requestID(r.Context()))
-		return time.Time{}, time.Time{}, false
-	}
-	fromEpoch, err := parseCDREpoch(rawFrom)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from: "+err.Error(), requestID(r.Context()))
-		return time.Time{}, time.Time{}, false
-	}
-	toEpoch, err := parseCDREpoch(rawTo)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "to: "+err.Error(), requestID(r.Context()))
-		return time.Time{}, time.Time{}, false
-	}
-	from, to := time.Unix(fromEpoch, 0), time.Unix(toEpoch, 0)
-	if !from.Before(to) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from must be before to", requestID(r.Context()))
-		return time.Time{}, time.Time{}, false
-	}
-	if maxRange > 0 && to.Sub(from) > maxRange {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "range exceeds the maximum allowed window", requestID(r.Context()))
-		return time.Time{}, time.Time{}, false
-	}
-	return from, to, true
 }
 
 func reportInterval(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -134,10 +101,6 @@ func (s *Server) handleReportCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, ok := parseReportRange(w, r, maxReportRange)
-	if !ok {
-		return
-	}
 	interval, ok := reportInterval(w, r)
 	if !ok {
 		return
@@ -146,6 +109,11 @@ func (s *Server) handleReportCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	window, ok := s.parseTimeWindow(w, r, policyReports, time.Now().In(loc))
+	if !ok {
+		return
+	}
+	from, to := window.From, window.To
 	reportCtx, release, ok := s.withReportContext(w, r)
 	if !ok {
 		return
@@ -197,10 +165,6 @@ func (s *Server) handleReportQueues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, ok := parseReportRange(w, r, maxReportRange)
-	if !ok {
-		return
-	}
 	interval, ok := reportInterval(w, r)
 	if !ok {
 		return
@@ -209,6 +173,11 @@ func (s *Server) handleReportQueues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	window, ok := s.parseTimeWindow(w, r, policyReports, time.Now().In(loc))
+	if !ok {
+		return
+	}
+	from, to := window.From, window.To
 	reportCtx, release, ok := s.withReportContext(w, r)
 	if !ok {
 		return
@@ -249,10 +218,6 @@ func (s *Server) handleReportAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, ok := parseReportRange(w, r, maxReportRange)
-	if !ok {
-		return
-	}
 	userID, ok := parseOptionalUserID(w, r)
 	if !ok {
 		return
@@ -261,6 +226,11 @@ func (s *Server) handleReportAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	window, ok := s.parseTimeWindow(w, r, policyReports, time.Now().In(loc))
+	if !ok {
+		return
+	}
+	from, to := window.From, window.To
 	reportCtx, release, ok := s.withReportContext(w, r)
 	if !ok {
 		return
@@ -324,14 +294,15 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	from, to, ok := parseReportRange(w, r, maxTimelineRange)
-	if !ok {
-		return
-	}
 	loc, ok := s.reportLocation(w, r)
 	if !ok {
 		return
 	}
+	window, ok := s.parseTimeWindow(w, r, policyReportTimeline, time.Now().In(loc))
+	if !ok {
+		return
+	}
+	from, to := window.From, window.To
 	reportCtx, release, ok := s.withReportContext(w, r)
 	if !ok {
 		return
@@ -359,6 +330,7 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 		"total":   total,
 		"limit":   limit,
 		"offset":  offset,
+		"window":  window.Response(),
 	})
 }
 

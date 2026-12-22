@@ -97,6 +97,22 @@ test.describe('运营查询与坐席操作', () => {
     }
     await page.goto('/console/cdr')
     await expect(page.getByRole('heading', { name: '通话记录' })).toBeVisible()
+    await expect
+      .poll(
+        () =>
+          backend.requests
+            .filter((item) => item.method === 'GET' && item.path === '/cdr/calls')
+            .at(-1)
+            ?.query.get('from') ?? '',
+      )
+      .not.toBe('')
+    await expect(
+      backend.requests
+        .filter((item) => item.method === 'GET' && item.path === '/cdr/calls')
+        .at(-1)
+        ?.query.get('to') ?? '',
+    ).not.toBe('')
+    await expect(page.getByText('全部时间')).toHaveCount(0)
     await expect(page.getByText('13800000001')).toBeVisible()
     await expect(page.getByText('1002')).toBeVisible()
 

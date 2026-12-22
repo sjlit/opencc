@@ -3,30 +3,32 @@ defineOptions({ name: 'cdr-list' })
 import { onMounted, ref } from 'vue'
 
 import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
+import { usePagedList } from '@/composables/usePagedList'
+import { useTimeWindowPolicy } from '@/composables/useTimeWindowPolicy'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
 
 import { listCDRCalls } from '@/apis/cdr'
 import type { CDRCall, CDRCallListQuery } from '@/apis/types'
-import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration } from '@/utils/format'
-import { resolveTimeRange, type TimeRangePreset } from '@/utils/timeRange'
+import {
+  resolveDefaultWindow,
+  validateWindow,
+  type TimeWindowValue,
+} from '@/utils/timeRange'
 import { cdrStateLabel, cdrStateTagType, directionLabel } from '@/utils/telephony'
+import PolicyErrorAlert from '@/components/PolicyErrorAlert.vue'
 import RowActionButton from '@/components/RowActionButton.vue'
 import TablePagination from '@/components/TablePagination.vue'
+import TimeRangePicker from '@/components/TimeRangePicker.vue'
+
+type CDRCallFilters = Omit<CDRCallListQuery, 'limit' | 'offset'>
 
 const router = useRouter()
+const { policy, policyLoading, policyError, ensurePolicy, retryPolicy } = useTimeWindowPolicy('cdr_calls')
 
-const loading = ref(false)
-const listError = ref('')
-const calls = ref<CDRCall[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(50)
-
-const preset = ref<TimeRangePreset>('all')
-const customRange = ref<[Date, Date] | null>(null)
+const timeRange = ref<TimeWindowValue | null>(null)
 const nodeFilter = ref('')
 const directionFilter = ref('')
 const stateFilter = ref('')
@@ -37,13 +39,29 @@ const callerDeviceFilter = ref('')
 const agentDeviceFilter = ref('')
 const agentUserFilter = ref('')
 
-const applied = ref<CDRCallListQuery>({})
-let requestSeq = 0
+const {
+  items: calls,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage: listError,
+  applied,
+  load,
+  search,
+  setPage,
+  setPageSize,
+} = usePagedList<CDRCall, CDRCallFilters>((query) => listCDRCalls(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载通话记录失败',
+  pageSize: 50,
+})
 
-function buildQuery(): CDRCallListQuery | null {
-  const time = resolveTimeRange(preset.value, customRange.value)
-  if (time.error) {
-    ElMessage.warning(time.error)
+function buildQuery(): CDRCallFilters | null {
+  if (!policy.value || !timeRange.value) return null
+  const validation = validateWindow(policy.value, timeRange.value, new Date())
+  if (!validation.ok) {
+    ElMessage.warning(validation.error)
     return null
   }
   const userIdRaw = agentUserFilter.value.trim()
@@ -52,8 +70,8 @@ function buildQuery(): CDRCallListQuery | null {
     return null
   }
   return {
-    from: time.from,
-    to: time.to,
+    from: timeRange.value.from,
+    to: timeRange.value.to,
     node: nodeFilter.value.trim() || undefined,
     direction: directionFilter.value || undefined,
     state: stateFilter.value || undefined,
@@ -66,38 +84,13 @@ function buildQuery(): CDRCallListQuery | null {
   }
 }
 
-async function fetchCalls(): Promise<void> {
-  const seq = ++requestSeq
-  loading.value = true
-  try {
-    const response = await listCDRCalls({
-      ...applied.value,
-      limit: pageSize.value,
-      offset: (page.value - 1) * pageSize.value,
-    })
-    if (seq !== requestSeq) return
-    calls.value = response.items
-    total.value = response.total
-    listError.value = ''
-  } catch (error) {
-    if (seq !== requestSeq) return
-    listError.value = describeError(error, '加载通话记录失败')
-  } finally {
-    if (seq === requestSeq) loading.value = false
-  }
-}
-
 function handleSearch(): void {
   const query = buildQuery()
   if (!query) return
-  applied.value = query
-  page.value = 1
-  void fetchCalls()
+  void search(query)
 }
 
 function handleReset(): void {
-  preset.value = 'all'
-  customRange.value = null
   nodeFilter.value = ''
   directionFilter.value = ''
   stateFilter.value = ''
@@ -107,41 +100,49 @@ function handleReset(): void {
   callerDeviceFilter.value = ''
   agentDeviceFilter.value = ''
   agentUserFilter.value = ''
-  applied.value = {}
-  page.value = 1
-  void fetchCalls()
+  if (policy.value) timeRange.value = resolveDefaultWindow(policy.value)
+  const query = buildQuery()
+  if (query) void search(query)
 }
 
-function handlePageChange(next: number): void {
-  page.value = next
-  void fetchCalls()
-}
-
-function handleSizeChange(size: number): void {
-  pageSize.value = size
-  page.value = 1
-  void fetchCalls()
+function refresh(): void {
+  if (!policy.value || !applied.value.from) return
+  void load()
 }
 
 function openDetail(row: CDRCall): void {
   void router.push({ name: 'cdr-detail', params: { node: row.node, callId: row.call_id } })
 }
 
+async function initialize(force = false): Promise<void> {
+  const loaded = force ? await retryPolicy() : await ensurePolicy()
+  if (!loaded) return
+  timeRange.value = resolveDefaultWindow(loaded)
+  const query = buildQuery()
+  if (query) await search(query)
+}
+
 onMounted(() => {
-  void fetchCalls()
+  void initialize()
 })
 
 // 保留筛选/分页，切回时刷新一次数据。
-useRefreshOnActivated(fetchCalls)
+useRefreshOnActivated(refresh)
 </script>
 
 <template>
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">通话记录</h2>
-      <el-button :loading="loading" :icon="Refresh" @click="fetchCalls">刷新</el-button>
+      <el-button :loading="loading" :icon="Refresh" @click="refresh">刷新</el-button>
     </div>
 
+    <PolicyErrorAlert
+      v-if="policyError"
+      :message="policyError"
+      :loading="policyLoading"
+      @retry="initialize(true)"
+    />
     <el-alert
       v-if="listError"
       :title="listError"
@@ -153,19 +154,10 @@ useRefreshOnActivated(fetchCalls)
 
     <el-card shadow="never">
       <div class="filters">
-        <label class="filter-field"><span class="filter-field__label">快捷时间</span><el-select v-model="preset" class="filter-select">
-          <el-option label="全部时间" value="all" />
-          <el-option label="今天" value="today" />
-          <el-option label="最近 24 小时" value="last24h" />
-          <el-option label="最近 7 天" value="last7d" />
-          <el-option label="自定义时间" value="custom" />
-        </el-select></label>
-        <label v-if="preset === 'custom'" class="filter-field"><span class="filter-field__label">时间范围</span><el-date-picker
-          v-model="customRange"
-          type="datetimerange"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          class="filter-daterange"
+        <label class="filter-field"><span class="filter-field__label">时间范围</span><TimeRangePicker
+          v-if="policy && timeRange"
+          v-model="timeRange"
+          :policy="policy"
         /></label>
         <label class="filter-field"><span class="filter-field__label">节点</span><el-input v-model="nodeFilter" placeholder="节点" clearable class="filter-input" /></label>
         <label class="filter-field"><span class="filter-field__label">方向</span><el-select v-model="directionFilter" placeholder="方向" clearable class="filter-select">
@@ -241,8 +233,8 @@ useRefreshOnActivated(fetchCalls)
         :page="page"
         :page-size="pageSize"
         :total="total"
-        @update:page="handlePageChange"
-        @update:page-size="handleSizeChange"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
       />
     </el-card>
   </div>

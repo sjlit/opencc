@@ -11,11 +11,29 @@ export interface PageQuery {
   offset?: number
 }
 
+export interface TimeWindowMeta {
+  from: string
+  to: string
+}
+
+export interface QueryPolicy {
+  default_preset: string
+  default_span_seconds: number
+  max_span_seconds: number
+  max_lookback_seconds: number
+  presets: string[]
+}
+
+export interface QueryPoliciesResponse {
+  policies: Record<string, QueryPolicy>
+}
+
 export interface PageResult<T> {
   items: T[]
   total: number
   limit: number
   offset: number
+  window?: TimeWindowMeta
 }
 
 export interface OptionItem {
@@ -1079,6 +1097,7 @@ export interface CDRCallListResponse {
   total: number
   limit: number
   offset: number
+  window?: TimeWindowMeta
 }
 
 export interface CDRQueueAttemptQuery {
@@ -1098,6 +1117,7 @@ export interface CDRQueueAttemptListResponse {
   total: number
   limit: number
   offset: number
+  window?: TimeWindowMeta
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,6 +1187,8 @@ export interface FlowRunListQuery {
   call_id?: string
   flow_id?: string
   status?: string
+  from?: string
+  to?: string
   limit?: number
   offset?: number
 }
@@ -1208,8 +1230,9 @@ export interface AuditLogQuery {
 }
 
 export interface AuditLogsResponse {
-  logs: AuditLog[]
+  items: AuditLog[]
   total: number
   limit: number
   offset: number
+  window?: TimeWindowMeta
 }

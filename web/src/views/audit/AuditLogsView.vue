@@ -3,100 +3,88 @@ defineOptions({ name: 'audit-logs' })
 import { onMounted, ref } from 'vue'
 
 import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
+import { usePagedList } from '@/composables/usePagedList'
+import { useTimeWindowPolicy } from '@/composables/useTimeWindowPolicy'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
 
 import { listAuditLogs } from '@/apis/audit'
 import type { AuditLog, AuditLogQuery } from '@/apis/types'
-import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
-import { resolveTimeRange, type TimeRangePreset } from '@/utils/timeRange'
+import {
+  resolveDefaultWindow,
+  validateWindow,
+  type TimeWindowValue,
+} from '@/utils/timeRange'
+import PolicyErrorAlert from '@/components/PolicyErrorAlert.vue'
 import RowActionButton from '@/components/RowActionButton.vue'
 import TablePagination from '@/components/TablePagination.vue'
+import TimeRangePicker from '@/components/TimeRangePicker.vue'
 
-const loading = ref(false)
-const errorMessage = ref('')
-const logs = ref<AuditLog[]>([])
-const total = ref(0)
-const page = ref(1)
-const pageSize = ref(50)
+type AuditLogFilters = Omit<AuditLogQuery, 'limit' | 'offset'>
 
-const preset = ref<TimeRangePreset>('last7d')
-const customRange = ref<[Date, Date] | null>(null)
+const { policy, policyLoading, policyError, ensurePolicy, retryPolicy } = useTimeWindowPolicy('audit_logs')
+
+const timeRange = ref<TimeWindowValue | null>(null)
 const usernameFilter = ref('')
 const methodFilter = ref('')
 const pathFilter = ref('')
 
-const applied = ref<AuditLogQuery>({})
-let requestSeq = 0
+const {
+  items: logs,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  applied,
+  load,
+  search,
+  setPage,
+  setPageSize,
+} = usePagedList<AuditLog, AuditLogFilters>((query) => listAuditLogs(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载审计日志失败',
+  pageSize: 50,
+})
 
 const detailVisible = ref(false)
 const selectedLog = ref<AuditLog | null>(null)
 
-function buildQuery(): AuditLogQuery | null {
-  const time = resolveTimeRange(preset.value, customRange.value)
-  if (time.error) {
-    ElMessage.warning(time.error)
+function buildQuery(): AuditLogFilters | null {
+  if (!policy.value || !timeRange.value) return null
+  const validation = validateWindow(policy.value, timeRange.value, new Date())
+  if (!validation.ok) {
+    ElMessage.warning(validation.error)
     return null
   }
   return {
-    from: time.from,
-    to: time.to,
+    from: timeRange.value.from,
+    to: timeRange.value.to,
     username: usernameFilter.value.trim() || undefined,
     method: methodFilter.value || undefined,
     path: pathFilter.value.trim() || undefined,
   }
 }
 
-async function fetchLogs(): Promise<void> {
-  const seq = ++requestSeq
-  loading.value = true
-  try {
-    const response = await listAuditLogs({
-      ...applied.value,
-      limit: pageSize.value,
-      offset: (page.value - 1) * pageSize.value,
-    })
-    if (seq !== requestSeq) return
-    logs.value = response.logs
-    total.value = response.total
-    errorMessage.value = ''
-  } catch (error) {
-    if (seq !== requestSeq) return
-    errorMessage.value = describeError(error, '加载审计日志失败')
-  } finally {
-    if (seq === requestSeq) loading.value = false
-  }
-}
-
 function handleSearch(): void {
   const query = buildQuery()
   if (!query) return
-  applied.value = query
-  page.value = 1
-  void fetchLogs()
+  void search(query)
 }
 
 function handleReset(): void {
-  preset.value = 'last7d'
-  customRange.value = null
   usernameFilter.value = ''
   methodFilter.value = ''
   pathFilter.value = ''
-  applied.value = {}
-  page.value = 1
-  void fetchLogs()
+  if (policy.value) timeRange.value = resolveDefaultWindow(policy.value)
+  const query = buildQuery()
+  if (query) void search(query)
 }
 
-function handlePageChange(next: number): void {
-  page.value = next
-  void fetchLogs()
-}
-
-function handleSizeChange(size: number): void {
-  pageSize.value = size
-  page.value = 1
-  void fetchLogs()
+function refresh(): void {
+  if (!policy.value || !applied.value.from) return
+  void load()
 }
 
 function openDetail(row: AuditLog): void {
@@ -110,20 +98,34 @@ function statusTagType(status: number): 'success' | 'warning' | 'danger' {
   return 'danger'
 }
 
+async function initialize(force = false): Promise<void> {
+  const loaded = force ? await retryPolicy() : await ensurePolicy()
+  if (!loaded) return
+  timeRange.value = resolveDefaultWindow(loaded)
+  const query = buildQuery()
+  if (query) await search(query)
+}
+
 onMounted(() => {
-  void fetchLogs()
+  void initialize()
 })
 
-useRefreshOnActivated(fetchLogs)
+useRefreshOnActivated(refresh)
 </script>
 
 <template>
   <div class="page">
     <div class="page-header">
       <h2 class="page-title">审计日志</h2>
-      <el-button :loading="loading" :icon="Refresh" @click="fetchLogs">刷新</el-button>
+      <el-button :loading="loading" :icon="Refresh" @click="refresh">刷新</el-button>
     </div>
 
+    <PolicyErrorAlert
+      v-if="policyError"
+      :message="policyError"
+      :loading="policyLoading"
+      @retry="initialize(true)"
+    />
     <el-alert
       v-if="errorMessage"
       :title="errorMessage"
@@ -135,19 +137,10 @@ useRefreshOnActivated(fetchLogs)
 
     <el-card shadow="never">
       <div class="filters">
-        <label class="filter-field"><span class="filter-field__label">快捷时间</span><el-select v-model="preset" class="filter-select">
-          <el-option label="全部时间" value="all" />
-          <el-option label="今天" value="today" />
-          <el-option label="最近 24 小时" value="last24h" />
-          <el-option label="最近 7 天" value="last7d" />
-          <el-option label="自定义时间" value="custom" />
-        </el-select></label>
-        <label v-if="preset === 'custom'" class="filter-field"><span class="filter-field__label">时间范围</span><el-date-picker
-          v-model="customRange"
-          type="datetimerange"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          class="filter-daterange"
+        <label class="filter-field"><span class="filter-field__label">时间范围</span><TimeRangePicker
+          v-if="policy && timeRange"
+          v-model="timeRange"
+          :policy="policy"
         /></label>
         <label class="filter-field"><span class="filter-field__label">用户名</span><el-input v-model="usernameFilter" placeholder="用户名" clearable class="filter-input" /></label>
         <label class="filter-field"><span class="filter-field__label">方法</span><el-select v-model="methodFilter" placeholder="方法" clearable class="filter-select">
@@ -188,8 +181,8 @@ useRefreshOnActivated(fetchLogs)
         :page="page"
         :page-size="pageSize"
         :total="total"
-        @update:page="handlePageChange"
-        @update:page-size="handleSizeChange"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
       />
     </el-card>
 

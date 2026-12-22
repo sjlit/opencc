@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store"
@@ -101,11 +102,12 @@ func TestUserListPaginationFiltersAndOptions(t *testing.T) {
 }
 
 func TestFlowRunPagination(t *testing.T) {
+	started := time.Now().Add(-time.Hour)
 	store := &fakeFlowRunStore{
 		runs: []ivr.FlowRun{
-			{ID: "run-1", Domain: testDomain, CallID: "c1", FlowID: "support", Status: ivr.RunCompleted},
-			{ID: "run-2", Domain: testDomain, CallID: "c2", FlowID: "support", Status: ivr.RunCompleted},
-			{ID: "run-3", Domain: testDomain, CallID: "c3", FlowID: "support", Status: ivr.RunCompleted},
+			{ID: "run-1", Domain: testDomain, CallID: "c1", FlowID: "support", Status: ivr.RunCompleted, StartedAt: started},
+			{ID: "run-2", Domain: testDomain, CallID: "c2", FlowID: "support", Status: ivr.RunCompleted, StartedAt: started},
+			{ID: "run-3", Domain: testDomain, CallID: "c3", FlowID: "support", Status: ivr.RunCompleted, StartedAt: started},
 		},
 	}
 	s := newFlowRunTestServer(store)

@@ -12,9 +12,10 @@ export async function listAuditLogs(query: AuditLogQuery = {}): Promise<AuditLog
   if (query.offset) params.offset = query.offset
   const data = await http.get<PageResult<AuditLog>>('/audit-logs', { params })
   return {
-    logs: data.items ?? [],
+    items: data.items ?? [],
     total: data.total ?? 0,
     limit: data.limit ?? 0,
     offset: data.offset ?? 0,
+    window: data.window,
   }
 }

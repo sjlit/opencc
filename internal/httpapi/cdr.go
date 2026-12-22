@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -118,18 +117,8 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	from, err := parseCDREpoch(r.URL.Query().Get("from"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from: "+err.Error(), requestID(r.Context()))
-		return
-	}
-	to, err := parseCDREpoch(r.URL.Query().Get("to"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "to: "+err.Error(), requestID(r.Context()))
-		return
-	}
-	if from > 0 && to > 0 && from > to {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from must not be after to", requestID(r.Context()))
+	window, ok := s.parseTimeWindow(w, r, policyCDRCalls, time.Now())
+	if !ok {
 		return
 	}
 
@@ -144,8 +133,8 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		State:                 strings.TrimSpace(r.URL.Query().Get("state")),
 		EndReason:             strings.TrimSpace(r.URL.Query().Get("end_reason")),
 		Direction:             strings.TrimSpace(r.URL.Query().Get("direction")),
-		From:                  from,
-		To:                    to,
+		From:                  window.From.Unix(),
+		To:                    epochUpperBound(window.To),
 		Limit:                 limit,
 		Offset:                offset,
 	})
@@ -159,12 +148,7 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		s.enrichCDRCall(r, &item)
 		items = append(items, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":  items,
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
-	})
+	writeTimeWindowPage(w, http.StatusOK, items, total, limit, offset, window)
 }
 
 func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) {
@@ -181,18 +165,8 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	from, err := parseCDREpoch(r.URL.Query().Get("from"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from: "+err.Error(), requestID(r.Context()))
-		return
-	}
-	to, err := parseCDREpoch(r.URL.Query().Get("to"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "to: "+err.Error(), requestID(r.Context()))
-		return
-	}
-	if from > 0 && to > 0 && from > to {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from must not be after to", requestID(r.Context()))
+	window, ok := s.parseTimeWindow(w, r, policyCDRQueueAttempts, time.Now())
+	if !ok {
 		return
 	}
 	attempts, total, err := s.cdr.ListQueueAttempts(r.Context(), store.CDRQueueAttemptFilter{
@@ -202,8 +176,8 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 		UserID:       parseQueryUint64(r.URL.Query().Get("user_id")),
 		DeviceNumber: strings.TrimSpace(r.URL.Query().Get("device_number")),
 		Result:       strings.TrimSpace(r.URL.Query().Get("result")),
-		From:         from,
-		To:           to,
+		From:         window.From.Unix(),
+		To:           epochUpperBound(window.To),
 		Limit:        limit,
 		Offset:       offset,
 	})
@@ -215,12 +189,7 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 	for _, attempt := range attempts {
 		items = append(items, cdrQueueAttemptResponseFrom(attempt))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":  items,
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
-	})
+	writeTimeWindowPage(w, http.StatusOK, items, total, limit, offset, window)
 }
 
 func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
@@ -285,25 +254,6 @@ func parseQueryUint64(raw string) uint64 {
 		return 0
 	}
 	return value
-}
-
-// parseCDREpoch accepts RFC3339 timestamps or unix seconds.
-func parseCDREpoch(raw string) (int64, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0, nil
-	}
-	if value, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		if value < 0 {
-			return 0, fmt.Errorf("unix time must not be negative")
-		}
-		return value, nil
-	}
-	parsed, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return 0, fmt.Errorf("must be RFC3339 or unix seconds")
-	}
-	return parsed.Unix(), nil
 }
 
 func (s *Server) enrichCDRCall(r *http.Request, call *cdrCallResponse) {

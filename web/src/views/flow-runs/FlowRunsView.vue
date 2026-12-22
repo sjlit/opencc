@@ -3,6 +3,8 @@ defineOptions({ name: 'flow-runs' })
 import { onMounted, ref } from 'vue'
 
 import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
+import { usePagedList } from '@/composables/usePagedList'
+import { useTimeWindowPolicy } from '@/composables/useTimeWindowPolicy'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
@@ -10,14 +12,20 @@ import { Refresh, Search, View } from '@element-plus/icons-vue'
 import { getFlowRunStats, listFlowRuns } from '@/apis/flowRuns'
 import type { FlowRun, FlowRunListQuery, FlowRunStats } from '@/apis/types'
 import TablePagination from '@/components/TablePagination.vue'
+import PolicyErrorAlert from '@/components/PolicyErrorAlert.vue'
 import RowActionButton from '@/components/RowActionButton.vue'
-import { usePagedList } from '@/composables/usePagedList'
+import TimeRangePicker from '@/components/TimeRangePicker.vue'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDurationMs } from '@/utils/format'
-import { resolveTimeRange, type TimeRangePreset } from '@/utils/timeRange'
+import {
+  resolveDefaultWindow,
+  validateWindow,
+  type TimeWindowValue,
+} from '@/utils/timeRange'
 import { flowRunStatusLabel, flowRunStatusTagType } from '@/utils/telephony'
 
 const router = useRouter()
+const { policy, policyLoading, policyError, ensurePolicy, retryPolicy } = useTimeWindowPolicy('flow_runs')
 
 const statusOptions = [
   'running',
@@ -31,11 +39,12 @@ const statusOptions = [
   'interrupted',
 ]
 
+const timeRange = ref<TimeWindowValue | null>(null)
 const callIdFilter = ref('')
 const flowIdFilter = ref('')
 const statusFilter = ref('')
 
-type FlowRunFilters = Pick<FlowRunListQuery, 'call_id' | 'flow_id' | 'status'>
+type FlowRunFilters = Pick<FlowRunListQuery, 'call_id' | 'flow_id' | 'status' | 'from' | 'to'>
 
 const {
   items: runs,
@@ -44,9 +53,9 @@ const {
   pageSize,
   loading,
   errorMessage,
+  applied,
   load,
   search,
-  reset,
   setPage,
   setPageSize,
 } = usePagedList<FlowRun, FlowRunFilters>((query) => listFlowRuns(query), {
@@ -58,30 +67,31 @@ const {
 const statsLoading = ref(false)
 const statsError = ref('')
 const stats = ref<FlowRunStats[]>([])
-const statsPreset = ref<TimeRangePreset>('all')
-const statsCustomRange = ref<[Date, Date] | null>(null)
 
-function buildFilters(): FlowRunFilters {
+function buildFilters(): FlowRunFilters | null {
+  if (!policy.value || !timeRange.value) return null
+  const validation = validateWindow(policy.value, timeRange.value, new Date())
+  if (!validation.ok) {
+    ElMessage.warning(validation.error)
+    return null
+  }
   return {
+    from: timeRange.value.from,
+    to: timeRange.value.to,
     call_id: callIdFilter.value.trim() || undefined,
     flow_id: flowIdFilter.value.trim() || undefined,
     status: statusFilter.value || undefined,
   }
 }
 
-async function fetchStats(filters: FlowRunFilters = {}): Promise<void> {
-  const time = resolveTimeRange(statsPreset.value, statsCustomRange.value)
-  if (time.error) {
-    ElMessage.warning(time.error)
-    return
-  }
+async function fetchStats(filters: FlowRunFilters): Promise<void> {
   statsLoading.value = true
   try {
     stats.value = await getFlowRunStats({
       flow_id: filters.flow_id || undefined,
       status: filters.status || undefined,
-      from: time.from,
-      to: time.to,
+      from: filters.from,
+      to: filters.to,
     })
     statsError.value = ''
   } catch (error) {
@@ -93,7 +103,14 @@ async function fetchStats(filters: FlowRunFilters = {}): Promise<void> {
 
 function handleSearch(): void {
   const filters = buildFilters()
+  if (!filters) return
   void search(filters)
+  void fetchStats(filters)
+}
+
+function handleStatsRefresh(): void {
+  const filters = buildFilters()
+  if (!filters) return
   void fetchStats(filters)
 }
 
@@ -101,25 +118,38 @@ function handleReset(): void {
   callIdFilter.value = ''
   flowIdFilter.value = ''
   statusFilter.value = ''
-  statsPreset.value = 'all'
-  statsCustomRange.value = null
-  void reset()
-  void fetchStats({})
+  if (policy.value) timeRange.value = resolveDefaultWindow(policy.value)
+  const filters = buildFilters()
+  if (!filters) return
+  void search(filters)
+  void fetchStats(filters)
+}
+
+function refresh(): void {
+  if (!policy.value || !applied.value.from) return
+  void load()
+  void fetchStats(applied.value)
 }
 
 function openRun(run: FlowRun): void {
   void router.push({ name: 'flow-run-detail', params: { runId: run.id } })
 }
 
+async function initialize(force = false): Promise<void> {
+  const loaded = force ? await retryPolicy() : await ensurePolicy()
+  if (!loaded) return
+  timeRange.value = resolveDefaultWindow(loaded)
+  const filters = buildFilters()
+  if (!filters) return
+  await search(filters)
+  await fetchStats(filters)
+}
+
 onMounted(() => {
-  void load()
-  void fetchStats()
+  void initialize()
 })
 
-useRefreshOnActivated(() => {
-  void load()
-  void fetchStats()
-})
+useRefreshOnActivated(refresh)
 </script>
 
 <template>
@@ -129,6 +159,12 @@ useRefreshOnActivated(() => {
       <el-button :loading="loading" :icon="Refresh" @click="handleSearch">刷新</el-button>
     </div>
 
+    <PolicyErrorAlert
+      v-if="policyError"
+      :message="policyError"
+      :loading="policyLoading"
+      @retry="initialize(true)"
+    />
     <el-alert
       v-if="errorMessage"
       :title="errorMessage"
@@ -140,6 +176,11 @@ useRefreshOnActivated(() => {
 
     <el-card shadow="never" class="section">
       <div class="filters">
+        <label class="filter-field"><span class="filter-field__label">时间范围</span><TimeRangePicker
+          v-if="policy && timeRange"
+          v-model="timeRange"
+          :policy="policy"
+        /></label>
         <label class="filter-field"><span class="filter-field__label">Call ID</span><el-input v-model="callIdFilter" placeholder="Call ID" clearable class="filter-input" /></label>
         <label class="filter-field"><span class="filter-field__label">Flow ID</span><el-input v-model="flowIdFilter" placeholder="Flow ID" clearable class="filter-input" /></label>
         <label class="filter-field"><span class="filter-field__label">状态</span><el-select v-model="statusFilter" placeholder="状态" clearable class="filter-select">
@@ -208,22 +249,7 @@ useRefreshOnActivated(() => {
         <div class="card-header">
           <span>运行统计</span>
           <div class="stats-filters">
-            <el-select v-model="statsPreset" class="filter-select">
-              <el-option label="全部时间" value="all" />
-              <el-option label="今天" value="today" />
-              <el-option label="最近 24 小时" value="last24h" />
-              <el-option label="最近 7 天" value="last7d" />
-              <el-option label="自定义时间" value="custom" />
-            </el-select>
-            <el-date-picker
-              v-if="statsPreset === 'custom'"
-              v-model="statsCustomRange"
-              type="datetimerange"
-              start-placeholder="开始时间"
-              end-placeholder="结束时间"
-              class="filter-daterange"
-            />
-            <el-button type="primary" :loading="statsLoading" @click="fetchStats">统计</el-button>
+            <el-button type="primary" :loading="statsLoading" @click="handleStatsRefresh">统计</el-button>
           </div>
         </div>
       </template>

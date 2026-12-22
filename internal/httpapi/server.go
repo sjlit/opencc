@@ -404,6 +404,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	api.HandleFunc("POST /api/v1/auth/password", s.handlePasswordChange)
 	api.HandleFunc("GET /api/v1/version", s.handleVersion)
+	api.HandleFunc("GET /api/v1/query-policies", s.handleQueryPolicies)
 
 	api.HandleFunc("GET /api/v1/system/status", admin(s.handleSystemStatus))
 	api.HandleFunc("GET /api/v1/system/nodes", supervisor(s.handleSystemNodes))

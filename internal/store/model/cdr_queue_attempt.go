@@ -6,11 +6,11 @@ import "time"
 // queues multiple times; each entry has its own row and lifecycle.
 type CDRQueueAttempt struct {
 	ID                        string    `gorm:"column:id;size:36;primaryKey"`
-	Domain                    string    `gorm:"column:domain;size:64;not null;index:idx_cdr_queue_attempts_domain_queue_enqueued,priority:1;index:idx_cdr_queue_attempts_domain_result,priority:1"`
+	Domain                    string    `gorm:"column:domain;size:64;not null;index:idx_cdr_queue_attempts_domain_queue_enqueued,priority:1;index:idx_cdr_queue_attempts_domain_result,priority:1;index:idx_cdr_queue_attempts_domain_enqueued,priority:1"`
 	Node                      string    `gorm:"column:node;size:64;not null;index:idx_cdr_queue_attempts_node_call,priority:1"`
 	CallID                    string    `gorm:"column:call_id;size:64;not null;index:idx_cdr_queue_attempts_node_call,priority:2;index:idx_cdr_queue_attempts_call_id"`
 	QueueName                 string    `gorm:"column:queue_name;size:64;not null;index:idx_cdr_queue_attempts_domain_queue_enqueued,priority:2"`
-	EnqueuedEpoch             int64     `gorm:"column:enqueued_epoch;not null;index:idx_cdr_queue_attempts_domain_queue_enqueued,priority:3"`
+	EnqueuedEpoch             int64     `gorm:"column:enqueued_epoch;not null;index:idx_cdr_queue_attempts_domain_queue_enqueued,priority:3;index:idx_cdr_queue_attempts_domain_enqueued,priority:2"`
 	DequeuedEpoch             int64     `gorm:"column:dequeued_epoch;not null"`
 	WaitSeconds               int64     `gorm:"column:wait_seconds;not null"`
 	MaxWaitSeconds            int64     `gorm:"column:max_wait_seconds;not null"`

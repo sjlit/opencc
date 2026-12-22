@@ -123,7 +123,7 @@ func auditLogQuery(db *gorm.DB, filter AuditLogFilter) *gorm.DB {
 		query = query.Where("created_at >= ?", filter.From)
 	}
 	if !filter.To.IsZero() {
-		query = query.Where("created_at <= ?", filter.To)
+		query = query.Where("created_at < ?", filter.To)
 	}
 	return query
 }

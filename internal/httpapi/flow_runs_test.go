@@ -8,14 +8,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/ivr"
 )
 
 type fakeFlowRunStore struct {
-	runs  []ivr.FlowRun
-	steps map[string][]ivr.FlowRunStep
+	runs       []ivr.FlowRun
+	steps      map[string][]ivr.FlowRunStep
+	lastFilter ivr.FlowRunFilter
 }
 
 func (f *fakeFlowRunStore) GetRun(_ context.Context, id string) (*ivr.FlowRun, error) {
@@ -29,6 +31,7 @@ func (f *fakeFlowRunStore) GetRun(_ context.Context, id string) (*ivr.FlowRun, e
 }
 
 func (f *fakeFlowRunStore) ListRuns(_ context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, error) {
+	f.lastFilter = filter
 	result := make([]ivr.FlowRun, 0)
 	for _, run := range f.runs {
 		if filter.Domain != "" && run.Domain != filter.Domain {
@@ -41,6 +44,12 @@ func (f *fakeFlowRunStore) ListRuns(_ context.Context, filter ivr.FlowRunFilter)
 			continue
 		}
 		if filter.Status != "" && run.Status != filter.Status {
+			continue
+		}
+		if !filter.From.IsZero() && run.StartedAt.Before(filter.From) {
+			continue
+		}
+		if !filter.To.IsZero() && !run.StartedAt.Before(filter.To) {
 			continue
 		}
 		result = append(result, run)
@@ -72,11 +81,12 @@ func flowRunRequest(t *testing.T, s *Server, method, path string) *httptest.Resp
 }
 
 func TestFlowRunAPIQueriesAndDomainIsolation(t *testing.T) {
+	started := time.Now().Add(-time.Hour)
 	store := &fakeFlowRunStore{
 		runs: []ivr.FlowRun{
-			{ID: "run-a", Domain: testDomain, CallID: "call-a", FlowID: "support", Status: ivr.RunCompleted},
-			{ID: "run-b", Domain: testDomain, CallID: "call-b", FlowID: "other", Status: ivr.RunHandedOff},
-			{ID: "run-c", Domain: testDomainAlt, CallID: "call-c", FlowID: "support", Status: ivr.RunCompleted},
+			{ID: "run-a", Domain: testDomain, CallID: "call-a", FlowID: "support", Status: ivr.RunCompleted, StartedAt: started},
+			{ID: "run-b", Domain: testDomain, CallID: "call-b", FlowID: "other", Status: ivr.RunHandedOff, StartedAt: started},
+			{ID: "run-c", Domain: testDomainAlt, CallID: "call-c", FlowID: "support", Status: ivr.RunCompleted, StartedAt: started},
 		},
 		steps: map[string][]ivr.FlowRunStep{
 			"run-a": {{RunID: "run-a", Seq: 1, NodeID: "menu", Runnable: "input", Result: "1"}},
@@ -89,13 +99,21 @@ func TestFlowRunAPIQueriesAndDomainIsolation(t *testing.T) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 	var listed struct {
-		Runs []ivr.FlowRun `json:"items"`
+		Runs   []ivr.FlowRun       `json:"items"`
+		Window *timeWindowResponse `json:"window"`
 	}
 	if err := decodeAPIData(t, rec, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if len(listed.Runs) != 1 || listed.Runs[0].ID != "run-a" {
 		t.Fatalf("runs = %+v", listed.Runs)
+	}
+	if listed.Window == nil || listed.Window.From == "" || listed.Window.To == "" {
+		t.Fatalf("missing window metadata: %+v", listed)
+	}
+	if store.lastFilter.From.IsZero() || store.lastFilter.To.IsZero() ||
+		!store.lastFilter.From.Before(store.lastFilter.To) {
+		t.Fatalf("time window not forwarded to store: %+v", store.lastFilter)
 	}
 
 	rec = flowRunRequest(t, s, http.MethodGet, "/api/v1/flow-runs/run-a")

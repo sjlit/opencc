@@ -81,7 +81,8 @@ func TestAuditLogQueryRequiresAdmin(t *testing.T) {
 	req := authorizeTestRequest(httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs", nil), testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total":1`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total":1`) ||
+		!strings.Contains(rec.Body.String(), `"items"`) || !strings.Contains(rec.Body.String(), `"window"`) {
 		t.Fatalf("audit list status=%d body=%s", rec.Code, rec.Body.String())
 	}
 

@@ -104,16 +104,20 @@ func TestCDRListAPI(t *testing.T) {
 	}
 
 	var body struct {
-		Items  []cdrCallResponse `json:"items"`
-		Total  int64             `json:"total"`
-		Limit  int               `json:"limit"`
-		Offset int               `json:"offset"`
+		Items  []cdrCallResponse   `json:"items"`
+		Total  int64               `json:"total"`
+		Limit  int                 `json:"limit"`
+		Offset int                 `json:"offset"`
+		Window *timeWindowResponse `json:"window"`
 	}
 	if err := decodeAPIData(t, rec, &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Total != 3 || body.Limit != 10 || body.Offset != 5 {
 		t.Fatalf("unexpected page: %+v", body)
+	}
+	if body.Window == nil || body.Window.From == "" || body.Window.To == "" {
+		t.Fatalf("missing window metadata: %+v", body)
 	}
 	if len(body.Items) != 1 || body.Items[0].CallID != "call-1" || body.Items[0].CallerDeviceNumber != "15625229038" {
 		t.Fatalf("unexpected items: %+v", body.Items)
@@ -178,6 +182,8 @@ func TestCDRListAPIRejectsInvalidInput(t *testing.T) {
 		"/api/v1/cdr/calls?offset=-1",
 		"/api/v1/cdr/calls?from=not-a-time",
 		"/api/v1/cdr/calls?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z",
+		"/api/v1/cdr/calls?from=2026-11-01T00:00:00Z&to=2026-12-22T00:00:00Z",
+		"/api/v1/cdr/calls?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 	}
 	for _, path := range cases {
 		rec := httptest.NewRecorder()

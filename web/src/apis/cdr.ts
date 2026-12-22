@@ -44,6 +44,7 @@ export async function listCDRCalls(query: CDRCallListQuery = {}): Promise<CDRCal
     total: data.total ?? 0,
     limit: data.limit ?? 0,
     offset: data.offset ?? 0,
+    window: data.window,
   }
 }
 
@@ -74,5 +75,6 @@ export async function listCDRQueueAttempts(
     total: data.total ?? 0,
     limit: data.limit ?? 0,
     offset: data.offset ?? 0,
+    window: data.window,
   }
 }

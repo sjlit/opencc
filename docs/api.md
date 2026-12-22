@@ -56,6 +56,29 @@ GET /api/v1/users?limit=20&offset=0&q=alice&role=agent
 - 下拉选项接口：`GET /api/v1/{users,devices,queues,trunks,flows}/options` 和 `GET /api/v1/flows/{flow_id}/versions/options`，返回轻量 `data: {items,total,limit,offset}`，支持 `q/limit/offset`（用户选项另支持 `role`）。
 - 例外：录音流成功响应为 `audio/wav`（支持 Range/206），报表 `format=csv` 成功响应为 `text/csv`，`/api/v1/events/ws` 为 WebSocket 协议，`/healthz`、`/readyz`、`/metrics`、`/fs/xml` 使用各自原始格式；`/internal/sip/registrations` 成功返回 `204`，错误仍返回统一 JSON 错误信封；录音/CSV 的错误路径返回统一 JSON 信封。
 
+### 时间窗查询约定
+
+大数据量记录查询（`cdr/calls`、`cdr/queue-attempts`、`audit-logs`、`flow-runs`、`reports/*`）必须带时间窗，由服务端强制执行，不再支持“不传时间查询全部”：
+
+- `from`、`to` 接受 RFC3339 或 unix 秒，区间为半开区间 `[from, to)`；
+- 省略 `to` 时取服务端当前时间，超过当前时间的 `to` 自动截断到当前时间；
+- 省略 `from` 时按资源的默认窗口回退（`reports` 默认当天 00:00 起，其余默认 24 小时或 7 天）；
+- 超出最大跨度返回 `400 TIME_RANGE_TOO_LARGE`，早于最早可查时间返回 `400 TIME_RANGE_OUT_OF_BOUNDS`，格式非法或 `from >= to` 返回 `400 INVALID_TIME_RANGE`；
+- 时间窗分页响应在 `{items,total,limit,offset}` 之外附带生效窗口 `window: {from,to}`。
+
+策略通过 `GET /api/v1/query-policies` 下发给登录用户，`data.policies` 以资源 key 返回 `{default_preset,default_span_seconds,max_span_seconds,max_lookback_seconds,presets}`：
+
+| 资源 key | 默认 | 最大跨度 | 最早可查 | 快捷项 |
+|---|---|---|---|---|
+| `cdr_calls` | 最近 24h | 31 天 | 180 天 | 今天 / 最近24小时 / 最近7天 / 最近30天 |
+| `cdr_queue_attempts` | 最近 24h | 31 天 | 180 天 | 同上 |
+| `audit_logs` | 最近 7d | 30 天 | 90 天 | 最近24小时 / 最近7天 / 最近30天 |
+| `flow_runs` | 最近 7d | 30 天 | 31 天 | 最近24小时 / 最近7天 / 最近30天 |
+| `reports` | 今天 | 366 天 | 不限 | 今天 / 昨天 / 近7天 / 近30天 |
+| `report_timeline` | 最近 7d | 7 天 | 不限 | 最近24小时 / 最近7天 |
+
+`max_lookback_seconds=0` 表示不限制最早时间。服务端校验是最终权威，前端仅用于交互限制。
+
 除 `/healthz`、`/readyz`、`/fs/xml` 外，`/api/v1/*` 需要 Bearer JWT：
 
 ```http
@@ -191,7 +214,7 @@ DELETE /api/v1/users/{id}
 GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 ```
 
-仅 `role=admin` 可访问；支持 `limit/offset` 分页（默认 20，最大 200），响应 `data` 为 `{items,total,limit,offset}`。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
+仅 `role=admin` 可访问；支持 `limit/offset` 分页（默认 20，最大 200），时间窗遵循统一约定（`audit_logs` 策略，按 `created_at` 过滤），响应 `data` 为 `{items,total,limit,offset,window}`。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
 方法、路径、状态码、IP、user-agent、request_id 和耗时；不记录请求体和 token。
 审计写入为异步队列，不阻塞业务响应；队列满或数据库写入失败时记录错误日志。
 当前不自动清理历史记录，生产环境需要按需归档或定期删除。
@@ -604,7 +627,7 @@ POST /api/v1/flows
   固定使用已加载版本，缓存按不可变具体版本索引，无需手工失效；
 - 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
 - 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回；
-- `flow-runs` 返回流程运行实例和节点执行记录，按 `call_id/flow_id/status` 过滤并支持 `limit/offset` 分页，按 token 所属 domain 隔离；
+- `flow-runs` 返回流程运行实例和节点执行记录，按 `call_id/flow_id/status` 过滤并支持 `limit/offset` 分页，时间窗遵循统一约定（`flow_runs` 策略，按 `started_at` 过滤，响应附带 `window`），按 token 所属 domain 隔离；
 - `flow-runs/stats` 按 flow/version/status 聚合运行次数、平均/最大耗时，`from`/
   `to` 使用 RFC3339；
 - 已结束的运行记录默认保留 7 天，由 `cdr.flow_run_retention` /
@@ -1437,14 +1460,14 @@ GET /api/v1/cdr/queue-attempts
 列表过滤：
 
 - `node`、`caller`、`callee`、`caller_device_number`、`last_agent_device_number`、`last_agent_user_id`、`state`、`end_reason`、`direction`：精确匹配；
-- `from`、`to`：RFC3339 或 unix 秒，按 `started_epoch` 过滤，包含边界；
-- 分页参数遵循统一约定：`limit` 默认 20，最大 200；`offset` 默认 0；响应 `data` 为 `{items,total,limit,offset}`。
+- `from`、`to`：遵循统一时间窗约定（`cdr_calls` 策略），按 `started_epoch` 半开区间 `[from,to)` 过滤；
+- 分页参数遵循统一约定：`limit` 默认 20，最大 200；`offset` 默认 0；响应 `data` 为 `{items,total,limit,offset,window}`。
 
 队列明细过滤：
 
 - `node`、`queue_name`、`result`、`device_number`、`user_id`：精确匹配；
-- `from`、`to`：按 `enqueued_epoch` 过滤；
-- 分页参数与 calls 列表一致；
+- `from`、`to`：遵循统一时间窗约定（`cdr_queue_attempts` 策略），按 `enqueued_epoch` 半开区间过滤；
+- 分页参数与 calls 列表一致，响应附带 `window`；
 - `result` 取值：`in_progress`、`answered`、`abandoned`、`timeout`、
   `overflow`、`canceled`、`unavailable`、`node_restart`、`error`、`interrupted`。
 
@@ -1480,7 +1503,11 @@ GET /api/v1/cdr/queue-attempts
   ],
   "total": 1,
   "limit": 50,
-  "offset": 0
+  "offset": 0,
+  "window": {
+    "from": "2026-12-08T00:00:00Z",
+    "to": "2026-12-09T00:00:00Z"
+  }
 }
 ```
 
@@ -1501,7 +1528,8 @@ GET /api/v1/cdr/queue-attempts
 
 错误码：
 
-- `400 INVALID_ARGUMENT`：时间、分页或 call_id 非法；
+- `400 INVALID_ARGUMENT`：分页或 call_id 非法；
+- `400 INVALID_TIME_RANGE` / `TIME_RANGE_TOO_LARGE` / `TIME_RANGE_OUT_OF_BOUNDS`：时间窗非法、超跨度或超回溯范围；
 - `404 CDR_NOT_FOUND`：CDR 不存在；
 - `409 CDR_AMBIGUOUS`：同一 call_id 存在于多个节点，需指定 `node`；
 - `503 CDR_STORE_UNAVAILABLE`：CDR 存储未配置；
@@ -1571,9 +1599,10 @@ GET  /api/v1/recordings/{recording_id}/stream?ticket=...&download=1
 
 ## 报表
 
-报表按 token domain 隔离，仅 `admin` / `supervisor` 可访问，时间参数 `from`/`to`
-必填（RFC3339 或 unix 秒，`to` 不含），单次查询最大 366 天；`tz` 为 IANA 时区名，
-省略时使用 `reports.timezone` 或服务器本地时区。`interval` 为 `hour`（默认）或 `day`。
+报表按 token domain 隔离，仅 `admin` / `supervisor` 可访问，时间窗遵循统一约定：
+主报表使用 `reports` 策略（默认当天 00:00 至当前时间，单次最大 366 天），状态时间线使用
+`report_timeline` 策略（最大 7 天）；`from`/`to` 为 RFC3339 或 unix 秒，区间半开 `[from,to)`。
+`tz` 为 IANA 时区名，省略时使用 `reports.timezone` 或服务器本地时区。`interval` 为 `hour`（默认）或 `day`。
 `format=csv` 返回 UTF-8 BOM CSV，并写审计。
 
 ```http
@@ -1603,13 +1632,14 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=&limit=&offset=
   且带队列信息的 leg（按 `started_epoch` 归属），`offered` 为这些 leg 数，
   `answered` 为 `answered_epoch>0`，`talk_seconds` 为这些已应答 leg 的
   `bill_seconds` 之和；
-- 时间线接口返回单用户区间分页列表（`data` 包含 `user_id/from/to/items/total/limit/offset`），最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
+- 时间线接口返回单用户区间分页列表（`data` 包含 `user_id/from/to/items/total/limit/offset/window`），最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
   `started_at`/`started_epoch` 截断到 `from`，`ended_at`/`ended_epoch`/`duration_seconds`
   截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
   用户不存在或不属于当前 domain 返回 `404 USER_NOT_FOUND`；
 - 单次报表查询超时 30 秒，超时返回 `504 REPORT_TIMEOUT`；服务端最多同时执行
   4 个报表查询，排队超时返回 `503 REPORT_BUSY`；原始行按批流式读取、CSV 流式
-  写出；服务不可用返回 `503 REPORT_UNAVAILABLE`，参数错误返回 `400 INVALID_ARGUMENT`。
+  写出；服务不可用返回 `503 REPORT_UNAVAILABLE`，参数错误返回 `400 INVALID_ARGUMENT`，
+  时间窗超限返回 `400 TIME_RANGE_TOO_LARGE`。
 
 ## 数据保留与清理
 

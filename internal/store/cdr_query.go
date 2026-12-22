@@ -24,7 +24,7 @@ const (
 
 // CDRCallFilter selects persisted calls for the query API. Domain is required
 // and always applied; the rest are optional exact matches. From/To are epoch
-// seconds and inclusive.
+// seconds forming a half-open range [From, To).
 type CDRCallFilter struct {
 	Domain                string
 	Node                  string
@@ -276,7 +276,7 @@ func cdrCallQuery(db *gorm.DB, filter CDRCallFilter) *gorm.DB {
 		query = query.Where("started_epoch >= ?", filter.From)
 	}
 	if filter.To > 0 {
-		query = query.Where("started_epoch <= ?", filter.To)
+		query = query.Where("started_epoch < ?", filter.To)
 	}
 	return query
 }
@@ -389,7 +389,7 @@ func cdrQueueAttemptQuery(db *gorm.DB, filter CDRQueueAttemptFilter) *gorm.DB {
 		query = query.Where("enqueued_epoch >= ?", filter.From)
 	}
 	if filter.To > 0 {
-		query = query.Where("enqueued_epoch <= ?", filter.To)
+		query = query.Where("enqueued_epoch < ?", filter.To)
 	}
 	return query
 }

@@ -33,11 +33,17 @@ func (s *Server) handleFlowRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
+	window, ok := s.parseTimeWindow(w, r, policyFlowRuns, time.Now())
+	if !ok {
+		return
+	}
 	runs, total, err := s.flowRuns.ListRunsPage(r.Context(), ivr.FlowRunFilter{
 		Domain: domain,
 		CallID: queryString(r, "call_id"),
 		FlowID: queryString(r, "flow_id"),
 		Status: ivr.RunStatus(queryString(r, "status")),
+		From:   window.From,
+		To:     window.To,
 		Limit:  limit,
 		Offset: offset,
 	})
@@ -45,7 +51,7 @@ func (s *Server) handleFlowRuns(w http.ResponseWriter, r *http.Request) {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	writePage(w, http.StatusOK, runs, total, limit, offset)
+	writeTimeWindowPage(w, http.StatusOK, runs, total, limit, offset, window)
 }
 
 func (s *Server) handleFlowRun(w http.ResponseWriter, r *http.Request) {
@@ -92,40 +98,23 @@ func (s *Server) handleFlowRunStats(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	parseTime := func(name string) (time.Time, bool) {
-		raw := strings.TrimSpace(r.URL.Query().Get(name))
-		if raw == "" {
-			return time.Time{}, true
-		}
-		parsed, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid "+name, requestID(r.Context()))
-			return time.Time{}, false
-		}
-		return parsed, true
-	}
-	from, ok := parseTime("from")
+	window, ok := s.parseTimeWindow(w, r, policyFlowRuns, time.Now())
 	if !ok {
-		return
-	}
-	to, ok := parseTime("to")
-	if !ok {
-		return
-	}
-	if !from.IsZero() && !to.IsZero() && from.After(to) {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "from must not be after to", requestID(r.Context()))
 		return
 	}
 	stats, err := s.flowRuns.Stats(r.Context(), ivr.FlowRunStatFilter{
 		Domain: domain,
 		FlowID: strings.TrimSpace(r.URL.Query().Get("flow_id")),
 		Status: ivr.RunStatus(strings.TrimSpace(r.URL.Query().Get("status"))),
-		From:   from,
-		To:     to,
+		From:   window.From,
+		To:     window.To,
 	})
 	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"stats": stats})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stats":  stats,
+		"window": window.Response(),
+	})
 }
