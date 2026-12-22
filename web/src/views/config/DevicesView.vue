@@ -219,10 +219,10 @@ useRefreshOnActivated(load)
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">设备管理</h2>
+      <h2 class="page-title">分机管理</h2>
       <div class="header-actions">
         <el-button :loading="loading" :icon="Refresh" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新增设备</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增分机</el-button>
       </div>
     </div>
 
@@ -295,7 +295,7 @@ useRefreshOnActivated(load)
 
     <el-dialog
       v-model="dialogVisible"
-      :title="editingNumber ? '编辑设备' : '新增设备'"
+      :title="editingNumber ? '编辑分机' : '新增分机'"
       width="520px"
       destroy-on-close
     >

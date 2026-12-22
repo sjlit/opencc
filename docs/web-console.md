@@ -8,16 +8,16 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 - 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
   系统状态页，开发、单测、CI、单二进制构建链路；
 - 运营监控：
-  - `/realtime` 实时总览：坐席/队列/等待/通话/监听摘要，队列实时统计，
-    排队电话，最近 `call.*` 事件流；
-  - `/agents` 坐席监控：WS 实时坐席状态、分机注册、当前分配、统计、详情抽屉；
+  - `/realtime` 运营总览：坐席/队列/等待/通话/监听摘要，队列实时统计，
+    排队等待，最近 `call.*` 事件流；
+  - `/agents` 坐席状态：WS 实时坐席状态、分机注册、当前分配、统计、详情抽屉；
   - `/agents` 坐席操作：登录（选择分机）、暂停（原因）、恢复、登出；活跃通话可
     直接发起监听；
-  - `/queues` 排队电话：各队列状态卡片 + 等待明细（本地计时、最大等待进度）；
+  - `/queues` 排队等待：各队列状态卡片 + 等待明细（本地计时、最大等待进度）；
   - `/calls` 通话列表：筛选（节点/分机/用户）、分页、发起呼叫、挂断；
   - `/calls/:node/:callId` 通话详情：leg 明细、保持/静音/转接/挂断、
     监听会话状态与停止入口；
-  - `/monitors` 监听会话：创建（按分机或 Call ID）、模式切换
+  - `/monitors` 通话监听：创建（按分机或 Call ID）、模式切换
     （listen / whisper / barge）、停止、包含最近结束会话。
 
 阶段 2 新增：
@@ -26,16 +26,16 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   - `/cdr` 通话记录：时间范围/节点/方向/状态/号码/坐席等筛选与分页；
   - `/cdr/:node/:callId` 通话记录详情：主单、leg、排队尝试、流程执行；
   - `/cdr/queue-attempts` 排队记录：时间/节点/队列/结果/接听分机筛选与分页；
-  - `/flow-runs` 流程运行：最近 N 条查询与运行统计；
-  - `/flow-runs/:runId` 流程运行详情：状态、变量、节点执行步骤；
+  - `/flow-runs` 流程记录：最近 N 条查询与运行统计；
+  - `/flow-runs/:runId` 流程记录详情：状态、变量、节点执行步骤；
 - 配置中心（仅 admin）：
   - `/config/users` 用户管理：CRUD、角色、绑定分机、ACD/启用状态、改密；
-  - `/config/devices` 设备管理：CRUD、SIP 密码（编辑留空保留）、注册状态；
+  - `/config/devices` 分机管理：CRUD、SIP 密码（编辑留空保留）、注册状态；
   - `/config/queues` 队列管理：完整参数与成员/Penalty 编辑（保存时提交完整定义）；
-  - `/config/trunks` Trunk 管理：peer/register/remote_register 动态表单、状态查询；
+  - `/config/trunks` 中继管理：peer/register/remote_register 动态表单、状态查询；
   - `/config/inbound-routes` 呼入路由：destination + 流程/版本 + enabled；
   - `/config/outbound-routes` 呼出路由：前缀/位数/trunk/主叫模式配置；
-  - `/config/flows`、`/config/flows/:flowId` 流程管理（阶段 3 起为画布可视化编排）：
+  - `/config/flows`、`/config/flows/:flowId` 呼叫流程（阶段 3 起为画布可视化编排）：
     节点面板/画布拖拽连线、按节点类型动态渲染参数表单、结果出线口与分支、
     变量/导出/入口/兜底设置、自动布局、撤销重做、校验错误定位到节点/字段/连线、
     画布与 JSON 双向切换、保存新版本、发布/回滚；
@@ -60,10 +60,10 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   - 前端 API/类型在 `src/apis/reports.ts`，图表封装
     `src/components/ReportChart.vue`，页面 `src/views/reports/ReportsView.vue`；
   - 口径与后端接口见 `docs/api.md` 的“报表”；
-- 值班大屏 `/wallboard`（admin / supervisor，独立全屏页面，不在默认布局内）：
+- 监控大屏 `/wallboard`（admin / supervisor，独立全屏页面，不在默认布局内）：
   展示当前等待、最长等待、活跃通话、在线/空闲/占用/暂停/话后坐席数、今日人工
-  应答/队列进入/SLA/放弃率、排队电话进度、坐席状态墙、活跃通话列表；支持
-  `?queues=sales,support` 过滤排队电话；`全屏` 按钮调用浏览器 Fullscreen API；
+  应答/队列进入/SLA/放弃率、排队等待进度、坐席状态墙、活跃通话列表；支持
+  `?queues=sales,support` 过滤排队等待；`全屏` 按钮调用浏览器 Fullscreen API；
   实时数据来自 WS 四个频道（`agents-live`、`waiting-live`、`calls-live`、
   `monitors-live`），今日累计来自报表 API 每 30 秒刷新；
 - 实时通道增强：
@@ -73,7 +73,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     `monitorList` 导出；
   - 通话列表改为 WS 活跃通话快照 + 前端筛选/分页（未初始化时回退 REST），
     取消 5 秒兜底轮询；通话详情合并 WS 实时通话与监听会话；监听会话列表合并
-    WS 实时会话（未初始化回退 REST），取消 2 秒轮询；实时总览的活跃通话/监听
+    WS 实时会话（未初始化回退 REST），取消 2 秒轮询；运营总览的活跃通话/监听
     数以 WS 为准，队列实时统计仍按 3 秒轮询 `/queues/{name}/state`；
   - `call.*` 通配仅用于离散事件流，`call.state.changed` 需显式订阅（见
     `docs/api.md` 事件目录）；
@@ -87,7 +87,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     Pinia 内存；`Origin`/`Host` 不同源被拒绝，也支持
     `auth.console_cookie.allowed_origins` 和可信代理的 `X-Forwarded-Host`；
     登出会用 Cookie 中的 refresh token 撤销 session（不依赖 Bearer）；
-  - 通话列表/实时总览/坐席监控/排队电话/监听会话/值班大屏只在 WS 已连接且完成
+  - 通话列表/运营总览/坐席状态/排队等待/监听会话/监控大屏只在 WS 已连接且完成
     快照后采用 WS 数据；WS 断线后自动回退 REST 并恢复 5 秒轮询（等待电话明细走
     `GET /api/v1/queues/waiting`）；通话详情在通话从快照消失时标记 ended 并尝试
     拉取最终快照（无 `call.hungup` 事件也不会停留在旧状态）；
@@ -137,7 +137,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   `main.ts` 在挂载前经 `initThemeEarly()` 同步落 class 防闪烁。顶栏下拉切换。
   ECharts（`ReportChart` + `utils/chartTheme.ts`）、CodeMirror（`JsonEditor`
   的 Compartment 主题）、Vue Flow（`FlowCanvas`）在主题切换时显式重建/重设；
-  值班大屏恒深色，局部覆写深色令牌集，与全局偏好无关。
+  监控大屏恒深色，局部覆写深色令牌集，与全局偏好无关。
 - 状态语义统一在 `web/src/utils/status.ts`（label + tone 注册表），
   `utils/telephony.ts` 的 `*Label` 基于其实现，新增 `*Tone` 函数；
   展示用 `components/StatusTag.vue`（状态点 + 文字，不只靠颜色）。
@@ -153,9 +153,9 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   `TablePagination`（无底色、左对齐）。
 - 布局：侧栏恒深色（`rgb(21, 46, 77)`）、分组为可折叠 `el-sub-menu`（多组可同时展开，导航时自动展开当前组）、折叠宽度 64px（记忆到
   `localStorage['opencc:sidebar-collapsed']`）、<1024px 为抽屉；
-  「排队电话 / 监听会话」菜单带 WS 实时计数角标。侧栏菜单为扁平整行，
+  「排队等待 / 监听会话」菜单带 WS 实时计数角标。侧栏菜单为扁平整行，
   激活项仅白色加粗 + 浅底。
-- 已打开页面页签：顶栏下方页签条，固定首页（运营角色为实时总览、坐席为
+- 已打开页面页签：顶栏下方页签条，固定首页（运营角色为运营总览、坐席为
   系统状态）不可关闭，其余页签可关闭，右键提供刷新（重挂载当前页）/
   关闭 / 关闭其他 / 关闭全部；页签状态在 `stores/visitedTabs.ts`，按账号存
   `sessionStorage`（登出不清除同账号记录）。被保活页签数多时仅内部横滚
@@ -315,7 +315,7 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 | 活跃通话列表 | WS `call.state.changed` | snapshot + delta（500ms 聚合）；未初始化或断线时回退 `GET /calls` 5s 轮询 |
 | 通话详情 | WS `call.state.changed` + `GET /calls/{id}?node=` | WS 更新快照，`call.*` 事件/操作后 REST 刷新兜底 |
 | 监听会话 | WS `monitor.state.changed` | snapshot + delta（1000ms 聚合）；初始化前或断线时回退 `GET /monitors` 5s 轮询 |
-| 值班大屏 | 上述 4 个 WS 频道 + 报表 API | 任一频道断线时回退对应 REST 5s 轮询；今日累计 30s 轮询 |
+| 监控大屏 | 上述 4 个 WS 频道 + 报表 API | 任一频道断线时回退对应 REST 5s 轮询；今日累计 30s 轮询 |
 | 设备/队列定义 | `GET /devices`、`GET /queues` | 进入页面拉取 + 手动刷新 |
 
 已知限制：

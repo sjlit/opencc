@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">监听会话</h2>
+      <h2 class="page-title">通话监听</h2>
       <div class="header-actions">
         <el-switch
           v-model="includeFinished"

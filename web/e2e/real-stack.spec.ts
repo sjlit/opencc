@@ -17,7 +17,7 @@ test.describe('真实环境浏览器冒烟', () => {
     await page.getByRole('button', { name: '登录' }).click()
 
     await expect(page).toHaveURL(/\/console\/realtime$/, { timeout: 15_000 })
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByText('队列实时状态')).toBeVisible()
     await expect(page.getByText('实时连接已断开')).toHaveCount(0)

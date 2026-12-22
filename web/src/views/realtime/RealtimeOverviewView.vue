@@ -383,7 +383,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page">
-    <PageHeader title="实时总览">
+    <PageHeader title="运营总览">
       <template #actions>
         <el-button :loading="loading" :icon="Refresh" @click="refreshAll">刷新</el-button>
       </template>
@@ -488,7 +488,7 @@ onBeforeUnmount(() => {
         <el-card shadow="never" class="section">
           <template #header>
             <div class="card-header">
-              <span>排队电话</span>
+              <span>排队等待</span>
               <span class="muted">共 {{ waitingCalls.length }} 路等待</span>
             </div>
           </template>

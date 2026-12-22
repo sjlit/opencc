@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">排队电话</h2>
+      <h2 class="page-title">排队等待</h2>
       <el-button :loading="loading" :icon="Refresh" @click="refreshAll">刷新</el-button>
     </div>
 

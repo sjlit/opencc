@@ -53,7 +53,7 @@ const cachedViews = computed(() =>
 
 const affixTab = computed<VisitedTab>(() =>
   auth.canOperate
-    ? { fullPath: '/realtime', title: '实时总览', name: 'realtime', affix: true }
+    ? { fullPath: '/realtime', title: '运营总览', name: 'realtime', affix: true }
     : { fullPath: '/dashboard', title: '系统状态', name: 'dashboard', affix: true },
 )
 

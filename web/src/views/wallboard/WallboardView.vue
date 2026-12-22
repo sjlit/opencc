@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
     <header class="wb-header">
       <div class="wb-title">
         <span class="wb-dot" :class="{ connected: realtime.connected }" />
-        <h1>值班大屏</h1>
+        <h1>监控大屏</h1>
         <span class="wb-time">{{ dayjs(now).format('YYYY-MM-DD HH:mm:ss') }}</span>
       </div>
       <div class="wb-actions">
@@ -252,7 +252,7 @@ onBeforeUnmount(() => {
 
     <section class="wb-main">
       <div class="wb-panel">
-        <h2>排队电话（{{ waitingCalls.length }}）</h2>
+        <h2>排队等待（{{ waitingCalls.length }}）</h2>
         <div class="wb-scroll">
           <div v-if="waitingCalls.length === 0" class="wb-empty">当前没有排队电话</div>
           <div v-for="call in waitingCalls" :key="call.call_id" class="wb-waiting-row">

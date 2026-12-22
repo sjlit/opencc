@@ -13,7 +13,7 @@ test.describe('实时事件与运营总览', () => {
 
   test('快照渲染坐席/排队/通话/监听，增量更新且忽略过期 revision', async ({ page }) => {
     await page.goto('/console/realtime')
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible()
 
     await expect
@@ -161,13 +161,13 @@ test.describe('实时事件与运营总览', () => {
     ).toBeVisible()
     await expect(page.getByText('客服小李')).toBeVisible({ timeout: 7_000 })
 
-    await page.getByRole('menuitem', { name: '排队电话' }).click()
-    await expect(page.getByRole('heading', { name: '排队电话' })).toBeVisible()
+    await page.getByRole('menuitem', { name: '排队等待' }).click()
+    await expect(page.getByRole('heading', { name: '排队等待' })).toBeVisible()
     await expect(page.getByText('13800000002')).toBeVisible()
     expect(backend.hasRequest('GET', '/queues/waiting')).toBe(true)
   })
 
-  test('值班大屏在 WS 断线后回退 REST 并修正可接单口径', async ({ page }) => {
+  test('监控大屏在 WS 断线后回退 REST 并修正可接单口径', async ({ page }) => {
     backend.agents = [
       makeAgent(),
       makeAgent({
@@ -184,7 +184,7 @@ test.describe('实时事件与运营总览', () => {
       }),
     ]
     await page.goto('/console/wallboard')
-    await expect(page.getByRole('heading', { name: '值班大屏' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '监控大屏' })).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
     const readyKpi = page.locator('.wb-kpi', { hasText: '空闲可接单' })
     await expect(readyKpi.locator('strong')).toHaveText('1')
@@ -218,9 +218,9 @@ test.describe('实时事件与运营总览', () => {
     await expect(page.getByRole('heading', { name: '通话' })).toBeVisible()
     await expect(page.getByText('13800000001')).toBeVisible()
 
-    await page.getByRole('menuitem', { name: '监听会话' }).click()
+    await page.getByRole('menuitem', { name: '通话监听' }).click()
     await expect(page).toHaveURL(/\/console\/monitors$/)
-    await expect(page.getByRole('heading', { name: '监听会话' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '通话监听' })).toBeVisible()
     await expect(page.getByText('1002').first()).toBeVisible()
   })
 })

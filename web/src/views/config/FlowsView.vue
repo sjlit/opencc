@@ -119,7 +119,7 @@ useRefreshOnActivated(load)
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">流程管理</h2>
+      <h2 class="page-title">呼叫流程</h2>
       <div class="header-actions">
         <el-button :loading="loading" :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新建流程</el-button>

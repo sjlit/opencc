@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">通话</h2>
+      <h2 class="page-title">实时通话</h2>
       <div class="header-actions">
         <el-button :loading="loading" :icon="Refresh" @click="fetchCalls()">刷新</el-button>
         <el-button type="primary" :icon="Phone" @click="originateVisible = true">

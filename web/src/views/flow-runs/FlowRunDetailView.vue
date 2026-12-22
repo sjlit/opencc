@@ -72,7 +72,7 @@ onMounted(() => {
     <div class="page-header">
       <div class="header-left">
         <el-button :icon="ArrowLeft" @click="goBack">返回列表</el-button>
-        <h2 class="page-title">流程运行详情</h2>
+        <h2 class="page-title">流程记录详情</h2>
       </div>
       <div class="header-actions">
         <el-button :loading="loading" :icon="Refresh" @click="load">刷新</el-button>

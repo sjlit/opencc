@@ -73,7 +73,7 @@ test.describe('流程可视化编辑', () => {
   test('流程列表进入画布，展示节点并支持 JSON 切换', async ({ page }) => {
     backend.install(page)
     await page.goto('/console/config/flows')
-    await expect(page.getByRole('heading', { name: '流程管理' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '呼叫流程' })).toBeVisible()
     await expect(page.getByText('support ivr')).toBeVisible()
 
     await page.getByRole('button', { name: '画布编辑' }).click()

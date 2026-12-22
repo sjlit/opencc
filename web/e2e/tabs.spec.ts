@@ -18,7 +18,7 @@ test.describe('页签保活与溢出', () => {
     await callerInput.fill('1380000')
 
     // 切到固定页签再切回：筛选条件应保留（KeepAlive）。
-    await page.locator('.tabs-bar .tab-item', { hasText: '实时总览' }).click()
+    await page.locator('.tabs-bar .tab-item', { hasText: '运营总览' }).click()
     await expect(page).toHaveURL(/\/console\/realtime$/)
     await page.locator('.tabs-bar .tab-item', { hasText: '通话记录' }).click()
     await expect(page).toHaveURL(/\/console\/cdr$/)
@@ -137,7 +137,7 @@ test.describe('页签保活与溢出', () => {
     await scrollTo600()
 
     // 切走再切回：滚动位置恢复到 600。
-    await page.locator('.tabs-bar .tab-item', { hasText: '实时总览' }).click()
+    await page.locator('.tabs-bar .tab-item', { hasText: '运营总览' }).click()
     await expect(page).toHaveURL(/\/console\/realtime$/)
     await page.locator('.tabs-bar .tab-item', { hasText: '通话记录' }).click()
     await expect(page).toHaveURL(/\/console\/cdr$/)

@@ -277,10 +277,10 @@ useRefreshOnActivated(load)
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">Trunk 管理</h2>
+      <h2 class="page-title">中继管理</h2>
       <div class="header-actions">
         <el-button :loading="loading" :icon="Refresh" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="openCreate">新增 Trunk</el-button>
+        <el-button type="primary" :icon="Plus" @click="openCreate">新增中继</el-button>
       </div>
     </div>
 
@@ -350,7 +350,7 @@ useRefreshOnActivated(load)
 
     <el-dialog
       v-model="dialogVisible"
-      :title="editingName ? `编辑 Trunk ${editingName}` : '新增 Trunk'"
+      :title="editingName ? `编辑中继 ${editingName}` : '新增中继'"
       width="700px"
       destroy-on-close
     >
@@ -481,7 +481,7 @@ useRefreshOnActivated(load)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="stateDialogVisible" :title="`Trunk 状态：${stateTitle}`" width="620px">
+    <el-dialog v-model="stateDialogVisible" :title="`中继状态：${stateTitle}`" width="620px">
       <div v-loading="stateLoading">
         <el-alert
           v-if="stateError"

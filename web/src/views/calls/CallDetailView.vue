@@ -315,7 +315,7 @@ onBeforeUnmount(() => {
     <div class="page-header">
       <div class="title-row">
         <el-button :icon="ArrowLeft" circle plain aria-label="返回通话列表" @click="backToList" />
-        <h2 class="page-title">通话详情</h2>
+        <h2 class="page-title">实时通话详情</h2>
         <el-tag v-if="call" size="small" :type="callStateTagType(call.state)">
           {{ callStateLabel(call.state) }}
         </el-tag>
@@ -434,7 +434,7 @@ onBeforeUnmount(() => {
           <div class="card-header">
             <span>本通话的监听会话</span>
             <el-button link type="primary" @click="router.push({ name: 'monitors' })">
-              前往监听会话
+              前往通话监听
             </el-button>
           </div>
         </template>

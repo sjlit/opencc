@@ -125,7 +125,7 @@ useRefreshOnActivated(() => {
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">流程运行</h2>
+      <h2 class="page-title">流程记录</h2>
       <el-button :loading="loading" :icon="Refresh" @click="handleSearch">刷新</el-button>
     </div>
 

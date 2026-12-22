@@ -123,7 +123,7 @@ test.describe('运营查询与坐席操作', () => {
       .toBe('13800000001')
   })
 
-  test('坐席监控展示实时状态并可执行暂停/恢复操作', async ({ page }) => {
+  test('坐席状态展示实时状态并可执行暂停/恢复操作', async ({ page }) => {
     backend.intercept = (req) => {
       if (req.method === 'POST' && req.path === '/users/3/agent/pause') {
         return {
@@ -140,7 +140,7 @@ test.describe('运营查询与坐席操作', () => {
       return undefined
     }
     await page.goto('/console/agents')
-    await expect(page.getByRole('heading', { name: '坐席监控' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '坐席状态' })).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
     const row = page.locator('.el-table__row', { hasText: '客服小王' })
     await expect(row.getByText('可用')).toBeVisible()

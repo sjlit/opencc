@@ -50,7 +50,7 @@ test.describe('认证与会话', () => {
     await backend.login(page, 'admin', 'admin12345')
 
     await expect(page).toHaveURL(/\/console\/realtime$/)
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible()
     await page.getByRole('menuitem', { name: '资源配置' }).click()
     await expect(page.getByRole('menuitem', { name: '用户管理' })).toBeVisible()
@@ -65,7 +65,7 @@ test.describe('认证与会话', () => {
       (item) => item.path === '/auth/console/refresh',
     ).length
     await page.reload()
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     expect(
       backend.requests.filter((item) => item.path === '/auth/console/refresh').length,
     ).toBeGreaterThan(refreshBefore)
@@ -88,17 +88,17 @@ test.describe('认证与会话', () => {
     await expect(routing).toHaveAttribute('aria-expanded', 'false')
     await routingTitle.click()
     await expect(routing).toHaveAttribute('aria-expanded', 'true')
-    await expect(page.getByRole('menuitem', { name: '流程管理' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: '呼叫流程' })).toBeVisible()
     await routingTitle.click()
     await expect(routing).toHaveAttribute('aria-expanded', 'false')
-    await expect(page.getByRole('menuitem', { name: '流程管理' })).toBeHidden()
+    await expect(page.getByRole('menuitem', { name: '呼叫流程' })).toBeHidden()
 
     await expect(page.locator('.layout-aside')).toHaveCSS('width', '232px')
     await page.getByRole('button', { name: '收起菜单' }).click()
     await expect(page.locator('.layout-aside')).toHaveCSS('width', '64px')
     await page.getByRole('button', { name: '展开菜单' }).click()
     await expect(page.locator('.layout-aside')).toHaveCSS('width', '232px')
-    await expect(page.getByRole('menuitem', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: '运营总览' })).toBeVisible()
   })
 
   test('主题切换在浅色、深色间生效且刷新后保持', async ({ page }) => {
@@ -112,7 +112,7 @@ test.describe('认证与会话', () => {
     await expect(page.evaluate(() => localStorage.getItem('opencc:theme'))).resolves.toBe('dark')
 
     await page.reload()
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.locator('html')).toHaveClass(/dark/)
 
     await page.getByRole('button', { name: '切换主题' }).click()
@@ -131,7 +131,7 @@ test.describe('认证与会话', () => {
     await page.getByPlaceholder('请输入密码').fill('admin12345')
     await page.getByRole('button', { name: '登录' }).click()
     await expect(page).toHaveURL(/\/console\/realtime$/)
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
   })
 
   test.describe('角色权限', () => {
@@ -157,7 +157,7 @@ test.describe('认证与会话', () => {
       await backend.login(page, 'agent1', 'agent12345')
       await expect(page).toHaveURL(/\/console\/dashboard$/)
       await expect(page.getByRole('heading', { name: '系统状态' })).toBeVisible()
-      await expect(page.getByRole('menuitem', { name: '实时总览' })).toHaveCount(0)
+      await expect(page.getByRole('menuitem', { name: '运营总览' })).toHaveCount(0)
       await expect(page.getByRole('menuitem', { name: '用户管理' })).toHaveCount(0)
       expect(backend.wsConnectCount).toBe(0)
       expect(backend.hasRequest('GET', '/system/status')).toBe(false)
@@ -172,7 +172,7 @@ test.describe('认证与会话', () => {
     backend.install(page)
     backend.currentUser = adminUser
     await page.goto('/console/realtime')
-    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
 
     await page.locator('.user-trigger').click()
     await page.locator('.el-dropdown-menu__item').filter({ hasText: '修改密码' }).click()
