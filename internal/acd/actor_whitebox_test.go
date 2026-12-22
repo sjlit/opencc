@@ -18,7 +18,9 @@ import (
 // offer's agent, connect ID or phase.
 func TestStaleOfferResultIsIgnored(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	devices := telephony.NewDeviceRegistry()
+	mgr := telephony.NewManager(context.Background(), logger)
+	defer mgr.Close()
+	devices := mgr.Devices()
 	for _, ext := range []string{"1001", "1002"} {
 		if _, err := devices.AgentLogin("ssa.dialme.cn", userIDFor(ext), ext); err != nil {
 			t.Fatal(err)

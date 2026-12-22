@@ -1,4 +1,4 @@
-package call
+package runtime
 
 import (
 	"github.com/sjlit/opencc/internal/telephony/domain"
@@ -17,9 +17,19 @@ type (
 	LegInfo              = types.LegInfo
 	CallInfo             = types.CallInfo
 
-	DeviceRegistry = registry.DeviceRegistry
-	DeviceBinding  = registry.DeviceBinding
-	Registration   = registry.Registration
+	DeviceKey         = registry.DeviceKey
+	DeviceBinding     = registry.DeviceBinding
+	DeviceInfo        = registry.DeviceInfo
+	DeviceCall        = registry.DeviceCall
+	DeviceUser        = registry.DeviceUser
+	Registration      = registry.Registration
+	AgentView         = registry.AgentView
+	AcdState          = registry.AcdState
+	AcdStats          = registry.AcdStats
+	AcdAssignment     = registry.AcdAssignment
+	AcdAssignmentInfo = registry.AcdAssignmentInfo
+	AcquireRequest    = registry.AcquireRequest
+	UserKey           = registry.UserKey
 )
 
 const (
@@ -36,26 +46,30 @@ const (
 	LegBridged  = types.LegBridged
 	LegEnded    = types.LegEnded
 
-	deviceReservationTTL = registry.DeviceReservationTTL
-
 	DefaultDomain = domain.DefaultDomain
+
+	DeviceIdle     = registry.DeviceIdle
+	DeviceReserved = registry.DeviceReserved
+	DeviceRinging  = registry.DeviceRinging
+	DeviceTalking  = registry.DeviceTalking
+	DeviceHeld     = registry.DeviceHeld
+
+	AcdLoggedOut = registry.AcdStateLoggedOut
+	AcdAvailable = registry.AcdStateAvailable
+	AcdPaused    = registry.AcdStatePaused
+	AcdWrapUp    = registry.AcdStateWrapUp
 )
 
 var (
 	ErrInvalidArgument = types.ErrInvalidArgument
 	ErrCallNotFound    = types.ErrCallNotFound
 	ErrCallNotActive   = types.ErrCallNotActive
-	ErrDeviceBusy      = registry.ErrDeviceBusy
 	ErrNodeUnavailable = types.ErrNodeUnavailable
 	ErrNoActiveCall    = types.ErrNoActiveCall
+	ErrDeviceBusy      = registry.ErrDeviceBusy
 
 	NormalizeDomain     = domain.NormalizeDomain
 	DomainFromEvent     = domain.DomainFromEvent
 	BaseDomainFromEvent = domain.BaseDomainFromEvent
-
-	NewDeviceRegistry = registry.NewDeviceRegistry
-
-	deviceNumberPattern = types.DeviceNumberPattern
-	domainPattern       = types.DomainPattern
-	legIDPattern        = types.LegIDPattern
+	NewDeviceKey        = registry.NewDeviceKey
 )

@@ -103,3 +103,62 @@ func (r *CDRRepository) MarkCallInterrupted(ctx context.Context, node, callID st
 	}
 	return marked, nil
 }
+
+// MarkStartupInterrupted closes every unfinished CDR call/leg and queue attempt
+// left by a previous process. Startup node recovery hangs up all FreeSWITCH
+// channels before serving traffic, so no pre-existing unfinished row can still
+// represent a tracked call in this process.
+func (r *CDRRepository) MarkStartupInterrupted(ctx context.Context, at int64) (int64, error) {
+	if at <= 0 {
+		at = time.Now().Unix()
+	}
+	now := time.Unix(at, 0)
+	var total int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.CDRCall{}).
+			Where("state IN ?", activeCDRStates).
+			Updates(map[string]any{
+				"state":        "ended",
+				"hangup_epoch": gorm.Expr("CASE WHEN hangup_epoch = 0 THEN ? ELSE hangup_epoch END", at),
+				"hangup_cause": gorm.Expr("CASE WHEN hangup_cause = '' THEN ? ELSE hangup_cause END", "PROCESS_RESTART"),
+				"end_reason":   gorm.Expr("CASE WHEN end_reason = '' THEN ? ELSE end_reason END", "interrupted"),
+				"updated_at":   now,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("mark startup cdr calls interrupted: %w", res.Error)
+		}
+		total += res.RowsAffected
+
+		legs := tx.Model(&model.CDRLeg{}).
+			Where("hangup_epoch = 0").
+			Updates(map[string]any{
+				"state":        "ended",
+				"hangup_epoch": at,
+				"hangup_cause": gorm.Expr("CASE WHEN hangup_cause = '' THEN ? ELSE hangup_cause END", "PROCESS_RESTART"),
+				"updated_at":   now,
+			})
+		if legs.Error != nil {
+			return fmt.Errorf("mark startup cdr legs interrupted: %w", legs.Error)
+		}
+		total += legs.RowsAffected
+
+		attempts := tx.Model(&model.CDRQueueAttempt{}).
+			Where("finished = ?", false).
+			Updates(map[string]any{
+				"result":         "interrupted",
+				"finished":       true,
+				"dequeued_epoch": at,
+				"wait_seconds":   gorm.Expr("CASE WHEN ? > enqueued_epoch THEN ? - enqueued_epoch ELSE 0 END", at, at),
+				"updated_at":     now,
+			})
+		if attempts.Error != nil {
+			return fmt.Errorf("mark startup queue attempts interrupted: %w", attempts.Error)
+		}
+		total += attempts.RowsAffected
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}

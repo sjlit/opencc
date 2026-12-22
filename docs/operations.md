@@ -122,7 +122,7 @@ curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allo
 ```
 
 日志中关注：`config_reload_failures_total`、`gateway_reload_*`、`retention_*`、
-`cdr_dropped_*`、ESL 重连/孤儿清理日志、`console auth` 拒绝日志和请求 `request_id`。
+`cdr_dropped_*`、节点恢复日志（`node_recovery_*`）、`console auth` 拒绝日志和请求 `request_id`。
 
 控制台常见问题：
 

@@ -59,6 +59,7 @@ type App struct {
 	monitorWatcher     *source.MonitorStateWatcher
 	pushHub            *push.Hub
 	pushTickets        *push.TicketStore
+	recovery           *nodeRecovery
 
 	loops   sync.WaitGroup
 	callsWG sync.WaitGroup
@@ -82,6 +83,12 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		return nil, fmt.Errorf("mark interrupted recordings: %w", err)
 	} else if interrupted > 0 {
 		logger.Info("marked interrupted recordings", "count", interrupted)
+	}
+	if interrupted, err := st.CDR().MarkStartupInterrupted(ctx, time.Now().Unix()); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("mark startup cdr interrupted: %w", err)
+	} else if interrupted > 0 {
+		logger.Info("marked unfinished cdr rows interrupted on startup", "count", interrupted)
 	}
 	authService := auth.NewService(
 		auth.NewTokens(
@@ -196,7 +203,6 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
 		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
-		ReconcileGrace:     cfg.Telephony.ReconcileGrace.Duration,
 		DefaultDomain:      cfg.Telephony.DefaultDomain,
 		Sink:               newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink),
 		ForceHangup:        forceHangup,
@@ -342,6 +348,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		return push.Snapshot{Items: items, Revision: revision}, nil
 	}))
 	pushTickets := push.NewTicketStore(30 * time.Second)
+	recovery := newNodeRecovery(cfg, logger, nodes, calls, acdMgr)
 	api := httpapi.New(httpapi.Deps{
 		Config:          cfg,
 		Logger:          logger,
@@ -374,6 +381,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Recordings:      st.Recordings(),
 		Retention:       retentionMgr,
 		ReportService:   reportService,
+		NodeReady:       recovery.AllReady,
+		NodeState:       recovery.NodeState,
 	})
 
 	app := &App{
@@ -406,6 +415,17 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		monitorWatcher:     monitorWatcher,
 		pushHub:            pushHub,
 		pushTickets:        pushTickets,
+		recovery:           recovery,
+	}
+	calls.SetNodeFaultHandler(func(node, reason string) {
+		recovery.triggerRecovery(node)
+	})
+	recovery.syncRegistrations = func(ctx context.Context, node string) error {
+		_, err := app.syncNodeRegistrations(ctx, node, true)
+		return err
+	}
+	recovery.retryRegistrations = func(ctx context.Context, node string) {
+		app.reconcileNodeRegistrations(ctx, node)
 	}
 	// A failed config snapshot reload may have missed derived state (gateway
 	// configuration and ACD queue definitions). Re-apply it once the snapshot
@@ -475,7 +495,6 @@ func (a *App) Run(ctx context.Context) error {
 			defer a.callsWG.Done()
 			a.calls.Run(runCtx, a.nodes.Events())
 		}()
-		a.runLoop(func() { a.reconcileLoop(runCtx) })
 	}
 	if a.janitor != nil {
 		a.runLoop(func() { a.janitor.Run(runCtx) })
@@ -486,8 +505,8 @@ func (a *App) Run(ctx context.Context) error {
 	if a.monitors != nil {
 		a.runLoop(func() { a.monitors.Run(runCtx) })
 	}
-	if a.calls != nil && a.nodes != nil {
-		a.runLoop(func() { a.registrationSyncLoop(runCtx) })
+	if a.recovery != nil {
+		a.runLoop(func() { a.recovery.Run(runCtx) })
 	}
 	if a.gatewayReloader != nil {
 		a.runLoop(func() { a.gatewayReloader.Run(runCtx) })
@@ -678,50 +697,6 @@ func (a *App) recoverConfig(base, current *store.ConfigSnapshot) {
 	}
 }
 
-func (a *App) reconcileLoop(ctx context.Context) {
-	interval := a.cfg.Telephony.ReconcileInterval.Duration
-	if interval <= 0 {
-		return
-	}
-	a.reconcileOnce(ctx)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			a.reconcileOnce(ctx)
-		}
-	}
-}
-
-func (a *App) reconcileOnce(ctx context.Context) {
-	for _, stats := range a.nodes.Stats() {
-		if !stats.Connected {
-			continue
-		}
-		client, ok := a.nodes.Get(stats.Name)
-		if !ok {
-			continue
-		}
-		queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		channels, err := client.Channels(queryCtx)
-		cancel()
-		if err != nil {
-			a.logger.Warn("reconcile channel listing failed", "node", stats.Name, "error", err)
-			continue
-		}
-		live := make(map[string]struct{}, len(channels))
-		for _, channel := range channels {
-			live[channel.UUID] = struct{}{}
-		}
-		if removed := a.calls.ReconcileNode(stats.Name, live); removed > 0 {
-			a.logger.Info("reconciled calls", "node", stats.Name, "calls", removed)
-		}
-	}
-}
-
 func (a *App) close() {
 	// Stop accepting new gateway reload work before loops are drained. Timers
 	// created by retries check this flag before enqueueing.
@@ -758,7 +733,7 @@ func (a *App) close() {
 
 	// Calls must close while the ESL nodes are still connected so
 	// forceHangup can actually kill the FreeSWITCH channels. Manager.Close
-	// waits for its call actors and force-hangup goroutines.
+	// waits for its runtime calls and force-hangup goroutines.
 	waitTimeout(&a.callsWG, 10*time.Second)
 	if a.calls != nil {
 		a.calls.Close()

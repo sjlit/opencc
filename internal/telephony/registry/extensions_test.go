@@ -479,3 +479,31 @@ func TestDeviceRegistryRegistrationExpires(t *testing.T) {
 		t.Fatal("expired registration should be removed")
 	}
 }
+
+func TestReleaseNodeAndClearNodeRegistrations(t *testing.T) {
+	reg := NewDeviceRegistry()
+	reg.SetRegistration("example.com", "1001", Registration{Registrar: "fs1"})
+	reg.SetRegistration("example.com", "1002", Registration{Registrar: "fs2"})
+	b1 := DeviceBinding{DeviceNumber: "1001", Domain: "example.com", CallKey: CallKey{Node: "fs1", ID: "c1"}, LegID: "l1"}
+	b2 := DeviceBinding{DeviceNumber: "1002", Domain: "example.com", CallKey: CallKey{Node: "fs2", ID: "c2"}, LegID: "l2"}
+	if err := reg.Bind(b1); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Bind(b2); err != nil {
+		t.Fatal(err)
+	}
+	reg.ReleaseNode("fs1")
+	if _, ok := reg.Get("example.com", "1001"); ok {
+		t.Fatal("fs1 binding survived ReleaseNode")
+	}
+	if _, ok := reg.Get("example.com", "1002"); !ok {
+		t.Fatal("fs2 binding was removed by ReleaseNode(fs1)")
+	}
+	reg.ClearNodeRegistrations("fs1")
+	if _, ok := reg.Registration("example.com", "1001"); ok {
+		t.Fatal("fs1 registration survived ClearNodeRegistrations")
+	}
+	if _, ok := reg.Registration("example.com", "1002"); !ok {
+		t.Fatal("fs2 registration was removed by ClearNodeRegistrations(fs1)")
+	}
+}

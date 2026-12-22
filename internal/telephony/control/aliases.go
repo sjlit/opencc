@@ -1,29 +1,28 @@
 package control
 
 import (
-	"github.com/sjlit/opencc/internal/telephony/call"
 	"github.com/sjlit/opencc/internal/telephony/domain"
 	"github.com/sjlit/opencc/internal/telephony/registry"
+	"github.com/sjlit/opencc/internal/telephony/runtime"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type (
-	Manager  = call.Manager
-	Call     = call.Call
+	Manager  = runtime.Manager
+	Call     = runtime.Call
 	CallKey  = types.CallKey
 	LegKey   = types.LegKey
 	CallInfo = types.CallInfo
 	LegInfo  = types.LegInfo
 
-	DeviceBinding  = registry.DeviceBinding
-	DeviceRegistry = registry.DeviceRegistry
-	DeviceInfo     = registry.DeviceInfo
-	DeviceCall     = registry.DeviceCall
-	DeviceKey      = registry.DeviceKey
-	DeviceUser     = registry.DeviceUser
-	Registration   = registry.Registration
-	AgentView      = registry.AgentView
-	AcdState       = registry.AcdState
+	DeviceBinding = registry.DeviceBinding
+	DeviceInfo    = registry.DeviceInfo
+	DeviceCall    = registry.DeviceCall
+	DeviceKey     = registry.DeviceKey
+	DeviceUser    = registry.DeviceUser
+	Registration  = registry.Registration
+	AgentView     = registry.AgentView
+	AcdState      = registry.AcdState
 
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
@@ -78,6 +77,4 @@ var (
 	BaseDomainFromEvent = domain.BaseDomainFromEvent
 	NewDomainRouter     = domain.NewDomainRouter
 	NewDeviceKey        = registry.NewDeviceKey
-
-	ErrInboxFull = call.ErrInboxFull
 )

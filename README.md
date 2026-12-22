@@ -11,7 +11,7 @@ Playwright E2E、只读冒烟脚本、发布工作流和部署/验收文档：
 [docs/operations.md](docs/operations.md)、
 [docs/console-acceptance.md](docs/console-acceptance.md)。
 
-可靠性底座（心跳、重连对账、原子快照、完整 leg
+可靠性底座（心跳、节点 clean-slate 恢复、原子快照、完整 leg
 历史）、呼叫控制 API（Originate/Hangup/Transfer/Hold/Mute）、分机控制 API
 、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
 基础节点、Go 托管的设备 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
@@ -25,7 +25,7 @@ domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 排队电话明细）已接入，事件 Broker 以接口抽象并默认使用内存实现，详见
 [docs/api.md](docs/api.md) 的“事件推送（WebSocket）”。ACD 登录/暂停通过
 `/api/v1/users/{id}/agent/*` 或 `/api/v1/me/agent/*` 管理，运行时状态统一由
-`telephony.DeviceRegistry` 持有。队列定义和成员
+`telephony.Manager` 的 Runtime 状态持有。队列定义和成员
 已落 MySQL（按 domain 严格隔离），flow 只引用队列名；等待音乐已接入
 （默认 `local_stream://default`，可按队列配置），TTS 排位播报已接入
 （`tts_commandline` + 模板）；流程 revision/publish/rollback/validate（typed lint + fallback）与 flow-runs 查询
@@ -38,7 +38,8 @@ domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 
 > 当前生产支持边界见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)：
 > 推荐部署形态是单 opencc + 单 FreeSWITCH 节点；只支持维护窗口重启；
-> ESL 重连只做存在性对账和孤儿清理；多节点由后续 Kamailio 前置方案处理。
+> 启动、ESL 重连或事件入口异常时采用 clean-slate 恢复：先挂断节点上的存量
+> 通道并清空本地状态，再重新开放节点；多节点由后续 Kamailio 前置方案处理。
 
 domain 与 node 的关系：
 
@@ -67,61 +68,38 @@ domain 与 node 的关系：
   `metrics.allow_all: true`（仅内网）；
 - 配置使用严格 YAML 解析，拼错的配置项会直接启动失败。
 
-ESL 重连处理：
+节点恢复与 ESL 重连处理：
 
-每次 ESL reader 重连都会立即查询该节点的 `show channels as json`，并绕过
-`telephony.reconcile_grace` 做一次强制对账，不等待 30 秒周期任务。重连只做
-“存在性对账 + 孤儿清理”，不会回放断线期间丢失的 ANSWER/BRIDGE/UNBRIDGE/HOLD
-事件（详见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)）：
+节点在 `starting/recovering` 阶段不会接收事件、控制命令或 ACD 分配，`/readyz`
+返回 `503 NODE_RECOVERING`；启用 `/fs/xml` 时，opencc 管理的 dialplan 在恢复
+期间返回挂断，避免新呼叫进入正在清理的节点。
 
-- 本地 Call 的 active leg 在远端不存在时，合成 `CHANNEL_DESTROY`；由本次重连
-  清理关闭的 Call 记为 `NODE_RECONNECT`（如果 primary 在断线前已经正常结束，
-  可能保留原结束原因）；
-- 对已经消失的 leg 不再发送 `uuid_kill`；仍然存在、且仍属于本地 Call 的
-  channel 不会因为这次重连被挂断；
-- 该节点的 SIP 注册随后重新同步。
+以下情况会触发 clean-slate 恢复：
 
-断线窗口内产生的孤儿通道：
+- opencc 进程启动；
+- ESL reader 断线重连；
+- 事件入口无法在超时内提交，或设备绑定出现无法收敛的冲突；
+- 节点状态巡检发现已就绪节点断开。
 
-如果某个 channel 在 ESL 断线期间创建，且不属于本地任何 Call 的 leg，
-opencc 无法为它恢复 Flow/ACD，由 `freeswitch.reconnect.orphan_policy` 处理：
+恢复流程：
 
-- `alert`：只记录日志和指标；
-- `hangup`：挂断这些孤儿通道，原因 `ORPHAN_RECOVERY`；
-- `ignore`：忽略。
+1. 关闭该节点本地 Call，释放设备绑定、预留和 ACD assignment；
+2. 查询 `show channels as json`，挂断该节点上的所有 channel（原因
+   `ORPHAN_RECOVERY`）；
+3. 持续轮询直到连续静默窗口内 channel 列表为空；期间新出现的通道继续清理；
+4. 重新同步 SIP 注册，确认节点连接正常后切回 `ready`。
 
-注意：这里的“断线窗口”是**任意 ESL 断线窗口**，不区分 opencc 网络抖动和
-FreeSWITCH 重启。也就是说，opencc 网络抖动期间进入 FS、但 opencc 没收到
-`CHANNEL_CREATE` 的呼叫也会被视为孤儿；如果只希望在 FreeSWITCH 重启时清理，
-需要额外的实例身份判断（例如 `Core-UUID`）或人工操作。
-
-时间窗口：
-
-- `orphan_lookback`：从断线前最后一次事件向前回看，吸收事件丢失；
-- `orphan_settle`：重连前的静默窗口，最小 `1s`（`created_epoch` 只有秒级
-  精度）；重连后新建的 channel 不会被误杀。
-
-```yaml
-freeswitch:
-  reconnect:
-    orphan_policy: alert   # alert | hangup | ignore
-    orphan_lookback: 5s
-    orphan_settle: 2s      # 最小 1s
-```
-
-上述清理只在 **ESL reader 重连** 时执行：
-
-- opencc 首次启动或崩溃后重启时，不会自动清理 FreeSWITCH 上已有的通道；
-- 启动阶段只同步 SIP 注册；
-- 如果需要在崩溃重启后清理存量/孤儿通道，应额外增加启动清理策略或人工处理。
+恢复失败时节点保持 `recovering`，`/readyz` 不就绪并持续重试，不会带着半份
+状态开放流量。启动时数据库中遗留的未完成 CDR、leg 和 queue attempt 会标记为
+`interrupted`。详见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)。
 
 重启与升级：
 
-当前版本只支持 **维护窗口重启**：收到 SIGTERM/SIGINT 后会关闭 Call Actor，
+当前版本只支持 **维护窗口重启**：收到 SIGTERM/SIGINT 后会关闭 Runtime 中的活跃 Call，
 仍活跃的 leg 会被标记 `force_close` 并向 FreeSWITCH 发送挂断，正在进行的
 通话会中断；ACD 等待者、坐席登录状态、监控会话和内存统计都会丢失。
-启动时不会接管 FreeSWITCH 上已经存在的通话。不提供优雅下线或滚动升级，
-详见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)。
+启动时不会接管 FreeSWITCH 上已经存在的通话，而是先挂断存量通道再开放节点。
+不提供优雅下线或滚动升级，详见 [docs/deployment-boundaries.md](docs/deployment-boundaries.md)。
 
 ## Web 控制台
 
@@ -237,7 +215,7 @@ internal/esl           FreeSWITCH ESL 客户端
 internal/events        事件契约、Filter、Broker 接口与内存实现
 internal/events/source 通话/坐席状态/排队电话事件生产者
 internal/push          动态订阅 Hub、聚合、WebSocket 协议与 ticket
-internal/telephony     Call Actor 与事件路由
+internal/telephony     Runtime 状态机与事件路由
 internal/ivr           IVR（阶段 2）
 internal/acd           ACD（阶段 2）
 internal/cdr           CDR（阶段 3）

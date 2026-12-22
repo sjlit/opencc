@@ -61,7 +61,7 @@ const (
 )
 
 // QueueAgentCounts summarizes the live state of the enabled members of one
-// queue. Agents are users; device state is resolved through DeviceRegistry.
+// queue. Agents are users; device state is resolved through the telephony Runtime.
 type QueueAgentCounts struct {
 	Total     int `json:"total"`
 	Available int `json:"available"`

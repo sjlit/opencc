@@ -101,6 +101,9 @@ func (s *actorState) dispatchOne(qk queueKey) dispatchOutcome {
 		return dispatchIdle
 	}
 	w := front.Value.(*waiter)
+	if s.m.calls != nil && !s.m.calls.NodeReady(w.req.CallKey.Node) {
+		return dispatchNoAgent
+	}
 	if time.Until(w.deadline) <= 0 {
 		s.finish(w, QueueAttemptTimeout, ErrQueueTimeout, faultNone)
 		return dispatchProgress

@@ -7,12 +7,12 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony/call"
+	"github.com/sjlit/opencc/internal/telephony/runtime"
 )
 
-type ManagerOptions = call.ManagerOptions
+type ManagerOptions = runtime.ManagerOptions
 
-var NewManager = call.NewManager
+var NewManager = runtime.NewManager
 
 const testDomain = "example.com"
 

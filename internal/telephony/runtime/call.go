@@ -1,25 +1,16 @@
-package call
+package runtime
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/metrics"
 )
-
-// ErrInboxFull is returned when a Call cannot keep up with its event stream.
-// Dropping the event is intentional: blocking here would stall the manager and
-// every other call on the node.
-var ErrInboxFull = errors.New("call inbox is full")
 
 type leg struct {
 	id             string
@@ -46,16 +37,11 @@ type leg struct {
 	hangupCause    string
 }
 
-// Call is a per-call state machine. All mutable fields are owned by the run
-// goroutine; readers only see the atomic CallInfo snapshot.
-type Call struct {
+// callState is plain state owned by Manager.mu. There is no per-call goroutine:
+// every mutation happens inside one Manager state transaction.
+type callState struct {
 	key    CallKey
 	logger *slog.Logger
-
-	inbox       chan *esl.Event
-	closeSignal chan struct{}
-	ctx         context.Context
-	cancel      context.CancelFunc
 
 	state       State
 	caller      string
@@ -73,125 +59,58 @@ type Call struct {
 	primaryExplicit bool
 	primaryEnded    bool
 
-	snapshot atomic.Pointer[CallInfo]
-
 	closeGrace  time.Duration
 	maxDuration time.Duration
 	maxTimer    *time.Timer
-	forcedClose atomic.Bool
-	forceReason atomic.Value
-	forceOnce   sync.Once
+	timer       *time.Timer
+	forcedClose bool
+	forceReason string
+	skipHangup  bool
 	endReason   string
-	// skipForceHangup is set when the FreeSWITCH instance is known to be gone
-	// (for example after an ESL reconnect that found no live channels).
-	// Closing such a call must not send uuid_kill to the new instance.
-	skipForceHangup atomic.Bool
+	closed      bool
 
-	closeOnce sync.Once
-	onClose   func(*Call, CallInfo)
-	sink      CallSink
-	timer     *time.Timer
-
-	// commandMu serializes external control commands (hangup/transfer/hold)
-	// for this call. Call actor events are not blocked by it.
 	commandMu sync.Mutex
+	onTimer   func()
 }
 
-func newCall(ctx context.Context, key CallKey, domain string, startedAt time.Time, logger *slog.Logger, onClose func(*Call, CallInfo), sink CallSink, closeGrace, maxDuration time.Duration) *Call {
-	if startedAt.IsZero() {
-		startedAt = time.Now()
-	}
-	if closeGrace <= 0 {
-		closeGrace = 30 * time.Second
-	}
-	callCtx, cancel := context.WithCancel(ctx)
-	c := &Call{
-		key:         key,
-		logger:      logger,
-		inbox:       make(chan *esl.Event, 64),
-		closeSignal: make(chan struct{}, 1),
-		ctx:         callCtx,
-		cancel:      cancel,
-		state:       StateInitiated,
-		domain:      NormalizeDomain(domain),
-		createdAt:   time.Now(),
-		startedAt:   startedAt,
-		legs:        make(map[string]*leg),
-		closeGrace:  closeGrace,
-		maxDuration: maxDuration,
-		onClose:     onClose,
-		sink:        sink,
-	}
-	c.publishSnapshot()
-	return c
+// Call is a read/command handle for one call. It does not own mutable state;
+// all reads and writes go through the Manager.
+type Call struct {
+	mgr       *Manager
+	key       CallKey
+	state     *callState
+	commandMu *sync.Mutex
 }
-
-func (c *Call) start() {
-	if c.maxDuration > 0 {
-		c.maxTimer = time.AfterFunc(c.maxDuration, func() {
-			c.forcedClose.Store(true)
-			c.signalClose()
-		})
-	}
-	go c.run()
-}
-
-func (c *Call) signalClose() {
-	select {
-	case c.closeSignal <- struct{}{}:
-	default:
-	}
-}
-
-// ForceClose asks the actor to close immediately and records a stable reason.
-// It is used when a lifecycle event could not be enqueued (for example, an
-// overflowing inbox) so the call does not linger until reconciliation.
-func (c *Call) ForceClose(reason string) {
-	if reason != "" {
-		c.forceReason.Store(reason)
-	}
-	c.forceOnce.Do(func() {
-		metrics.Counter("call_force_closed_total", map[string]string{"reason": reason}).Add(1)
-	})
-	c.signalClose()
-}
-
-// ForceCloseWithoutHangup closes the local Call without marking active legs as
-// force-closed. It is used when FreeSWITCH has restarted and the old channel
-// UUIDs no longer exist; sending uuid_kill would only produce noisy errors.
-func (c *Call) ForceCloseWithoutHangup(reason string) {
-	c.skipForceHangup.Store(true)
-	if reason != "" {
-		c.forceReason.Store(reason)
-	}
-	c.forceOnce.Do(func() {
-		metrics.Counter("call_force_closed_total", map[string]string{"reason": reason}).Add(1)
-	})
-	c.signalClose()
-}
-
-// CreatedAt is the local opencc creation time. It is deliberately not the
-// FreeSWITCH event timestamp: reconnect cleanup uses it to distinguish calls
-// that existed before a reconnect from calls created afterwards.
-func (c *Call) CreatedAt() time.Time { return c.createdAt }
 
 func (c *Call) Key() CallKey { return c.key }
 func (c *Call) ID() string   { return c.key.ID }
 func (c *Call) Node() string { return c.key.Node }
+func (c *Call) CreatedAt() time.Time {
+	if c == nil || c.state == nil {
+		return time.Time{}
+	}
+	return c.state.createdAt
+}
 
-// LockCommands serializes control commands for this call and returns the
-// unlock function. Callers must re-read Snapshot after acquiring the lock and
-// must not call LockCommands recursively.
+func (c *Call) Snapshot() CallInfo {
+	if c == nil || c.mgr == nil || c.state == nil {
+		return CallInfo{}
+	}
+	c.mgr.mu.Lock()
+	defer c.mgr.mu.Unlock()
+	return c.state.buildSnapshot()
+}
+
 func (c *Call) LockCommands() func() {
+	if c == nil || c.commandMu == nil {
+		return func() {}
+	}
 	c.commandMu.Lock()
 	return c.commandMu.Unlock
 }
 
-// Command acquires the per-call command lock, re-reads the latest snapshot,
-// and runs fn only if the call is still active. It centralizes the locking and
-// snapshot refresh that control commands need.
 func (c *Call) Command(ctx context.Context, fn func(context.Context, CallInfo) error) error {
-	if c == nil {
+	if c == nil || c.mgr == nil {
 		return ErrCallNotFound
 	}
 	if fn == nil {
@@ -206,87 +125,92 @@ func (c *Call) Command(ctx context.Context, fn func(context.Context, CallInfo) e
 	return fn(ctx, info)
 }
 
-// SetHeld applies a hold state change through the actor mailbox. It uses a
-// private event name so it cannot be confused with FreeSWITCH CHANNEL_HOLD
-// events, which are not reliable for distinguishing hold from unhold.
 func (c *Call) SetHeld(legID string, held bool) error {
-	event := esl.NewEvent()
-	event.Node = c.key.Node
-	event.Set("Event-Name", "CC_SET_HELD")
-	event.Set("Unique-ID", legID)
-	if held {
-		event.Set("Held", "true")
-	} else {
-		event.Set("Held", "false")
+	if c == nil || c.mgr == nil {
+		return ErrCallNotFound
 	}
-	return c.Send(event)
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	return c.SetHeldLocked(legID, held)
 }
 
-// SetRecording attaches the current recording ID to an agent leg. It uses the
-// actor mailbox so the leg snapshot remains the single source of truth for CDR.
+// SetHeldLocked is SetHeld for callers that already hold the per-call command
+// lock (for example inside Call.Command).
+func (c *Call) SetHeldLocked(legID string, held bool) error {
+	if c == nil || c.mgr == nil {
+		return ErrCallNotFound
+	}
+	return c.mgr.setHeld(c.key, legID, held)
+}
+
 func (c *Call) SetRecording(legID, recordingID string) error {
-	event := esl.NewEvent()
-	event.Node = c.key.Node
-	event.Set("Event-Name", "CC_SET_RECORDING")
-	event.Set("Unique-ID", legID)
-	event.Set("Recording-ID", recordingID)
-	return c.Send(event)
+	if c == nil || c.mgr == nil {
+		return ErrCallNotFound
+	}
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	return c.SetRecordingLocked(legID, recordingID)
 }
 
-func (c *Call) Send(event *esl.Event) error {
-	select {
-	case <-c.ctx.Done():
-		return c.ctx.Err()
-	default:
+// SetRecordingLocked is SetRecording for callers that already hold the
+// per-call command lock.
+func (c *Call) SetRecordingLocked(legID, recordingID string) error {
+	if c == nil || c.mgr == nil {
+		return ErrCallNotFound
 	}
-	select {
-	case c.inbox <- event:
-		return nil
-	case <-c.ctx.Done():
-		return c.ctx.Err()
-	default:
-		return ErrInboxFull
+	return c.mgr.setRecording(c.key, legID, recordingID)
+}
+
+func (c *Call) ForceClose(reason string) {
+	if c == nil || c.mgr == nil {
+		return
+	}
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	c.mgr.closeCall(c.key, reason, false, false)
+}
+
+func (c *Call) ForceCloseWithoutHangup(reason string) {
+	if c == nil || c.mgr == nil {
+		return
+	}
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	c.mgr.closeCall(c.key, reason, true, false)
+}
+
+func newCallState(key CallKey, domain string, startedAt time.Time, logger *slog.Logger, closeGrace, maxDuration time.Duration) *callState {
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	if closeGrace <= 0 {
+		closeGrace = 30 * time.Second
+	}
+	return &callState{
+		key:         key,
+		logger:      logger,
+		state:       StateInitiated,
+		domain:      NormalizeDomain(domain),
+		createdAt:   time.Now(),
+		startedAt:   startedAt,
+		legs:        make(map[string]*leg),
+		closeGrace:  closeGrace,
+		maxDuration: maxDuration,
 	}
 }
 
-func (c *Call) run() {
-	defer c.close()
-	defer recoverCall(c.logger, c.id())
-	for {
-		select {
-		case <-c.ctx.Done():
-			c.endReason = "shutdown"
-			return
-		case <-c.closeSignal:
-			return
-		case event := <-c.inbox:
-			if !c.handle(event) {
-				return
-			}
-		}
+func (c *callState) startTimers(m *Manager) {
+	if c.maxDuration > 0 {
+		c.maxTimer = time.AfterFunc(c.maxDuration, func() {
+			m.closeCall(c.key, "", false, true)
+		})
 	}
 }
 
-func (c *Call) id() string { return c.key.ID }
-
-// recoverCall keeps a panic in one call actor from terminating the process.
-// The deferred c.close in run still executes after this handler.
-func recoverCall(logger *slog.Logger, callID string) {
-	if value := recover(); value != nil {
-		logger.Error("call actor panic",
-			"call_id", callID,
-			"panic", value,
-			"stack", string(debug.Stack()),
-		)
-	}
-}
-
-func (c *Call) handle(event *esl.Event) bool {
+func (c *callState) handle(event *esl.Event) bool {
 	if event == nil {
 		return true
 	}
-	// Dialplan variables (notably cc_direction) can arrive after
-	// CHANNEL_CREATE, so refresh the metadata on every event.
 	c.updateMeta(event)
 	switch event.Name() {
 	case "CHANNEL_CREATE":
@@ -309,37 +233,47 @@ func (c *Call) handle(event *esl.Event) bool {
 			c.markHangup(event.Timestamp(), event.Get("Hangup-Cause"))
 		}
 		if c.isPrimary(event.UniqueID()) || c.allLegsEnded() {
-			c.armCloseTimer(c.closeGrace)
+			c.armCloseTimer()
 		}
-	case "CC_SET_HELD":
-		c.setHeld(event.UniqueID(), isTruthy(event.Get("Held")))
-	case "CC_SET_RECORDING":
-		c.setRecording(event.UniqueID(), event.Get("Recording-ID"))
 	case "CHANNEL_DESTROY":
 		id := event.UniqueID()
 		c.removeLeg(id, event.Timestamp(), event.Get("Hangup-Cause"))
 		if c.isPrimary(id) {
 			c.primaryEnded = true
 			c.markHangup(event.Timestamp(), event.Get("Hangup-Cause"))
-			c.armCloseTimer(c.closeGrace)
+			c.armCloseTimer()
 		}
 		if c.activeLegCount() == 0 {
 			return false
 		}
 	default:
-		c.logger.Debug("call event", "call_id", c.id(), "event", event.Name(), "leg_id", event.UniqueID())
+		c.logger.Debug("call event", "call_id", c.key.ID, "event", event.Name(), "leg_id", event.UniqueID())
 	}
 	c.recomputeState()
-	c.publishSnapshot()
 	return true
 }
 
-func (c *Call) addLeg(id string, event *esl.Event, state LegState) *leg {
+func (c *callState) armCloseTimer() {
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.timer = time.AfterFunc(c.closeGrace, func() {
+		// Manager is attached through the timer closure in Manager.applyEvent;
+		// this field is set by Manager before the timer is armed.
+		if c.onTimer != nil {
+			c.onTimer()
+		}
+	})
+}
+
+// onTimer is set by Manager when the call is created. It is not part of the
+// public state and is only called from the close-grace timer goroutine.
+func (c *callState) setTimerCallback(fn func()) { c.onTimer = fn }
+
+func (c *callState) addLeg(id string, event *esl.Event, state LegState) *leg {
 	if id == "" {
 		return nil
 	}
-	// A CHANNEL_BRIDGE event carries the metadata of the leg that triggered
-	// it. Do not copy that leg's device/role/domain onto the other leg.
 	self := event.UniqueID() == id
 	l, ok := c.legs[id]
 	if !ok {
@@ -441,7 +375,7 @@ func isTruthy(raw string) bool {
 	}
 }
 
-func (c *Call) refreshPrimaryFlags() {
+func (c *callState) refreshPrimaryFlags() {
 	for id, l := range c.legs {
 		l.primary = id == c.primaryID
 	}
@@ -461,7 +395,7 @@ func bridgeLegs(event *esl.Event) []string {
 	return ids
 }
 
-func (c *Call) unbridgeLeg(id string) {
+func (c *callState) unbridgeLeg(id string) {
 	l, ok := c.legs[id]
 	if !ok {
 		return
@@ -471,7 +405,7 @@ func (c *Call) unbridgeLeg(id string) {
 	}
 }
 
-func (c *Call) removeLeg(id string, at time.Time, cause string) {
+func (c *callState) removeLeg(id string, at time.Time, cause string) {
 	if id == "" {
 		return
 	}
@@ -494,9 +428,7 @@ func (c *Call) removeLeg(id string, at time.Time, cause string) {
 	}
 }
 
-func (c *Call) isPrimary(id string) bool {
-	return id != "" && id == c.primaryID
-}
+func (c *callState) isPrimary(id string) bool { return id != "" && id == c.primaryID }
 
 func legStateRank(state LegState) int {
 	switch state {
@@ -515,11 +447,9 @@ func legStateRank(state LegState) int {
 	}
 }
 
-func legIsActive(l *leg) bool {
-	return l.state != LegEnded
-}
+func legIsActive(l *leg) bool { return l.state != LegEnded }
 
-func (c *Call) activeLegCount() int {
+func (c *callState) activeLegCount() int {
 	count := 0
 	for _, l := range c.legs {
 		if legIsActive(l) {
@@ -529,7 +459,7 @@ func (c *Call) activeLegCount() int {
 	return count
 }
 
-func (c *Call) allLegsEnded() bool {
+func (c *callState) allLegsEnded() bool {
 	if len(c.legs) == 0 {
 		return true
 	}
@@ -541,12 +471,11 @@ func (c *Call) allLegsEnded() bool {
 	return true
 }
 
-func (c *Call) recomputeState() {
+func (c *callState) recomputeState() {
 	if c.primaryEnded {
 		c.state = StateEnding
 		return
 	}
-
 	best := StateInitiated
 	active := false
 	for _, l := range c.legs {
@@ -574,7 +503,7 @@ func (c *Call) recomputeState() {
 	c.state = best
 }
 
-func (c *Call) updateMeta(event *esl.Event) {
+func (c *callState) updateMeta(event *esl.Event) {
 	if c.caller == "" {
 		c.caller = event.Getter("Caller-Caller-ID-Number", "variable_effective_caller_id_number")
 	}
@@ -585,9 +514,6 @@ func (c *Call) updateMeta(event *esl.Event) {
 		c.domain = BaseDomainFromEvent(event, "")
 	}
 	if business := strings.TrimSpace(event.Get("variable_cc_direction")); business != "" {
-		// Business direction is set explicitly by the opencc dialplan
-		// contexts. It may arrive after CHANNEL_CREATE, so it overrides the
-		// FreeSWITCH leg direction once present.
 		c.direction = business
 	} else if c.direction == "" {
 		c.direction = event.Get("Call-Direction")
@@ -597,13 +523,13 @@ func (c *Call) updateMeta(event *esl.Event) {
 	}
 }
 
-func (c *Call) markAnswered(at time.Time) {
+func (c *callState) markAnswered(at time.Time) {
 	if c.answeredAt.IsZero() {
 		c.answeredAt = at
 	}
 }
 
-func (c *Call) markHangup(at time.Time, cause string) {
+func (c *callState) markHangup(at time.Time, cause string) {
 	if c.hangupAt.IsZero() {
 		c.hangupAt = at
 	}
@@ -618,137 +544,106 @@ func (c *Call) markHangup(at time.Time, cause string) {
 	}
 }
 
-func (c *Call) setHeld(id string, held bool) {
+func (c *callState) setHeld(id string, held bool) {
 	if id == "" {
 		return
 	}
-	l, ok := c.legs[id]
-	if !ok {
-		return
+	if l, ok := c.legs[id]; ok {
+		l.held = held
 	}
-	l.held = held
 }
 
-func (c *Call) setRecording(id, recordingID string) {
+func (c *callState) setRecording(id, recordingID string) {
 	if id == "" {
 		return
 	}
-	l, ok := c.legs[id]
-	if !ok {
-		return
+	if l, ok := c.legs[id]; ok {
+		l.recordingID = strings.TrimSpace(recordingID)
 	}
-	l.recordingID = strings.TrimSpace(recordingID)
 }
 
-func (c *Call) armCloseTimer(d time.Duration) {
+func (c *callState) closeState(reason string, skipHangup, forced bool) CallInfo {
+	if c.closed {
+		return c.buildSnapshot()
+	}
+	c.closed = true
+	c.state = StateEnded
 	if c.timer != nil {
 		c.timer.Stop()
+		c.timer = nil
 	}
-	c.timer = time.AfterFunc(d, c.signalClose)
-}
-
-func (c *Call) close() {
-	c.closeOnce.Do(func() {
-		c.state = StateEnded
-		if c.timer != nil {
-			c.timer.Stop()
+	if c.maxTimer != nil {
+		c.maxTimer.Stop()
+		c.maxTimer = nil
+	}
+	now := time.Now()
+	forceCause := "FORCED_CLOSE"
+	if skipHangup {
+		forceCause = "NODE_RECONNECT"
+		if reason != "" {
+			forceCause = strings.ToUpper(reason)
 		}
-		if c.maxTimer != nil {
-			c.maxTimer.Stop()
-		}
-
-		now := time.Now()
-		forced := c.forcedClose.Load()
-		skipHangup := c.skipForceHangup.Load()
-		forceCause := "FORCED_CLOSE"
-		if skipHangup {
-			forceCause = "NODE_RECONNECT"
-			if reason, _ := c.forceReason.Load().(string); reason != "" {
-				forceCause = strings.ToUpper(reason)
-			}
-		}
-		if forced {
-			c.endReason = "max_duration"
-			if c.hangupCause == "" {
-				c.hangupCause = "MAX_LIFETIME"
-			}
-		}
-
-		remaining := 0
-		for _, l := range c.legs {
-			if !legIsActive(l) {
-				continue
-			}
-			remaining++
-			l.state = LegEnded
-			l.forceClose = !skipHangup
-			if l.hangupAt.IsZero() {
-				l.hangupAt = now
-			}
-			if l.destroyedAt.IsZero() {
-				l.destroyedAt = now
-			}
-			if l.hangupCause == "" {
-				l.hangupCause = forceCause
-			}
-		}
-		if remaining > 0 {
-			if c.hangupCause == "" {
-				c.hangupCause = forceCause
-			}
-			// A graceful close with live legs is a forced timeout. Shutdown,
-			// max-duration and node-reconnect keep their explicit reasons.
-			if !forced && !skipHangup && c.endReason != "shutdown" {
-				c.endReason = "timeout"
-			}
-		}
-		if reason, ok := c.forceReason.Load().(string); ok && reason != "" {
-			c.endReason = reason
-			if c.hangupCause == "" {
-				c.hangupCause = "FORCED_CLOSE"
-			}
-		}
+	}
+	if forced {
+		c.endReason = "max_duration"
 		if c.hangupCause == "" {
-			for _, l := range c.legs {
-				if l.hangupCause != "" {
-					c.hangupCause = l.hangupCause
-					break
-				}
+			c.hangupCause = "MAX_LIFETIME"
+		}
+	}
+	remaining := 0
+	for _, l := range c.legs {
+		if !legIsActive(l) {
+			continue
+		}
+		remaining++
+		l.state = LegEnded
+		l.forceClose = !skipHangup
+		if l.hangupAt.IsZero() {
+			l.hangupAt = now
+		}
+		if l.destroyedAt.IsZero() {
+			l.destroyedAt = now
+		}
+		if l.hangupCause == "" {
+			l.hangupCause = forceCause
+		}
+	}
+	if remaining > 0 {
+		if c.hangupCause == "" {
+			c.hangupCause = forceCause
+		}
+		if !forced && !skipHangup && c.endReason != "shutdown" {
+			c.endReason = "timeout"
+		}
+	}
+	if reason != "" {
+		c.endReason = reason
+		if c.hangupCause == "" {
+			c.hangupCause = "FORCED_CLOSE"
+		}
+	}
+	if c.hangupCause == "" {
+		for _, l := range c.legs {
+			if l.hangupCause != "" {
+				c.hangupCause = l.hangupCause
+				break
 			}
 		}
-		if c.endReason == "" {
-			c.endReason = normalizeEndReason(c.hangupCause)
-		}
-		if c.endReason == "" {
-			c.endReason = "normal"
-		}
-		if c.hangupAt.IsZero() {
-			c.hangupAt = now
-		}
-		c.cancel()
-		info := c.buildSnapshot()
-		c.snapshot.Store(info)
-		if c.sink != nil {
-			c.sink.CallClosed(*info)
-		}
-		if c.onClose != nil {
-			c.onClose(c, *info)
-		}
-		c.logger.Debug("call closed",
-			"call_id", c.id(), "node", c.key.Node, "legs", len(c.legs), "reason", c.endReason)
-	})
-}
-
-func (c *Call) publishSnapshot() {
-	info := c.buildSnapshot()
-	c.snapshot.Store(info)
-	if c.sink != nil {
-		c.sink.CallUpdated(*info)
 	}
+	if c.endReason == "" {
+		c.endReason = normalizeEndReason(c.hangupCause)
+	}
+	if c.endReason == "" {
+		c.endReason = "normal"
+	}
+	if c.hangupAt.IsZero() {
+		c.hangupAt = now
+	}
+	return c.buildSnapshot()
 }
 
-func (c *Call) buildSnapshot() *CallInfo {
-	info := &CallInfo{
+func (c *callState) buildSnapshot() CallInfo {
+	info := CallInfo{
 		CallID:         c.key.ID,
 		Node:           c.key.Node,
 		State:          c.state.String(),
@@ -770,7 +665,6 @@ func (c *Call) buildSnapshot() *CallInfo {
 		at := c.hangupAt
 		info.HangupAt = &at
 	}
-
 	info.Legs = make([]LegInfo, 0, len(c.legs))
 	for _, l := range c.legs {
 		li := LegInfo{
@@ -820,20 +714,6 @@ func (c *Call) buildSnapshot() *CallInfo {
 	return info
 }
 
-// Snapshot returns a consistent read-only view of the call. The returned
-// LegDetails slice is copied so callers cannot mutate the stored snapshot.
-func (c *Call) Snapshot() CallInfo {
-	info := c.snapshot.Load()
-	if info == nil {
-		return CallInfo{CallID: c.key.ID, Node: c.key.Node}
-	}
-	out := *info
-	out.Legs = append([]LegInfo(nil), info.Legs...)
-	return out
-}
-
-// normalizeEndReason maps a FreeSWITCH hangup cause to the small, stable set
-// exposed by the API and CDR. The raw cause remains available as hangup_cause.
 func normalizeEndReason(cause string) string {
 	switch strings.ToUpper(strings.TrimSpace(cause)) {
 	case "":

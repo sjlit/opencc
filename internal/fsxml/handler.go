@@ -14,6 +14,10 @@ type Options struct {
 	Enabled      bool
 	AllowAll     bool
 	AllowedCIDRs []string
+	// DialplanGate, when non-nil, rejects new managed dialplan executions while
+	// it returns false. Existing channels are cleaned by node recovery; this
+	// gate prevents new calls from entering opencc during that window.
+	DialplanGate func() bool
 }
 
 type configurationProvider interface {
@@ -21,12 +25,13 @@ type configurationProvider interface {
 }
 
 type Handler struct {
-	logger   *slog.Logger
-	provider Provider
-	enabled  bool
-	allowAll bool
-	restrict bool
-	allowed  []*net.IPNet
+	logger       *slog.Logger
+	provider     Provider
+	enabled      bool
+	allowAll     bool
+	restrict     bool
+	allowed      []*net.IPNet
+	dialplanGate func() bool
 }
 
 func New(logger *slog.Logger, provider Provider, opts Options) *Handler {
@@ -34,10 +39,11 @@ func New(logger *slog.Logger, provider Provider, opts Options) *Handler {
 		logger = slog.Default()
 	}
 	h := &Handler{
-		logger:   logger,
-		provider: provider,
-		enabled:  opts.Enabled,
-		allowAll: opts.AllowAll,
+		logger:       logger,
+		provider:     provider,
+		enabled:      opts.Enabled,
+		allowAll:     opts.AllowAll,
+		dialplanGate: opts.DialplanGate,
 	}
 	for _, raw := range opts.AllowedCIDRs {
 		raw = strings.TrimSpace(raw)
@@ -101,11 +107,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "dialplan provider is not configured", http.StatusServiceUnavailable)
 			return
 		}
+		contextName := strings.TrimSpace(r.FormValue("Hunt-Context"))
+		if h.dialplanGate != nil && !h.dialplanGate() && isManagedContext(contextName) {
+			writeXML(w, []byte(recoveringDialplan(contextName)))
+			return
+		}
 		params := map[string]string{
 			"domain":        domain,
 			"destination":   destination,
 			"user":          user,
-			"context":       r.FormValue("Hunt-Context"),
+			"context":       contextName,
 			"section":       section,
 			"caller_number": firstFormValue(r, "Caller-Caller-ID-Number", "variable_effective_caller_id_number"),
 			"caller_name":   firstFormValue(r, "Caller-Caller-ID-Name", "variable_effective_caller_id_name"),
@@ -211,6 +222,30 @@ func writeXML(w http.ResponseWriter, body []byte) {
 
 const emptyXML = `<?xml version="1.0" encoding="UTF-8"?>
 <document type="freeswitch/xml"></document>`
+
+func isManagedContext(contextName string) bool {
+	switch contextName {
+	case DefaultDialplanContext, OutboundDialplanContext:
+		return true
+	default:
+		return false
+	}
+}
+
+func recoveringDialplan(contextName string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml">
+  <section name="dialplan">
+    <context name="` + contextName + `">
+      <extension name="opencc_recovering">
+        <condition field="destination_number" expression="^.*$">
+          <action application="hangup" data="NORMAL_CLEARING"/>
+        </condition>
+      </extension>
+    </context>
+  </section>
+</document>`
+}
 
 func firstFormValue(r *http.Request, keys ...string) string {
 	for _, key := range keys {

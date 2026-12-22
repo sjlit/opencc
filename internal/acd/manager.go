@@ -76,7 +76,7 @@ type manager struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	calls   *telephony.Manager
-	devices *telephony.DeviceRegistry
+	devices *telephony.DeviceAPI
 	connect *telephony.ConnectManager
 	logger  *slog.Logger
 
@@ -166,7 +166,7 @@ func WithQueueMedia(media QueueMedia) Option {
 
 // NewManager creates the in-memory ACD and starts its actor goroutine. Queue
 // definitions must be seeded with ReloadAll before Enqueue can succeed;
-// agent availability lives in DeviceRegistry, never here.
+// agent availability lives in the telephony Runtime, never here.
 func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephony.ConnectManager, logger *slog.Logger, opts ...Option) Manager {
 	if logger == nil {
 		logger = slog.Default()
@@ -175,7 +175,7 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 		ctx = context.Background()
 	}
 	mgrCtx, cancel := context.WithCancel(ctx)
-	var devices *telephony.DeviceRegistry
+	var devices *telephony.DeviceAPI
 	if calls != nil {
 		devices = calls.Devices()
 	}
@@ -241,6 +241,9 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	}
 	if req.CallKey.ID == "" || req.CallKey.Node == "" || req.CallerLegID == "" {
 		return nil, fmt.Errorf("%w: missing caller", telephony.ErrInvalidArgument)
+	}
+	if m.calls != nil && !m.calls.NodeReady(req.CallKey.Node) {
+		return nil, ErrQueueUnavailable
 	}
 	req.Domain = domain
 	req.QueueName = queueName

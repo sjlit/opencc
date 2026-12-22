@@ -146,3 +146,55 @@ func TestUnknownSection(t *testing.T) {
 		t.Fatalf("unexpected body %s", rec.Body.String())
 	}
 }
+
+func TestDialplanGateHangsUpManagedContextsWhileRecovering(t *testing.T) {
+	gateOpen := false
+	h := New(testLogger(), fakeProvider{}, Options{
+		Enabled:      true,
+		AllowAll:     true,
+		DialplanGate: func() bool { return gateOpen },
+	})
+	rec := postForm(t, h, url.Values{
+		"section":      {"dialplan"},
+		"Hunt-Context": {DefaultDialplanContext},
+		"destination":  {"9999"},
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `application="hangup"`) || !strings.Contains(body, DefaultDialplanContext) {
+		t.Fatalf("expected recovery hangup dialplan, got %s", body)
+	}
+	if strings.Contains(body, "data-domain") {
+		t.Fatalf("provider must not be called while gated: %s", body)
+	}
+
+	// Non-managed contexts still fall through to the provider.
+	rec = postForm(t, h, url.Values{
+		"section":      {"dialplan"},
+		"Hunt-Context": {"public"},
+	}, "")
+	if !strings.Contains(rec.Body.String(), `data-domain=`) {
+		t.Fatalf("non-managed context was unexpectedly gated: %s", rec.Body.String())
+	}
+
+	gateOpen = true
+	rec = postForm(t, h, url.Values{
+		"section":      {"dialplan"},
+		"Hunt-Context": {DefaultDialplanContext},
+	}, "")
+	if !strings.Contains(rec.Body.String(), `data-domain=`) {
+		t.Fatalf("provider was not called after gate opened: %s", rec.Body.String())
+	}
+
+	// Directory lookups remain available while gated (registration sync).
+	rec = postForm(t, h, url.Values{
+		"section": {"directory"},
+		"domain":  {"example.com"},
+		"user":    {"1000"},
+	}, "")
+	if !strings.Contains(rec.Body.String(), `name="example.com"`) {
+		t.Fatalf("directory lookup was gated: %s", rec.Body.String())
+	}
+}

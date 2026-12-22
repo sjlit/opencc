@@ -18,7 +18,7 @@ var (
 )
 
 // Device is the persisted directory configuration for one device number.
-// Runtime registration/ACD state lives in telephony.DeviceRegistry, not here.
+// Runtime registration/ACD state lives in the telephony Runtime, not here.
 type Device struct {
 	Domain         string
 	Number         string

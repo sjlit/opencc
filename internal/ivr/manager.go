@@ -257,7 +257,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		return
 	}
 	node, ok := m.nodes.Get(key.Node)
-	if !ok || !node.Connected() {
+	if !ok || !node.Connected() || (m.calls != nil && !m.calls.NodeReady(key.Node)) {
 		m.failStart(key, park.UniqueID(), "node unavailable")
 		return
 	}

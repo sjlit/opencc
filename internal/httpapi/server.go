@@ -206,6 +206,11 @@ type Deps struct {
 	Recordings      RecordingStore
 	Retention       RetentionStatusProvider
 	ReportService   ReportService
+	// NodeReady reports whether all configured FreeSWITCH nodes completed
+	// clean-slate recovery. Nil means readiness only checks connectivity.
+	NodeReady func() bool
+	// NodeState reports the recovery state of one node for status output.
+	NodeState func(node string) string
 }
 
 type Server struct {
@@ -240,6 +245,8 @@ type Server struct {
 	recordings       RecordingStore
 	retention        RetentionStatusProvider
 	reportService    ReportService
+	nodeReady        func() bool
+	nodeState        func(node string) string
 	recordingTickets *recordingTicketStore
 	auditCh          chan store.AuditLog
 	auditStop        chan struct{}
@@ -291,6 +298,8 @@ func New(deps Deps) *Server {
 		recordings:       deps.Recordings,
 		retention:        deps.Retention,
 		reportService:    deps.ReportService,
+		nodeReady:        deps.NodeReady,
+		nodeState:        deps.NodeState,
 		recordingTickets: newRecordingTicketStore(),
 		loginLimiter:     newRateLimiter(),
 		reportSem:        make(chan struct{}, 4),
@@ -383,6 +392,7 @@ func (s *Server) routes() http.Handler {
 		Enabled:      s.cfg.FSXML.Enabled,
 		AllowAll:     s.cfg.FSXML.AllowAll,
 		AllowedCIDRs: s.cfg.FSXML.AllowedCIDRs,
+		DialplanGate: s.nodeReady,
 	}))
 	public.Handle("POST /internal/sip/registrations", s.edgeAuth(http.HandlerFunc(s.handleEdgeRegistration)))
 	if s.console != nil {

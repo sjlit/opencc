@@ -442,9 +442,13 @@ func (s *Service) simpleControl(ctx context.Context, key CallKey, action string,
 		}
 		switch action {
 		case "hold":
-			s.setHeld(key, leg.LegID, true)
+			if err := call.SetHeldLocked(leg.LegID, true); err != nil {
+				s.logger.Debug("set held event failed", "call_id", key.ID, "leg_id", leg.LegID, "error", err)
+			}
 		case "unhold":
-			s.setHeld(key, leg.LegID, false)
+			if err := call.SetHeldLocked(leg.LegID, false); err != nil {
+				s.logger.Debug("set held event failed", "call_id", key.ID, "leg_id", leg.LegID, "error", err)
+			}
 		}
 		s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg_id", leg.LegID)
 		return nil
@@ -502,7 +506,7 @@ func (s *Service) node(domain, name string) (*esl.Client, error) {
 			return nil, fmt.Errorf("%w: domain %s is not served by node %s", ErrNodeUnavailable, domain, name)
 		}
 		node, ok := s.nodes.Get(name)
-		if !ok || !node.Connected() {
+		if !ok || !node.Connected() || (s.calls != nil && !s.calls.NodeReady(name)) {
 			return nil, ErrNodeUnavailable
 		}
 		return node, nil
@@ -525,6 +529,9 @@ func (s *Service) node(domain, name string) (*esl.Client, error) {
 			if _, ok := allowedSet[stats.Name]; !ok {
 				continue
 			}
+		}
+		if s.calls != nil && !s.calls.NodeReady(stats.Name) {
+			continue
 		}
 		node, ok := s.nodes.Get(stats.Name)
 		if !ok {

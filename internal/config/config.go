@@ -91,36 +91,14 @@ type Node struct {
 func (n Node) IsEnabled() bool { return n.Enabled == nil || *n.Enabled }
 
 type FreeSWITCH struct {
-	EventBuffer      int             `yaml:"event_buffer"`
-	WriterPool       int             `yaml:"writer_pool"`
-	CommandTimeout   Duration        `yaml:"command_timeout"`
-	HeartbeatTimeout Duration        `yaml:"heartbeat_timeout"`
-	ReconnectMin     Duration        `yaml:"reconnect_min"`
-	ReconnectMax     Duration        `yaml:"reconnect_max"`
-	AllowNoNodes     bool            `yaml:"allow_no_nodes"`
-	Reconnect        ReconnectConfig `yaml:"reconnect"`
-	Nodes            []Node          `yaml:"nodes"`
-}
-
-const (
-	// OrphanPolicyAlert only logs channels that were created while opencc was
-	// disconnected and are not tracked by any local Call.
-	OrphanPolicyAlert = "alert"
-	// OrphanPolicyHangup actively hangs up those orphan channels.
-	OrphanPolicyHangup = "hangup"
-	// OrphanPolicyIgnore disables even the warning log.
-	OrphanPolicyIgnore = "ignore"
-)
-
-// ReconnectConfig controls the cleanup performed after an ESL reader
-// reconnects. An orphan channel is one that was created while opencc was
-// disconnected and has no local Call/leg. The default is alert-only; call
-// centers that prefer a clean node after a FreeSWITCH restart can set
-// orphan_policy=hangup.
-type ReconnectConfig struct {
-	OrphanPolicy   string   `yaml:"orphan_policy"`
-	OrphanLookback Duration `yaml:"orphan_lookback"`
-	OrphanSettle   Duration `yaml:"orphan_settle"`
+	EventBuffer      int      `yaml:"event_buffer"`
+	WriterPool       int      `yaml:"writer_pool"`
+	CommandTimeout   Duration `yaml:"command_timeout"`
+	HeartbeatTimeout Duration `yaml:"heartbeat_timeout"`
+	ReconnectMin     Duration `yaml:"reconnect_min"`
+	ReconnectMax     Duration `yaml:"reconnect_max"`
+	AllowNoNodes     bool     `yaml:"allow_no_nodes"`
+	Nodes            []Node   `yaml:"nodes"`
 }
 
 type Telephony struct {
@@ -128,8 +106,6 @@ type Telephony struct {
 	Domains            []Domain `yaml:"domains"`
 	PrimaryHangupGrace Duration `yaml:"primary_hangup_grace"`
 	MaxCallDuration    Duration `yaml:"max_call_duration"`
-	ReconcileInterval  Duration `yaml:"reconcile_interval"`
-	ReconcileGrace     Duration `yaml:"reconcile_grace"`
 	// RequireRegistration controls whether ACD availability requires a live SIP
 	// registration. When nil, registration is required (the safe default for a
 	// call center); static-endpoint deployments can opt out.
@@ -334,18 +310,11 @@ func Default() *Config {
 			HeartbeatTimeout: Duration{60 * time.Second},
 			ReconnectMin:     Duration{time.Second},
 			ReconnectMax:     Duration{10 * time.Second},
-			Reconnect: ReconnectConfig{
-				OrphanPolicy:   OrphanPolicyAlert,
-				OrphanLookback: Duration{5 * time.Second},
-				OrphanSettle:   Duration{2 * time.Second},
-			},
 		},
 		Telephony: Telephony{
 			DefaultDomain:      "default",
 			PrimaryHangupGrace: Duration{30 * time.Second},
 			MaxCallDuration:    Duration{24 * time.Hour},
-			ReconcileInterval:  Duration{30 * time.Second},
-			ReconcileGrace:     Duration{30 * time.Second},
 		},
 		CDR: CDR{
 			StaleAfter:           Duration{2 * time.Hour},
@@ -536,38 +505,8 @@ func (c *Config) Validate() error {
 	if c.FreeSWITCH.ReconnectMax.Duration < c.FreeSWITCH.ReconnectMin.Duration {
 		c.FreeSWITCH.ReconnectMax = c.FreeSWITCH.ReconnectMin
 	}
-	switch strings.ToLower(strings.TrimSpace(c.FreeSWITCH.Reconnect.OrphanPolicy)) {
-	case "", OrphanPolicyAlert:
-		c.FreeSWITCH.Reconnect.OrphanPolicy = OrphanPolicyAlert
-	case OrphanPolicyHangup:
-		c.FreeSWITCH.Reconnect.OrphanPolicy = OrphanPolicyHangup
-	case OrphanPolicyIgnore:
-		c.FreeSWITCH.Reconnect.OrphanPolicy = OrphanPolicyIgnore
-	default:
-		return fmt.Errorf("freeswitch.reconnect.orphan_policy must be one of alert/hangup/ignore")
-	}
-	if c.FreeSWITCH.Reconnect.OrphanLookback.Duration < 0 {
-		return fmt.Errorf("freeswitch.reconnect.orphan_lookback must not be negative")
-	}
-	if c.FreeSWITCH.Reconnect.OrphanSettle.Duration < 0 {
-		return fmt.Errorf("freeswitch.reconnect.orphan_settle must not be negative")
-	}
-	if c.FreeSWITCH.Reconnect.OrphanLookback.Duration == 0 {
-		c.FreeSWITCH.Reconnect.OrphanLookback = Duration{5 * time.Second}
-	}
-	if c.FreeSWITCH.Reconnect.OrphanSettle.Duration == 0 {
-		c.FreeSWITCH.Reconnect.OrphanSettle = Duration{2 * time.Second}
-	}
-	// ChannelInfo.CreatedEpoch is second-precision. A settle shorter than one
-	// second can make a channel created after reconnect look like it was
-	// created before the cutoff. Keep the cleanup window conservative.
-	if c.FreeSWITCH.Reconnect.OrphanSettle.Duration < time.Second {
-		return fmt.Errorf("freeswitch.reconnect.orphan_settle must be at least 1s")
-	}
 	if c.Telephony.PrimaryHangupGrace.Duration < 0 ||
-		c.Telephony.MaxCallDuration.Duration < 0 ||
-		c.Telephony.ReconcileInterval.Duration < 0 ||
-		c.Telephony.ReconcileGrace.Duration < 0 {
+		c.Telephony.MaxCallDuration.Duration < 0 {
 		return fmt.Errorf("telephony durations must not be negative")
 	}
 	if c.ACD.MaxWaitingCallsPerDomain < 0 {

@@ -62,7 +62,7 @@ type ConnectRequest struct {
 	ConnectID string
 	Vars      map[string]string
 	// PreReserved means the caller already reserved the target device in
-	// DeviceRegistry (ACD does this atomically with agent selection). Connect
+	// Runtime state (ACD does this atomically with agent selection). Connect
 	// must not create a second reservation.
 	PreReserved bool
 	// PrepareBridge runs after the target answers/parks and before
@@ -207,7 +207,7 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		return ConnectResult{}, fmt.Errorf("%w: connect timeout must be <= %s", ErrInvalidArgument, MaxConnectTimeout)
 	}
 	node, ok := m.nodes.Get(req.CallKey.Node)
-	if !ok || !node.Connected() {
+	if !ok || !node.Connected() || (m.calls != nil && !m.calls.NodeReady(req.CallKey.Node)) {
 		return ConnectResult{}, ErrNodeUnavailable
 	}
 	vars, err := connectVars(req.Vars)

@@ -52,12 +52,12 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 
 | 状态 | 所有者 | 访问方式 |
 |---|---|---|
-| Call / Leg | Call Actor | 只通过事件/命令消息 |
+| Call / Leg | Runtime Manager | 单状态锁内原子提交，对外发布不可变快照 |
 | Call 元数据快照 | Call | `atomic.Pointer` 发布的不可变快照 |
 | ESL reader | Node Client | 单读循环 |
 | ESL writer | Node Writer Pool | 命令完成后归还 |
 | HTTP 请求 | handler | 只读快照，不修改 Call 内部状态 |
-| 设备/坐席运行时（含分机 ↔ 活跃 Call、SIP 注册） | DeviceRegistry | 同一把锁下的呼叫占用、预留、坐席状态、assignment、SIP 注册和统计 |
+| 设备/坐席运行时（含分机 ↔ 活跃 Call、SIP 注册） | Runtime Manager | 与 Call/Leg 在同一状态事务内更新占用、预留、坐席状态、assignment 和统计 |
 | CDR | cdr.Writer | 非阻塞快照队列 + 批量 upsert |
 | 配置 / CDR 存储 | MySQL / PostgreSQL | 通过 GORM store 访问 |
 
@@ -135,7 +135,7 @@ NodeManager (fan-in)
 telephony.Manager
   │ resolve call_id
   ▼
-Call Actor mailbox
+Runtime Manager（单状态锁）
   │
   ├─ CHANNEL_CREATE → ringing
   ├─ CHANNEL_ANSWER → answered
@@ -156,7 +156,7 @@ Call Actor mailbox
 ```text
 ACD offer 成功 ──► CallAssignedSink ──┐
 CallInfo 快照 ──► CallEventSink ──────┤
-DeviceRegistry/用户目录 ──► AgentStateWatcher ──┤──► events.Broker ──► push.Hub
+Runtime/用户目录 ──► AgentStateWatcher ──┤──► events.Broker ──► push.Hub
 ACD 等待队列 ──► QueueWaitingWatcher ──────────┘                       │
                                                                        ▼
                                                       动态订阅、过滤、快照/增量聚合
@@ -173,7 +173,7 @@ ACD 等待队列 ──► QueueWaitingWatcher ──────────┘
   `GET /api/v1/events/ws?ticket=...` 升级 WebSocket。浏览器握手不携带 Bearer，
   所以 WS 路径在 JWT 中间件中放行、由 handler 校验 ticket。
 - 事件无持久化、无回放；慢客户端（每连接 256 帧有界队列溢出）直接断开，不阻塞
-  Call/ACD Actor。断线或服务重启后客户端重新订阅并获取快照。
+  Runtime/ACD Actor。断线或服务重启后客户端重新订阅并获取快照。
 - 推送模块是单实例内存实现，不改变 `docs/deployment-boundaries.md` 的单 opencc
   部署边界；多实例共享推送状态不在当前支持范围内。
 
@@ -217,7 +217,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 同一分机号可以在不同 domain 下同时存在。
 
 - `sofia::register` / `sofia::unregister` / `sofia::expire` 在 `Manager` 里先于
-  call-id 路由处理，写入 `DeviceRegistry`；分机查询接口返回 `registration`
+  call-id 路由处理，写入 Runtime 状态；分机查询接口返回 `registration`
   快照，过期注册在读取时惰性清理；
 - ESL 重连后 `App` 会重新执行一次该节点的 `show registrations as json`，补齐
   丢失的注册并按查询结果清理陈旧条目；查询失败时不做任何清理，按
@@ -230,7 +230,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   `Call-Direction`；leg 级方向仍保留 FreeSWITCH 原始方向；
 - 动态 directory 为 devices 注入 `cc_device_number`，remote-register trunk
   不注入，避免把网关当成受管分机；
-- `DeviceRegistry` 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
+- Runtime 保存 `{domain, extension} -> {call_key, leg_ids, anchor_leg_id}`，
   由 Manager 在 `CHANNEL_CREATE/ANSWER/BRIDGE/HANGUP/DESTROY` 时更新；leg
   映射使用 `{node, leg_uuid}`，避免不同节点的同名 UUID 冲突；
 - `Call` 关闭时按 `CallKey` 兜底释放所有分机绑定；
@@ -278,9 +278,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - `internal/telephony/types`：`CallKey` / `CallInfo` / `LegInfo` / 状态、公共错误
   和 SIP 校验规则；
 - `internal/telephony/domain`：`DomainRouter`、domain 归一化和事件 domain 解析；
-- `internal/telephony/registry`：`DeviceRegistry` / `DeviceRegistry`、分机占用、
-  预留、坐席状态和 SIP 注册；
-- `internal/telephony/call`：Call actor、`Manager`、事件路由和 CDR 快照；
+- `internal/telephony/runtime`：`Manager` 单状态所有者，统一持有 Call/Leg、设备绑定/预留、坐席状态、assignment 和 SIP 注册；
+- `internal/telephony/registry`：Runtime 内部使用的设备/坐席状态实现，不再对外暴露写入口；
 - `internal/telephony/control`：`Service`、`ExtensionService`、`ConnectManager`；
 - `internal/telephony/monitor`：监控会话、DTMF 模式和 supervisor 生命周期；
 - `internal/telephony/recording`：坐席 bridge 录音、`uuid_record` 生命周期和
@@ -293,10 +292,9 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 
 ## ACD
 
-设备运行时状态只有一个 owner：`telephony.DeviceRegistry`（由
-`DeviceRegistry` 扩展而来）。ACD 不再保存第二份坐席状态：
+设备运行时状态只有一个 owner：`telephony.Manager` 的 Runtime 状态（内部使用 registry 状态实现）。ACD 不再保存第二份坐席状态：
 
-- `DeviceRegistry` 同时维护呼叫占用/预留、坐席登录/暂停、当前队列分配、
+- Runtime 同时维护呼叫占用/预留、坐席登录/暂停、当前队列分配、
   话后处理截止时间和坐席统计；
 - 呼叫状态由 telephony 事件路径写入，ACD 只读；
 - 坐席登录/暂停由 telephony 的坐席接口写入，呼叫路径只读；
@@ -346,7 +344,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 `agent.state`（坐席状态），不要把它们压成一个枚举。
 
 `devices` 表只保存设备配置（domain、extension、display_name、enabled 等），
-不再保存运行时 `status`；运行时状态只存在 `DeviceRegistry`。如果以后需要
+不再保存运行时 `status`；运行时状态只存在 Runtime Manager。如果以后需要
 重启恢复坐席登录状态，应新增 session/audit 表，并以 registry 为实时权威，
 不能反过来让 DB 状态参与路由。
 
@@ -409,7 +407,7 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 
 ## CDR
 
-Call Actor 每次发布快照时通过 `CallSink` 非阻塞投递一份 `CallInfo`。`cdr.Writer`
+Runtime 每次提交 Call 状态后通过 `CallSink` 非阻塞投递一份 `CallInfo`。`cdr.Writer`
 按 `{node, call_uuid}` 合并同一通话的最新快照，批量 upsert `cdr_calls` 和
 `cdr_legs`；写失败时保留未成功的记录并退避重试，不阻塞 Call 关闭。
 `cdr.writer` 可调整队列长度、批量大小、flush 间隔、写超时、待写上限和单次
@@ -422,17 +420,17 @@ flush 记录数；省略时使用内置默认值。ACD 的排队生命周期由�
 ```text
 停止事件接入
   → 关闭 Monitor / Recording / Flow / ACD / Connect
-  → 关闭所有 Call Actor（此时 ESL 节点仍然连接，forceHangup 才能生效）
+  → 关闭 Runtime 中所有 Call（此时 ESL 节点仍然连接，forceHangup 才能生效）
   → 关闭 ESL 节点
   → 刷新 CDR
   → 排空审计队列（带超时）
   → 关闭数据库
 ```
 
-关闭过程中的等待都有上限：后台循环 5s、Call Actor 与 forceHangup 10s、
+关闭过程中的等待都有上限：后台循环 5s、Runtime 与 forceHangup 10s、
 审计排空 5s。超时只记录告警，不阻塞进程退出。
 
-注意：这是进程退出的清理顺序，不是优雅下线。Call Actor 关闭时仍活跃的 leg 会
+注意：这是进程退出的清理顺序，不是优雅下线。Runtime 关闭时仍活跃的 leg 会
 被标记 `force_close` 并挂断，因此重启会中断正在进行的通话；启动时也不会接管
 FreeSWITCH 上已有的通话。当前只支持维护窗口重启，详见
 `docs/deployment-boundaries.md`。
@@ -517,7 +515,7 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 
 ```text
 Manager
-  ├─ Call Actor       通话状态
+  ├─ Runtime Manager  通话状态
   └─ CallEventSink group
        ├─ ivr.Manager ──▶ FlowActor（每个 Call 一个）
        └─ ConnectManager（originate + bridge）
@@ -528,7 +526,7 @@ Manager
 - 节点通过 `Session` 端口执行播放、收号、挂断和等待通话事件，FreeSWITCH 应用
   细节集中在 ESL adapter；`queue`/`transfer` 成功可以继续连线（例如
   `wait_bridge_end` 后做满意度），没有出边则以 `handed_off` 结束 run；
-- FlowActor 独立于 Call Actor，Call Actor 不执行媒介应用；
+- FlowActor 独立于 Runtime Manager，Runtime 不执行媒介应用；
 - 节点类型在 `internal/ivr` 里各自注册（`kind_*.go`）：参数、结果和执行放在
   一起，编译和运行都从注册表取；
 - 发布和加载共用 `Compile`：解码每个节点的参数，按节点能产生的结果检查每条
@@ -582,26 +580,22 @@ Manager
 
 ## 失败处理
 
-- ESL reader 断开：进入重连，不立即销毁 Call；
+- ESL reader 断开：进入重连；节点进入 `recovering`，不继续使用旧状态；
 - ESL 心跳超时：主动断开 reader 并重连，避免半开 TCP 连接长期假死；
   `freeswitch.heartbeat_timeout` 控制超时，设为 0 关闭 watchdog；
 - 命令超时：丢弃并重建 writer 连接；命令 deadline 取调用方 deadline 和
   `freeswitch.command_timeout` 的较小值；
+- 事件提交：Runtime Manager 在单状态锁内原子提交 Call/Leg、设备绑定和坐席 assignment，再通知 sink；不再有每 Call Actor inbox 和事件丢弃路径。提交失败或设备绑定冲突会触发节点恢复；
 - 只有 `CHANNEL_CREATE` 能创建 Call；迟到事件不会创建僵尸 Call；
-- 周期对账：每 `telephony.reconcile_interval` 查询一次节点上的
-  `show channels`，本地存在但远端已不存在的 leg 会被合成 DESTROY；
-  查询失败或解析失败时不做任何清理；
-- ESL 重连对账：reader 重连后立即查询一次 `show channels`，绕过
-  `reconcile_grace` 强制关闭重连前创建、远端已不存在的 Call，原因记为
-  `NODE_RECONNECT`，不会向重启后的 FreeSWITCH 发送 `uuid_kill`；
-- ESL 重连孤儿清理：断线窗口内创建、且本地没有任何 leg 引用的 channel 由
-  `freeswitch.reconnect.orphan_policy` 处理；`hangup` 会以
-  `ORPHAN_RECOVERY` 挂断，重连后新建的通道不会被误杀；
-- ESL 重连不重建状态：只做通道存在性对账和孤儿清理，不回放断线期间的
-  `CHANNEL_ANSWER` / `CHANNEL_BRIDGE` / `CHANNEL_UNBRIDGE` / hold 事件；
-  存活通话的本地状态可能滞后到下一个事件；
-- 启动不接管存量通话：启动阶段只同步 SIP 注册；崩溃重启后 FreeSWITCH 上的
-  存量通话处于 opencc 失管状态；
+- 节点恢复采用 clean-slate 策略：启动、ESL 重连、事件入口异常或节点断开时，
+  节点进入 `recovering`，关闭本地 Call、释放设备/ACD 状态，挂断该节点上的
+  所有 channel，等待连续静默窗口为空并重新同步 SIP 注册后才切回 `ready`；
+- 恢复期间 `/readyz` 返回 `503 NODE_RECOVERING`，`/fs/xml` 管理的 dialplan
+  返回挂断，控制命令和 ACD 分配被拒绝；
+- 不重建断线期间的 `CHANNEL_ANSWER` / `CHANNEL_BRIDGE` / `CHANNEL_UNBRIDGE` /
+  hold 状态；无法证明状态连续的通话直接挂断；
+- 启动不接管存量通话：启动阶段先挂断存量通道，再把遗留未完成 CDR/queue
+  attempt 标记为 `interrupted`；
 - primary leg HANGUP_COMPLETE 后 Call 进入 ending；所有 leg 结束后关闭，
   `telephony.primary_hangup_grace` 内没有 DESTROY 则兜底关闭；
 - 通话超过 `telephony.max_call_duration` 后强制关闭，end reason 为
@@ -642,7 +636,7 @@ Manager
   app 内的 `recordingMetaWriter` 有界队列异步写入 `recordings` 表（失败重试、
   重启时把遗留 `recording` 标记 `interrupted`）；HTTP 层提供元数据、短期票据、
   `http.ServeContent` 流（Range/下载）和审计，路径限制在 `recording.root` 内；
-- 报表：`internal/reports` 的 `Collector` 以采样间隔读取 `DeviceRegistry.Agents`
+- 报表：`internal/reports` 的 `Collector` 以采样间隔读取 Runtime `Agents`
   并归类（logged_out/idle/unavailable/paused/ringing/talking/wrap_up），区间写入
   `agent_state_intervals` 并在启动时关闭遗留 open 行；`Service` 从 CDR 与状态
   区间实时聚合话务/队列/坐席报表，时间桶按请求时区在 Go 内切分，支持 CSV 导出；

@@ -1,0 +1,289 @@
+package runtime
+
+import "time"
+
+// DeviceAPI is the device/agent state surface exposed by Manager. Every method
+// takes the Manager state lock, so callers cannot mutate device or agent state
+// outside the single runtime transaction boundary.
+type DeviceAPI struct {
+	m *Manager
+}
+
+func (d *DeviceAPI) SetRequireRegistration(required bool) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.SetRequireRegistration(required)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) RegistrationRequired() bool {
+	if d == nil || d.m == nil {
+		return false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.RegistrationRequired()
+}
+
+func (d *DeviceAPI) Registration(domain, number string) (Registration, bool) {
+	if d == nil || d.m == nil {
+		return Registration{}, false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.Registration(domain, number)
+}
+
+func (d *DeviceAPI) SetRegistration(domain, number string, reg Registration) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.SetRegistration(domain, number, reg)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) SetRegistrationFromSync(domain, number string, reg Registration, queryStarted time.Time) bool {
+	if d == nil || d.m == nil {
+		return false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.SetRegistrationFromSync(domain, number, reg, queryStarted)
+}
+
+func (d *DeviceAPI) ClearRegistration(domain, number string) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.ClearRegistration(domain, number)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) ReconcileNodeRegistrations(registrar string, seen map[DeviceKey]struct{}, startedAt time.Time) int {
+	if d == nil || d.m == nil {
+		return 0
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.ReconcileNodeRegistrations(registrar, seen, startedAt)
+}
+
+func (d *DeviceAPI) ClearNodeRegistrations(node string) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.ClearNodeRegistrations(node)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) ClearAllRegistrations() {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.ClearAllRegistrations()
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) SweepExpiredRegistrations(now time.Time) int {
+	if d == nil || d.m == nil {
+		return 0
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.SweepExpiredRegistrations(now)
+}
+
+func (d *DeviceAPI) AgentLogin(domain string, userID uint64, deviceNumber string) (AgentView, error) {
+	if d == nil || d.m == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AgentLogin(domain, userID, deviceNumber)
+}
+
+func (d *DeviceAPI) AgentLogout(domain string, userID uint64) (AgentView, error) {
+	if d == nil || d.m == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AgentLogout(domain, userID)
+}
+
+func (d *DeviceAPI) AgentPause(domain string, userID uint64, reason string) (AgentView, error) {
+	if d == nil || d.m == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AgentPause(domain, userID, reason)
+}
+
+func (d *DeviceAPI) AgentResume(domain string, userID uint64) (AgentView, error) {
+	if d == nil || d.m == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AgentResume(domain, userID)
+}
+
+func (d *DeviceAPI) DisableAgentACD(domain string, userID uint64) bool {
+	if d == nil || d.m == nil {
+		return false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.DisableAgentACD(domain, userID)
+}
+
+func (d *DeviceAPI) RestoreAgentACD(domain string, userID uint64) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.RestoreAgentACD(domain, userID)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) AgentInfo(domain string, userID uint64) (AgentView, bool) {
+	if d == nil || d.m == nil {
+		return AgentView{}, false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AgentInfo(domain, userID)
+}
+
+func (d *DeviceAPI) Agents(domain string) []AgentView {
+	if d == nil || d.m == nil {
+		return nil
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.Agents(domain)
+}
+
+func (d *DeviceAPI) AgentAvailable(domain string, userID uint64, node string) bool {
+	if d == nil || d.m == nil {
+		return false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AgentAvailable(domain, userID, node)
+}
+
+func (d *DeviceAPI) AvailableIdle(domain string, userIDs []uint64, node string) map[uint64]time.Time {
+	if d == nil || d.m == nil {
+		return nil
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.AvailableIdle(domain, userIDs, node)
+}
+
+func (d *DeviceAPI) TryAcquireForACD(domain string, userID uint64, req AcquireRequest) (AgentView, error) {
+	if d == nil || d.m == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.TryAcquireForACD(domain, userID, req)
+}
+
+func (d *DeviceAPI) MarkConnected(domain string, userID uint64, callKey CallKey) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.MarkConnected(domain, userID, callKey)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) SetConnectID(domain string, userID uint64, callKey CallKey, connectID string) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.SetConnectID(domain, userID, callKey, connectID)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) MarkLegAnswered(node, legID string) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.MarkLegAnswered(node, legID)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) MarkLegConnected(node string, legIDs ...string) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.MarkLegConnected(node, legIDs...)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) ReleaseOffer(domain string, userID uint64, callKey CallKey, cooldown time.Duration, missed bool) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.mu.Lock()
+	d.m.devices.ReleaseOffer(domain, userID, callKey, cooldown, missed)
+	d.m.mu.Unlock()
+}
+
+func (d *DeviceAPI) UserByDevice(domain, number string) (DeviceUser, bool) {
+	if d == nil || d.m == nil {
+		return DeviceUser{}, false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.UserByDevice(domain, number)
+}
+
+func (d *DeviceAPI) DeviceByUser(domain string, userID uint64) (string, bool) {
+	if d == nil || d.m == nil {
+		return "", false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.DeviceByUser(domain, userID)
+}
+
+func (d *DeviceAPI) DeviceInfo(domain, number string) (DeviceInfo, bool) {
+	if d == nil || d.m == nil {
+		return DeviceInfo{}, false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.DeviceInfo(domain, number)
+}
+
+func (d *DeviceAPI) Get(domain, number string) (DeviceBinding, bool) {
+	if d == nil || d.m == nil {
+		return DeviceBinding{}, false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.Get(domain, number)
+}
+
+func (d *DeviceAPI) Busy(domain, number string) bool {
+	if d == nil || d.m == nil {
+		return false
+	}
+	d.m.mu.Lock()
+	defer d.m.mu.Unlock()
+	return d.m.devices.Busy(domain, number)
+}

@@ -1,13 +1,13 @@
 package recording
 
 import (
-	"github.com/sjlit/opencc/internal/telephony/call"
+	"github.com/sjlit/opencc/internal/telephony/runtime"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type (
-	CallManager   = call.Manager
-	Call          = call.Call
+	CallManager   = runtime.Manager
+	Call          = runtime.Call
 	CallKey       = types.CallKey
 	LegKey        = types.LegKey
 	CallInfo      = types.CallInfo

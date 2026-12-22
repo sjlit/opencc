@@ -1,15 +1,15 @@
 package monitor
 
 import (
-	"github.com/sjlit/opencc/internal/telephony/call"
 	"github.com/sjlit/opencc/internal/telephony/domain"
 	"github.com/sjlit/opencc/internal/telephony/registry"
+	"github.com/sjlit/opencc/internal/telephony/runtime"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type (
-	Manager = call.Manager
-	Call    = call.Call
+	Manager = runtime.Manager
+	Call    = runtime.Call
 
 	CallKey       = types.CallKey
 	LegKey        = types.LegKey

@@ -339,7 +339,9 @@ func (s *Service) HoldDevice(ctx context.Context, domain, number string) (Device
 		if _, err := node.API(ctx, "uuid_hold "+leg.LegID); err != nil {
 			return fmt.Errorf("hold: %w", err)
 		}
-		s.setHeld(binding.CallKey, leg.LegID, true)
+		if err := call.SetHeldLocked(leg.LegID, true); err != nil {
+			s.logger.Debug("set held event failed", "call_id", binding.CallKey.ID, "leg_id", leg.LegID, "error", err)
+		}
 		s.logger.Info("device hold requested", "device_number", binding.DeviceNumber, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg_id", leg.LegID)
 		return nil
 	})
@@ -365,7 +367,9 @@ func (s *Service) UnholdDevice(ctx context.Context, domain, number string) (Devi
 		if _, err := node.API(ctx, "uuid_hold off "+leg.LegID); err != nil {
 			return fmt.Errorf("unhold: %w", err)
 		}
-		s.setHeld(binding.CallKey, leg.LegID, false)
+		if err := call.SetHeldLocked(leg.LegID, false); err != nil {
+			s.logger.Debug("set held event failed", "call_id", binding.CallKey.ID, "leg_id", leg.LegID, "error", err)
+		}
 		s.logger.Info("device unhold requested", "device_number", binding.DeviceNumber, "domain", binding.Domain, "call_id", binding.CallKey.ID, "node", binding.CallKey.Node, "leg_id", leg.LegID)
 		return nil
 	})
@@ -413,17 +417,6 @@ func (s *Service) deviceSimpleControl(ctx context.Context, domain, number, actio
 		return DeviceResult{}, err
 	}
 	return resultFromBinding(binding), nil
-}
-
-func (s *Service) setHeld(key CallKey, legID string, held bool) {
-	if s.calls == nil {
-		return
-	}
-	if call, ok := s.calls.Get(key); ok {
-		if err := call.SetHeld(legID, held); err != nil {
-			s.logger.Debug("set held event failed", "call_id", key.ID, "leg_id", legID, "error", err)
-		}
-	}
 }
 
 func (s *Service) resolveDevice(domain, number string) (DeviceBinding, *esl.Client, *Call, error) {

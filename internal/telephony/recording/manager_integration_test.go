@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
-	"github.com/sjlit/opencc/internal/telephony/call"
+	"github.com/sjlit/opencc/internal/telephony/runtime"
 )
 
 func TestManagerStartsAndStopsRecording(t *testing.T) {
@@ -43,7 +43,7 @@ func TestManagerStartsAndStopsRecording(t *testing.T) {
 	}
 	t.Cleanup(nodes.Close)
 
-	calls := call.NewManager(ctx, logger, call.ManagerOptions{DefaultDomain: "example.com"})
+	calls := runtime.NewManager(ctx, logger, runtime.ManagerOptions{DefaultDomain: "example.com"})
 	manager := NewManager(calls, nodes, logger, Options{Enabled: true, Root: t.TempDir()})
 	calls.AddEventSink(manager)
 	t.Cleanup(func() {
@@ -128,7 +128,7 @@ func waitForCommand(
 	t.Fatalf("command %q not observed", prefix)
 }
 
-func waitForSnapshot(t *testing.T, calls *call.Manager, legID string, want bool) {
+func waitForSnapshot(t *testing.T, calls *runtime.Manager, legID string, want bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

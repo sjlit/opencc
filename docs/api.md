@@ -254,15 +254,16 @@ GET /healthz
 GET /readyz
 ```
 
-`/readyz` 检查数据库连接和至少一个 FreeSWITCH ESL 节点。它不代表：
+`/readyz` 检查数据库连接、至少一个 FreeSWITCH ESL 节点，以及所有配置节点已完成
+clean-slate 恢复（恢复中返回 `503 NODE_RECOVERING`）。它不代表：
 
 - 某个 domain 对应的所有节点都可用；
 - 配置快照不是 stale；
 - CDR / 审计 writer 没有积压；
 - edge 模式下注册状态完整。
 
-当前只支持维护窗口重启，不提供优雅下线，也不接管启动前已存在的通话；
-部署边界见 `docs/deployment-boundaries.md`。
+当前只支持维护窗口重启，不提供优雅下线；启动或 ESL 重连时会先挂断存量通道
+再开放节点，不接管旧通话。部署边界见 `docs/deployment-boundaries.md`。
 
 ## 内部注册推送（SIP edge / Kamailio）
 
@@ -383,7 +384,7 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 ## 设备 / directory
 
 设备配置存数据库 `devices` 表，`/fs/xml` 的 `directory` 从这里生成。
-运行时注册/坐席状态不在这里，仍由 `DeviceRegistry` 维护。
+运行时注册/坐席状态不在这里，由 telephony Runtime 维护。
 
 ```http
 GET    /api/v1/devices

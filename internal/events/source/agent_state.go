@@ -20,7 +20,7 @@ const (
 )
 
 // AgentViewSource is the runtime registry surface needed by the watcher.
-// *telephony.DeviceRegistry implements it through Agents(domain).
+// *telephony.DeviceAPI implements it through Agents(domain).
 type AgentViewSource interface {
 	Agents(domain string) []telephony.AgentView
 }
@@ -49,7 +49,7 @@ type AgentStateWatcherOptions struct {
 //
 // Polling deliberately covers time-derived transitions (wrap-up expiry,
 // cooldown eligibility, SIP registration expiry) without instrumenting every
-// DeviceRegistry mutation path.
+// Runtime mutation path.
 type AgentStateWatcher struct {
 	domains          []string
 	views            AgentViewSource

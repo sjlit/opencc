@@ -43,6 +43,10 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if s.nodeReady != nil && !s.nodeReady() {
+		writeRawJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "NODE_RECOVERING", "message": "freeswitch node recovery is in progress"})
+		return
+	}
 	writeRawJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
@@ -56,13 +60,18 @@ func (s *Server) handleSystemNodes(w http.ResponseWriter, _ *http.Request) {
 	type nodeSummary struct {
 		Name      string `json:"name"`
 		Connected bool   `json:"connected"`
+		State     string `json:"state,omitempty"`
 	}
 	summaries := []nodeSummary{}
 	if s.nodes != nil {
 		stats := s.nodes.Stats()
 		sort.Slice(stats, func(i, j int) bool { return stats[i].Name < stats[j].Name })
 		for _, stat := range stats {
-			summaries = append(summaries, nodeSummary{Name: stat.Name, Connected: stat.Connected})
+			summary := nodeSummary{Name: stat.Name, Connected: stat.Connected}
+			if s.nodeState != nil {
+				summary.State = s.nodeState(stat.Name)
+			}
+			summaries = append(summaries, summary)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": summaries})

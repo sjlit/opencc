@@ -5,7 +5,6 @@ import (
 	"log/slog"
 
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony/call"
 	"github.com/sjlit/opencc/internal/telephony/control"
 	"github.com/sjlit/opencc/internal/telephony/domain"
 	"github.com/sjlit/opencc/internal/telephony/edge"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjlit/opencc/internal/telephony/monitor"
 	"github.com/sjlit/opencc/internal/telephony/recording"
 	"github.com/sjlit/opencc/internal/telephony/registry"
+	"github.com/sjlit/opencc/internal/telephony/runtime"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
 
@@ -32,14 +32,14 @@ type (
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
 
-	DeviceState    = registry.DeviceState
-	DeviceKey      = registry.DeviceKey
-	DeviceCall     = registry.DeviceCall
-	DeviceUser     = registry.DeviceUser
-	Registration   = registry.Registration
-	DeviceInfo     = registry.DeviceInfo
-	DeviceBinding  = registry.DeviceBinding
-	DeviceRegistry = registry.DeviceRegistry
+	DeviceState   = registry.DeviceState
+	DeviceKey     = registry.DeviceKey
+	DeviceCall    = registry.DeviceCall
+	DeviceUser    = registry.DeviceUser
+	Registration  = registry.Registration
+	DeviceInfo    = registry.DeviceInfo
+	DeviceBinding = registry.DeviceBinding
+	DeviceAPI     = runtime.DeviceAPI
 
 	AcdState          = registry.AcdState
 	AcdStats          = registry.AcdStats
@@ -53,10 +53,9 @@ type (
 	EdgeConfig  = edge.Config
 	EdgeHeaders = edge.HeaderNames
 
-	Manager          = call.Manager
-	ManagerOptions   = call.ManagerOptions
-	Call             = call.Call
-	ReconcileOptions = call.ReconcileOptions
+	Manager        = runtime.Manager
+	ManagerOptions = runtime.ManagerOptions
+	Call           = runtime.Call
 
 	Service          = control.Service
 	ServiceOptions   = control.ServiceOptions
@@ -130,7 +129,6 @@ var (
 	ErrCallNotActive   = types.ErrCallNotActive
 	ErrNodeUnavailable = types.ErrNodeUnavailable
 	ErrNoActiveCall    = types.ErrNoActiveCall
-	ErrInboxFull       = call.ErrInboxFull
 
 	ErrCrossNodeTransfer   = domain.ErrCrossNodeTransfer
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
@@ -189,10 +187,6 @@ func NewDomainRouter(defaultDomain string, routes []DomainRoute, allNodes []stri
 	return domain.NewDomainRouter(defaultDomain, routes, allNodes)
 }
 
-func NewDeviceRegistry() *DeviceRegistry {
-	return registry.NewDeviceRegistry()
-}
-
 func NewDeviceKey(domain, number string) DeviceKey {
 	return registry.NewDeviceKey(domain, number)
 }
@@ -202,7 +196,7 @@ func NewQueueMedia(nodes *esl.NodeManager, logger *slog.Logger) *QueueMedia {
 }
 
 func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions) *Manager {
-	return call.NewManager(ctx, logger, opts...)
+	return runtime.NewManager(ctx, logger, opts...)
 }
 
 func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...ServiceOptions) *Service {

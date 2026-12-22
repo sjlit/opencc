@@ -88,7 +88,7 @@ type LegKey struct {
 }
 
 // CallSink receives immutable call snapshots. Implementations must not block:
-// they are called from the call actor goroutine.
+// they are called after a Runtime state transaction commits.
 type CallSink interface {
 	CallUpdated(info CallInfo)
 	CallClosed(info CallInfo)

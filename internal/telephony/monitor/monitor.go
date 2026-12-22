@@ -380,7 +380,7 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 
 	command := buildMonitorOriginate(session, target, mode, whisperTo, req.DTMFControl, timeout, m.edge)
 	node, ok := m.nodes.Get(target.node)
-	if !ok || !node.Connected() {
+	if !ok || !node.Connected() || (m.calls != nil && !m.calls.NodeReady(target.node)) {
 		m.failStart(session, ErrNodeUnavailable)
 		return MonitorState{}, ErrNodeUnavailable
 	}

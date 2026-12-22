@@ -129,7 +129,8 @@ type DeviceBinding struct {
 	Reserved     bool
 }
 
-// DeviceRegistry is the single owner of per-device runtime state: the
+// DeviceRegistry is the internal device/agent state store owned by the
+// telephony runtime Manager. External callers must go through Manager/DeviceAPI.
 // device -> active call map, reservations, SIP registration, the device
 // currently used by each ACD user, and the user's ACD availability.
 type DeviceRegistry struct {
@@ -590,6 +591,91 @@ func (r *DeviceRegistry) ReleaseCall(key CallKey) {
 			r.finishAssignmentLocked(userKey, agent, now, key, false)
 		}
 	}
+}
+
+// ReleaseNode removes every call binding, reservation and assignment that
+// belongs to node. It is used after all calls on the node have been closed by
+// recovery; leftover reservations must not keep a device busy after cleanup.
+func (r *DeviceRegistry) ReleaseNode(node string) {
+	if r == nil || strings.TrimSpace(node) == "" {
+		return
+	}
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	for deviceKey, binding := range r.byDevice {
+		if binding.CallKey.Node != node {
+			continue
+		}
+		if binding.LegIDs == nil {
+			legKey := LegKey{Node: binding.CallKey.Node, ID: binding.LegID}
+			if r.byLeg[legKey] == deviceKey {
+				delete(r.byLeg, legKey)
+			}
+		} else {
+			for legKey := range binding.LegIDs {
+				if r.byLeg[legKey] == deviceKey {
+					delete(r.byLeg, legKey)
+				}
+			}
+		}
+		delete(r.byDevice, deviceKey)
+		r.finishAssignmentForDeviceLocked(deviceKey, now, binding.CallKey, false)
+	}
+	for legKey := range r.byLeg {
+		if legKey.Node == node {
+			delete(r.byLeg, legKey)
+		}
+	}
+	for userKey, agent := range r.users {
+		if agent.assignment != nil && agent.assignment.CallKey.Node == node {
+			r.finishAssignmentLocked(userKey, agent, now, agent.assignment.CallKey, false)
+		}
+	}
+}
+
+// ClearNodeRegistrations drops registrations reported by node while the node
+// is recovering. A fresh registration sync after cleanup repopulates only the
+// devices that are still registered. The tombstones prevent an in-flight
+// stale sync query from resurrecting them.
+func (r *DeviceRegistry) ClearNodeRegistrations(node string) {
+	if r == nil || strings.TrimSpace(node) == "" {
+		return
+	}
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	for key, reg := range r.registrations {
+		if reg.Registrar != node {
+			continue
+		}
+		delete(r.registrations, key)
+		if r.registrationCleared == nil {
+			r.registrationCleared = make(map[DeviceKey]time.Time)
+		}
+		r.registrationCleared[key] = now
+	}
+	r.pruneRegistrationClearedLocked(now)
+}
+
+// ClearAllRegistrations drops every registration and records tombstones so an
+// in-flight stale sync query cannot resurrect them. It is used during
+// single-node recovery where the node is the only registrar.
+func (r *DeviceRegistry) ClearAllRegistrations() {
+	if r == nil {
+		return
+	}
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if r.registrationCleared == nil {
+		r.registrationCleared = make(map[DeviceKey]time.Time)
+	}
+	for key := range r.registrations {
+		delete(r.registrations, key)
+		r.registrationCleared[key] = now
+	}
+	r.pruneRegistrationClearedLocked(now)
 }
 
 func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, now time.Time, key CallKey, legReleased bool) {

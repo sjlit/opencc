@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
@@ -45,5 +46,25 @@ func TestSystemNodesRoleAccess(t *testing.T) {
 
 	if rec := do("agent"); rec.Code != http.StatusForbidden {
 		t.Fatalf("agent nodes status = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadyReportsRecoveringNode(t *testing.T) {
+	ready := false
+	s := New(Deps{
+		Config:    config.Default(),
+		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		NodeReady: func() bool { return ready },
+	})
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "NODE_RECOVERING") {
+		t.Fatalf("ready while recovering = %d %s", rec.Code, rec.Body.String())
+	}
+	ready = true
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ready after recovery = %d %s", rec.Code, rec.Body.String())
 	}
 }
