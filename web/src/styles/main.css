@@ -18,7 +18,9 @@ body {
   }
 }
 
-:focus-visible {
+/* 焦点环只作用于按钮/页签等元素；EP 输入类控件的内部 input 已有 wrapper 边框变色反馈，
+   若再加环会形成内外双框，故排除各内部 input 元素 */
+:focus-visible:not(.el-input__inner):not(.el-textarea__inner):not(.el-range-input):not(.el-select__input):not(.el-input-tag__input):not(.el-cascader__search-input) {
   outline: none;
   box-shadow: var(--oc-focus-ring);
 }
