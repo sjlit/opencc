@@ -182,14 +182,14 @@ onMounted(() => {
 
 .variables-title {
   font-size: 13px;
-  color: #606266;
+  color: var(--oc-text-2);
   margin-bottom: 6px;
 }
 
 .code-block {
   margin: 0;
   padding: 10px;
-  background: #f5f7fa;
+  background: var(--oc-bg-page);
   border-radius: 4px;
   font-size: 12px;
   overflow: auto;

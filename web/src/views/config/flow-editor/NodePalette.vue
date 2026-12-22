@@ -80,8 +80,8 @@ function onDragStart(event: DragEvent, runnable: string): void {
   flex: 0 0 210px;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid #e4e7ed;
-  background: #fff;
+  border-right: 1px solid var(--oc-border);
+  background: var(--oc-surface);
   min-height: 0;
 }
 
@@ -90,7 +90,7 @@ function onDragStart(event: DragEvent, runnable: string): void {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--oc-border);
 }
 
 .palette-title {
@@ -109,7 +109,7 @@ function onDragStart(event: DragEvent, runnable: string): void {
 }
 
 .group-title {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
   margin-bottom: 4px;
 }
@@ -120,7 +120,7 @@ function onDragStart(event: DragEvent, runnable: string): void {
   gap: 1px;
   padding: 6px 8px;
   margin-bottom: 4px;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--oc-border);
   border-radius: 6px;
   cursor: grab;
   user-select: none;
@@ -128,8 +128,8 @@ function onDragStart(event: DragEvent, runnable: string): void {
 }
 
 .palette-item:hover {
-  border-color: #409eff;
-  background: #f0f7ff;
+  border-color: var(--oc-primary);
+  background: var(--oc-primary-soft);
 }
 
 .palette-item.disabled {
@@ -139,19 +139,19 @@ function onDragStart(event: DragEvent, runnable: string): void {
 
 .item-label {
   font-size: 12px;
-  color: #303133;
+  color: var(--oc-text-1);
 }
 
 .item-code {
   font-size: 10px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .palette-hint {
   padding: 8px 10px;
-  border-top: 1px solid #ebeef5;
-  color: #909399;
+  border-top: 1px solid var(--oc-border);
+  color: var(--oc-text-3);
   font-size: 11px;
 }
 </style>

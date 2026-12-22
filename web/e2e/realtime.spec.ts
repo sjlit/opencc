@@ -32,11 +32,11 @@ test.describe('实时事件与运营总览', () => {
     const onlineCard = page.locator('.el-card', { hasText: '坐席在线' })
     await expect(onlineCard.getByText('1 / 1')).toBeVisible()
     const availableCard = page.locator('.el-card', { hasText: '可用坐席' })
-    await expect(availableCard.locator('.stat-value')).toHaveText('1')
+    await expect(availableCard.locator('.stat-card__value')).toHaveText('1')
     const waitingCard = page.locator('.el-card', { hasText: '排队等待' })
-    await expect(waitingCard.locator('.stat-value')).toHaveText('1')
+    await expect(waitingCard.locator('.stat-card__value')).toHaveText('1')
     const activeCallCard = page.locator('.el-card', { hasText: '活跃通话' })
-    await expect(activeCallCard.locator('.stat-value')).toHaveText('1')
+    await expect(activeCallCard.locator('.stat-card__value')).toHaveText('1')
     await expect(page.getByText('13800000001')).toBeVisible()
     await expect(page.getByText('共 1 路等待')).toBeVisible()
 
@@ -49,7 +49,7 @@ test.describe('实时事件与运营总览', () => {
         revision: 2,
       }),
     ])
-    await expect(availableCard.locator('.stat-value')).toHaveText('0')
+    await expect(availableCard.locator('.stat-card__value')).toHaveText('0')
     await expect(availableCard.getByText('暂停 1')).toBeVisible()
 
     // 有 assignment 的坐席保持 acd_state=available，但不算可接单/可用。
@@ -65,7 +65,7 @@ test.describe('实时事件与运营总览', () => {
         revision: 3,
       }),
     ])
-    await expect(availableCard.locator('.stat-value')).toHaveText('0')
+    await expect(availableCard.locator('.stat-card__value')).toHaveText('0')
     await expect(availableCard.getByText('占用 1')).toBeVisible()
 
     // 排队增量：新增一路等待，计数变 2。

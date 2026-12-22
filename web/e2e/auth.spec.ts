@@ -52,6 +52,7 @@ test.describe('认证与会话', () => {
     await expect(page).toHaveURL(/\/console\/realtime$/)
     await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible()
+    await page.getByRole('menuitem', { name: '资源配置' }).click()
     await expect(page.getByRole('menuitem', { name: '用户管理' })).toBeVisible()
 
     const storage = await page.evaluate(() => ({
@@ -77,6 +78,48 @@ test.describe('认证与会话', () => {
     expect(backend.hasRequest('POST', '/auth/console/logout')).toBe(true)
   })
 
+  test('侧栏分组可展开收起，整体侧栏可折叠', async ({ page }) => {
+    backend.install(page)
+    await backend.login(page, 'admin', 'admin12345')
+    await expect(page).toHaveURL(/\/console\/realtime$/)
+
+    const routing = page.getByRole('menuitem', { name: '路由与流程' })
+    const routingTitle = page.getByText('路由与流程', { exact: true })
+    await expect(routing).toHaveAttribute('aria-expanded', 'false')
+    await routingTitle.click()
+    await expect(routing).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('menuitem', { name: '流程管理' })).toBeVisible()
+    await routingTitle.click()
+    await expect(routing).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('menuitem', { name: '流程管理' })).toBeHidden()
+
+    await expect(page.locator('.layout-aside')).toHaveCSS('width', '232px')
+    await page.getByRole('button', { name: '收起菜单' }).click()
+    await expect(page.locator('.layout-aside')).toHaveCSS('width', '64px')
+    await page.getByRole('button', { name: '展开菜单' }).click()
+    await expect(page.locator('.layout-aside')).toHaveCSS('width', '232px')
+    await expect(page.getByRole('menuitem', { name: '实时总览' })).toBeVisible()
+  })
+
+  test('主题切换在浅色、深色间生效且刷新后保持', async ({ page }) => {
+    backend.install(page)
+    await backend.login(page, 'admin', 'admin12345')
+    await expect(page).toHaveURL(/\/console\/realtime$/)
+
+    await page.getByRole('button', { name: '切换主题' }).click()
+    await page.locator('.el-dropdown-menu__item').filter({ hasText: '深色' }).click()
+    await expect(page.locator('html')).toHaveClass(/dark/)
+    await expect(page.evaluate(() => localStorage.getItem('opencc:theme'))).resolves.toBe('dark')
+
+    await page.reload()
+    await expect(page.getByRole('heading', { name: '实时总览' })).toBeVisible()
+    await expect(page.locator('html')).toHaveClass(/dark/)
+
+    await page.getByRole('button', { name: '切换主题' }).click()
+    await page.locator('.el-dropdown-menu__item').filter({ hasText: '浅色' }).click()
+    await expect(page.locator('html')).not.toHaveClass(/dark/)
+  })
+
   test('刷新失败时回到登录页，重新登录后回到原目标页', async ({ page }) => {
     backend.install(page)
     backend.refreshFails = true
@@ -98,8 +141,9 @@ test.describe('认证与会话', () => {
       backend.install(page)
       await backend.login(page, 'supervisor', 'supervisor12345')
       await expect(page).toHaveURL(/\/console\/realtime$/)
+      await page.getByRole('menuitem', { name: '记录与报表' }).click()
       await expect(page.getByRole('menuitem', { name: '通话记录' })).toBeVisible()
-      await expect(page.getByRole('menuitem', { name: '用户管理' })).toHaveCount(0)
+      await expect(page.getByRole('menuitem', { name: '资源配置' })).toHaveCount(0)
       await expect(page.getByRole('menuitem', { name: '审计日志' })).toHaveCount(0)
 
       await page.goto('/console/config/users')

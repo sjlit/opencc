@@ -22,10 +22,16 @@ import {
 } from '@/apis/reports'
 import type { AgentState, QueueDefinition } from '@/apis/types'
 import ReportChart from '@/components/ReportChart.vue'
+import StatCard from '@/components/StatCard.vue'
+import { useThemeStore } from '@/stores/theme'
+import { getChartPalette } from '@/utils/chartTheme'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration } from '@/utils/format'
 
 type ReportTab = 'calls' | 'queues' | 'agents'
+
+const theme = useThemeStore()
+const palette = computed(() => getChartPalette(theme.resolved))
 
 const activeTab = ref<ReportTab>('calls')
 const range = ref<[Date, Date] | null>([
@@ -125,6 +131,7 @@ function prettyBucket(value: string): string {
 }
 
 const callChartOption = computed(() => {
+  const p = palette.value
   const report = callReport.value
   if (!report) return {}
   const labels = report.series.map((item) => prettyBucket(item.bucket))
@@ -136,14 +143,15 @@ const callChartOption = computed(() => {
     xAxis: { type: 'category', data: empty ? ['无数据'] : labels },
     yAxis: { type: 'value', minInterval: 1 },
     series: [
-      { name: '总量', type: 'bar', emphasis: { focus: 'series' }, data: empty ? [0] : report.series.map((item) => item.total), itemStyle: { color: '#409eff' } },
-      { name: '已应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.answered), itemStyle: { color: '#67c23a' } },
-      { name: '未应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.unanswered), itemStyle: { color: '#e6a23c' } },
+      { name: '总量', type: 'bar', emphasis: { focus: 'series' }, data: empty ? [0] : report.series.map((item) => item.total), itemStyle: { color: p.primary } },
+      { name: '已应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.answered), itemStyle: { color: p.success } },
+      { name: '未应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.unanswered), itemStyle: { color: p.warning } },
     ],
   }
 })
 
 const queueChartOption = computed(() => {
+  const p = palette.value
   const report = queueReport.value
   if (!report) return {}
   const labels = report.series.map((item) => prettyBucket(item.bucket))
@@ -159,27 +167,28 @@ const queueChartOption = computed(() => {
       { type: 'value', name: 'SLA%', min: 0, max: 100, axisLabel: { formatter: '{value}%' } },
     ],
     series: [
-      { name: '应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.answered), itemStyle: { color: '#67c23a' } },
-      { name: '放弃', type: 'bar', data: empty ? [0] : report.series.map((item) => item.abandoned), itemStyle: { color: '#e6a23c' } },
-      { name: '超时', type: 'bar', data: empty ? [0] : report.series.map((item) => item.timeout), itemStyle: { color: '#f56c6c' } },
-      { name: 'SLA%', type: 'line', yAxisIndex: 1, data: empty ? [0] : report.series.map((item) => item.service_level_pct), itemStyle: { color: '#409eff' } },
+      { name: '应答', type: 'bar', data: empty ? [0] : report.series.map((item) => item.answered), itemStyle: { color: p.success } },
+      { name: '放弃', type: 'bar', data: empty ? [0] : report.series.map((item) => item.abandoned), itemStyle: { color: p.warning } },
+      { name: '超时', type: 'bar', data: empty ? [0] : report.series.map((item) => item.timeout), itemStyle: { color: p.danger } },
+      { name: 'SLA%', type: 'line', yAxisIndex: 1, data: empty ? [0] : report.series.map((item) => item.service_level_pct), itemStyle: { color: p.primary } },
     ],
   }
 })
 
 const agentChartOption = computed(() => {
+  const p = palette.value
   const report = agentReport.value
   if (!report) return {}
   const rows = report.agents.filter((row) => row.logged_in_seconds > 0 || row.offered > 0)
   const labels = rows.map((row) => row.display_name || row.username || `#${row.user_id}`)
   const minutes = (value: number) => Math.round((value / 60) * 10) / 10
   const states: Array<[keyof AgentRow, string, string]> = [
-    ['idle_seconds', '空闲', '#67c23a'],
-    ['unavailable_seconds', '未注册', '#909399'],
-    ['paused_seconds', '暂停', '#e6a23c'],
-    ['ringing_seconds', '振铃', '#409eff'],
-    ['talking_seconds', '通话', '#f56c6c'],
-    ['wrap_up_seconds', '话后/冷却', '#b88230'],
+    ['idle_seconds', '空闲', p.success],
+    ['unavailable_seconds', '未注册', p.muted],
+    ['paused_seconds', '暂停', p.warning],
+    ['ringing_seconds', '振铃', p.primary],
+    ['talking_seconds', '通话', p.danger],
+    ['wrap_up_seconds', '话后/冷却', p.violet],
   ]
   return {
     tooltip: {
@@ -364,12 +373,12 @@ function handleSearch(): void {
       <el-tab-pane label="话务报表" name="calls">
         <template v-if="callReport">
           <div class="kpi-grid">
-            <el-card shadow="never"><div class="kpi-label">通话总量</div><div class="kpi-value">{{ callReport.summary.total }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">人工应答</div><div class="kpi-value success">{{ callReport.summary.answered }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">未应答</div><div class="kpi-value warning">{{ callReport.summary.unanswered }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">系统应答</div><div class="kpi-value">{{ callReport.summary.system_answered }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">平均计费时长</div><div class="kpi-value">{{ formatDuration(Math.round(callReport.summary.avg_bill_seconds)) }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">平均坐席通话</div><div class="kpi-value">{{ formatDuration(Math.round(callReport.summary.avg_agent_talk_seconds)) }}</div></el-card>
+            <StatCard label="通话总量" :value="callReport.summary.total" />
+            <StatCard label="人工应答" :value="callReport.summary.answered" tone="success" />
+            <StatCard label="未应答" :value="callReport.summary.unanswered" tone="warning" />
+            <StatCard label="系统应答" :value="callReport.summary.system_answered" />
+            <StatCard label="平均计费时长" :value="formatDuration(Math.round(callReport.summary.avg_bill_seconds))" />
+            <StatCard label="平均坐席通话" :value="formatDuration(Math.round(callReport.summary.avg_agent_talk_seconds))" />
           </div>
           <el-card shadow="never" class="section" v-loading="loading">
             <template #header>话务趋势</template>
@@ -400,12 +409,12 @@ function handleSearch(): void {
       <el-tab-pane label="队列报表" name="queues">
         <template v-if="queueReport">
           <div class="kpi-grid">
-            <el-card shadow="never"><div class="kpi-label">进入队列</div><div class="kpi-value">{{ queueReport.summary.offered }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">已应答</div><div class="kpi-value success">{{ queueReport.summary.answered }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">放弃率</div><div class="kpi-value warning">{{ queueReport.summary.abandonment_rate_pct }}%</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">SLA</div><div class="kpi-value">{{ queueReport.summary.service_level_pct }}%</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">平均等待</div><div class="kpi-value">{{ formatDuration(Math.round(queueReport.summary.avg_wait_seconds)) }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">最长等待</div><div class="kpi-value">{{ formatDuration(queueReport.summary.max_wait_seconds) }}</div></el-card>
+            <StatCard label="进入队列" :value="queueReport.summary.offered" />
+            <StatCard label="已应答" :value="queueReport.summary.answered" tone="success" />
+            <StatCard label="放弃率" :value="`${queueReport.summary.abandonment_rate_pct}%`" tone="warning" />
+            <StatCard label="SLA" :value="`${queueReport.summary.service_level_pct}%`" />
+            <StatCard label="平均等待" :value="formatDuration(Math.round(queueReport.summary.avg_wait_seconds))" />
+            <StatCard label="最长等待" :value="formatDuration(queueReport.summary.max_wait_seconds)" />
           </div>
           <el-card shadow="never" class="section" v-loading="loading">
             <template #header>队列趋势</template>
@@ -449,12 +458,12 @@ function handleSearch(): void {
       <el-tab-pane label="坐席报表" name="agents">
         <template v-if="agentReport">
           <div class="kpi-grid">
-            <el-card shadow="never"><div class="kpi-label">坐席数</div><div class="kpi-value">{{ agentReport.agents.length }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">登录总时长</div><div class="kpi-value">{{ formatDuration(agentReport.summary.logged_in_seconds) }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">通话总时长</div><div class="kpi-value">{{ formatDuration(agentReport.summary.talking_seconds) }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">排队应答量</div><div class="kpi-value success">{{ agentReport.summary.answered }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">未接量</div><div class="kpi-value warning">{{ agentReport.summary.missed }}</div></el-card>
-            <el-card shadow="never"><div class="kpi-label">综合占用率</div><div class="kpi-value">{{ agentReport.summary.occupancy_pct }}%</div></el-card>
+            <StatCard label="坐席数" :value="agentReport.agents.length" />
+            <StatCard label="登录总时长" :value="formatDuration(agentReport.summary.logged_in_seconds)" />
+            <StatCard label="通话总时长" :value="formatDuration(agentReport.summary.talking_seconds)" />
+            <StatCard label="排队应答量" :value="agentReport.summary.answered" tone="success" />
+            <StatCard label="未接量" :value="agentReport.summary.missed" tone="warning" />
+            <StatCard label="综合占用率" :value="`${agentReport.summary.occupancy_pct}%`" />
           </div>
           <el-card shadow="never" class="section" v-loading="loading">
             <template #header>坐席状态时长结构（分钟）</template>
@@ -547,10 +556,6 @@ function handleSearch(): void {
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
-.kpi-label { color: #909399; font-size: 12px; margin-bottom: 6px; }
-.kpi-value { font-size: 22px; font-weight: 600; }
-.kpi-value.success { color: #67c23a; }
-.kpi-value.warning { color: #e6a23c; }
-.muted { color: #909399; }
+.muted { color: var(--oc-text-3); }
 .page-title { margin: 0; }
 </style>

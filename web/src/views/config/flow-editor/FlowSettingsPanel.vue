@@ -225,7 +225,7 @@ const maxNodes = computed(() => store.limits?.max_nodes ?? 500)
 .panel-form :deep(.el-form-item__label) {
   padding-bottom: 2px;
   line-height: 20px;
-  color: #606266;
+  color: var(--oc-text-2);
 }
 
 .full-width {
@@ -233,14 +233,14 @@ const maxNodes = computed(() => store.limits?.max_nodes ?? 500)
 }
 
 .field-hint {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
   line-height: 1.5;
   margin-top: 4px;
 }
 
 .empty-hint {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
   line-height: 1.6;
   margin-bottom: 6px;
@@ -257,7 +257,7 @@ const maxNodes = computed(() => store.limits?.max_nodes ?? 500)
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  color: #f56c6c;
+  color: var(--oc-danger);
   font-size: 11px;
   line-height: 1.6;
 }
@@ -270,7 +270,7 @@ const maxNodes = computed(() => store.limits?.max_nodes ?? 500)
 }
 
 .variable-row {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--oc-border);
   border-radius: 4px;
   padding: 6px;
   display: flex;
@@ -302,7 +302,7 @@ const maxNodes = computed(() => store.limits?.max_nodes ?? 500)
 }
 
 .default-label {
-  color: #606266;
+  color: var(--oc-text-2);
   line-height: 24px;
   flex: 0 0 auto;
 }
@@ -332,7 +332,7 @@ const maxNodes = computed(() => store.limits?.max_nodes ?? 500)
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
   line-height: 1.5;
 }

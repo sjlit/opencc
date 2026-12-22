@@ -1,47 +1,52 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import {
-  ArrowLeft,
-  ArrowRight,
-  Connection,
-  DataAnalysis,
-  DataBoard,
-  DataLine,
-  Document,
-  Files,
-  Guide,
-  Headset,
-  List,
-  Microphone,
-  Monitor,
-  Odometer,
-  Operation,
-  Phone,
-  Share,
-  SwitchButton,
-  Tickets,
-  User,
-} from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox, type FormInstance, type MenuInstance, type FormRules } from 'element-plus'
+import { ArrowLeft, ArrowRight, Check, Monitor, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
 
 import ConfigReloadBanner from '@/components/ConfigReloadBanner.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRealtimeStore } from '@/stores/realtime'
+import { useThemeStore } from '@/stores/theme'
 import { formatDateTime, roleLabel } from '@/utils/format'
+import type { ThemeMode } from '@/utils/theme'
+import { activeMenuGroupKey, menuEntries, visibleMenuGroups } from './menu'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
+const theme = useThemeStore()
 
-const activeMenu = computed(() => {
-  if (route.path.startsWith('/calls')) return '/calls'
-  if (route.path.startsWith('/config/flows')) return '/config/flows'
-  if (route.path.startsWith('/cdr/') && route.path !== '/cdr/queue-attempts') return '/cdr'
-  if (route.path.startsWith('/flow-runs/')) return '/flow-runs'
-  return route.path
+const activeMenu = computed(() => route.meta.menu ?? route.path)
+const visibleGroups = computed(() => visibleMenuGroups(auth.user?.role))
+const menuItems = computed(() => menuEntries(visibleGroups.value))
+const activeGroupKey = computed(() => activeMenuGroupKey(visibleGroups.value, activeMenu.value))
+
+const breadcrumb = computed<[string, string]>(() => {
+  const currentTitle = (route.meta.title as string | undefined) ?? ''
+  for (const group of visibleGroups.value) {
+    const item = group.items.find((entry) => entry.path === activeMenu.value)
+    if (item) return [group.title, currentTitle || item.title]
+  }
+  return ['', currentTitle]
 })
+
+function menuBadge(path: string): number | null {
+  if (path === '/queues' && realtime.waitingInitialized && realtime.connected) {
+    return realtime.waitingList.length
+  }
+  if (path === '/monitors' && realtime.monitorsInitialized && realtime.connected) {
+    return realtime.monitorList.filter((item) =>
+      ['starting', 'originating', 'active', 'ending'].includes(item.state),
+    ).length
+  }
+  return null
+}
+
+function setThemeMode(command: string | number | object): void {
+  theme.setMode(command as ThemeMode)
+}
 
 const realtimeStatusLabel = computed(() => {
   switch (realtime.status) {
@@ -97,7 +102,70 @@ onBeforeUnmount(() => {
   realtime.stop()
 })
 
-const collapsed = ref(false)
+const SIDEBAR_KEY = 'opencc:sidebar-collapsed'
+const collapsed = ref(localStorage.getItem(SIDEBAR_KEY) === '1')
+const menuRef = ref<MenuInstance>()
+const openedGroups = ref<string[]>([])
+const narrow = ref(window.matchMedia('(max-width: 1023px)').matches)
+const drawerOpen = ref(false)
+const narrowQuery = window.matchMedia('(max-width: 1023px)')
+const onNarrowChange = (event: MediaQueryListEvent) => {
+  narrow.value = event.matches
+  drawerOpen.value = false
+}
+narrowQuery.addEventListener('change', onNarrowChange)
+onBeforeUnmount(() => narrowQuery.removeEventListener('change', onNarrowChange))
+
+const menuCollapsed = computed(() => !narrow.value && collapsed.value)
+const logoWide = computed(() => !menuCollapsed.value)
+const asideWidth = computed(() => {
+  if (narrow.value) return drawerOpen.value ? '232px' : '0px'
+  return collapsed.value ? '64px' : '232px'
+})
+
+watch(collapsed, (value) => {
+  try {
+    localStorage.setItem(SIDEBAR_KEY, value ? '1' : '0')
+  } catch {
+    // 忽略持久化失败
+  }
+})
+
+watch(
+  [activeMenu, activeGroupKey],
+  ([, groupKey]) => {
+    if (!groupKey) return
+    if (!openedGroups.value.includes(groupKey)) {
+      openedGroups.value = [...openedGroups.value, groupKey]
+    }
+    if (!menuCollapsed.value) {
+      void nextTick(() => menuRef.value?.open(groupKey))
+    }
+  },
+  { immediate: true },
+)
+
+watch(menuCollapsed, (isCollapsed) => {
+  if (isCollapsed) return
+  void nextTick(() => {
+    const groupedKeys = new Set(
+      visibleGroups.value.filter((group) => group.items.length > 1).map((group) => group.key),
+    )
+    for (const key of openedGroups.value) {
+      if (groupedKeys.has(key)) menuRef.value?.open(key)
+    }
+  })
+})
+
+function handleGroupOpen(index: string): void {
+  if (menuCollapsed.value || openedGroups.value.includes(index)) return
+  openedGroups.value = [...openedGroups.value, index]
+}
+
+function handleGroupClose(index: string): void {
+  if (menuCollapsed.value) return
+  openedGroups.value = openedGroups.value.filter((key) => key !== index)
+}
 const passwordDialogVisible = ref(false)
 const passwordFormRef = ref<FormInstance>()
 const passwordSubmitting = ref(false)
@@ -129,6 +197,19 @@ const passwordRules: FormRules = {
 }
 
 const displayName = computed(() => auth.user?.display_name || auth.user?.username || '-')
+const avatarInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
+
+function toggleCollapsed(): void {
+  if (narrow.value) {
+    drawerOpen.value = !drawerOpen.value
+  } else {
+    collapsed.value = !collapsed.value
+  }
+}
+
+function onMenuSelect(): void {
+  if (narrow.value) drawerOpen.value = false
+}
 
 function openPasswordDialog(): void {
   passwordForm.oldPassword = ''
@@ -171,114 +252,86 @@ async function handleLogout(): Promise<void> {
 
 <template>
   <el-container class="layout">
-    <el-aside :width="collapsed ? '64px' : '208px'" class="layout-aside">
-      <div class="logo">{{ collapsed ? 'cc' : 'opencc 控制台' }}</div>
+    <div v-if="narrow && drawerOpen" class="aside-backdrop" @click="drawerOpen = false" />
+    <el-aside
+      :width="asideWidth"
+      class="layout-aside"
+      :class="{ 'is-drawer': narrow && drawerOpen }"
+    >
+      <div class="logo">
+        <span class="logo-mark">cc</span>
+        <span v-if="logoWide" class="logo-text">
+          <span class="logo-name">opencc</span>
+          <span class="logo-sub">呼叫中心控制台</span>
+        </span>
+      </div>
       <el-menu
+        ref="menuRef"
         :default-active="activeMenu"
-        :collapse="collapsed"
+        :default-openeds="openedGroups"
+        :collapse="menuCollapsed"
+        :collapse-transition="false"
         router
-        background-color="#1f2d3d"
-        text-color="#c0c4cc"
-        active-text-color="#409eff"
         class="layout-menu"
+        @open="handleGroupOpen"
+        @close="handleGroupClose"
+        @select="onMenuSelect"
       >
-        <template v-if="auth.canOperate">
-          <div v-if="!collapsed" class="menu-group-title">运营监控</div>
-          <el-menu-item index="/realtime">
-            <el-icon><Monitor /></el-icon>
-            <template #title>实时总览</template>
+        <template v-for="entry in menuItems" :key="entry.kind === 'item' ? entry.item.path : entry.group.key">
+          <el-menu-item v-if="entry.kind === 'item'" :index="entry.item.path">
+            <el-icon><component :is="entry.item.icon" /></el-icon>
+            <template #title>
+              {{ entry.item.title }}
+              <span v-if="menuBadge(entry.item.path)" class="menu-badge" :class="{ 'menu-badge--danger': (menuBadge(entry.item.path) ?? 0) >= 10 }">{{ menuBadge(entry.item.path) }}</span>
+            </template>
           </el-menu-item>
-          <el-menu-item index="/agents">
-            <el-icon><Headset /></el-icon>
-            <template #title>坐席监控</template>
-          </el-menu-item>
-          <el-menu-item index="/queues">
-            <el-icon><Tickets /></el-icon>
-            <template #title>排队电话</template>
-          </el-menu-item>
-          <el-menu-item index="/calls">
-            <el-icon><Phone /></el-icon>
-            <template #title>通话</template>
-          </el-menu-item>
-          <el-menu-item index="/monitors">
-            <el-icon><Microphone /></el-icon>
-            <template #title>监听会话</template>
-          </el-menu-item>
-          <el-menu-item index="/reports">
-            <el-icon><DataAnalysis /></el-icon>
-            <template #title>运营报表</template>
-          </el-menu-item>
-          <el-menu-item index="/wallboard">
-            <el-icon><DataBoard /></el-icon>
-            <template #title>值班大屏</template>
-          </el-menu-item>
+          <el-sub-menu
+            v-else
+            :index="entry.group.key"
+            popper-class="sidebar-menu-popper"
+          >
+            <template #title>
+              <el-icon><component :is="entry.group.icon" /></el-icon>
+              <span>{{ entry.group.title }}</span>
+            </template>
+            <el-menu-item
+              v-for="item in entry.group.items"
+              :key="item.path"
+              :index="item.path"
+            >
+              <el-icon><component :is="item.icon" /></el-icon>
+              <template #title>
+                {{ item.title }}
+                <span v-if="menuBadge(item.path)" class="menu-badge" :class="{ 'menu-badge--danger': (menuBadge(item.path) ?? 0) >= 10 }">{{ menuBadge(item.path) }}</span>
+              </template>
+            </el-menu-item>
+          </el-sub-menu>
         </template>
-        <template v-if="auth.canOperate">
-          <div v-if="!collapsed" class="menu-group-title">记录查询</div>
-          <el-menu-item index="/cdr">
-            <el-icon><Document /></el-icon>
-            <template #title>通话记录</template>
-          </el-menu-item>
-          <el-menu-item index="/cdr/queue-attempts">
-            <el-icon><List /></el-icon>
-            <template #title>排队记录</template>
-          </el-menu-item>
-          <el-menu-item index="/flow-runs">
-            <el-icon><DataLine /></el-icon>
-            <template #title>流程运行</template>
-          </el-menu-item>
-        </template>
-        <template v-if="auth.isAdmin">
-          <div v-if="!collapsed" class="menu-group-title">配置中心</div>
-          <el-menu-item index="/config/users">
-            <el-icon><User /></el-icon>
-            <template #title>用户管理</template>
-          </el-menu-item>
-          <el-menu-item index="/config/devices">
-            <el-icon><Monitor /></el-icon>
-            <template #title>设备管理</template>
-          </el-menu-item>
-          <el-menu-item index="/config/queues">
-            <el-icon><Tickets /></el-icon>
-            <template #title>队列管理</template>
-          </el-menu-item>
-          <el-menu-item index="/config/trunks">
-            <el-icon><Connection /></el-icon>
-            <template #title>Trunk 管理</template>
-          </el-menu-item>
-          <el-menu-item index="/config/inbound-routes">
-            <el-icon><Guide /></el-icon>
-            <template #title>呼入路由</template>
-          </el-menu-item>
-          <el-menu-item index="/config/outbound-routes">
-            <el-icon><Share /></el-icon>
-            <template #title>呼出路由</template>
-          </el-menu-item>
-          <el-menu-item index="/config/flows">
-            <el-icon><Operation /></el-icon>
-            <template #title>流程管理</template>
-          </el-menu-item>
-        </template>
-        <div v-if="!collapsed" class="menu-group-title">系统</div>
-        <el-menu-item index="/dashboard">
-          <el-icon><Odometer /></el-icon>
-          <template #title>系统状态</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.isAdmin" index="/audit-logs">
-          <el-icon><Files /></el-icon>
-          <template #title>审计日志</template>
-        </el-menu-item>
       </el-menu>
     </el-aside>
 
     <el-container class="layout-main">
       <el-header class="layout-header">
-        <el-button text circle :aria-label="collapsed ? '展开菜单' : '收起菜单'" @click="collapsed = !collapsed">
-          <el-icon>
-            <ArrowRight v-if="collapsed" />
-            <ArrowLeft v-else />
-          </el-icon>
-        </el-button>
+        <div class="header-left">
+          <el-tooltip :content="menuCollapsed ? '展开菜单' : '收起菜单'" placement="bottom">
+            <el-button
+              text
+              circle
+              :aria-label="menuCollapsed ? '展开菜单' : '收起菜单'"
+              @click="toggleCollapsed"
+            >
+              <el-icon>
+                <ArrowRight v-if="menuCollapsed" />
+                <ArrowLeft v-else />
+              </el-icon>
+            </el-button>
+          </el-tooltip>
+          <nav v-if="breadcrumb[1]" class="breadcrumb" aria-label="面包屑">
+            <span v-if="breadcrumb[0]" class="breadcrumb-group">{{ breadcrumb[0] }}</span>
+            <span v-if="breadcrumb[0]" class="breadcrumb-sep">/</span>
+            <span class="breadcrumb-current">{{ breadcrumb[1] }}</span>
+          </nav>
+        </div>
 
         <div class="header-right">
           <el-tooltip v-if="auth.canOperate" :content="realtimeHint" placement="bottom">
@@ -287,11 +340,35 @@ async function handleLogout(): Promise<void> {
               {{ realtimeStatusLabel }}
             </el-tag>
           </el-tooltip>
+          <el-dropdown trigger="click" @command="setThemeMode">
+            <el-button text circle aria-label="切换主题">
+              <el-icon>
+                <Moon v-if="theme.resolved === 'dark'" />
+                <Sunny v-else />
+              </el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="light">
+                  <el-icon><Sunny /></el-icon>浅色
+                  <el-icon v-if="theme.mode === 'light'" class="theme-check"><Check /></el-icon>
+                </el-dropdown-item>
+                <el-dropdown-item command="dark">
+                  <el-icon><Moon /></el-icon>深色
+                  <el-icon v-if="theme.mode === 'dark'" class="theme-check"><Check /></el-icon>
+                </el-dropdown-item>
+                <el-dropdown-item command="system">
+                  <el-icon><Monitor /></el-icon>跟随系统
+                  <el-icon v-if="theme.mode === 'system'" class="theme-check"><Check /></el-icon>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-dropdown trigger="click">
             <span class="user-trigger">
-              <el-icon><User /></el-icon>
-              <span>{{ displayName }}</span>
-              <el-tag size="small" type="info">{{ roleLabel(auth.user?.role) }}</el-tag>
+              <span class="avatar">{{ avatarInitial }}</span>
+              <span class="user-meta">{{ displayName }}</span>
+              <span class="user-meta"><el-tag size="small" type="info">{{ roleLabel(auth.user?.role) }}</el-tag></span>
             </span>
             <template #dropdown>
               <el-dropdown-menu>
@@ -360,38 +437,176 @@ async function handleLogout(): Promise<void> {
 <style scoped>
 .layout {
   height: 100%;
+  position: relative;
 }
 
 .layout-aside {
   display: flex;
   flex-direction: column;
-  background: #1f2d3d;
-  transition: width 0.2s;
+  background: var(--oc-sidebar-bg);
+  transition: width 0.2s ease;
   overflow: hidden;
+  flex-shrink: 0;
+}
+
+.layout-aside.is-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1001;
+  box-shadow: var(--oc-shadow-elevated);
+}
+
+.aside-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgb(0 0 0 / 45%);
 }
 
 .logo {
+  flex-shrink: 0;
   height: 56px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 10px;
+  padding: 0 14px;
   color: #fff;
-  font-size: 16px;
-  font-weight: 600;
   white-space: nowrap;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgb(255 255 255 / 8%);
+  overflow: hidden;
+}
+
+.logo-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--oc-primary), var(--oc-primary-active));
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  flex-shrink: 0;
+}
+
+.logo-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.logo-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.logo-sub {
+  font-size: 11px;
+  color: var(--oc-sidebar-text-muted);
 }
 
 .layout-menu {
+  --el-menu-item-height: 42px;
+  --el-menu-sub-item-height: 42px;
   flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   border-right: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 25%) transparent;
+  padding: 6px 0 12px;
 }
 
-.menu-group-title {
-  padding: 12px 20px 4px;
-  color: #7d8ba1;
-  font-size: 12px;
-  letter-spacing: 0.04em;
+.layout-menu::-webkit-scrollbar {
+  width: 6px;
+}
+.layout-menu::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgb(255 255 255 / 25%);
+}
+
+.layout-menu :deep(.el-menu-item) {
+  margin: 2px 8px;
+  border-radius: var(--oc-radius-sm);
+  color: var(--oc-sidebar-text);
+}
+
+.layout-menu :deep(.el-menu-item:hover) {
+  background-color: var(--oc-sidebar-bg-hover);
+  color: #fff;
+}
+
+.layout-menu :deep(.el-menu-item.is-active) {
+  background-color: var(--oc-sidebar-active-bg);
+  color: #fff;
+  box-shadow: inset 3px 0 0 var(--oc-primary);
+}
+
+.layout-menu :deep(.el-sub-menu__title) {
+  margin: 2px 8px;
+  border-radius: var(--oc-radius-sm);
+  color: var(--oc-sidebar-text);
+  font-weight: 500;
+}
+
+.layout-menu :deep(.el-sub-menu__title:hover) {
+  background-color: var(--oc-sidebar-bg-hover);
+  color: #fff;
+}
+
+.layout-menu :deep(.el-sub-menu.is-active > .el-sub-menu__title) {
+  background-color: var(--oc-sidebar-active-bg);
+  color: #fff;
+  box-shadow: inset 3px 0 0 var(--oc-primary);
+}
+
+.menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--oc-primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  vertical-align: 1px;
+}
+
+.menu-badge--danger {
+  background: var(--oc-danger);
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--oc-fs-sm);
+  color: var(--oc-text-3);
+  white-space: nowrap;
+}
+
+.breadcrumb-current {
+  color: var(--oc-text-1);
+  font-weight: 500;
 }
 
 .realtime-tag {
@@ -405,19 +620,36 @@ async function handleLogout(): Promise<void> {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #909399;
+  background: var(--oc-text-3);
 }
 
 .status-dot--success {
-  background: #67c23a;
+  background: var(--oc-success);
+  animation: status-dot-pulse 2s ease-in-out infinite;
 }
 
 .status-dot--warning {
-  background: #e6a23c;
+  background: var(--oc-warning);
 }
 
 .status-dot--danger {
-  background: #f56c6c;
+  background: var(--oc-danger);
+}
+
+@keyframes status-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-dot--success {
+    animation: none;
+  }
 }
 
 .connection-banner {
@@ -433,14 +665,21 @@ async function handleLogout(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #fff;
-  border-bottom: 1px solid #ebeef5;
+  background: var(--oc-surface);
+  border-bottom: 1px solid var(--oc-border);
+  flex-shrink: 0;
 }
 
 .header-right {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
+}
+
+.theme-check {
+  margin-left: 12px;
+  color: var(--oc-primary);
 }
 
 .user-trigger {
@@ -448,12 +687,61 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  color: #303133;
-  outline: none;
+  color: var(--oc-text-1);
+}
+
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--oc-primary-soft);
+  color: var(--oc-primary-text);
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
 }
 
 .layout-content {
   padding: 0;
   overflow: auto;
+  background: var(--oc-bg-page);
+}
+
+@media (max-width: 900px) {
+  .user-meta {
+    display: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .breadcrumb-group,
+  .breadcrumb-sep {
+    display: none;
+  }
+}
+</style>
+
+<style>
+.sidebar-menu-popper.el-popper {
+  border: none;
+}
+
+.sidebar-menu-popper .el-menu--popup {
+  min-width: 168px;
+  padding: 6px 0;
+  border-radius: var(--oc-radius-sm);
+  background: var(--oc-sidebar-bg);
+}
+
+.sidebar-menu-popper .el-menu-item {
+  color: var(--oc-sidebar-text);
+}
+
+.sidebar-menu-popper .el-menu-item.is-active {
+  background-color: var(--oc-sidebar-active-bg);
+  color: #fff;
 }
 </style>

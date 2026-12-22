@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { markRaw, ref, watch } from 'vue'
+import { computed, markRaw, ref, watch } from 'vue'
 import {
   MarkerType,
   VueFlow,
@@ -30,6 +30,24 @@ import { nodeOutcomes } from './outcomes'
 import { kindMeta } from './labels'
 import FlowNodeCard, { type FlowNodeData } from './FlowNodeCard.vue'
 import FlowEdge, { type FlowEdgeData } from './FlowEdge.vue'
+import { useThemeStore } from '@/stores/theme'
+
+const theme = useThemeStore()
+const backgroundPatternColor = computed(() => (theme.resolved === 'dark' ? '#3a4756' : '#cbd5e1'))
+
+const FLOW_CATEGORY_COLORS: Record<string, { light: string; dark: string }> = {
+  media: { light: '#2563eb', dark: '#3b82f6' },
+  logic: { light: '#7c3aed', dark: '#a78bfa' },
+  route: { light: '#16a34a', dark: '#22c55e' },
+  subflow: { light: '#d97706', dark: '#f59e0b' },
+  control: { light: '#64748b', dark: '#94a3b8' },
+}
+
+function miniMapNodeColor(node: Node): string {
+  const category = (node.data as FlowNodeData | undefined)?.category ?? 'control'
+  const colors = FLOW_CATEGORY_COLORS[category] ?? FLOW_CATEGORY_COLORS.control
+  return theme.resolved === 'dark' ? colors.dark : colors.light
+}
 
 const props = withDefaults(
   defineProps<{
@@ -245,9 +263,9 @@ defineExpose({ focusNode, fitAll })
       @connect="onConnect"
       @node-drag-stop="onNodeDragStop"
     >
-      <Background pattern-color="#d9d9d9" :gap="18" />
+      <Background :pattern-color="backgroundPatternColor" :gap="18" />
       <Controls :show-interactive="false" />
-      <MiniMap pannable zoomable />
+      <MiniMap pannable zoomable :node-color="miniMapNodeColor" />
     </VueFlow>
   </div>
 </template>
@@ -257,11 +275,11 @@ defineExpose({ focusNode, fitAll })
   width: 100%;
   height: 100%;
   min-height: 480px;
-  background: #f8fafc;
+  background: var(--oc-surface-2);
 }
 
 .flow-canvas :deep(.vue-flow__edge.selected .vue-flow__edge-path) {
-  stroke: #409eff;
+  stroke: var(--oc-primary);
 }
 
 .flow-canvas :deep(.vue-flow__node) {

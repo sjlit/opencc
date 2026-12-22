@@ -9,6 +9,8 @@ import { listDevices } from '@/apis/devices'
 import { listQueues } from '@/apis/queues'
 import type { AgentState, DeviceConfig, QueueDefinition } from '@/apis/types'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
+import StatCard from '@/components/StatCard.vue'
+import StatusTag from '@/components/StatusTag.vue'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
@@ -22,10 +24,17 @@ import {
 } from '@/utils/format'
 import {
   acdStateLabel,
-  acdStateTagType,
+  acdStateTone,
+  agentIsBusy,
   agentIsReady,
   legRoleLabel,
 } from '@/utils/telephony'
+
+
+function agentTone(agent: AgentState) {
+  if (agentIsBusy(agent)) return 'busy' as const
+  return acdStateTone(agent.acd_state)
+}
 
 import AgentLoginDialog from './components/AgentLoginDialog.vue'
 import AgentPauseDialog from './components/AgentPauseDialog.vue'
@@ -292,28 +301,16 @@ onBeforeUnmount(() => {
 
     <el-row :gutter="16" class="section">
       <el-col :xs="12" :sm="6">
-        <el-card shadow="never">
-          <div class="stat-label">全部坐席</div>
-          <div class="stat-value">{{ summary.total }}</div>
-        </el-card>
+        <StatCard label="全部坐席" :value="summary.total" />
       </el-col>
       <el-col :xs="12" :sm="6">
-        <el-card shadow="never">
-          <div class="stat-label">已登录</div>
-          <div class="stat-value">{{ summary.online }}</div>
-        </el-card>
+        <StatCard label="已登录" :value="summary.online" />
       </el-col>
       <el-col :xs="12" :sm="6">
-        <el-card shadow="never">
-          <div class="stat-label">可用</div>
-          <div class="stat-value">{{ summary.available }}</div>
-        </el-card>
+        <StatCard label="可用" :value="summary.available" tone="available" />
       </el-col>
       <el-col :xs="12" :sm="6">
-        <el-card shadow="never">
-          <div class="stat-label">暂停 / 话后</div>
-          <div class="stat-value">{{ summary.paused }} / {{ summary.wrapUp }}</div>
-        </el-card>
+        <StatCard label="暂停 / 话后" :value="`${summary.paused} / ${summary.wrapUp}`" />
       </el-col>
     </el-row>
 
@@ -364,9 +361,7 @@ onBeforeUnmount(() => {
         <el-table-column label="状态" min-width="150">
           <template #default="{ row }">
             <div class="cell-stack">
-              <el-tag size="small" :type="acdStateTagType(row.acd_state)">
-                {{ acdStateLabel(row.acd_state) }}
-              </el-tag>
+              <StatusTag :tone="agentTone(row)" :label="acdStateLabel(row.acd_state)" />
               <span v-if="row.acd_state === 'paused'" class="muted small">
                 原因：{{ row.pause_reason || '未填写' }}
               </span>
@@ -527,9 +522,7 @@ onBeforeUnmount(() => {
             {{ detailAgent.username || '-' }} / {{ detailAgent.domain || '-' }}
           </el-descriptions-item>
           <el-descriptions-item label="ACD 状态">
-            <el-tag size="small" :type="acdStateTagType(detailAgent.acd_state)">
-              {{ acdStateLabel(detailAgent.acd_state) }}
-            </el-tag>
+            <StatusTag :tone="agentTone(detailAgent)" :label="acdStateLabel(detailAgent.acd_state)" />
             <span v-if="detailAgent.pause_reason" class="muted">
               （{{ detailAgent.pause_reason }}）
             </span>
@@ -590,16 +583,7 @@ onBeforeUnmount(() => {
   margin-bottom: 16px;
 }
 
-.stat-label {
-  color: #909399;
-  font-size: 13px;
-}
 
-.stat-value {
-  margin-top: 6px;
-  font-size: 24px;
-  font-weight: 600;
-}
 
 .filters {
   display: flex;
@@ -622,7 +606,7 @@ onBeforeUnmount(() => {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
@@ -632,7 +616,7 @@ onBeforeUnmount(() => {
 
 .agent-name {
   font-weight: 500;
-  color: #303133;
+  color: var(--oc-text-1);
 }
 
 .cell-stack {

@@ -375,9 +375,9 @@ onBeforeUnmount(() => {
 .queue-card {
   height: 100%;
   padding: 14px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--oc-border);
   border-radius: 6px;
-  background: #fafafa;
+  background: var(--oc-surface-2);
   box-sizing: border-box;
 }
 
@@ -396,7 +396,7 @@ onBeforeUnmount(() => {
 
 .queue-name {
   font-weight: 600;
-  color: #303133;
+  color: var(--oc-text-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -436,7 +436,7 @@ onBeforeUnmount(() => {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 

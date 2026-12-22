@@ -751,12 +751,12 @@ onBeforeUnmount(() => {
 }
 
 .node-count {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
 .dirty-hint {
-  color: #e6a23c;
+  color: var(--oc-warning);
   font-size: 12px;
 }
 
@@ -764,9 +764,9 @@ onBeforeUnmount(() => {
   display: flex;
   height: calc(100vh - 220px);
   min-height: 560px;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--oc-border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--oc-surface);
   overflow: hidden;
 }
 
@@ -785,11 +785,11 @@ onBeforeUnmount(() => {
 .right-panel {
   width: 390px;
   flex: 0 0 390px;
-  border-left: 1px solid #e4e7ed;
+  border-left: 1px solid var(--oc-border);
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: #fff;
+  background: var(--oc-surface);
 }
 
 .right-tabs {
@@ -817,9 +817,9 @@ onBeforeUnmount(() => {
 .json-shell {
   display: flex;
   flex-direction: column;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--oc-border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--oc-surface);
   overflow: hidden;
 }
 
@@ -829,12 +829,12 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--oc-border);
 }
 
 .json-toolbar .hint {
   margin-right: auto;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
@@ -843,7 +843,7 @@ onBeforeUnmount(() => {
 }
 
 .dialog-summary {
-  color: #606266;
+  color: var(--oc-text-2);
   font-size: 12px;
   margin-bottom: 10px;
 }

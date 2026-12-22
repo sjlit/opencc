@@ -106,7 +106,7 @@ describe('telephony labels', () => {
     expect(cdrStateTagType('interrupted')).toBe('danger')
     expect(queueResultLabel('answered')).toBe('已接听')
     expect(queueResultLabel('overflow')).toBe('队列溢出')
-    expect(queueResultTagType('timeout')).toBe('warning')
+    expect(queueResultTagType('timeout')).toBe('danger')
     expect(flowRunStatusLabel('handed_off')).toBe('已转交')
     expect(flowRunStatusTagType('completed')).toBe('success')
     expect(trunkModeLabel('remote_register')).toBe('外部网关注册到 FS')

@@ -198,13 +198,13 @@ onMounted(() => {
 
 .hint {
   margin-top: 10px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
 .dialog-hint {
   margin-left: 86px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
   line-height: 1.6;
 }

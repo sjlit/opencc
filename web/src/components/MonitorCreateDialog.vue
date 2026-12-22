@@ -257,7 +257,7 @@ async function submit(): Promise<void> {
 
 .field-hint {
   margin-top: 4px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
   line-height: 1.4;
 }

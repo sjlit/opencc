@@ -114,7 +114,11 @@ async function submit(): Promise<void> {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(135deg, #1f2d3d 0%, #2f4f6f 100%);
+  background: linear-gradient(
+    135deg,
+    var(--oc-sidebar-bg) 0%,
+    color-mix(in srgb, var(--oc-primary) 45%, var(--oc-sidebar-bg)) 100%
+  );
   box-sizing: border-box;
 }
 
@@ -131,7 +135,7 @@ async function submit(): Promise<void> {
 
 .login-subtitle {
   margin: 8px 0 24px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 13px;
   text-align: center;
 }

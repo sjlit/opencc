@@ -749,7 +749,7 @@ function removeSelectedEdge(): void {
 .panel-title {
   font-size: 14px;
   font-weight: 600;
-  color: #303133;
+  color: var(--oc-text-1);
 }
 
 .header-buttons {
@@ -768,7 +768,7 @@ function removeSelectedEdge(): void {
 .panel-form :deep(.el-form-item__label) {
   padding-bottom: 2px;
   line-height: 20px;
-  color: #606266;
+  color: var(--oc-text-2);
 }
 
 .full-width {
@@ -776,19 +776,19 @@ function removeSelectedEdge(): void {
 }
 
 .readonly-value {
-  color: #606266;
+  color: var(--oc-text-2);
   line-height: 24px;
 }
 
 .field-hint {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
   line-height: 1.5;
   margin-top: 4px;
 }
 
 .field-error {
-  color: #f56c6c;
+  color: var(--oc-danger);
   font-size: 11px;
   line-height: 1.5;
   margin-top: 3px;
@@ -820,7 +820,7 @@ function removeSelectedEdge(): void {
 }
 
 .issue-row--error {
-  color: #f56c6c;
+  color: var(--oc-danger);
 }
 
 .edge-actions {
@@ -834,7 +834,7 @@ function removeSelectedEdge(): void {
 }
 
 .empty-hint {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
   line-height: 1.6;
 }
@@ -843,7 +843,7 @@ function removeSelectedEdge(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--oc-border);
   border-radius: 4px;
   padding: 2px 4px;
 }
@@ -862,7 +862,7 @@ function removeSelectedEdge(): void {
 }
 
 .transition-arrow {
-  color: #909399;
+  color: var(--oc-text-3);
 }
 
 .add-transition {
@@ -882,7 +882,7 @@ function removeSelectedEdge(): void {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #f56c6c;
+  color: var(--oc-danger);
   font-size: 11px;
   margin-bottom: 4px;
 }

@@ -215,14 +215,14 @@ onMounted(() => {
 }
 
 .recording-error {
-  color: #f56c6c;
+  color: var(--oc-danger);
   font-size: 12px;
 }
 
 .recording-hint,
 .recording-time,
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 

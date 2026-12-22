@@ -297,7 +297,7 @@ onMounted(() => {
 
 .hint {
   margin-top: 10px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
@@ -307,7 +307,7 @@ onMounted(() => {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 </style>

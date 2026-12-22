@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
 
 import type { FlowKindInfo } from '@/apis/types'
@@ -67,6 +68,7 @@ describe('FlowCanvas', () => {
         warningIssues: [],
       },
       attachTo: document.body,
+      global: { plugins: [createPinia()] },
     })
     await nextTick()
     await nextTick()

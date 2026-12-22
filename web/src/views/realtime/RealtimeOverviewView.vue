@@ -21,6 +21,8 @@ import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import type { CallEventEntry } from '@/realtime/reducers'
 import { useRealtimeStore } from '@/stores/realtime'
+import PageHeader from '@/components/PageHeader.vue'
+import StatCard from '@/components/StatCard.vue'
 import { describeError } from '@/utils/errors'
 import {
   formatDateTime,
@@ -379,10 +381,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page">
-    <div class="page-header">
-      <h2 class="page-title">实时总览</h2>
-      <el-button :loading="loading" :icon="Refresh" @click="refreshAll">刷新</el-button>
-    </div>
+    <PageHeader title="实时总览">
+      <template #actions>
+        <el-button :loading="loading" :icon="Refresh" @click="refreshAll">刷新</el-button>
+      </template>
+    </PageHeader>
 
     <el-alert
       v-if="queueError"
@@ -404,45 +407,19 @@ onBeforeUnmount(() => {
 
     <el-row :gutter="16" class="section">
       <el-col :xs="12" :sm="12" :lg="6" :xl="4">
-        <el-card shadow="never">
-          <div class="stat-label">坐席在线</div>
-          <div class="stat-value">{{ summary.online }} / {{ summary.total }}</div>
-          <div class="stat-sub">已登录 / 全部坐席</div>
-        </el-card>
+        <StatCard label="坐席在线" :value="`${summary.online} / ${summary.total}`" sub="已登录 / 全部坐席" />
       </el-col>
       <el-col :xs="12" :sm="12" :lg="6" :xl="4">
-        <el-card shadow="never">
-          <div class="stat-label">可用坐席</div>
-          <div class="stat-value">{{ summary.available }}</div>
-          <div class="stat-sub">
-            暂停 {{ summary.paused }} · 话后 {{ summary.wrapUp }} · 占用 {{ summary.busy }}
-          </div>
-        </el-card>
+        <StatCard label="可用坐席" :value="summary.available" :sub="`暂停 ${summary.paused} · 话后 ${summary.wrapUp} · 占用 ${summary.busy}`" />
       </el-col>
       <el-col :xs="12" :sm="12" :lg="6" :xl="5">
-        <el-card shadow="never">
-          <div class="stat-label">排队等待</div>
-          <div class="stat-value">{{ waitingCount }}</div>
-          <div class="stat-sub">最长等待 {{ formatDuration(longestWaitingSeconds) }}</div>
-        </el-card>
+        <StatCard label="排队等待" :value="waitingCount" :sub="`最长等待 ${formatDuration(longestWaitingSeconds)}`" />
       </el-col>
       <el-col :xs="12" :sm="12" :lg="6" :xl="5">
-        <el-card shadow="never">
-          <div class="stat-label">活跃通话</div>
-          <div class="stat-value">{{ activeCallTotal ?? '-' }}</div>
-          <div class="stat-sub" :class="{ 'stat-sub--warning': countsError }">
-            {{ countsError ? '统计数据刷新失败，显示上次值' : '当前 Call Actor 快照数' }}
-          </div>
-        </el-card>
+        <StatCard label="活跃通话" :value="activeCallTotal ?? '-'" :sub="countsError ? '统计数据刷新失败，显示上次值' : '当前 Call Actor 快照数'" />
       </el-col>
       <el-col :xs="12" :sm="12" :lg="6" :xl="6">
-        <el-card shadow="never">
-          <div class="stat-label">活跃监听</div>
-          <div class="stat-value">{{ activeMonitorCount ?? '-' }}</div>
-          <div class="stat-sub" :class="{ 'stat-sub--warning': countsError }">
-            {{ countsError ? '统计数据刷新失败，显示上次值' : '监听 / 耳语 / 强插会话' }}
-          </div>
-        </el-card>
+        <StatCard label="活跃监听" :value="activeMonitorCount ?? '-'" :sub="countsError ? '统计数据刷新失败，显示上次值' : '监听 / 耳语 / 强插会话'" />
       </el-col>
     </el-row>
 
@@ -603,27 +580,9 @@ onBeforeUnmount(() => {
   margin-bottom: 16px;
 }
 
-.stat-label {
-  color: #909399;
-  font-size: 13px;
-}
 
-.stat-value {
-  margin-top: 8px;
-  font-size: 26px;
-  font-weight: 600;
-  color: #303133;
-}
 
-.stat-sub {
-  margin-top: 6px;
-  color: #909399;
-  font-size: 12px;
-}
 
-.stat-sub--warning {
-  color: #e6a23c;
-}
 
 .card-header {
   display: flex;
@@ -633,7 +592,7 @@ onBeforeUnmount(() => {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
@@ -653,7 +612,7 @@ onBeforeUnmount(() => {
 
 .empty-events {
   padding: 24px 8px;
-  color: #909399;
+  color: var(--oc-text-3);
   text-align: center;
   font-size: 13px;
 }
@@ -668,9 +627,9 @@ onBeforeUnmount(() => {
 
 .event-item {
   padding: 10px 12px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--oc-border);
   border-radius: 6px;
-  background: #fafafa;
+  background: var(--oc-surface-2);
 }
 
 .event-item.clickable {
@@ -678,8 +637,8 @@ onBeforeUnmount(() => {
 }
 
 .event-item.clickable:hover {
-  border-color: #c6e2ff;
-  background: #f5faff;
+  border-color: var(--oc-border-strong);
+  background: var(--oc-primary-soft);
 }
 
 .event-head {
@@ -691,7 +650,7 @@ onBeforeUnmount(() => {
 
 .event-summary {
   font-size: 13px;
-  color: #303133;
+  color: var(--oc-text-1);
   margin-bottom: 4px;
   word-break: break-all;
 }

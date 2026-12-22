@@ -1,0 +1,106 @@
+/* Element Plus 组件层覆盖：只放作用域特判，全局变量在 tokens.css。 */
+
+/* 主按钮 hover：避免浅色 light-3 白字对比不足 */
+.el-button--primary {
+  --el-button-hover-bg-color: var(--oc-primary-hover);
+  --el-button-hover-border-color: var(--oc-primary-hover);
+  --el-button-active-bg-color: var(--oc-primary-active);
+  --el-button-active-border-color: var(--oc-primary-active);
+}
+
+/* 深色主色配墨字（亮蓝 + 白字仅 3.68:1，墨字 5.23:1），仅作用域于主按钮 */
+html.dark .el-button--primary {
+  --el-button-text-color: #0b0f14;
+  --el-button-hover-text-color: #0b0f14;
+  --el-button-active-text-color: #0b0f14;
+}
+
+/* Tag 文字-浅底配对（基色字在 light-9 浅底上不达 AA） */
+.el-tag--primary {
+  --el-tag-text-color: var(--oc-primary-text);
+  --el-tag-bg-color: var(--oc-primary-soft);
+  --el-tag-border-color: transparent;
+}
+.el-tag--success {
+  --el-tag-text-color: var(--oc-success-text);
+  --el-tag-bg-color: var(--oc-success-soft);
+  --el-tag-border-color: transparent;
+}
+.el-tag--warning {
+  --el-tag-text-color: var(--oc-warning-text);
+  --el-tag-bg-color: var(--oc-warning-soft);
+  --el-tag-border-color: transparent;
+}
+.el-tag--danger {
+  --el-tag-text-color: var(--oc-danger-text);
+  --el-tag-bg-color: var(--oc-danger-soft);
+  --el-tag-border-color: transparent;
+}
+.el-tag--info {
+  --el-tag-text-color: var(--oc-info-text);
+  --el-tag-bg-color: var(--oc-info-soft);
+  --el-tag-border-color: transparent;
+}
+
+/* 卡片统一圆角与边框 */
+.el-card {
+  border-radius: var(--oc-radius-md);
+  --el-card-border-color: var(--oc-border);
+}
+.el-dialog {
+  border-radius: var(--oc-radius-lg);
+}
+
+/* 表格数字与时间对齐友好：表头次级底由变量承接，行 hover 变量承接 */
+.el-table {
+  --el-table-header-text-color: var(--oc-text-2);
+}
+
+/* Vue Flow 暗色画布（核心样式变量 + 库默认控件） */
+html.dark .vue-flow {
+  --vf-node-bg: var(--oc-surface);
+  --vf-node-text: var(--oc-text-1);
+  --vf-box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  --vf-handle: var(--oc-primary);
+}
+html.dark .vue-flow__controls {
+  box-shadow: var(--oc-shadow-elevated);
+}
+html.dark .vue-flow__controls .vue-flow__controls-button {
+  background: var(--oc-surface);
+  border-bottom-color: var(--oc-border);
+  color: var(--oc-text-2);
+}
+html.dark .vue-flow__controls .vue-flow__controls-button:hover {
+  background: var(--oc-surface-hover);
+  color: var(--oc-text-1);
+}
+html.dark .vue-flow__minimap {
+  background: var(--oc-surface-2);
+}
+html.dark .vue-flow__minimap-mask {
+  fill: rgb(11 15 20 / 72%);
+  stroke: var(--oc-primary);
+}
+
+/* 主题切换中的颜色过渡（由 store 临时加类，结束后移除） */
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color var(--oc-motion-base) ease,
+    border-color var(--oc-motion-base) ease,
+    color var(--oc-motion-base) ease,
+    fill var(--oc-motion-base) ease,
+    stroke var(--oc-motion-base) ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transitioning,
+  html.theme-transitioning *,
+  html.theme-transitioning *::before,
+  html.theme-transitioning *::after {
+    transition: none !important;
+  }
+}

@@ -103,8 +103,8 @@ function location(issue: FlowIssue): string {
 
 <style scoped>
 .validation-panel {
-  border-top: 1px solid #e4e7ed;
-  background: #fff;
+  border-top: 1px solid var(--oc-border);
+  background: var(--oc-surface);
   font-size: 12px;
   flex: 0 0 auto;
   max-height: 190px;
@@ -134,17 +134,17 @@ function location(issue: FlowIssue): string {
 
 .summary-title {
   font-weight: 600;
-  color: #303133;
+  color: var(--oc-text-1);
 }
 
 .hint,
 .stale-hint {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
 }
 
 .stale-hint {
-  color: #e6a23c;
+  color: var(--oc-warning);
 }
 
 .validation-actions {
@@ -157,7 +157,7 @@ function location(issue: FlowIssue): string {
 .validation-body {
   overflow: auto;
   padding: 0 10px 8px;
-  border-top: 1px solid #f2f6fc;
+  border-top: 1px solid var(--oc-surface-hover);
 }
 
 .issue-row {
@@ -171,20 +171,20 @@ function location(issue: FlowIssue): string {
 }
 
 .issue-row:hover {
-  background: #f5f7fa;
+  background: var(--oc-bg-page);
 }
 
 .issue-row--error {
-  color: #f56c6c;
+  color: var(--oc-danger);
 }
 
 .issue-row--warning {
-  color: #e6a23c;
+  color: var(--oc-warning);
 }
 
 .issue-location {
   flex: 0 0 auto;
-  color: #606266;
+  color: var(--oc-text-2);
   white-space: nowrap;
 }
 

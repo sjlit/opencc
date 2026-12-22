@@ -6,31 +6,121 @@ body,
 }
 
 body {
-  background: #f5f7fa;
-  color: #303133;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  background: var(--oc-bg-page);
+  color: var(--oc-text-1);
+  font-family: var(--el-font-family);
+}
+
+/* JS 执行前（系统深色）先避免白闪，html.dark 优先且不依赖此规则 */
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #0b0f14;
+  }
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--oc-focus-ring);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--oc-border-strong);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .page {
-  padding: 20px;
+  padding: var(--oc-space-5);
 }
 
 .page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: var(--oc-space-3);
+  margin-bottom: var(--oc-space-4);
 }
 
 .page-title {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--oc-fs-xl);
   font-weight: 600;
+  color: var(--oc-text-1);
+}
+
+/* 全站通用工具类（各页 scoped 重复定义逐步删除，统一引用此处） */
+.section {
+  margin-bottom: var(--oc-space-4);
+}
+
+.muted {
+  color: var(--oc-text-3);
+  font-size: var(--oc-fs-xs);
+}
+
+.small {
+  font-size: var(--oc-fs-xs);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .error-text {
-  color: #f56c6c;
-  font-size: 12px;
+  color: var(--oc-danger-text);
+  font-size: var(--oc-fs-xs);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--oc-space-3);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--oc-space-2) var(--oc-space-3);
+}
+
+.filter-input {
+  width: 180px;
+}
+.filter-input-sm {
+  width: 120px;
+}
+.filter-keyword {
+  width: 220px;
+}
+.filter-select {
+  width: 160px;
+}
+.filter-daterange {
+  width: 360px;
+  max-width: 100%;
+}
+@media (hover: none) {
+  .row-actions {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
 }

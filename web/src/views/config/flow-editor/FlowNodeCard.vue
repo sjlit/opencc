@@ -79,13 +79,13 @@ const props = defineProps<{
   position: relative;
   width: 224px;
   min-height: 56px;
-  border: 1px solid #cbd5e1;
-  border-left: 4px solid #64748b;
+  border: 1px solid var(--oc-border-strong);
+  border-left: 4px solid var(--oc-flow-control);
   border-radius: 8px;
-  background: #fff;
+  background: var(--oc-surface);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
   font-size: 12px;
-  color: #303133;
+  color: var(--oc-text-1);
   box-sizing: border-box;
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
@@ -95,36 +95,36 @@ const props = defineProps<{
 }
 
 .flow-node.is-selected {
-  border-color: #409eff;
+  border-color: var(--oc-primary);
   box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.25);
 }
 
 .flow-node.has-error {
-  border-color: #f56c6c;
+  border-color: var(--oc-danger);
 }
 
 .flow-node.has-warning {
-  border-color: #e6a23c;
+  border-color: var(--oc-warning);
 }
 
 .flow-node.category-media {
-  border-left-color: #409eff;
+  border-left-color: var(--oc-primary);
 }
 
 .flow-node.category-logic {
-  border-left-color: #9b59b6;
+  border-left-color: var(--oc-flow-logic);
 }
 
 .flow-node.category-route {
-  border-left-color: #67c23a;
+  border-left-color: var(--oc-success);
 }
 
 .flow-node.category-subflow {
-  border-left-color: #e6a23c;
+  border-left-color: var(--oc-warning);
 }
 
 .flow-node.category-control {
-  border-left-color: #909399;
+  border-left-color: var(--oc-text-3);
 }
 
 .node-head {
@@ -137,7 +137,7 @@ const props = defineProps<{
 .node-kind {
   font-size: 11px;
   font-weight: 600;
-  color: #606266;
+  color: var(--oc-text-2);
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -155,19 +155,19 @@ const props = defineProps<{
 }
 
 .badge-start {
-  background: #409eff;
+  background: var(--oc-primary);
 }
 
 .badge-fallback {
-  background: #e6a23c;
+  background: var(--oc-warning);
 }
 
 .badge-error {
-  background: #f56c6c;
+  background: var(--oc-danger);
 }
 
 .badge-warning {
-  background: #e6a23c;
+  background: var(--oc-warning);
 }
 
 .node-title {
@@ -180,13 +180,13 @@ const props = defineProps<{
 
 .node-id {
   padding: 0 10px 6px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
 }
 
 .node-outcomes {
-  border-top: 1px solid #ebeef5;
+  border-top: 1px solid var(--oc-border);
   padding: 4px 0;
 }
 
@@ -197,17 +197,17 @@ const props = defineProps<{
   justify-content: flex-end;
   padding: 2px 12px 2px 10px;
   min-height: 20px;
-  color: #606266;
+  color: var(--oc-text-2);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
 }
 
 .outcome-row.is-failure .outcome-label {
-  color: #e6a23c;
+  color: var(--oc-warning);
 }
 
 .outcome-row.is-custom .outcome-label {
-  color: #409eff;
+  color: var(--oc-primary);
 }
 
 .outcome-label {
@@ -217,9 +217,9 @@ const props = defineProps<{
 }
 
 .node-terminal {
-  border-top: 1px solid #ebeef5;
+  border-top: 1px solid var(--oc-border);
   padding: 4px 10px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 11px;
 }
 
@@ -227,15 +227,15 @@ const props = defineProps<{
   left: -6px;
   width: 10px;
   height: 10px;
-  background: #fff;
-  border: 2px solid #909399;
+  background: var(--oc-surface);
+  border: 2px solid var(--oc-text-3);
 }
 
 .flow-node :deep(.node-source-handle) {
   right: -16px;
   width: 10px;
   height: 10px;
-  background: #409eff;
+  background: var(--oc-primary);
   border: 2px solid #fff;
 }
 </style>

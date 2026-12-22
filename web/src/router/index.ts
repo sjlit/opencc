@@ -3,6 +3,15 @@ import { createRouter, createWebHistory } from 'vue-router'
 import DefaultLayout from '@/layouts/DefaultLayout.vue'
 import { useAuthStore } from '@/stores/auth'
 
+declare module 'vue-router' {
+  interface RouteMeta {
+    title?: string
+    roles?: string[]
+    public?: boolean
+    menu?: string
+  }
+}
+
 const router = createRouter({
   history: createWebHistory('/console/'),
   routes: [
@@ -45,7 +54,7 @@ const router = createRouter({
           path: 'calls/:node/:callId',
           name: 'call-detail',
           component: () => import('@/views/calls/CallDetailView.vue'),
-          meta: { title: '通话详情', roles: ['admin', 'supervisor'] },
+          meta: { title: '通话详情', roles: ['admin', 'supervisor'], menu: '/calls' },
         },
         {
           path: 'monitors',
@@ -69,7 +78,7 @@ const router = createRouter({
           path: 'cdr/:node/:callId',
           name: 'cdr-detail',
           component: () => import('@/views/cdr/CDRDetailView.vue'),
-          meta: { title: '通话记录详情', roles: ['admin', 'supervisor'] },
+          meta: { title: '通话记录详情', roles: ['admin', 'supervisor'], menu: '/cdr' },
         },
         {
           path: 'flow-runs',
@@ -81,7 +90,7 @@ const router = createRouter({
           path: 'flow-runs/:runId',
           name: 'flow-run-detail',
           component: () => import('@/views/flow-runs/FlowRunDetailView.vue'),
-          meta: { title: '流程运行详情', roles: ['admin', 'supervisor'] },
+          meta: { title: '流程运行详情', roles: ['admin', 'supervisor'], menu: '/flow-runs' },
         },
         {
           path: 'reports',
@@ -135,7 +144,7 @@ const router = createRouter({
           path: 'config/flows/:flowId',
           name: 'flow-edit',
           component: () => import('@/views/config/FlowEditorView.vue'),
-          meta: { title: '流程编辑', roles: ['admin'] },
+          meta: { title: '流程编辑', roles: ['admin'], menu: '/config/flows' },
         },
         {
           path: 'audit-logs',

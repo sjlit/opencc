@@ -112,6 +112,35 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 - Vitest + Vue Test Utils + jsdom
 - ESLint 9 flat config + `vue-tsc`
 
+## UI 设计系统与主题
+
+控制台使用「Element Plus + 自定义设计令牌」双主题（浅色 / 深色 / 跟随系统），
+完整方案见 `.opencode/plan/opencc-web-ui-design-system-plan.md`（计划目录，不在仓库内）。
+
+- 令牌单点定义在 `web/src/styles/tokens.css`：`--oc-*` 语义层（表面/文字/边框/
+  主色/语义软色/状态色）+ 对 `--el-*` 的系统性覆盖（含颜色阶梯）；深色值在
+  `html.dark` 段，须在 `element-plus/theme-chalk/dark/css-vars.css` 之后导入。
+  组件作用域特判（主按钮文字色、Tag 文字-浅底配对、Vue Flow 深色）写在
+  `web/src/styles/element-overrides.css`。业务代码禁止再写十六进制颜色，
+  数字/时间文本加 `tabular-nums`（工具类 `.num`）。
+- 主题运行时在 `web/src/stores/theme.ts` + `web/src/utils/theme.ts`：偏好
+  `light|dark|system` 持久化到 `localStorage['opencc:theme']`，默认跟随系统；
+  `main.ts` 在挂载前经 `initThemeEarly()` 同步落 class 防闪烁。顶栏下拉切换。
+  ECharts（`ReportChart` + `utils/chartTheme.ts`）、CodeMirror（`JsonEditor`
+  的 Compartment 主题）、Vue Flow（`FlowCanvas`）在主题切换时显式重建/重设；
+  值班大屏恒深色，局部覆写深色令牌集，与全局偏好无关。
+- 状态语义统一在 `web/src/utils/status.ts`（label + tone 注册表），
+  `utils/telephony.ts` 的 `*Label` 基于其实现，新增 `*Tone` 函数；
+  展示用 `components/StatusTag.vue`（状态点 + 文字，不只靠颜色）。
+  等待紧迫度用 `utils/waitTone.ts` 的 `getWaitTone`（50% warn / 80% danger）。
+- 公共组件：`PageHeader`（页题 + 操作槽）、`FilterBar`（筛选条）、`StatCard`
+  （KPI，`dense` 档供大屏）、`StatusTag`、`WaitProgress`。新增页面优先复用
+  这些组件与 `main.css` 的工具类（`.section/.muted/.num/.filters` 等），
+  不要再在页面 scoped CSS 中重复定义。
+- 布局：侧栏恒深色（`rgb(21, 46, 77)`）、分组为可折叠 `el-sub-menu`（多组可同时展开，导航时自动展开当前组）、折叠宽度 64px（记忆到
+  `localStorage['opencc:sidebar-collapsed']`）、<1024px 为抽屉；
+  「排队电话 / 监听会话」菜单带 WS 实时计数角标。
+
 ## 本地开发
 
 需要 Node 22+ 和 npm。

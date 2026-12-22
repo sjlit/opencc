@@ -106,13 +106,13 @@ async function submit(): Promise<void> {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
 .field-hint {
   margin-top: 4px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 </style>

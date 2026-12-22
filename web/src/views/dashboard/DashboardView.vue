@@ -6,6 +6,8 @@ import { Refresh } from '@element-plus/icons-vue'
 import { ApiError } from '@/apis/request'
 import { getConfigStatus, getRetentionStatus, getSystemStatus, getVersion, requestConfigReload } from '@/apis/system'
 import type { ConfigStatus, RetentionStatusItem, SystemStatus } from '@/apis/types'
+import PageHeader from '@/components/PageHeader.vue'
+import StatCard from '@/components/StatCard.vue'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime, formatDuration, formatUptime } from '@/utils/format'
 
@@ -118,10 +120,11 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <div class="page-header">
-      <h2 class="page-title">系统状态</h2>
-      <el-button :loading="loading" :icon="Refresh" @click="loadAll">刷新</el-button>
-    </div>
+    <PageHeader title="系统状态">
+      <template #actions>
+        <el-button :loading="loading" :icon="Refresh" @click="loadAll">刷新</el-button>
+      </template>
+    </PageHeader>
 
     <el-alert
       v-if="errorMessage"
@@ -143,33 +146,17 @@ onMounted(() => {
 
     <el-row :gutter="16" class="section">
       <el-col :xs="24" :sm="12" :lg="6">
-        <el-card shadow="never">
-          <div class="stat-label">版本</div>
-          <div class="stat-value">{{ version }}</div>
-        </el-card>
+        <StatCard label="版本" :value="version" />
       </el-col>
       <template v-if="auth.isAdmin">
         <el-col :xs="24" :sm="12" :lg="6">
-          <el-card shadow="never">
-            <div class="stat-label">运行时长</div>
-            <div class="stat-value stat-value--small">
-              {{ status ? formatUptime(status.uptime_seconds) : '-' }}
-            </div>
-          </el-card>
+          <StatCard label="运行时长" :value="status ? formatUptime(status.uptime_seconds) : '-'" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="6">
-          <el-card shadow="never">
-            <div class="stat-label">活跃通话</div>
-            <div class="stat-value">{{ status?.active_call_count ?? '-' }}</div>
-          </el-card>
+          <StatCard label="活跃通话" :value="status?.active_call_count ?? '-'" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="6">
-          <el-card shadow="never">
-            <div class="stat-label">已连接 ESL 节点</div>
-            <div class="stat-value">
-              {{ status ? `${connectedNodes} / ${status.nodes.length}` : '-' }}
-            </div>
-          </el-card>
+          <StatCard label="已连接 ESL 节点" :value="status ? `${connectedNodes} / ${status.nodes.length}` : '-'" />
         </el-col>
       </template>
     </el-row>
@@ -345,21 +332,8 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.stat-label {
-  color: #909399;
-  font-size: 13px;
-}
 
-.stat-value {
-  margin-top: 8px;
-  font-size: 26px;
-  font-weight: 600;
-  line-height: 1.2;
-}
 
-.stat-value--small {
-  font-size: 18px;
-}
 
 .card-header {
   display: flex;
@@ -381,7 +355,7 @@ onMounted(() => {
 
 .retention-hint {
   margin-top: 10px;
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 </style>

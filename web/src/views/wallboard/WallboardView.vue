@@ -17,6 +17,7 @@ import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
 import { formatDuration, secondsSince } from '@/utils/format'
 import { agentIsBusy, agentIsReady } from '@/utils/telephony'
+import { getWaitTone } from '@/utils/waitTone'
 
 const route = useRoute()
 const router = useRouter()
@@ -101,6 +102,11 @@ const longestWaitingSeconds = computed(() => {
 const waitProgress = (enqueuedAt: string, maxWaitSeconds: number): number => {
   if (!maxWaitSeconds || maxWaitSeconds <= 0) return 0
   return Math.min(100, Math.round((secondsSince(enqueuedAt, now.value) / maxWaitSeconds) * 100))
+}
+
+const waitToneClass = (enqueuedAt: string, maxWaitSeconds: number): string => {
+  const tone = getWaitTone(secondsSince(enqueuedAt, now.value), maxWaitSeconds)
+  return tone === 'neutral' ? '' : `wb-wait-time--${tone}`
 }
 
 const STATE_LABELS: Record<string, string> = {
@@ -253,7 +259,7 @@ onBeforeUnmount(() => {
             <div class="wb-waiting-top">
               <span class="wb-queue">{{ call.queue_name }}</span>
               <span class="wb-caller">{{ call.caller || call.call_id }}</span>
-              <span class="wb-wait-time">{{ formatDuration(secondsSince(call.enqueued_at, now)) }}</span>
+              <span class="wb-wait-time" :class="waitToneClass(call.enqueued_at, call.max_wait_seconds)">{{ formatDuration(secondsSince(call.enqueued_at, now)) }}</span>
             </div>
             <div class="wb-progress"><div class="wb-progress-bar" :style="{ width: `${waitProgress(call.enqueued_at, call.max_wait_seconds)}%` }" /></div>
           </div>
@@ -301,9 +307,36 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .wallboard {
+  /* 大屏恒深色：局部覆写为深色令牌集，与全局主题无关 */
+  color-scheme: dark;
+  --oc-bg-page: #0b0f14;
+  --oc-surface: #11161d;
+  --oc-surface-2: #1b2330;
+  --oc-border: #26303d;
+  --oc-border-strong: #3a4756;
+  --oc-text-1: #e6edf3;
+  --oc-text-2: #b8c2cc;
+  --oc-text-3: #8b98a8;
+  --oc-primary: #3b82f6;
+  --oc-success: #22c55e;
+  --oc-warning: #f59e0b;
+  --oc-warning-text: #fbbf24;
+  --oc-danger: #f87171;
+  --oc-status-available: #22c55e;
+  --oc-status-busy: #3b82f6;
+  --oc-status-paused: #f59e0b;
+  --oc-status-wrapup: #f59e0b;
+  --oc-status-offline: #8b98a8;
+  --el-bg-color: #11161d;
+  --el-bg-color-overlay: #1a212c;
+  --el-text-color-primary: #e6edf3;
+  --el-text-color-regular: #b8c2cc;
+  --el-border-color: #334052;
+  --el-border-color-light: #26303d;
+  --el-fill-color-light: #171e27;
   min-height: 100vh;
-  background: #10151f;
-  color: #e6edf7;
+  background: var(--oc-bg-page);
+  color: var(--oc-text-1);
   padding: 16px 20px;
   box-sizing: border-box;
   display: flex;
@@ -331,7 +364,7 @@ onBeforeUnmount(() => {
 }
 
 .wb-time {
-  color: #8fa3bf;
+  color: var(--oc-text-3);
   font-variant-numeric: tabular-nums;
 }
 
@@ -339,11 +372,11 @@ onBeforeUnmount(() => {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #f56c6c;
+  background: var(--oc-danger);
 }
 
 .wb-dot.connected {
-  background: #67c23a;
+  background: var(--oc-success);
 }
 
 .wb-actions {
@@ -353,7 +386,7 @@ onBeforeUnmount(() => {
 }
 
 .wb-disconnected {
-  color: #f56c6c;
+  color: var(--oc-danger);
   font-weight: 600;
 }
 
@@ -368,8 +401,8 @@ onBeforeUnmount(() => {
 }
 
 .wb-kpi {
-  background: #182234;
-  border: 1px solid #253349;
+  background: var(--oc-surface);
+  border: 1px solid var(--oc-border);
   border-radius: 8px;
   padding: 12px 14px;
   display: flex;
@@ -378,7 +411,7 @@ onBeforeUnmount(() => {
 }
 
 .wb-kpi span {
-  color: #8fa3bf;
+  color: var(--oc-text-3);
   font-size: 13px;
 }
 
@@ -388,7 +421,7 @@ onBeforeUnmount(() => {
 }
 
 .wb-kpi.highlight strong {
-  color: #ffb74d;
+  color: var(--oc-warning-text);
 }
 
 .wb-main {
@@ -400,8 +433,8 @@ onBeforeUnmount(() => {
 }
 
 .wb-panel {
-  background: #182234;
-  border: 1px solid #253349;
+  background: var(--oc-surface);
+  border: 1px solid var(--oc-border);
   border-radius: 8px;
   padding: 14px;
   display: flex;
@@ -412,7 +445,7 @@ onBeforeUnmount(() => {
 .wb-panel h2 {
   margin: 0 0 12px;
   font-size: 16px;
-  color: #b9c8dd;
+  color: var(--oc-text-2);
 }
 
 .wb-scroll {
@@ -424,13 +457,13 @@ onBeforeUnmount(() => {
 }
 
 .wb-empty {
-  color: #6f8099;
+  color: var(--oc-text-3);
   padding: 20px 0;
   text-align: center;
 }
 
 .wb-waiting-row {
-  background: #1e2b40;
+  background: var(--oc-surface-2);
   border-radius: 6px;
   padding: 10px;
 }
@@ -444,7 +477,7 @@ onBeforeUnmount(() => {
 }
 
 .wb-queue {
-  color: #ffb74d;
+  color: var(--oc-warning-text);
 }
 
 .wb-caller {
@@ -452,20 +485,29 @@ onBeforeUnmount(() => {
 }
 
 .wb-wait-time {
-  color: #f56c6c;
+  color: var(--oc-text-2);
   font-variant-numeric: tabular-nums;
+}
+
+.wb-wait-time--warn {
+  color: var(--oc-warning-text);
+}
+
+.wb-wait-time--danger {
+  color: var(--oc-danger);
+  font-weight: 600;
 }
 
 .wb-progress {
   height: 4px;
-  background: #2a3a52;
+  background: var(--oc-border-strong);
   border-radius: 2px;
   overflow: hidden;
 }
 
 .wb-progress-bar {
   height: 100%;
-  background: #ffb74d;
+  background: var(--oc-warning-text);
 }
 
 .wb-agent-grid {
@@ -480,14 +522,14 @@ onBeforeUnmount(() => {
 .wb-agent {
   border-radius: 6px;
   padding: 10px;
-  background: #1e2b40;
-  border-left: 4px solid #6f8099;
+  background: var(--oc-surface-2);
+  border-left: 4px solid var(--oc-text-3);
 }
 
-.wb-agent.available { border-left-color: #67c23a; }
-.wb-agent.busy { border-left-color: #409eff; }
-.wb-agent.paused { border-left-color: #e6a23c; }
-.wb-agent.wrapup { border-left-color: #b88230; }
+.wb-agent.available { border-left-color: var(--oc-success); }
+.wb-agent.busy { border-left-color: var(--oc-primary); }
+.wb-agent.paused { border-left-color: var(--oc-warning); }
+.wb-agent.wrapup { border-left-color: var(--oc-status-wrapup); }
 .wb-agent.offline { opacity: 0.55; }
 
 .wb-agent-name {
@@ -497,27 +539,27 @@ onBeforeUnmount(() => {
 
 .wb-agent-state {
   font-size: 12px;
-  color: #b9c8dd;
+  color: var(--oc-text-2);
 }
 
 .wb-agent-meta,
 .wb-agent-assign {
   margin-top: 4px;
   font-size: 12px;
-  color: #8fa3bf;
+  color: var(--oc-text-3);
 }
 
 .wb-call-row {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  background: #1e2b40;
+  background: var(--oc-surface-2);
   border-radius: 6px;
   padding: 8px 10px;
 }
 
 .wb-call-meta {
-  color: #8fa3bf;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 

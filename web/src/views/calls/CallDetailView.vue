@@ -602,7 +602,7 @@ onBeforeUnmount(() => {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 

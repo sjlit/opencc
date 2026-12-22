@@ -71,29 +71,29 @@ const path = computed(() => {
 
 <style scoped>
 .flow-edge :deep(.vue-flow__edge-path) {
-  stroke: #94a3b8;
+  stroke: var(--oc-text-3);
   stroke-width: 1.5;
 }
 
 .flow-edge.is-selected :deep(.vue-flow__edge-path) {
-  stroke: #409eff;
+  stroke: var(--oc-primary);
   stroke-width: 2.5;
 }
 
 .flow-edge.has-error :deep(.vue-flow__edge-path) {
-  stroke: #f56c6c;
+  stroke: var(--oc-danger);
   stroke-width: 2;
 }
 
 .flow-edge.has-warning :deep(.vue-flow__edge-path) {
-  stroke: #e6a23c;
+  stroke: var(--oc-warning);
   stroke-width: 2;
 }
 
 .flow-edge-label {
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  fill: #475569;
+  fill: var(--oc-text-2);
   stroke: #fff;
   stroke-width: 4px;
   paint-order: stroke;
@@ -103,14 +103,14 @@ const path = computed(() => {
 }
 
 .flow-edge-label.is-selected {
-  fill: #409eff;
+  fill: var(--oc-primary);
 }
 
 .flow-edge-label.has-error {
-  fill: #f56c6c;
+  fill: var(--oc-danger);
 }
 
 .flow-edge-label.has-warning {
-  fill: #e6a23c;
+  fill: var(--oc-warning);
 }
 </style>

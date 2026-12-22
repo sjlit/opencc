@@ -545,12 +545,12 @@ onMounted(() => {
 }
 
 .muted {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
 }
 
 .field-hint {
-  color: #909399;
+  color: var(--oc-text-3);
   font-size: 12px;
   line-height: 1.4;
   margin-top: 4px;
@@ -559,7 +559,7 @@ onMounted(() => {
 .code-block {
   margin: 14px 0 0;
   padding: 10px;
-  background: #f5f7fa;
+  background: var(--oc-bg-page);
   border-radius: 4px;
   font-size: 12px;
   overflow: auto;

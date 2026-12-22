@@ -9,7 +9,14 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
+import { useThemeStore } from '@/stores/theme'
+import { chartThemeOption } from '@/utils/chartTheme'
+
 echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+echarts.registerTheme('opencc-light', chartThemeOption('light'))
+echarts.registerTheme('opencc-dark', chartThemeOption('dark'))
+
+const theme = useThemeStore()
 
 const props = withDefaults(
   defineProps<{
@@ -32,13 +39,20 @@ function handleResize(): void {
   chart?.resize()
 }
 
-onMounted(() => {
-  if (!container.value) return
-  chart = echarts.init(container.value)
+function initChart(): void {
+  const el = container.value
+  if (!el) return
+  chart?.dispose()
+  chart = echarts.init(el, theme.resolved === 'dark' ? 'opencc-dark' : 'opencc-light')
   render()
+}
+
+onMounted(() => {
+  initChart()
+  const el = container.value
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(handleResize)
-    observer.observe(container.value)
+    if (el) observer.observe(el)
   } else {
     window.addEventListener('resize', handleResize)
   }
@@ -48,6 +62,11 @@ watch(
   () => props.option,
   () => render(),
   { deep: true },
+)
+
+watch(
+  () => theme.resolved,
+  () => initChart(),
 )
 
 onBeforeUnmount(() => {
