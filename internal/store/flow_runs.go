@@ -165,8 +165,8 @@ func (r *FlowRunRepository) LoadActiveRun(ctx context.Context, node, callID stri
 	return flowRunFromModel(row), nil
 }
 
-func (r *FlowRunRepository) ListRuns(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, error) {
-	query := r.db.WithContext(ctx).Model(&model.FlowRun{})
+func flowRunQuery(db *gorm.DB, filter ivr.FlowRunFilter) *gorm.DB {
+	query := db.Model(&model.FlowRun{})
 	if filter.Domain != "" {
 		query = query.Where("domain = ?", filter.Domain)
 	}
@@ -179,12 +179,16 @@ func (r *FlowRunRepository) ListRuns(ctx context.Context, filter ivr.FlowRunFilt
 	if filter.Status != "" {
 		query = query.Where("status = ?", string(filter.Status))
 	}
+	return query
+}
+
+func (r *FlowRunRepository) ListRuns(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
 	}
 	var rows []model.FlowRun
-	if err := query.Order("started_at DESC").Limit(limit).Find(&rows).Error; err != nil {
+	if err := flowRunQuery(r.db.WithContext(ctx), filter).Order("started_at DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list flow runs: %w", err)
 	}
 	result := make([]ivr.FlowRun, 0, len(rows))
@@ -192,6 +196,23 @@ func (r *FlowRunRepository) ListRuns(ctx context.Context, filter ivr.FlowRunFilt
 		result = append(result, *flowRunFromModel(row))
 	}
 	return result, nil
+}
+
+func (r *FlowRunRepository) ListRunsPage(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, int64, error) {
+	var total int64
+	if err := flowRunQuery(r.db.WithContext(ctx), filter).Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count flow runs: %w", err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.FlowRun
+	if err := flowRunQuery(r.db.WithContext(ctx), filter).Order("started_at DESC, id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list flow runs: %w", err)
+	}
+	result := make([]ivr.FlowRun, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, *flowRunFromModel(row))
+	}
+	return result, total, nil
 }
 
 func (r *FlowRunRepository) AppendStep(ctx context.Context, step *ivr.FlowRunStep) error {

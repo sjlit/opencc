@@ -5,7 +5,7 @@ import dayjs from 'dayjs'
 import { Back, FullScreen } from '@element-plus/icons-vue'
 
 import { listAgents } from '@/apis/agents'
-import { listCalls } from '@/apis/calls'
+import { listAllCalls } from '@/apis/calls'
 import { listMonitors } from '@/apis/monitors'
 import { listWaitingCalls } from '@/apis/queues'
 import { getCallReport, getQueueReport } from '@/apis/reports'
@@ -165,7 +165,7 @@ async function loadRestSnapshot(): Promise<void> {
   const [agentsResult, waitingResult, callsResult, monitorsResult] = await Promise.allSettled([
     listAgents(),
     listWaitingCalls(),
-    listCalls({ limit: 500 }),
+    listAllCalls(),
     listMonitors(),
   ])
   const failed: string[] = []

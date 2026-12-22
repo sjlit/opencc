@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 
-import { createQueue, deleteQueue, listQueues, updateQueue } from '@/apis/queues'
-import { listUsers } from '@/apis/users'
-import type { QueueDefinition, QueueMember, User } from '@/apis/types'
+import { listUserOptions } from '@/apis/options'
+import { createQueue, deleteQueue, getQueue, listQueues, updateQueue, type QueueListQuery } from '@/apis/queues'
+import type { QueueDefinition, QueueMember, UserOptionItem } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
-import { describeError } from '@/utils/errors'
 import { queueStrategyLabel } from '@/utils/telephony'
 
 interface MemberRow {
@@ -19,10 +20,28 @@ interface MemberRow {
   enabled: boolean
 }
 
-const loading = ref(false)
-const errorMessage = ref('')
-const queues = ref<QueueDefinition[]>([])
-const users = ref<User[]>([])
+const keyword = ref('')
+const enabledFilter = ref('')
+const users = ref<UserOptionItem[]>([])
+
+const {
+  items: queues,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+  afterDelete,
+} = usePagedList<QueueDefinition, QueueListQuery>((query) => listQueues(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载队列列表失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -50,12 +69,12 @@ const form = reactive({
 const userLabels = computed(() => {
   const map = new Map<number, string>()
   for (const user of users.value) {
-    map.set(user.id, user.display_name ? `${user.display_name} (${user.username})` : user.username)
+    map.set(user.value, user.display_name ? `${user.display_name} (${user.username})` : user.username)
   }
   return map
 })
 
-function eligibleUsers(): User[] {
+function eligibleUsers(): UserOptionItem[] {
   return users.value.filter((user) => user.enabled && user.acd_enabled)
 }
 
@@ -63,18 +82,29 @@ function enabledMemberCount(queue: QueueDefinition): number {
   return (queue.members ?? []).filter((member) => member.enabled).length
 }
 
-async function load(): Promise<void> {
-  loading.value = true
+async function loadUsers(): Promise<void> {
   try {
-    const [queuesResponse, usersResponse] = await Promise.all([listQueues(), listUsers()])
-    queues.value = queuesResponse.queues
-    users.value = usersResponse.users
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载队列列表失败')
-  } finally {
-    loading.value = false
+    users.value = await listUserOptions({ limit: 200 })
+  } catch {
+    users.value = []
   }
+}
+
+function buildFilters(): QueueListQuery {
+  return {
+    q: keyword.value.trim() || undefined,
+    enabled: enabledFilter.value === 'enabled' ? true : enabledFilter.value === 'disabled' ? false : undefined,
+  }
+}
+
+function handleSearch(): void {
+  void search(buildFilters())
+}
+
+function handleReset(): void {
+  keyword.value = ''
+  enabledFilter.value = ''
+  void reset()
 }
 
 function buildMemberRows(existing: QueueMember[]): MemberRow[] {
@@ -82,11 +112,11 @@ function buildMemberRows(existing: QueueMember[]): MemberRow[] {
   const seen = new Set<number>()
   const rows: MemberRow[] = []
   for (const user of eligibleUsers()) {
-    const member = existingByUser.get(user.id)
-    seen.add(user.id)
+    const member = existingByUser.get(user.value)
+    seen.add(user.value)
     rows.push({
-      user_id: user.id,
-      label: userLabels.value.get(user.id) ?? `用户 ${user.id}`,
+      user_id: user.value,
+      label: userLabels.value.get(user.value) ?? `用户 ${user.value}`,
       auto_eligible: true,
       existing: member !== undefined,
       penalty: member?.penalty ?? 0,
@@ -160,8 +190,11 @@ function openEdit(queue: QueueDefinition): void {
 async function reloadCurrentQueue(): Promise<void> {
   await load()
   if (editingName.value) {
-    const fresh = queues.value.find((item) => item.name === editingName.value)
-    if (fresh) fillQueue(fresh)
+    try {
+      fillQueue(await getQueue(editingName.value))
+    } catch {
+      // keep current dialog values
+    }
   }
 }
 
@@ -227,7 +260,8 @@ async function submit(): Promise<void> {
         })
     if (result.outcome === 'saved' || result.outcome === 'pending') {
       dialogVisible.value = false
-      await load()
+      if (editingName.value) await load()
+      else handleReset()
     }
   } finally {
     submitting.value = false
@@ -249,11 +283,12 @@ async function handleDelete(queue: QueueDefinition): Promise<void> {
     fallbackError: '删除队列失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved') await load()
+  if (result.outcome === 'saved') await afterDelete()
 }
 
 onMounted(() => {
   void load()
+  void loadUsers()
 })
 </script>
 
@@ -277,6 +312,17 @@ onMounted(() => {
     />
 
     <el-card shadow="never">
+      <div class="filters">
+        <el-input v-model="keyword" placeholder="搜索队列名" clearable class="filter-input">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+          <el-option label="已启用" value="enabled" />
+          <el-option label="已禁用" value="disabled" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
+      </div>
       <el-table :data="queues" v-loading="loading" empty-text="暂无队列">
         <el-table-column prop="name" label="队列名" min-width="120" />
         <el-table-column label="策略" width="120">
@@ -309,6 +355,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-dialog

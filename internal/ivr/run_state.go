@@ -130,6 +130,7 @@ type FlowRunFilter struct {
 	FlowID string
 	Status RunStatus
 	Limit  int
+	Offset int
 }
 
 // FlowRunStore persists flow runs and their node attempts.

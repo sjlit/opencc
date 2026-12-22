@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 type FlowRunStore interface {
 	GetRun(ctx context.Context, id string) (*ivr.FlowRun, error)
 	ListRuns(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, error)
+	ListRunsPage(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, int64, error)
 	ListSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error)
 	Stats(ctx context.Context, filter ivr.FlowRunStatFilter) ([]ivr.FlowRunStat, error)
 }
@@ -28,27 +28,24 @@ func (s *Server) handleFlowRuns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit := 100
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed <= 0 || parsed > 500 {
-			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid limit", requestID(r.Context()))
-			return
-		}
-		limit = parsed
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
 	}
-	runs, err := s.flowRuns.ListRuns(r.Context(), ivr.FlowRunFilter{
+	runs, total, err := s.flowRuns.ListRunsPage(r.Context(), ivr.FlowRunFilter{
 		Domain: domain,
-		CallID: strings.TrimSpace(r.URL.Query().Get("call_id")),
-		FlowID: strings.TrimSpace(r.URL.Query().Get("flow_id")),
-		Status: ivr.RunStatus(strings.TrimSpace(r.URL.Query().Get("status"))),
+		CallID: queryString(r, "call_id"),
+		FlowID: queryString(r, "flow_id"),
+		Status: ivr.RunStatus(queryString(r, "status")),
 		Limit:  limit,
+		Offset: offset,
 	})
 	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	writePage(w, http.StatusOK, runs, total, limit, offset)
 }
 
 func (s *Server) handleFlowRun(w http.ResponseWriter, r *http.Request) {

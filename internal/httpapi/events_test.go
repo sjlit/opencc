@@ -109,7 +109,7 @@ func TestEventPushEndToEnd(t *testing.T) {
 		Ticket    string    `json:"ticket"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &ticketResp); err != nil {
+	if err := decodeAPIData(t, rec, &ticketResp); err != nil {
 		t.Fatal(err)
 	}
 	if ticketResp.Ticket == "" || ticketResp.ExpiresAt.Before(time.Now()) {

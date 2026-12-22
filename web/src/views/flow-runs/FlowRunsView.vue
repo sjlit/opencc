@@ -5,7 +5,9 @@ import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
 
 import { getFlowRunStats, listFlowRuns } from '@/apis/flowRuns'
-import type { FlowRun, FlowRunStats } from '@/apis/types'
+import type { FlowRun, FlowRunListQuery, FlowRunStats } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDurationMs } from '@/utils/format'
 import { resolveTimeRange, type TimeRangePreset } from '@/utils/timeRange'
@@ -25,14 +27,29 @@ const statusOptions = [
   'interrupted',
 ]
 
-const loading = ref(false)
-const errorMessage = ref('')
-const runs = ref<FlowRun[]>([])
 const callIdFilter = ref('')
 const flowIdFilter = ref('')
 const statusFilter = ref('')
-const limit = ref(100)
-const applied = ref({ call_id: '', flow_id: '', status: '', limit: 100 })
+
+type FlowRunFilters = Pick<FlowRunListQuery, 'call_id' | 'flow_id' | 'status'>
+
+const {
+  items: runs,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+} = usePagedList<FlowRun, FlowRunFilters>((query) => listFlowRuns(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载流程运行记录失败',
+  pageSize: 20,
+})
 
 const statsLoading = ref(false)
 const statsError = ref('')
@@ -40,25 +57,15 @@ const stats = ref<FlowRunStats[]>([])
 const statsPreset = ref<TimeRangePreset>('all')
 const statsCustomRange = ref<[Date, Date] | null>(null)
 
-async function fetchRuns(): Promise<void> {
-  loading.value = true
-  try {
-    const response = await listFlowRuns({
-      call_id: applied.value.call_id || undefined,
-      flow_id: applied.value.flow_id || undefined,
-      status: applied.value.status || undefined,
-      limit: applied.value.limit,
-    })
-    runs.value = response.runs
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载流程运行记录失败')
-  } finally {
-    loading.value = false
+function buildFilters(): FlowRunFilters {
+  return {
+    call_id: callIdFilter.value.trim() || undefined,
+    flow_id: flowIdFilter.value.trim() || undefined,
+    status: statusFilter.value || undefined,
   }
 }
 
-async function fetchStats(): Promise<void> {
+async function fetchStats(filters: FlowRunFilters = {}): Promise<void> {
   const time = resolveTimeRange(statsPreset.value, statsCustomRange.value)
   if (time.error) {
     ElMessage.warning(time.error)
@@ -67,8 +74,8 @@ async function fetchStats(): Promise<void> {
   statsLoading.value = true
   try {
     stats.value = await getFlowRunStats({
-      flow_id: applied.value.flow_id || undefined,
-      status: applied.value.status || undefined,
+      flow_id: filters.flow_id || undefined,
+      status: filters.status || undefined,
       from: time.from,
       to: time.to,
     })
@@ -81,26 +88,19 @@ async function fetchStats(): Promise<void> {
 }
 
 function handleSearch(): void {
-  applied.value = {
-    call_id: callIdFilter.value.trim(),
-    flow_id: flowIdFilter.value.trim(),
-    status: statusFilter.value,
-    limit: limit.value,
-  }
-  void fetchRuns()
-  void fetchStats()
+  const filters = buildFilters()
+  void search(filters)
+  void fetchStats(filters)
 }
 
 function handleReset(): void {
   callIdFilter.value = ''
   flowIdFilter.value = ''
   statusFilter.value = ''
-  limit.value = 100
-  applied.value = { call_id: '', flow_id: '', status: '', limit: 100 }
   statsPreset.value = 'all'
   statsCustomRange.value = null
-  void fetchRuns()
-  void fetchStats()
+  void reset()
+  void fetchStats({})
 }
 
 function openRun(run: FlowRun): void {
@@ -108,7 +108,7 @@ function openRun(run: FlowRun): void {
 }
 
 onMounted(() => {
-  void fetchRuns()
+  void load()
   void fetchStats()
 })
 </script>
@@ -140,12 +140,6 @@ onMounted(() => {
             :label="flowRunStatusLabel(option)"
             :value="option"
           />
-        </el-select>
-        <el-select v-model="limit" class="filter-limit">
-          <el-option :value="50" label="最近 50 条" />
-          <el-option :value="100" label="最近 100 条" />
-          <el-option :value="200" label="最近 200 条" />
-          <el-option :value="500" label="最近 500 条" />
         </el-select>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
@@ -191,7 +185,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
-      <div class="hint">当前接口仅支持按最近 N 条查询，不提供分页总数。</div>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-card shadow="never">

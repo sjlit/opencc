@@ -1,24 +1,45 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 
+import { listTrunkOptions } from '@/apis/options'
 import {
   createOutboundRoute,
   deleteOutboundRoute,
+  getOutboundRoute,
   listOutboundRoutes,
   updateOutboundRoute,
+  type OutboundRouteListQuery,
 } from '@/apis/routes'
-import { listTrunks } from '@/apis/trunks'
-import type { OutboundRoute, Trunk } from '@/apis/types'
+import type { OutboundRoute, TrunkOptionItem } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
-import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 
-const loading = ref(false)
-const errorMessage = ref('')
-const routes = ref<OutboundRoute[]>([])
-const trunks = ref<Trunk[]>([])
+const keyword = ref('')
+const enabledFilter = ref('')
+const trunks = ref<TrunkOptionItem[]>([])
+
+const {
+  items: routes,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+  afterDelete,
+} = usePagedList<OutboundRoute, OutboundRouteListQuery>((query) => listOutboundRoutes(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载呼出路由失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -38,21 +59,29 @@ const form = reactive({
 
 const enabledTrunks = computed(() => trunks.value.filter((trunk) => trunk.enabled))
 
-async function load(): Promise<void> {
-  loading.value = true
+async function loadTrunks(): Promise<void> {
   try {
-    const [routesResponse, trunksResponse] = await Promise.all([
-      listOutboundRoutes(),
-      listTrunks(),
-    ])
-    routes.value = routesResponse.routes
-    trunks.value = trunksResponse.trunks
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载呼出路由失败')
-  } finally {
-    loading.value = false
+    trunks.value = await listTrunkOptions({ limit: 200 })
+  } catch {
+    trunks.value = []
   }
+}
+
+function buildFilters(): OutboundRouteListQuery {
+  return {
+    q: keyword.value.trim() || undefined,
+    enabled: enabledFilter.value === 'enabled' ? true : enabledFilter.value === 'disabled' ? false : undefined,
+  }
+}
+
+function handleSearch(): void {
+  void search(buildFilters())
+}
+
+function handleReset(): void {
+  keyword.value = ''
+  enabledFilter.value = ''
+  void reset()
 }
 
 function resetForm(): void {
@@ -96,8 +125,11 @@ function openEdit(route: OutboundRoute): void {
 async function reloadCurrentRoute(): Promise<void> {
   await load()
   if (editingName.value) {
-    const fresh = routes.value.find((item) => item.name === editingName.value)
-    if (fresh) fillRoute(fresh)
+    try {
+      fillRoute(await getOutboundRoute(editingName.value))
+    } catch {
+      // keep current dialog values
+    }
   }
 }
 
@@ -145,7 +177,8 @@ async function submit(): Promise<void> {
         })
     if (result.outcome === 'saved' || result.outcome === 'pending') {
       dialogVisible.value = false
-      await load()
+      if (editingName.value) await load()
+      else handleReset()
     }
   } finally {
     submitting.value = false
@@ -167,7 +200,7 @@ async function handleDelete(route: OutboundRoute): Promise<void> {
     fallbackError: '删除呼出路由失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved') await load()
+  if (result.outcome === 'saved') await afterDelete()
 }
 
 function callerIDModeLabel(mode?: string): string {
@@ -185,6 +218,7 @@ function callerIDModeLabel(mode?: string): string {
 
 onMounted(() => {
   void load()
+  void loadTrunks()
 })
 </script>
 
@@ -208,6 +242,17 @@ onMounted(() => {
     />
 
     <el-card shadow="never">
+      <div class="filters">
+        <el-input v-model="keyword" placeholder="搜索名称 / 前缀 / Trunk" clearable class="filter-input">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+          <el-option label="已启用" value="enabled" />
+          <el-option label="已禁用" value="disabled" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
+      </div>
       <el-table :data="routes" v-loading="loading" empty-text="暂无呼出路由">
         <el-table-column prop="name" label="名称" min-width="130" />
         <el-table-column prop="priority" label="优先级" width="80" />
@@ -238,6 +283,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-dialog
@@ -278,9 +330,9 @@ onMounted(() => {
               <el-select v-model="form.trunk_name" filterable class="full-width" placeholder="选择 Trunk">
                 <el-option
                   v-for="trunk in enabledTrunks"
-                  :key="trunk.name"
-                  :label="trunk.name"
-                  :value="trunk.name"
+                  :key="trunk.value"
+                  :label="trunk.label"
+                  :value="trunk.value"
                 />
               </el-select>
             </el-form-item>

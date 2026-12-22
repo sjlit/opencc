@@ -8,6 +8,54 @@
 
 基础地址：`http://127.0.0.1:32180`
 
+## 统一响应格式
+
+所有 `/api/v1` 下的 JSON 接口统一返回：
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "data": {},
+  "request_id": "req-..."
+}
+```
+
+- `code` 是稳定的字符串业务码；成功固定为 `OK`，失败沿用具体错误码；
+- `message` 面向展示和排查，不用于程序判断；
+- `data` 始终存在，无数据时为 `null`；
+- `request_id` 与响应头 `X-Request-ID` 一致；
+- HTTP 状态码保持语义：200/201/202 成功，4xx 客户端/权限/冲突错误，5xx 服务端错误；
+- 失败响应示例：`{"code":"USER_NOT_FOUND","message":"user not found","data":null,"request_id":"..."}`；
+- **下文各接口的响应示例展示的是 `data` 字段的内容**，实际响应外层始终带上述信封。
+
+列表接口统一分页：
+
+```http
+GET /api/v1/users?limit=20&offset=0&q=alice&role=agent
+```
+
+```json
+{
+  "code": "OK",
+  "message": "ok",
+  "data": {
+    "items": [],
+    "total": 0,
+    "limit": 20,
+    "offset": 0
+  },
+  "request_id": "req-..."
+}
+```
+
+- `limit` 默认 20，最大 200；`offset >= 0`；非法参数返回 `400 INVALID_ARGUMENT`；
+- 列表筛选全部在服务端完成，`total` 为筛选后的总数；
+- 配置资源提供独立的 `/options` 接口供下拉选择使用；
+- 支持服务端分页和筛选的列表包括：`users`（`q/role/enabled`）、`devices`（`q/enabled`）、`queues`（`q/enabled`）、`trunks`（`q/enabled/trunk_mode`）、`inbound-routes`（`q/enabled/flow_id`）、`outbound-routes`（`q/enabled/trunk_name`）、`flows`（`q`）、`flows/{id}/versions`、`flow-runs`（`call_id/flow_id/status`）、`audit-logs`、`cdr/calls`、`cdr/queue-attempts`、`calls` 和报表状态时间线。
+- 下拉选项接口：`GET /api/v1/{users,devices,queues,trunks,flows}/options` 和 `GET /api/v1/flows/{flow_id}/versions/options`，返回轻量 `data: {items,total,limit,offset}`，支持 `q/limit/offset`（用户选项另支持 `role`）。
+- 例外：录音流成功响应为 `audio/wav`（支持 Range/206），报表 `format=csv` 成功响应为 `text/csv`，`/api/v1/events/ws` 为 WebSocket 协议，`/healthz`、`/readyz`、`/metrics`、`/fs/xml` 使用各自原始格式；`/internal/sip/registrations` 成功返回 `204`，错误仍返回统一 JSON 错误信封；录音/CSV 的错误路径返回统一 JSON 信封。
+
 除 `/healthz`、`/readyz`、`/fs/xml` 外，`/api/v1/*` 需要 Bearer JWT：
 
 ```http
@@ -92,7 +140,7 @@ POST /api/v1/auth/password
 {"old_password":"...","new_password":"..."}
 ```
 
-改密成功会撤销该用户其他 session，当前 session 保留。logout 返回 `204`。
+改密成功会撤销该用户其他 session，当前 session 保留。logout 返回 `200`，统一信封中 `data:null`。
 
 ### 用户管理
 
@@ -143,7 +191,7 @@ DELETE /api/v1/users/{id}
 GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 ```
 
-仅 `role=admin` 可访问。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
+仅 `role=admin` 可访问；支持 `limit/offset` 分页（默认 20，最大 200），响应 `data` 为 `{items,total,limit,offset}`。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
 方法、路径、状态码、IP、user-agent、request_id 和耗时；不记录请求体和 token。
 审计写入为异步队列，不阻塞业务响应；队列满或数据库写入失败时记录错误日志。
 当前不自动清理历史记录，生产环境需要按需归档或定期删除。
@@ -222,7 +270,7 @@ Content-Type: application/json
 - `event`：`register` / `unregister` / `expire`；
 - `expires_in_seconds <= 0` 等同注销；
 - `unregister` / `expire` 只需要 `domain` 和 `device_number`；
-- 成功返回 `204 No Content`；
+- 成功返回 `204 No Content`；错误返回统一 JSON 错误信封 `{code,message,data:null,request_id}`；
 - 鉴权使用 `telephony.edge.push_token` 或 `telephony.edge.allowed_cidrs`，两者都未配置时接口拒绝所有请求；
 - 注册状态按 `expires` 惰性过期；不提供周期性全量同步。opencc 重启后，分机在下次 REGISTER 前显示为未注册，ACD 不会分配。
 
@@ -509,17 +557,18 @@ DELETE /api/v1/outbound-routes/{name}
 
 ```http
 GET    /api/v1/flow-kinds
-GET    /api/v1/flows
+GET    /api/v1/flows?q=&limit=&offset=
 POST   /api/v1/flows
 GET    /api/v1/flows/{flow_id}
-GET    /api/v1/flows/{flow_id}/versions
+GET    /api/v1/flows/{flow_id}/versions?limit=&offset=
+GET    /api/v1/flows/{flow_id}/versions/options?q=&limit=&offset=
 GET    /api/v1/flows/{flow_id}/versions/{version}
 POST   /api/v1/flows/{flow_id}/versions
 POST   /api/v1/flows/{flow_id}/publish     {"version": 2}
 POST   /api/v1/flows/{flow_id}/rollback    {"version": 1}
 POST   /api/v1/flows/{flow_id}/validate
 
-GET    /api/v1/flow-runs?call_id=&flow_id=&status=&limit=
+GET    /api/v1/flow-runs?call_id=&flow_id=&status=&limit=&offset=
 GET    /api/v1/flow-runs/stats?flow_id=&status=&from=&to=
 GET    /api/v1/flow-runs/{run_id}
 ```
@@ -550,12 +599,12 @@ POST /api/v1/flows
 - `POST .../publish` 移动 active release 指针，`rollback` 使用同一语义发布旧
   revision；
 - `GET /flows/{flow_id}` 默认返回 active 版本，`?version=N` 查指定 revision；
-- `GET /flows` 返回每个 flow 的 `latest_version` 和 `active_version`；
+- `GET /flows` 分页返回每个 flow 的 `latest_version` 和 `active_version`（`q` 按 flow_id/名称过滤）；`GET /flows/{flow_id}/versions` 按版本倒序分页；
 - 发布/回滚后刷新配置快照，新通话使用解析出的具体版本；进行中的 FlowActor
   固定使用已加载版本，缓存按不可变具体版本索引，无需手工失效；
 - 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
 - 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回；
-- `flow-runs` 返回流程运行实例和节点执行记录，按 token 所属 domain 隔离；
+- `flow-runs` 返回流程运行实例和节点执行记录，按 `call_id/flow_id/status` 过滤并支持 `limit/offset` 分页，按 token 所属 domain 隔离；
 - `flow-runs/stats` 按 flow/version/status 聚合运行次数、平均/最大耗时，`from`/
   `to` 使用 RFC3339；
 - 已结束的运行记录默认保留 7 天，由 `cdr.flow_run_retention` /
@@ -1032,7 +1081,7 @@ GET /api/v1/calls/{id}?node=fs1
 ```
 
 - `node` 可选；不传时返回所有节点。
-- `limit` 默认 100，最大 1000；`offset` 默认 0。
+- 分页参数遵循统一约定：`limit` 默认 20，最大 200；`offset` 默认 0；响应 `data` 为 `{items,total,limit,offset}`。
 - domain 是 Call 的 owner domain；当前禁止跨 domain 转接。
 - Call 的唯一标识是 `{node, id}`。同一个 `id` 可能出现在多个节点，
   此时查询详情必须传 `node`，否则返回 `409 CALL_AMBIGUOUS`。
@@ -1389,7 +1438,7 @@ GET /api/v1/cdr/queue-attempts
 
 - `node`、`caller`、`callee`、`caller_device_number`、`last_agent_device_number`、`last_agent_user_id`、`state`、`end_reason`、`direction`：精确匹配；
 - `from`、`to`：RFC3339 或 unix 秒，按 `started_epoch` 过滤，包含边界；
-- `limit` 默认 50、最大 500；`offset` 默认 0。
+- 分页参数遵循统一约定：`limit` 默认 20，最大 200；`offset` 默认 0；响应 `data` 为 `{items,total,limit,offset}`。
 
 队列明细过滤：
 
@@ -1531,7 +1580,7 @@ GET  /api/v1/recordings/{recording_id}/stream?ticket=...&download=1
 GET /api/v1/reports/calls?from=&to=&interval=hour|day&direction=&tz=
 GET /api/v1/reports/queues?from=&to=&interval=hour|day&queue_name=&tz=
 GET /api/v1/reports/agents?from=&to=&user_id=&tz=
-GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=
+GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=&limit=&offset=
 ```
 
 口径：
@@ -1554,7 +1603,7 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=
   且带队列信息的 leg（按 `started_epoch` 归属），`offered` 为这些 leg 数，
   `answered` 为 `answered_epoch>0`，`talk_seconds` 为这些已应答 leg 的
   `bill_seconds` 之和；
-- 时间线接口返回单用户区间列表，最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
+- 时间线接口返回单用户区间分页列表（`data` 包含 `user_id/from/to/items/total/limit/offset`），最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
   `started_at`/`started_epoch` 截断到 `from`，`ended_at`/`ended_epoch`/`duration_seconds`
   截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
   用户不存在或不属于当前 domain 返回 `404 USER_NOT_FOUND`；
@@ -1628,7 +1677,7 @@ WebSocket 握手无法从浏览器携带 Bearer header，先用现有 JWT 换一
 ```bash
 TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .data.access_token)
 
 curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
   -H "Authorization: Bearer $TOKEN"

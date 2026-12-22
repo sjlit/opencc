@@ -123,7 +123,7 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 	}
 
 	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/inbound-routes", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"routes"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"items"`) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -141,7 +141,7 @@ func TestInboundRouteCRUDAPI(t *testing.T) {
 	}
 
 	rec = inboundRouteRequest(t, s, http.MethodDelete, "/api/v1/inbound-routes/9999", "")
-	if rec.Code != http.StatusNoContent {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = inboundRouteRequest(t, s, http.MethodGet, "/api/v1/inbound-routes/9999", "")
@@ -192,4 +192,29 @@ func TestInboundRouteAPIUnavailable(t *testing.T) {
 		!strings.Contains(rec.Body.String(), "INBOUND_ROUTE_STORE_UNAVAILABLE") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
+}
+
+func (f *fakeInboundRouteStore) ListInboundRoutesPage(_ context.Context, filter store.InboundRouteListFilter) ([]store.InboundRoute, int64, error) {
+	routes, err := f.ListInboundRoutes(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]store.InboundRoute, 0, len(routes))
+	for _, route := range routes {
+		if filter.Enabled != nil && route.Enabled != *filter.Enabled {
+			continue
+		}
+		if filter.FlowID != "" && route.FlowID != filter.FlowID {
+			continue
+		}
+		if filter.Query != "" {
+			q := strings.ToLower(filter.Query)
+			if !strings.Contains(strings.ToLower(route.Destination), q) && !strings.Contains(strings.ToLower(route.FlowID), q) {
+				continue
+			}
+		}
+		result = append(result, route)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
 }

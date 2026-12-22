@@ -98,16 +98,43 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	return decoder.Decode(dst)
 }
 
+// apiEnvelope is the uniform JSON response for every /api/v1 JSON endpoint.
+// HTTP status continues to carry transport semantics; code carries a stable
+// machine-readable business code.
+type apiEnvelope struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Data      any    `json:"data"`
+	RequestID string `json:"request_id"`
+}
+
+func writeEnvelope(w http.ResponseWriter, status int, code, message string, data any, requestID string) {
+	if requestID == "" {
+		requestID = w.Header().Get("X-Request-ID")
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(apiEnvelope{
+		Code:      code,
+		Message:   message,
+		Data:      data,
+		RequestID: requestID,
+	})
+}
+
+// writeJSON writes a successful API response wrapped in the uniform envelope.
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	writeEnvelope(w, status, "OK", "ok", value, "")
+}
+
+// writeRawJSON writes a body without the API envelope. It is reserved for
+// infrastructure endpoints such as /healthz and /readyz.
+func writeRawJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message, requestID string) {
-	writeJSON(w, status, map[string]any{
-		"code":       code,
-		"message":    message,
-		"request_id": requestID,
-	})
+	writeEnvelope(w, status, code, message, nil, requestID)
 }

@@ -40,13 +40,13 @@ describe('session token handling', () => {
     expect(post).toHaveBeenCalledWith('/auth/console/refresh')
 
     resolveRequest({
-      data: { access_token: 'new-access', user: {} },
+      data: { code: 'OK', message: 'ok', data: { access_token: 'new-access', user: {} }, request_id: 'r1' },
     })
     await expect(Promise.all([first, second])).resolves.toEqual(['new-access', 'new-access'])
     expect(getAccessToken()).toBe('new-access')
 
     post.mockResolvedValueOnce({
-      data: { access_token: 'next-access', user: {} },
+      data: { code: 'OK', message: 'ok', data: { access_token: 'next-access', user: {} }, request_id: 'r2' },
     })
     await expect(refreshAccessToken()).resolves.toBe('next-access')
   })

@@ -1,5 +1,5 @@
 import { http } from './request'
-import type { AuditLogQuery, AuditLogsResponse } from './types'
+import type { AuditLog, AuditLogQuery, AuditLogsResponse, PageResult } from './types'
 
 export async function listAuditLogs(query: AuditLogQuery = {}): Promise<AuditLogsResponse> {
   const params: Record<string, string | number> = {}
@@ -10,9 +10,9 @@ export async function listAuditLogs(query: AuditLogQuery = {}): Promise<AuditLog
   if (query.path?.trim()) params.path = query.path.trim()
   if (query.limit) params.limit = query.limit
   if (query.offset) params.offset = query.offset
-  const data = await http.get<AuditLogsResponse>('/audit-logs', { params })
+  const data = await http.get<PageResult<AuditLog>>('/audit-logs', { params })
   return {
-    logs: data.logs ?? [],
+    logs: data.items ?? [],
     total: data.total ?? 0,
     limit: data.limit ?? 0,
     offset: data.offset ?? 0,

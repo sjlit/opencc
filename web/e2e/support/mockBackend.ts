@@ -313,22 +313,43 @@ export class MockBackend {
 
     const intercepted = await this.intercept?.(ctx)
     if (intercepted) {
-      await route.fulfill({
-        status: intercepted.status,
-        contentType: 'application/json',
-        body: JSON.stringify(intercepted.body ?? {}),
-        headers: intercepted.headers,
-      })
+      await this.fulfillReply(route, this.wrapReply(intercepted))
       return
     }
 
     const reply = await this.dispatch(ctx)
+    await this.fulfillReply(route, this.wrapReply(reply))
+  }
+
+  private async fulfillReply(route: Route, reply: MockReply): Promise<void> {
     await route.fulfill({
       status: reply.status,
       contentType: 'application/json',
       body: JSON.stringify(reply.body ?? {}),
       headers: reply.headers,
     })
+  }
+
+  private wrapReply(reply: MockReply): MockReply {
+    const body = reply.body as any
+    if (body && typeof body === 'object' && 'code' in body && 'data' in body && 'request_id' in body) {
+      return reply
+    }
+    if (reply.status >= 400) {
+      return {
+        ...reply,
+        body: {
+          code: typeof body?.code === 'string' ? body.code : 'ERROR',
+          message: typeof body?.message === 'string' ? body.message : '',
+          data: body?.data ?? null,
+          request_id: 'mock-request',
+        },
+      }
+    }
+    return {
+      ...reply,
+      body: { code: 'OK', message: 'ok', data: reply.body ?? null, request_id: 'mock-request' },
+    }
   }
 
   private async dispatch(req: MockRequest): Promise<MockReply> {
@@ -394,8 +415,55 @@ export class MockBackend {
     if (method === 'GET' && path === '/agents') {
       return { status: 200, body: { agents: this.agents } }
     }
+    if (method === 'GET' && path === '/devices/options') {
+      const items = this.devices.map((d: any) => ({
+        value: d.number,
+        label: d.display_name ? `${d.display_name} (${d.number})` : d.number,
+        enabled: d.enabled !== false,
+        number: d.number,
+        display_name: d.display_name,
+      }))
+      return { status: 200, body: { items, total: items.length, limit: 200 } }
+    }
+    if (method === 'GET' && path === '/users/options') {
+      const items = this.users.map((u) => ({
+        value: u.id,
+        label: u.display_name ? `${u.display_name} (${u.username})` : u.username,
+        enabled: u.enabled,
+        acd_enabled: Boolean(u.acd_enabled),
+        role: u.role,
+        username: u.username,
+        display_name: u.display_name,
+      }))
+      return { status: 200, body: { items, total: items.length, limit: 200 } }
+    }
+    if (method === 'GET' && path === '/queues/options') {
+      const items = this.queues.map((q: any) => ({
+        value: q.name,
+        label: q.name,
+        enabled: q.enabled !== false,
+        name: q.name,
+        strategy: q.strategy,
+        members: q.members ?? [],
+      }))
+      return { status: 200, body: { items, total: items.length, limit: 200 } }
+    }
+    if (method === 'GET' && path === '/trunks/options') {
+      return { status: 200, body: { items: [], total: 0, limit: 200 } }
+    }
+    if (method === 'GET' && path === '/flows/options') {
+      const items = this.flows.map((f: any) => ({
+        value: f.flow_id,
+        label: `${f.name} (${f.flow_id})`,
+        enabled: true,
+        flow_id: f.flow_id,
+        name: f.name,
+      }))
+      return { status: 200, body: { items, total: items.length, limit: 200 } }
+    }
     if (method === 'GET' && path === '/queues') {
-      return { status: 200, body: { queues: this.queues } }
+      const items = this.queues
+      return { status: 200, body: { items, total: items.length, limit: 20, offset: 0 } }
     }
     if (method === 'GET' && path === '/queues/waiting') {
       const queueName = req.query.get('queue_name') || ''
@@ -437,7 +505,13 @@ export class MockBackend {
       return { status: 200, body: { id: 'monitor-1', state: 'active', mode: req.body?.mode } }
     }
     if (method === 'GET' && path === '/users') {
-      return { status: 200, body: { users: this.users } }
+      const items = this.users
+      return { status: 200, body: { items, total: items.length, limit: 20, offset: 0 } }
+    }
+    if (method === 'GET' && path.startsWith('/users/') && !path.endsWith('/options')) {
+      const id = Number(path.slice('/users/'.length).split('/')[0])
+      const user = this.users.find((item) => item.id === id)
+      return user ? { status: 200, body: user } : { status: 404, body: { code: 'USER_NOT_FOUND', message: '用户不存在' } }
     }
     if (method === 'POST' && path === '/users') {
       if (this.users.some((user) => user.username === req.body?.username)) {
@@ -480,12 +554,13 @@ export class MockBackend {
       return { status: 200, body: { result: 'deleted' } }
     }
     if (method === 'GET' && path === '/devices') {
-      return { status: 200, body: { devices: this.devices } }
+      const items = this.devices
+      return { status: 200, body: { items, total: items.length, limit: 20, offset: 0 } }
     }
     if (method === 'GET' && path === '/audit-logs') {
       return {
         status: 200,
-        body: { logs: this.auditLogs, total: this.auditLogs.length, limit: 50, offset: 0 },
+        body: { items: this.auditLogs, total: this.auditLogs.length, limit: 50, offset: 0 },
       }
     }
     if (method === 'GET' && path === '/cdr/calls') {
@@ -508,21 +583,36 @@ export class MockBackend {
       return { status: 200, body: { kinds: this.flowKinds, limits: this.flowLimits } }
     }
     if (method === 'GET' && path === '/flows') {
-      return { status: 200, body: { flows: this.flows } }
+      const items = this.flows
+      return { status: 200, body: { items, total: items.length, limit: 20, offset: 0 } }
+    }
+    if (method === 'GET' && path.startsWith('/flows/') && path.endsWith('/versions/options')) {
+      const flowId = decodeURIComponent(path.slice('/flows/'.length, -'/versions/options'.length))
+      const versions = this.flowVersions[flowId]
+      const items = (versions?.versions ?? []).map((v: any) => ({
+        value: v.version,
+        label: `v${v.version}${v.version === versions.active ? '（当前发布）' : ''}`,
+        enabled: true,
+        version: v.version,
+        active: v.version === versions.active,
+      }))
+      return { status: 200, body: { items, total: items.length, limit: 200 } }
     }
     if (method === 'GET' && path.startsWith('/flows/') && path.endsWith('/versions')) {
       const flowId = decodeURIComponent(path.slice('/flows/'.length, -'/versions'.length))
       const versions = this.flowVersions[flowId]
+      const items = (versions?.versions ?? []).map((v: any) => ({
+        flow_id: flowId,
+        domain: this.currentUser.domain,
+        name: v.name ?? flowId,
+        version: v.version,
+        active: v.version === versions.active,
+        created_at: v.created_at ?? nowISO(),
+        updated_at: v.created_at ?? nowISO(),
+      }))
       return {
         status: 200,
-        body: {
-          flow_id: flowId,
-          versions: (versions?.versions ?? []).map((v: any) => ({
-            version: v.version,
-            active: v.version === versions.active,
-            created_at: v.created_at ?? nowISO(),
-          })),
-        },
+        body: { items, total: items.length, limit: 20, offset: 0 },
       }
     }
     if (method === 'GET' && path.startsWith('/flows/')) {

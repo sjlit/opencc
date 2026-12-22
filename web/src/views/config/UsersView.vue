@@ -3,20 +3,37 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 
-import { listDevices } from '@/apis/devices'
-import { createUser, deleteUser, listUsers, updateUser } from '@/apis/users'
-import type { DeviceConfig, User } from '@/apis/types'
-import { describeError } from '@/utils/errors'
+import { listDeviceOptions } from '@/apis/options'
+import { createUser, deleteUser, getUser, listUsers, updateUser, type UserListQuery } from '@/apis/users'
+import type { DeviceOptionItem, User } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
 import { formatDateTime, roleLabel } from '@/utils/format'
 
-const loading = ref(false)
-const errorMessage = ref('')
-const users = ref<User[]>([])
-const devices = ref<DeviceConfig[]>([])
+const devices = ref<DeviceOptionItem[]>([])
 const keyword = ref('')
 const roleFilter = ref('')
 const enabledFilter = ref('')
+
+const {
+  items: users,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+  afterDelete,
+} = usePagedList<User, UserListQuery>((query) => listUsers(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载用户列表失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -32,21 +49,6 @@ const form = reactive({
   revision: 0,
 })
 
-const filteredUsers = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  return users.value.filter((user) => {
-    if (roleFilter.value && user.role !== roleFilter.value) return false
-    if (enabledFilter.value === 'enabled' && !user.enabled) return false
-    if (enabledFilter.value === 'disabled' && user.enabled) return false
-    if (!kw) return true
-    return [user.username, user.display_name, user.primary_device_number]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
-      .includes(kw)
-  })
-})
-
 const deviceOptions = computed(() =>
   devices.value.filter(
     (device) =>
@@ -54,20 +56,6 @@ const deviceOptions = computed(() =>
       (form.primary_device_number !== '' && device.number === form.primary_device_number),
   ),
 )
-
-async function load(): Promise<void> {
-  loading.value = true
-  try {
-    const [usersResponse, devicesResponse] = await Promise.all([listUsers(), listDevices()])
-    users.value = usersResponse.users
-    devices.value = devicesResponse.devices
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载用户列表失败')
-  } finally {
-    loading.value = false
-  }
-}
 
 function resetForm(): void {
   editingId.value = null
@@ -103,11 +91,41 @@ function openEdit(user: User): void {
   dialogVisible.value = true
 }
 
+async function loadDeviceOptions(): Promise<void> {
+  try {
+    devices.value = await listDeviceOptions({ limit: 200 })
+  } catch {
+    devices.value = []
+  }
+}
+
+function buildFilters(): UserListQuery {
+  return {
+    q: keyword.value.trim() || undefined,
+    role: roleFilter.value || undefined,
+    enabled: enabledFilter.value === 'enabled' ? true : enabledFilter.value === 'disabled' ? false : undefined,
+  }
+}
+
+function handleSearch(): void {
+  void search(buildFilters())
+}
+
+function handleReset(): void {
+  keyword.value = ''
+  roleFilter.value = ''
+  enabledFilter.value = ''
+  void reset()
+}
+
 async function reloadCurrentUser(): Promise<void> {
   await load()
   if (editingId.value != null) {
-    const fresh = users.value.find((item) => item.id === editingId.value)
-    if (fresh) fillUser(fresh)
+    try {
+      fillUser(await getUser(editingId.value))
+    } catch {
+      // keep the current dialog values when the row disappeared
+    }
   }
 }
 
@@ -164,7 +182,8 @@ async function submit(): Promise<void> {
         )
     if (result.outcome === 'saved' || result.outcome === 'pending') {
       dialogVisible.value = false
-      await load()
+      if (editingId.value != null) await load()
+      else handleReset()
     }
   } finally {
     submitting.value = false
@@ -186,11 +205,12 @@ async function handleDelete(user: User): Promise<void> {
     fallbackError: '删除用户失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved') await load()
+  if (result.outcome === 'saved') await afterDelete()
 }
 
 onMounted(() => {
   void load()
+  void loadDeviceOptions()
 })
 </script>
 
@@ -227,9 +247,11 @@ onMounted(() => {
           <el-option label="已启用" value="enabled" />
           <el-option label="已禁用" value="disabled" />
         </el-select>
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="filteredUsers" v-loading="loading" empty-text="暂无用户">
+      <el-table :data="users" v-loading="loading" empty-text="暂无用户">
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="username" label="用户名" min-width="130" />
         <el-table-column prop="display_name" label="显示名" min-width="130" />
@@ -263,6 +285,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-dialog

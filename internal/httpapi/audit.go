@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -116,7 +115,7 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid to: "+err.Error(), requestID(r.Context()))
 		return
 	}
-	limit, offset, err := parseAuditPagination(r)
+	limit, offset, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
@@ -153,12 +152,7 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:  entry.CreatedAt,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"logs":   result,
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
-	})
+	writePage(w, http.StatusOK, result, total, limit, offset)
 }
 
 func parseAuditTime(raw string) (time.Time, error) {
@@ -170,27 +164,4 @@ func parseAuditTime(raw string) (time.Time, error) {
 		return time.Unix(epoch, 0), nil
 	}
 	return time.Parse(time.RFC3339, raw)
-}
-
-func parseAuditPagination(r *http.Request) (int, int, error) {
-	limit := 50
-	offset := 0
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil || value <= 0 {
-			return 0, 0, errors.New("limit must be a positive integer")
-		}
-		if value > 500 {
-			value = 500
-		}
-		limit = value
-	}
-	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil || value < 0 {
-			return 0, 0, errors.New("offset must be a non-negative integer")
-		}
-		offset = value
-	}
-	return limit, offset, nil
 }

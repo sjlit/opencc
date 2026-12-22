@@ -10,7 +10,7 @@ vi.mock('./request', () => ({
 }))
 
 import { http } from './request'
-import { getCall, hangupCall, holdCall, listCalls, transferCall } from './calls'
+import { getCall, hangupCall, holdCall, listAllCalls, listCalls, transferCall } from './calls'
 import { pauseAgent } from './agents'
 import { getSystemNodes } from './system'
 
@@ -38,6 +38,30 @@ describe('API modules', () => {
       params: { node: 'fs1', device_number: undefined, user_id: undefined, limit: 20, offset: 40 },
     })
     expect(page).toEqual({ items: [], total: 2, limit: 0, offset: 0 })
+  })
+
+  it('loads all active call pages for snapshot consumers', async () => {
+    getMock
+      .mockResolvedValueOnce({
+        items: [{ call_id: 'c1', node: 'fs1' }],
+        total: 2,
+        limit: 200,
+        offset: 0,
+      })
+      .mockResolvedValueOnce({
+        items: [{ call_id: 'c2', node: 'fs1' }],
+        total: 2,
+        limit: 200,
+        offset: 1,
+      })
+    const page = await listAllCalls()
+    expect(page.items.map((item) => item.call_id)).toEqual(['c1', 'c2'])
+    expect(getMock).toHaveBeenNthCalledWith(1, '/calls', {
+      params: { node: undefined, device_number: undefined, user_id: undefined, limit: 200, offset: 0 },
+    })
+    expect(getMock).toHaveBeenNthCalledWith(2, '/calls', {
+      params: { node: undefined, device_number: undefined, user_id: undefined, limit: 200, offset: 1 },
+    })
   })
 
   it('encodes call ids and sends control payloads', async () => {

@@ -55,7 +55,7 @@ func TestAuditMiddlewareRecordsMutation(t *testing.T) {
 	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil), testDomain)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("logout status = %d", rec.Code)
 	}
 	s.Close(context.Background())
@@ -64,7 +64,7 @@ func TestAuditMiddlewareRecordsMutation(t *testing.T) {
 	}
 	entry := audit.entries[0]
 	if entry.Method != http.MethodPost || entry.Path != "/api/v1/auth/logout" ||
-		entry.Username != "tester" || entry.Domain != testDomain || entry.Status != http.StatusNoContent {
+		entry.Username != "tester" || entry.Domain != testDomain || entry.Status != http.StatusOK {
 		t.Fatalf("unexpected audit entry: %+v", entry)
 	}
 }

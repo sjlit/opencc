@@ -5,11 +5,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 
 import { listAgents, logoutAgent, resumeAgent } from '@/apis/agents'
-import { listDevices } from '@/apis/devices'
-import { listQueues } from '@/apis/queues'
-import type { AgentState, DeviceConfig, QueueDefinition } from '@/apis/types'
+import { listDeviceOptions, listQueueOptions } from '@/apis/options'
+import type { AgentState, DeviceOptionItem, QueueOptionItem } from '@/apis/types'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
 import StatCard from '@/components/StatCard.vue'
+import TablePagination from '@/components/TablePagination.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
@@ -46,8 +46,8 @@ const now = useNow(1000)
 const loading = ref(false)
 const metaError = ref('')
 const restAgents = ref<AgentState[]>([])
-const queues = ref<QueueDefinition[]>([])
-const devices = ref<DeviceConfig[]>([])
+const queues = ref<QueueOptionItem[]>([])
+const devices = ref<DeviceOptionItem[]>([])
 
 const keyword = ref('')
 const stateFilter = ref('all')
@@ -128,6 +128,26 @@ const filteredAgents = computed(() => {
   })
 })
 
+const clientPage = ref(1)
+const clientPageSize = ref(20)
+const pagedAgents = computed(() => {
+  const start = (clientPage.value - 1) * clientPageSize.value
+  return filteredAgents.value.slice(start, start + clientPageSize.value)
+})
+
+watch([keyword, stateFilter, queueFilter, registrationFilter], () => {
+  clientPage.value = 1
+})
+
+function setClientPage(next: number): void {
+  clientPage.value = next
+}
+
+function setClientPageSize(size: number): void {
+  clientPageSize.value = size
+  clientPage.value = 1
+}
+
 const detailAgent = computed(
   () => agents.value.find((agent) => agent.user_id === detailUserId.value) ?? null,
 )
@@ -167,11 +187,11 @@ async function refresh(showLoading = true): Promise<void> {
   metaError.value = ''
   try {
     const results = await Promise.allSettled([
-      listQueues().then((response) => {
-        queues.value = response.queues
+      listQueueOptions({ limit: 200 }).then((items) => {
+        queues.value = items
       }),
-      listDevices().then((response) => {
-        devices.value = response.devices
+      listDeviceOptions({ limit: 200 }).then((items) => {
+        devices.value = items
       }),
       loadRestAgents(),
     ])
@@ -347,7 +367,7 @@ onBeforeUnmount(() => {
         <span class="muted filter-count">共 {{ filteredAgents.length }} 条</span>
       </div>
 
-      <el-table :data="filteredAgents" v-loading="loading" empty-text="暂无坐席数据">
+      <el-table :data="pagedAgents" v-loading="loading" empty-text="暂无坐席数据">
         <el-table-column label="坐席" min-width="170" fixed="left">
           <template #default="{ row }">
             <div class="agent-name">{{ agentName(row) }}</div>
@@ -495,6 +515,13 @@ onBeforeUnmount(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="clientPage"
+        :page-size="clientPageSize"
+        :total="filteredAgents.length"
+        @update:page="setClientPage"
+        @update:page-size="setClientPageSize"
+      />
     </el-card>
 
     <AgentLoginDialog

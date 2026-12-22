@@ -27,6 +27,7 @@ import (
 type QueueStore interface {
 	LoadQueue(ctx context.Context, domain, name string) (*acd.QueueDefinition, error)
 	ListQueues(ctx context.Context, domain string) ([]acd.QueueDefinition, error)
+	ListQueuesPage(ctx context.Context, filter store.QueueListFilter) ([]acd.QueueDefinition, int64, error)
 	CreateQueue(ctx context.Context, def acd.QueueDefinition) error
 	UpdateQueue(ctx context.Context, def acd.QueueDefinition) error
 	ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedVersion uint64) error
@@ -51,6 +52,7 @@ type QueueWaitingProvider interface {
 type DeviceStore interface {
 	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
+	ListDevicesPage(ctx context.Context, filter store.DeviceListFilter) ([]store.Device, int64, error)
 	CreateDevice(ctx context.Context, device store.Device) error
 	UpdateDevice(ctx context.Context, device store.Device) error
 	DeleteDevice(ctx context.Context, domain, number string) error
@@ -68,7 +70,9 @@ type CDRStore interface {
 // FlowStore is the persistence surface used by the flow CRUD API.
 type FlowStore interface {
 	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
+	ListFlowsPage(ctx context.Context, filter store.FlowListFilter) ([]store.FlowSummary, int64, error)
 	ListFlowVersions(ctx context.Context, domain, flowID string) ([]store.FlowVersionInfo, error)
+	ListFlowVersionsPage(ctx context.Context, domain, flowID string, limit, offset int) ([]store.FlowVersionInfo, int64, error)
 	LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*store.FlowVersion, error)
 	CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*store.FlowVersion, error)
 	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error)
@@ -77,6 +81,7 @@ type FlowStore interface {
 
 type InboundRouteStore interface {
 	ListInboundRoutes(ctx context.Context, domain string) ([]store.InboundRoute, error)
+	ListInboundRoutesPage(ctx context.Context, filter store.InboundRouteListFilter) ([]store.InboundRoute, int64, error)
 	GetInboundRoute(ctx context.Context, domain, destination string) (*store.InboundRoute, error)
 	CreateInboundRoute(ctx context.Context, route store.InboundRoute) error
 	UpdateInboundRoute(ctx context.Context, route store.InboundRoute) error
@@ -85,6 +90,7 @@ type InboundRouteStore interface {
 
 type TrunkStore interface {
 	ListTrunks(ctx context.Context, domain string) ([]store.Trunk, error)
+	ListTrunksPage(ctx context.Context, filter store.TrunkListFilter) ([]store.Trunk, int64, error)
 	GetTrunk(ctx context.Context, domain, name string) (*store.Trunk, error)
 	CreateTrunk(ctx context.Context, trunk store.Trunk) error
 	UpdateTrunk(ctx context.Context, trunk store.Trunk) error
@@ -104,6 +110,7 @@ type GatewayReloader interface {
 
 type OutboundRouteStore interface {
 	ListOutboundRoutes(ctx context.Context, domain string) ([]store.OutboundRoute, error)
+	ListOutboundRoutesPage(ctx context.Context, filter store.OutboundRouteListFilter) ([]store.OutboundRoute, int64, error)
 	GetOutboundRoute(ctx context.Context, domain, name string) (*store.OutboundRoute, error)
 	CreateOutboundRoute(ctx context.Context, route store.OutboundRoute) error
 	UpdateOutboundRoute(ctx context.Context, route store.OutboundRoute) error
@@ -116,6 +123,7 @@ type UserStore interface {
 	GetUserByUsername(ctx context.Context, username string) (*store.User, error)
 	GetUserByPrimaryDeviceNumber(ctx context.Context, domain, number string) (*store.User, error)
 	ListUsers(ctx context.Context, domain string) ([]store.User, error)
+	ListUsersPage(ctx context.Context, filter store.UserListFilter) ([]store.User, int64, error)
 	CreateUser(ctx context.Context, user store.User) error
 	UpdateUser(ctx context.Context, user store.User) error
 	DeleteUser(ctx context.Context, id uint64) error
@@ -411,6 +419,7 @@ func (s *Server) routes() http.Handler {
 	// User management and audit queries perform their own admin check.
 	api.HandleFunc("GET /api/v1/users", s.handleUsers)
 	api.HandleFunc("POST /api/v1/users", s.handleUserCreate)
+	api.HandleFunc("GET /api/v1/users/options", s.handleUserOptions)
 	api.HandleFunc("GET /api/v1/users/{id}", s.handleUser)
 	api.HandleFunc("PUT /api/v1/users/{id}", s.handleUserUpdate)
 	api.HandleFunc("DELETE /api/v1/users/{id}", s.handleUserDelete)
@@ -419,11 +428,13 @@ func (s *Server) routes() http.Handler {
 	// Configuration is administrator-only.
 	api.HandleFunc("GET /api/v1/devices", supervisor(s.handleDevices))
 	api.HandleFunc("POST /api/v1/devices", admin(s.handleDeviceCreate))
+	api.HandleFunc("GET /api/v1/devices/options", supervisor(s.handleDeviceOptions))
 	api.HandleFunc("GET /api/v1/devices/{number}", supervisor(s.handleDevice))
 	api.HandleFunc("PUT /api/v1/devices/{number}", admin(s.handleDeviceUpdate))
 	api.HandleFunc("DELETE /api/v1/devices/{number}", admin(s.handleDeviceDelete))
 	api.HandleFunc("GET /api/v1/trunks", admin(s.handleTrunks))
 	api.HandleFunc("POST /api/v1/trunks", admin(s.handleTrunkCreate))
+	api.HandleFunc("GET /api/v1/trunks/options", admin(s.handleTrunkOptions))
 	api.HandleFunc("GET /api/v1/trunks/{name}", admin(s.handleTrunk))
 	api.HandleFunc("GET /api/v1/trunks/{name}/state", admin(s.handleTrunkState))
 	api.HandleFunc("PUT /api/v1/trunks/{name}", admin(s.handleTrunkUpdate))
@@ -441,8 +452,10 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/flow-kinds", admin(s.handleFlowKinds))
 	api.HandleFunc("GET /api/v1/flows", admin(s.handleFlows))
 	api.HandleFunc("POST /api/v1/flows", admin(s.handleFlowCreate))
+	api.HandleFunc("GET /api/v1/flows/options", admin(s.handleFlowOptions))
 	api.HandleFunc("GET /api/v1/flows/{flow_id}", admin(s.handleFlow))
 	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions", admin(s.handleFlowVersions))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/options", admin(s.handleFlowVersionOptions))
 	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/{version}", admin(s.handleFlowVersion))
 	api.HandleFunc("POST /api/v1/flows/{flow_id}/versions", admin(s.handleFlowVersionCreate))
 	api.HandleFunc("POST /api/v1/flows/{flow_id}/publish", admin(s.handleFlowPublish))
@@ -469,6 +482,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/reports/agents/{user_id}/intervals", supervisor(s.handleReportAgentIntervals))
 	api.HandleFunc("GET /api/v1/queues/waiting", supervisor(s.handleQueueWaiting))
 	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
+	api.HandleFunc("GET /api/v1/queues/options", supervisor(s.handleQueueOptions))
 	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
 	api.HandleFunc("GET /api/v1/queues/{name}/state", supervisor(s.handleQueueState))
 	api.HandleFunc("GET /api/v1/monitors", supervisor(s.handleMonitors))

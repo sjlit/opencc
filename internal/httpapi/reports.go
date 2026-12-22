@@ -319,6 +319,11 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
 	from, to, ok := parseReportRange(w, r, maxTimelineRange)
 	if !ok {
 		return
@@ -337,7 +342,24 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 		s.writeReportError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	total := int64(len(result.Intervals))
+	items := make([]reports.TimelineInterval, 0)
+	if offset < len(result.Intervals) {
+		end := offset + limit
+		if end > len(result.Intervals) {
+			end = len(result.Intervals)
+		}
+		items = append(items, result.Intervals[offset:end]...)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id": result.UserID,
+		"from":    result.From,
+		"to":      result.To,
+		"items":   items,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
+	})
 }
 
 func (s *Server) writeReportError(w http.ResponseWriter, r *http.Request, err error) {

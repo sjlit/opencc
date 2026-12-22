@@ -1,19 +1,37 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, View } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, View } from '@element-plus/icons-vue'
 
-import { createTrunk, deleteTrunk, getTrunkState, listTrunks, updateTrunk } from '@/apis/trunks'
+import { createTrunk, deleteTrunk, getTrunk, getTrunkState, listTrunks, updateTrunk, type TrunkListQuery } from '@/apis/trunks'
 import type { Trunk, TrunkState } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
 import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 import { trunkModeLabel } from '@/utils/telephony'
 
-const loading = ref(false)
-const errorMessage = ref('')
-const trunks = ref<Trunk[]>([])
 const keyword = ref('')
+
+const {
+  items: trunks,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+  afterDelete,
+} = usePagedList<Trunk, TrunkListQuery>((query) => listTrunks(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载 Trunk 列表失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -46,28 +64,13 @@ const stateError = ref('')
 const stateTitle = ref('')
 const trunkState = ref<TrunkState | null>(null)
 
-const filteredTrunks = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return trunks.value
-  return trunks.value.filter((trunk) =>
-    [trunk.name, trunk.trunk_mode, trunk.proxy, trunk.gateway_name, trunk.caller_id_number]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
-      .includes(kw),
-  )
-})
+function handleSearch(): void {
+  void search({ q: keyword.value.trim() || undefined })
+}
 
-async function load(): Promise<void> {
-  loading.value = true
-  try {
-    trunks.value = (await listTrunks()).trunks
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载 Trunk 列表失败')
-  } finally {
-    loading.value = false
-  }
+function handleReset(): void {
+  keyword.value = ''
+  void reset()
 }
 
 function resetForm(): void {
@@ -129,8 +132,11 @@ function openEdit(trunk: Trunk): void {
 async function reloadCurrentTrunk(): Promise<void> {
   await load()
   if (editingName.value) {
-    const fresh = trunks.value.find((item) => item.name === editingName.value)
-    if (fresh) fillTrunk(fresh)
+    try {
+      fillTrunk(await getTrunk(editingName.value))
+    } catch {
+      // keep current dialog values
+    }
   }
   await loadCurrentState()
 }
@@ -225,7 +231,8 @@ async function submit(): Promise<void> {
         })
     if (result.outcome === 'saved' || result.outcome === 'pending') {
       dialogVisible.value = false
-      await load()
+      if (editingName.value) await load()
+      else handleReset()
     }
   } finally {
     submitting.value = false
@@ -248,7 +255,7 @@ async function handleDelete(trunk: Trunk): Promise<void> {
     fallbackError: '删除 Trunk 失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved' || result.outcome === 'pending') await load()
+  if (result.outcome === 'saved' || result.outcome === 'pending') await afterDelete()
 }
 
 function registrationTagType(state: TrunkState): 'success' | 'info' | 'danger' {
@@ -283,9 +290,11 @@ onMounted(() => {
     <el-card shadow="never">
       <div class="filters">
         <el-input v-model="keyword" placeholder="搜索名称 / 模式 / 网关 / 主叫" clearable class="filter-input" />
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="filteredTrunks" v-loading="loading" empty-text="暂无 Trunk">
+      <el-table :data="trunks" v-loading="loading" empty-text="暂无 Trunk">
         <el-table-column prop="name" label="名称" min-width="130" />
         <el-table-column label="模式" width="170">
           <template #default="{ row }">{{ trunkModeLabel(row.trunk_mode) }}</template>
@@ -324,6 +333,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-dialog

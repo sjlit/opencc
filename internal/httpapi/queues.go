@@ -72,7 +72,19 @@ func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	queues, err := s.queues.ListQueues(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	queues, total, err := s.queues.ListQueuesPage(r.Context(), store.QueueListFilter{
+		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -81,7 +93,43 @@ func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
 	for _, def := range queues {
 		result = append(result, queueResponseFrom(def))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"queues": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
+}
+
+func (s *Server) handleQueueOptions(w http.ResponseWriter, r *http.Request) {
+	if s.queues == nil {
+		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue store is not configured", requestID(r.Context()))
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	limit, offset, err := parseOptionPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	queues, total, err := s.queues.ListQueuesPage(r.Context(), store.QueueListFilter{
+		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		s.writeQueueError(w, r, err)
+		return
+	}
+	items := make([]queueOptionItem, 0, len(queues))
+	for _, def := range queues {
+		items = append(items, queueOptionItem{
+			Value: def.Name, Label: def.Name, Enabled: def.Enabled,
+			Name: def.Name, Strategy: string(def.Strategy), Members: def.Members,
+		})
+	}
+	writeOptions(w, r, limit, offset, items, total)
 }
 
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {

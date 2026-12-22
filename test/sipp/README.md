@@ -25,7 +25,7 @@
 ```bash
 TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .data.access_token)
 
 curl -X POST http://127.0.0.1:32180/api/v1/flows \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -162,7 +162,7 @@ FreeSWITCH / opencc outbound route
 ```bash
 TOKEN=$(curl -s -X POST http://127.0.0.1:32180/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin12345"}' | jq -r .access_token)
+  -d '{"username":"admin","password":"admin12345"}' | jq -r .data.access_token)
 
 for i in $(seq 0 49); do
   n=$((18100+i))
@@ -579,7 +579,7 @@ scripts/run-sipp-agent-uas-mixed.sh
 call_id=$(curl -s -X POST http://127.0.0.1:32180/api/v1/calls \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"endpoint":"user/18101","device_number":"18101","leg_role":"agent","timeout_seconds":20}' \
-  | jq -r .call_id)
+  | jq -r .data.call_id)
 
 curl -X POST .../calls/$call_id/hold
 curl -X POST .../calls/$call_id/unhold

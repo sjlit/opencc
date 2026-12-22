@@ -70,6 +70,43 @@ func (r *InboundRouteRepository) ListInboundRoutes(ctx context.Context, domain s
 	return inboundRoutesFromModels(rows), nil
 }
 
+type InboundRouteListFilter struct {
+	Domain  string
+	Query   string
+	FlowID  string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}
+
+func (r *InboundRouteRepository) ListInboundRoutesPage(ctx context.Context, filter InboundRouteListFilter) ([]InboundRoute, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	build := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.InboundRoute{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			pattern := LikePattern(q)
+			query = query.Where("("+likeClause("destination")+" OR "+likeClause("flow_id")+")", pattern, pattern)
+		}
+		if flowID := strings.TrimSpace(filter.FlowID); flowID != "" {
+			query = query.Where("flow_id = ?", flowID)
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		return query
+	}
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count inbound routes %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.InboundRoute
+	if err := build().Order("destination ASC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list inbound routes %s: %w", domain, err)
+	}
+	return inboundRoutesFromModels(rows), total, nil
+}
+
 func (r *InboundRouteRepository) GetInboundRoute(ctx context.Context, domain, destination string) (*InboundRoute, error) {
 	domain = normalizeFlowDomain(domain)
 	destination = strings.TrimSpace(destination)

@@ -2,13 +2,33 @@ import { http } from './request'
 import type {
   CreateDeviceRequest,
   DeviceConfig,
-  DevicesResponse,
+  PageQuery,
+  PageResult,
   UpdateDeviceRequest,
 } from './types'
 
-export async function listDevices(): Promise<DevicesResponse> {
-  const data = await http.get<DevicesResponse>('/devices')
-  return { devices: data.devices ?? [] }
+export interface DeviceListQuery extends PageQuery {
+  q?: string
+  enabled?: boolean
+}
+
+function cleanParams(query: DeviceListQuery): Record<string, string | number | boolean> {
+  const params: Record<string, string | number | boolean> = {}
+  if (query.q?.trim()) params.q = query.q.trim()
+  if (query.enabled !== undefined) params.enabled = query.enabled
+  if (query.limit !== undefined) params.limit = query.limit
+  if (query.offset !== undefined) params.offset = query.offset
+  return params
+}
+
+export async function listDevices(query: DeviceListQuery = {}): Promise<PageResult<DeviceConfig>> {
+  const data = await http.get<PageResult<DeviceConfig>>('/devices', { params: cleanParams(query) })
+  return {
+    items: data.items ?? [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? 0,
+  }
 }
 
 export function getDevice(number: string): Promise<DeviceConfig> {

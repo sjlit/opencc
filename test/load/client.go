@@ -107,6 +107,30 @@ type loginResponse struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+type apiEnvelope struct {
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Data      json.RawMessage `json:"data"`
+	RequestID string          `json:"request_id"`
+}
+
+func decodeEnvelopeData(data []byte, out any) error {
+	var env apiEnvelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		return err
+	}
+	if env.Code != "OK" {
+		return fmt.Errorf("API error %s: %s", env.Code, env.Message)
+	}
+	if out == nil {
+		return nil
+	}
+	if len(env.Data) == 0 || string(env.Data) == "null" {
+		return nil
+	}
+	return json.Unmarshal(env.Data, out)
+}
+
 func (c *apiClient) login(ctx context.Context) error {
 	status, data, err := c.rawDo(ctx, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": c.username,
@@ -119,7 +143,7 @@ func (c *apiClient) login(ctx context.Context) error {
 		return fmt.Errorf("login: HTTP %d %s", status, truncate(data))
 	}
 	var response loginResponse
-	if err := json.Unmarshal(data, &response); err != nil {
+	if err := decodeEnvelopeData(data, &response); err != nil {
 		return fmt.Errorf("decode login: %w", err)
 	}
 	if response.AccessToken == "" {
@@ -163,7 +187,7 @@ func (c *apiClient) refreshTokenValue(ctx context.Context, used string) error {
 		return c.login(ctx)
 	}
 	var response loginResponse
-	if err := json.Unmarshal(data, &response); err != nil {
+	if err := decodeEnvelopeData(data, &response); err != nil {
 		return fmt.Errorf("decode refresh: %w", err)
 	}
 	c.accessToken = response.AccessToken
@@ -230,7 +254,7 @@ func (c *apiClient) getJSON(ctx context.Context, path string, out any) (int, err
 		return 0, err
 	}
 	if out != nil && len(data) > 0 {
-		if err := json.Unmarshal(data, out); err != nil {
+		if err := decodeEnvelopeData(data, out); err != nil {
 			return status, fmt.Errorf("decode %s: %w: %s", path, err, truncate(data))
 		}
 	}
@@ -243,7 +267,7 @@ func (c *apiClient) postJSON(ctx context.Context, path string, body, out any) (i
 		return 0, err
 	}
 	if out != nil && len(data) > 0 {
-		if err := json.Unmarshal(data, out); err != nil {
+		if err := decodeEnvelopeData(data, out); err != nil {
 			return status, fmt.Errorf("decode %s: %w: %s", path, err, truncate(data))
 		}
 	}
@@ -414,7 +438,7 @@ func isDefinition(stored []byte, nodes []flowNode) bool {
 	var flow struct {
 		Definition flowDefinition `json:"definition"`
 	}
-	if err := json.Unmarshal(stored, &flow); err != nil {
+	if err := decodeEnvelopeData(stored, &flow); err != nil {
 		return false
 	}
 	// Arguments come back as generic JSON; comparing the encoded forms keeps
@@ -497,7 +521,7 @@ func (c *apiClient) deleteRoute(ctx context.Context, domain, destination string)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusNoContent && status != http.StatusNotFound {
+	if status != http.StatusOK && status != http.StatusNotFound {
 		return fmt.Errorf("delete route %s: HTTP %d %s", destination, status, truncate(data))
 	}
 	return nil
@@ -534,17 +558,26 @@ type loadUser struct {
 }
 
 func (c *apiClient) listUsers(ctx context.Context) ([]loadUser, error) {
-	var body struct {
-		Users []loadUser `json:"users"`
+	var all []loadUser
+	for offset := 0; ; offset += 200 {
+		var body struct {
+			Items []loadUser `json:"items"`
+			Total int64      `json:"total"`
+		}
+		path := fmt.Sprintf("/api/v1/users?limit=200&offset=%d", offset)
+		status, err := c.getJSON(ctx, path, &body)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("list users: HTTP %d", status)
+		}
+		all = append(all, body.Items...)
+		if len(body.Items) == 0 || int64(len(all)) >= body.Total {
+			break
+		}
 	}
-	status, err := c.getJSON(ctx, "/api/v1/users", &body)
-	if err != nil {
-		return nil, err
-	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("list users: HTTP %d", status)
-	}
-	return body.Users, nil
+	return all, nil
 }
 
 func (c *apiClient) ensureAgentUser(ctx context.Context, domain, deviceNumber string) (uint64, error) {
@@ -574,7 +607,7 @@ func (c *apiClient) ensureAgentUser(ctx context.Context, domain, deviceNumber st
 	switch status {
 	case http.StatusCreated:
 		var user loadUser
-		if err := json.Unmarshal(data, &user); err != nil {
+		if err := decodeEnvelopeData(data, &user); err != nil {
 			return 0, fmt.Errorf("decode created user: %w", err)
 		}
 		return user.ID, nil

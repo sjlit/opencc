@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import { Download, Refresh } from '@element-plus/icons-vue'
 
 import { listAgents } from '@/apis/agents'
-import { listQueues } from '@/apis/queues'
+import { listQueueOptions } from '@/apis/options'
 import {
   exportAgentReport,
   exportCallReport,
@@ -20,9 +20,10 @@ import {
   type QueueReport,
   type TimelineInterval,
 } from '@/apis/reports'
-import type { AgentState, QueueDefinition } from '@/apis/types'
+import type { AgentState, QueueOptionItem } from '@/apis/types'
 import ReportChart from '@/components/ReportChart.vue'
 import StatCard from '@/components/StatCard.vue'
+import TablePagination from '@/components/TablePagination.vue'
 import { useThemeStore } from '@/stores/theme'
 import { getChartPalette } from '@/utils/chartTheme'
 import { describeError } from '@/utils/errors'
@@ -43,7 +44,7 @@ const direction = ref('')
 const queueName = ref('')
 const agentUserId = ref<number | undefined>(undefined)
 
-const queues = ref<QueueDefinition[]>([])
+const queues = ref<QueueOptionItem[]>([])
 const agents = ref<AgentState[]>([])
 
 const loading = ref(false)
@@ -60,6 +61,10 @@ const timelineError = ref('')
 const timelineTitle = ref('')
 const timelineNote = ref('')
 const timelineRows = ref<TimelineInterval[]>([])
+const timelineTotal = ref(0)
+const timelinePage = ref(1)
+const timelinePageSize = ref(20)
+let timelineQuery: { userId: number; from: string; to: string } | null = null
 
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
 
@@ -212,8 +217,8 @@ const agentChartOption = computed(() => {
 })
 
 async function loadDirectories(): Promise<void> {
-  const [queueResult, agentResult] = await Promise.allSettled([listQueues(), listAgents()])
-  if (queueResult.status === 'fulfilled') queues.value = queueResult.value.queues
+  const [queueResult, agentResult] = await Promise.allSettled([listQueueOptions({ limit: 200 }), listAgents()])
+  if (queueResult.status === 'fulfilled') queues.value = queueResult.value
   if (agentResult.status === 'fulfilled') agents.value = agentResult.value.agents
 }
 
@@ -268,6 +273,27 @@ async function handleExport(): Promise<void> {
   }
 }
 
+async function loadTimeline(): Promise<void> {
+  if (!timelineQuery) return
+  timelineLoading.value = true
+  timelineError.value = ''
+  try {
+    const result = await getAgentTimeline(timelineQuery.userId, {
+      from: timelineQuery.from,
+      to: timelineQuery.to,
+      tz: browserTimezone,
+      limit: timelinePageSize.value,
+      offset: (timelinePage.value - 1) * timelinePageSize.value,
+    })
+    timelineRows.value = result.intervals
+    timelineTotal.value = result.total
+  } catch (error) {
+    timelineError.value = describeError(error, '加载状态时间线失败')
+  } finally {
+    timelineLoading.value = false
+  }
+}
+
 async function openTimeline(row: AgentRow): Promise<void> {
   const current = activeReportRange.value
   if (!current) return
@@ -282,19 +308,22 @@ async function openTimeline(row: AgentRow): Promise<void> {
   timelineLoading.value = true
   timelineError.value = ''
   timelineRows.value = []
+  timelineTotal.value = 0
+  timelinePage.value = 1
   timelineTitle.value = `${row.display_name || row.username || `用户 #${row.user_id}`} · 状态时间线`
-  try {
-    const result = await getAgentTimeline(row.user_id, {
-      from: from.toISOString(),
-      to: to.toISOString(),
-      tz: browserTimezone,
-    })
-    timelineRows.value = result.intervals
-  } catch (error) {
-    timelineError.value = describeError(error, '加载状态时间线失败')
-  } finally {
-    timelineLoading.value = false
-  }
+  timelineQuery = { userId: row.user_id, from: from.toISOString(), to: to.toISOString() }
+  await loadTimeline()
+}
+
+function handleTimelinePageChange(next: number): void {
+  timelinePage.value = next
+  void loadTimeline()
+}
+
+function handleTimelineSizeChange(size: number): void {
+  timelinePageSize.value = size
+  timelinePage.value = 1
+  void loadTimeline()
 }
 
 function rowLabel(row: AgentRow): string {
@@ -545,6 +574,13 @@ function handleSearch(): void {
         </el-table-column>
         <el-table-column prop="end_reason" label="结束方式" width="110" />
       </el-table>
+      <TablePagination
+        :page="timelinePage"
+        :page-size="timelinePageSize"
+        :total="timelineTotal"
+        @update:page="handleTimelinePageChange"
+        @update:page-size="handleTimelineSizeChange"
+      />
     </el-drawer>
   </div>
 </template>

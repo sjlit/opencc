@@ -32,6 +32,7 @@ type ErrorHandler = (error: unknown) => Promise<unknown>
 type RequestHandler = (config: Record<string, any>) => Record<string, any>
 
 const requestHandler = mocks.requestUse.mock.calls[0][0] as RequestHandler
+const responseSuccessHandler = mocks.responseUse.mock.calls[0][0] as (response: { data: unknown }) => { data: unknown }
 const responseErrorHandler = mocks.responseUse.mock.calls[0][1] as ErrorHandler
 
 function unauthorizedError(url: string, retried = false) {
@@ -100,6 +101,21 @@ describe('request interceptors', () => {
       })
     }
     expect(mocks.refreshAccessToken).not.toHaveBeenCalled()
+  })
+
+
+  it('unwraps the uniform API envelope', () => {
+    const response = responseSuccessHandler({
+      data: { code: 'OK', message: 'ok', data: { items: [1], total: 1 }, request_id: 'r1' },
+    })
+    expect(response.data).toEqual({ items: [1], total: 1 })
+  })
+
+  it('rejects malformed or non-OK envelopes', () => {
+    expect(() => responseSuccessHandler({ data: { items: [] } })).toThrow(ApiError)
+    expect(() =>
+      responseSuccessHandler({ data: { code: 'FAILED', message: 'bad', data: null } }),
+    ).toThrow(/bad/)
   })
 
   it('maps network errors', async () => {

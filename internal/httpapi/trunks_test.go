@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -193,7 +192,7 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
 	var created trunkResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+	if err := decodeAPIData(t, rec, &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.Revision != 1 || created.GatewayName == "" || created.PasswordSet {
@@ -207,7 +206,7 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
 	var updated trunkResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+	if err := decodeAPIData(t, rec, &updated); err != nil {
 		t.Fatal(err)
 	}
 	if updated.Proxy != "192.0.2.11:5060" || updated.Revision != 2 {
@@ -251,7 +250,7 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
 	var created outboundRouteResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+	if err := decodeAPIData(t, rec, &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.Revision != 1 || created.MatchPrefix != "9" {
@@ -265,10 +264,54 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
 	var updated outboundRouteResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+	if err := decodeAPIData(t, rec, &updated); err != nil {
 		t.Fatal(err)
 	}
 	if updated.Revision != 2 || updated.Priority != 5 {
 		t.Fatalf("unexpected updated route: %+v", updated)
 	}
+}
+
+func (f *fakeTrunkStore) ListTrunksPage(_ context.Context, filter store.TrunkListFilter) ([]store.Trunk, int64, error) {
+	trunks, err := f.ListTrunks(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]store.Trunk, 0, len(trunks))
+	for _, trunk := range trunks {
+		if filter.Enabled != nil && trunk.Enabled != *filter.Enabled {
+			continue
+		}
+		if filter.TrunkMode != "" && string(trunk.TrunkMode) != filter.TrunkMode {
+			continue
+		}
+		if filter.Query != "" && !strings.Contains(strings.ToLower(trunk.Name), strings.ToLower(filter.Query)) {
+			continue
+		}
+		result = append(result, trunk)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
+}
+
+func (f *fakeOutboundRouteStore) ListOutboundRoutesPage(_ context.Context, filter store.OutboundRouteListFilter) ([]store.OutboundRoute, int64, error) {
+	routes, err := f.ListOutboundRoutes(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]store.OutboundRoute, 0, len(routes))
+	for _, route := range routes {
+		if filter.Enabled != nil && route.Enabled != *filter.Enabled {
+			continue
+		}
+		if filter.TrunkName != "" && route.TrunkName != filter.TrunkName {
+			continue
+		}
+		if filter.Query != "" && !strings.Contains(strings.ToLower(route.Name), strings.ToLower(filter.Query)) {
+			continue
+		}
+		result = append(result, route)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
 }

@@ -74,6 +74,39 @@ func (r *DeviceRepository) ListDevices(ctx context.Context, domain string) ([]De
 	return devicesFromModels(rows), nil
 }
 
+type DeviceListFilter struct {
+	Domain  string
+	Query   string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}
+
+func (r *DeviceRepository) ListDevicesPage(ctx context.Context, filter DeviceListFilter) ([]Device, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	build := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.Device{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			pattern := LikePattern(q)
+			query = query.Where("("+likeClause("number")+" OR "+likeClause("display_name")+" OR "+likeClause("caller_id_name")+" OR "+likeClause("caller_id_number")+")", pattern, pattern, pattern, pattern)
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		return query
+	}
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count devices %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.Device
+	if err := build().Order("number ASC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list devices %s: %w", domain, err)
+	}
+	return devicesFromModels(rows), total, nil
+}
+
 // CountDevices reports how many device rows exist for a domain, including
 // disabled rows.
 func (r *DeviceRepository) CountDevices(ctx context.Context, domain string) (int64, error) {

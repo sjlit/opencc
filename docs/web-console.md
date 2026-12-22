@@ -102,6 +102,15 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 流程版本暂不提供可视化 diff；agent 控制台仅展示系统状态/版本页，不包含坐席自助
 工作台（自助接口 `/api/v1/me/*` 仍可直接调用）。
 
+### 前端接口与列表约定
+
+- 所有 `/api/v1` JSON 响应统一为 `{code,message,data,request_id}`；`src/apis/request.ts` 负责解包 `data`，业务 API 模块不重复处理信封；错误仍通过 `ApiError.code/message/request_id` 暴露。
+- 持久化列表页使用服务端分页：`src/composables/usePagedList.ts` 统一管理页码、页大小、筛选、加载状态和请求竞态；分页条统一使用 `src/components/TablePagination.vue`（20/50/100/200）。
+- 服务端筛选条件通过 `q` 和各资源过滤参数提交；列表页不再对当前页数据做客户端过滤。创建成功后回到第一页并清空筛选，删除后当前页为空会自动回退上一页；编辑冲突通过详情接口刷新表单。
+- 表单/监控等下拉数据走 `src/apis/options.ts` 对应的 `/api/v1/<resource>/options` 接口，不依赖分页表格接口。
+- 实时快照列表（坐席、等待队列、通话、监听）不分页请求服务端，必要时在完整快照上做前端分页。
+- 例外：录音流成功返回原始音频（支持 Range），报表 `format=csv` 成功返回 CSV，WebSocket `/api/v1/events/ws` 使用独立帧协议。
+
 ## 技术栈
 
 - Vue 3 + TypeScript + Vite

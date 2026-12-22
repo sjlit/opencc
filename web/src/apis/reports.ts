@@ -140,6 +140,9 @@ export interface TimelineReport {
   from: string
   to: string
   intervals: TimelineInterval[]
+  total: number
+  limit: number
+  offset: number
 }
 
 function cleanParams(params: Record<string, unknown>): Record<string, string | number> {
@@ -188,13 +191,38 @@ export function getAgentReport(query: AgentReportQuery): Promise<AgentReport> {
   })
 }
 
-export function getAgentTimeline(
+interface TimelineResponse {
+  user_id: number
+  from: string
+  to: string
+  items: TimelineInterval[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export async function getAgentTimeline(
   userId: number,
-  query: ReportRangeQuery,
+  query: ReportRangeQuery & { limit?: number; offset?: number },
 ): Promise<TimelineReport> {
-  return http.get<TimelineReport>(`/reports/agents/${userId}/intervals`, {
-    params: cleanParams({ from: query.from, to: query.to, tz: query.tz }),
+  const data = await http.get<TimelineResponse>(`/reports/agents/${userId}/intervals`, {
+    params: cleanParams({
+      from: query.from,
+      to: query.to,
+      tz: query.tz,
+      limit: query.limit,
+      offset: query.offset,
+    }),
   })
+  return {
+    user_id: data.user_id,
+    from: data.from,
+    to: data.to,
+    intervals: data.items ?? [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? 0,
+  }
 }
 
 function filenameFromDisposition(header: string | null, fallback: string): string {

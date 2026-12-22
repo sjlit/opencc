@@ -1,7 +1,7 @@
 import axios, { type AxiosError, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 
 import { getAccessToken, refreshAccessToken } from './session'
-import type { ApiErrorBody } from './types'
+import type { ApiEnvelope, ApiErrorBody } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -57,8 +57,29 @@ function toApiError(error: AxiosError<Partial<ApiErrorBody>>): ApiError {
   })
 }
 
+function unwrapEnvelope<T>(payload: unknown): T {
+  if (payload === null || typeof payload !== 'object') {
+    throw new ApiError(500, { code: 'INVALID_RESPONSE', message: '服务返回格式异常' })
+  }
+  const envelope = payload as Partial<ApiEnvelope<T>>
+  if (typeof envelope.code !== 'string' || !('data' in envelope)) {
+    throw new ApiError(500, { code: 'INVALID_RESPONSE', message: '服务返回格式异常' })
+  }
+  if (envelope.code !== 'OK') {
+    throw new ApiError(200, {
+      code: envelope.code,
+      message: envelope.message ?? '',
+      request_id: envelope.request_id,
+    })
+  }
+  return envelope.data as T
+}
+
 client.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    response.data = unwrapEnvelope(response.data)
+    return response
+  },
   async (error: AxiosError<Partial<ApiErrorBody>>) => {
     const config = error.config as RetryableConfig | undefined
     const status = error.response?.status

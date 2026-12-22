@@ -3,13 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { loginAgent } from '@/apis/agents'
-import type { AgentState, DeviceConfig } from '@/apis/types'
+import type { AgentState, DeviceOptionItem } from '@/apis/types'
 import { describeError } from '@/utils/errors'
 
 const props = defineProps<{
   modelValue: boolean
   agent: AgentState | null
-  devices: DeviceConfig[]
+  devices: DeviceOptionItem[]
 }>()
 
 const emit = defineEmits<{

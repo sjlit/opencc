@@ -6,13 +6,14 @@ import { Refresh } from '@element-plus/icons-vue'
 import { listAgents } from '@/apis/agents'
 import { listCalls } from '@/apis/calls'
 import { listMonitors } from '@/apis/monitors'
-import { getQueueState, listQueues, listWaitingCalls } from '@/apis/queues'
+import { listQueueOptions } from '@/apis/options'
+import { getQueueState, listWaitingCalls } from '@/apis/queues'
 import type {
   AgentState,
   CallAssignedEvent,
   CallAnsweredEvent,
   CallHungupEvent,
-  QueueDefinition,
+  QueueOptionItem,
   QueueState,
   QueueWaitingCall,
 } from '@/apis/types'
@@ -55,7 +56,7 @@ const queueError = computed(() =>
 const restAgents = ref<AgentState[]>([])
 const restWaiting = ref<QueueWaitingCall[]>([])
 const restWaitingLoaded = ref(false)
-const queues = ref<QueueDefinition[]>([])
+const queues = ref<QueueOptionItem[]>([])
 const queueStates = ref<Record<string, QueueState>>({})
 const restActiveCallTotal = ref<number | null>(null)
 const restActiveMonitorCount = ref<number | null>(null)
@@ -222,7 +223,7 @@ async function loadRestWaiting(): Promise<void> {
 async function loadQueues(): Promise<void> {
   const seq = ++queuesSeq
   try {
-    const next = (await listQueues()).queues
+    const next = await listQueueOptions({ limit: 200 })
     if (seq !== queuesSeq) return
     queues.value = next
     queueListError.value = ''

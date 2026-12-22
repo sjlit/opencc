@@ -57,7 +57,19 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	devices, err := s.devices.ListDevices(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	devices, total, err := s.devices.ListDevicesPage(r.Context(), store.DeviceListFilter{
+		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.writeDeviceError(w, r, err)
 		return
@@ -66,7 +78,47 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	for _, device := range devices {
 		result = append(result, deviceResponseFrom(device))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
+}
+
+func (s *Server) handleDeviceOptions(w http.ResponseWriter, r *http.Request) {
+	if s.devices == nil {
+		writeDeviceUnavailable(w, r)
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	limit, offset, err := parseOptionPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	devices, total, err := s.devices.ListDevicesPage(r.Context(), store.DeviceListFilter{
+		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		s.writeDeviceError(w, r, err)
+		return
+	}
+	items := make([]deviceOptionItem, 0, len(devices))
+	for _, device := range devices {
+		label := device.Number
+		if device.DisplayName != "" {
+			label = device.DisplayName + " (" + device.Number + ")"
+		}
+		items = append(items, deviceOptionItem{
+			Value: device.Number, Label: label, Enabled: device.Enabled,
+			Number: device.Number, DisplayName: device.DisplayName,
+		})
+	}
+	writeOptions(w, r, limit, offset, items, total)
 }
 
 func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {

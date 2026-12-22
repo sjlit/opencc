@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -95,7 +94,7 @@ func TestRecordingMetadataAndTicketPlayback(t *testing.T) {
 		t.Fatalf("metadata status = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	var meta recordingResponse
-	if err := json.Unmarshal(recorder.Body.Bytes(), &meta); err != nil {
+	if err := decodeAPIData(t, recorder, &meta); err != nil {
 		t.Fatal(err)
 	}
 	if !meta.Available || meta.RecordingID != "rec-1" || meta.Status != store.RecordingStatusCompleted {
@@ -118,7 +117,7 @@ func TestRecordingMetadataAndTicketPlayback(t *testing.T) {
 		t.Fatalf("ticket status = %d: %s", recorder.Code, recorder.Body.String())
 	}
 	var ticket recordingTicketResponse
-	if err := json.Unmarshal(recorder.Body.Bytes(), &ticket); err != nil {
+	if err := decodeAPIData(t, recorder, &ticket); err != nil {
 		t.Fatal(err)
 	}
 	if ticket.Ticket == "" || !strings.Contains(ticket.StreamURL, "ticket=") {
@@ -152,7 +151,7 @@ func TestRecordingMetadataAndTicketPlayback(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("download ticket status = %d", recorder.Code)
 	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &ticket); err != nil {
+	if err := decodeAPIData(t, recorder, &ticket); err != nil {
 		t.Fatal(err)
 	}
 	req = httptest.NewRequest(http.MethodGet, ticket.StreamURL, nil)

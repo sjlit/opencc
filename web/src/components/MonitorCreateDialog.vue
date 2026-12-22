@@ -2,11 +2,11 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { listDevices } from '@/apis/devices'
+import { listDeviceOptions } from '@/apis/options'
 import { createMonitor } from '@/apis/monitors'
 import type {
   CreateMonitorRequest,
-  DeviceConfig,
+  DeviceOptionItem,
   MonitorMode,
   MonitorState,
   WhisperSide,
@@ -42,7 +42,7 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-const devices = ref<DeviceConfig[]>([])
+const devices = ref<DeviceOptionItem[]>([])
 const devicesLoading = ref(false)
 const deviceError = ref('')
 const submitting = ref(false)
@@ -84,7 +84,7 @@ async function loadDevices(): Promise<void> {
   devicesLoading.value = true
   deviceError.value = ''
   try {
-    devices.value = (await listDevices()).devices.filter((device) => device.enabled)
+    devices.value = (await listDeviceOptions({ enabled: true })).filter((device) => device.enabled)
   } catch (error) {
     deviceError.value = describeError(error)
   } finally {

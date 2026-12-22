@@ -109,7 +109,7 @@ func TestCDRListAPI(t *testing.T) {
 		Limit  int               `json:"limit"`
 		Offset int               `json:"offset"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+	if err := decodeAPIData(t, rec, &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Total != 3 || body.Limit != 10 || body.Offset != 5 {
@@ -158,7 +158,7 @@ func TestCDRQueueAttemptsAPI(t *testing.T) {
 		Items []cdrQueueAttemptResponse `json:"items"`
 		Total int64                     `json:"total"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+	if err := decodeAPIData(t, rec, &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Total != 1 || len(body.Items) != 1 || body.Items[0].WaitSeconds != 10 {
@@ -254,7 +254,7 @@ func TestCDRDetailAPI(t *testing.T) {
 		QueueAttempts []cdrQueueAttemptResponse `json:"queue_attempts"`
 		Flows         []cdrFlowResponse         `json:"flows"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+	if err := decodeAPIData(t, rec, &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Call.CallID != "call-1" || len(body.Legs) != 1 ||

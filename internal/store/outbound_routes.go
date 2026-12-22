@@ -123,6 +123,43 @@ func (r *OutboundRouteRepository) ListOutboundRoutes(ctx context.Context, domain
 	return outboundRoutesFromModels(rows), nil
 }
 
+type OutboundRouteListFilter struct {
+	Domain    string
+	Query     string
+	TrunkName string
+	Enabled   *bool
+	Limit     int
+	Offset    int
+}
+
+func (r *OutboundRouteRepository) ListOutboundRoutesPage(ctx context.Context, filter OutboundRouteListFilter) ([]OutboundRoute, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	build := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.OutboundRoute{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			pattern := LikePattern(q)
+			query = query.Where("("+likeClause("name")+" OR "+likeClause("match_prefix")+" OR "+likeClause("trunk_name")+")", pattern, pattern, pattern)
+		}
+		if trunkName := strings.TrimSpace(filter.TrunkName); trunkName != "" {
+			query = query.Where("trunk_name = ?", trunkName)
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		return query
+	}
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count outbound routes %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.OutboundRoute
+	if err := build().Order("priority ASC, name ASC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list outbound routes %s: %w", domain, err)
+	}
+	return outboundRoutesFromModels(rows), total, nil
+}
+
 // LookupOutbound returns the best enabled route and its trunk for a dialed
 // number. The caller must ensure the trunk is enabled; a disabled trunk makes
 // the route unavailable rather than silently falling through to another.

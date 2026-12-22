@@ -471,3 +471,22 @@ func TestQueueWaitingRESTFallback(t *testing.T) {
 		t.Fatalf("missing provider status=%d", rec.Code)
 	}
 }
+
+func (f *fakeQueueStore) ListQueuesPage(_ context.Context, filter store.QueueListFilter) ([]acd.QueueDefinition, int64, error) {
+	queues, err := f.ListQueues(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]acd.QueueDefinition, 0, len(queues))
+	for _, def := range queues {
+		if filter.Enabled != nil && def.Enabled != *filter.Enabled {
+			continue
+		}
+		if filter.Query != "" && !strings.Contains(strings.ToLower(def.Name), strings.ToLower(filter.Query)) {
+			continue
+		}
+		result = append(result, def)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
+}

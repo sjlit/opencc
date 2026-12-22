@@ -58,7 +58,7 @@ step "check console login sets HttpOnly refresh cookie"
 login_body="$(jq -nc --arg u "$USERNAME" --arg p "$PASSWORD" '{username:$u,password:$p}')"
 login_response="$(curl -fsS -c "$COOKIE_JAR" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
   -X POST -d "$login_body" "$BASE/api/v1/auth/console/login")" || fail "console login failed"
-token="$(jq -r '.access_token // empty' <<<"$login_response")"
+token="$(jq -r '.data.access_token // empty' <<<"$login_response")"
 [ -n "$token" ] || fail "login response missing access_token"
 grep -q 'opencc_refresh' "$COOKIE_JAR" || fail "refresh cookie not set"
 grep -q '^#HttpOnly_' "$COOKIE_JAR" || fail "refresh cookie is not HttpOnly"
@@ -68,16 +68,16 @@ fi
 
 step "check authenticated API and event ticket"
 me="$(curl -fsS -H "Authorization: Bearer $token" "$BASE/api/v1/auth/me")"
-[ "$(jq -r '.username // empty' <<<"$me")" = "$USERNAME" ] || fail "/auth/me did not return the logged-in user"
+[ "$(jq -r '.data.username // empty' <<<"$me")" = "$USERNAME" ] || fail "/auth/me did not return the logged-in user"
 curl -fsS -H "Authorization: Bearer $token" "$BASE/api/v1/version" >/dev/null
 curl -fsS -H "Authorization: Bearer $token" "$BASE/api/v1/system/config/status" >/dev/null
 ticket_response="$(curl -fsS -X POST -H "Authorization: Bearer $token" "$BASE/api/v1/events/tickets")"
-[ -n "$(jq -r '.ticket // empty' <<<"$ticket_response")" ] || fail "event ticket missing"
+[ -n "$(jq -r '.data.ticket // empty' <<<"$ticket_response")" ] || fail "event ticket missing"
 
 step "check cookie refresh rotation and logout revocation"
 refresh_response="$(curl -fsS -b "$COOKIE_JAR" -c "$COOKIE_JAR" -H "Origin: $ORIGIN" \
   -X POST "$BASE/api/v1/auth/console/refresh")"
-new_token="$(jq -r '.access_token // empty' <<<"$refresh_response")"
+new_token="$(jq -r '.data.access_token // empty' <<<"$refresh_response")"
 [ -n "$new_token" ] || fail "console refresh did not return a new access token"
 # Old access token is still valid until its TTL, but the new token must work.
 curl -fsS -H "Authorization: Bearer $new_token" "$BASE/api/v1/auth/me" >/dev/null

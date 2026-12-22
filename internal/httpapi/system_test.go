@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -36,7 +35,7 @@ func TestSystemNodesRoleAccess(t *testing.T) {
 				Connected bool   `json:"connected"`
 			} `json:"nodes"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		if err := decodeAPIData(t, rec, &body); err != nil {
 			t.Fatalf("%s nodes decode: %v", role, err)
 		}
 		if body.Nodes == nil {

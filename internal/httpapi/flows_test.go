@@ -225,7 +225,7 @@ func TestFlowCRUDAPI(t *testing.T) {
 	}
 
 	rec = flowRequest(t, s, http.MethodGet, "/api/v1/flows/support/versions", "")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"versions"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"items"`) {
 		t.Fatalf("versions status %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -576,4 +576,32 @@ func TestFlowAPIPersistsLayoutAndValidationLocation(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"field":"sound"`) {
 		t.Fatalf("validation issue missing field: %s", rec.Body.String())
 	}
+}
+
+func (f *fakeFlowStore) ListFlowsPage(_ context.Context, filter store.FlowListFilter) ([]store.FlowSummary, int64, error) {
+	flows, err := f.ListFlows(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]store.FlowSummary, 0, len(flows))
+	for _, flow := range flows {
+		if filter.Query != "" {
+			q := strings.ToLower(filter.Query)
+			if !strings.Contains(strings.ToLower(flow.FlowID), q) && !strings.Contains(strings.ToLower(flow.Name), q) {
+				continue
+			}
+		}
+		result = append(result, flow)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
+}
+
+func (f *fakeFlowStore) ListFlowVersionsPage(_ context.Context, domain, flowID string, limit, offset int) ([]store.FlowVersionInfo, int64, error) {
+	versions, err := f.ListFlowVersions(context.Background(), domain, flowID)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, total := fakePage(versions, limit, offset)
+	return items, total, nil
 }

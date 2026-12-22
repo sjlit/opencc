@@ -79,7 +79,14 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	flows, err := s.flows.ListFlows(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	flows, total, err := s.flows.ListFlowsPage(r.Context(), store.FlowListFilter{
+		Domain: domain, Query: queryString(r, "q"), Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
@@ -94,7 +101,42 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt:     item.UpdatedAt,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"flows": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
+}
+
+func (s *Server) handleFlowOptions(w http.ResponseWriter, r *http.Request) {
+	if s.flows == nil {
+		writeFlowUnavailable(w, r)
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	limit, offset, err := parseOptionPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	flows, total, err := s.flows.ListFlowsPage(r.Context(), store.FlowListFilter{
+		Domain: domain, Query: queryString(r, "q"), Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		s.writeFlowError(w, r, err)
+		return
+	}
+	items := make([]flowOptionItem, 0, len(flows))
+	for _, item := range flows {
+		label := item.Name
+		if label == "" {
+			label = item.FlowID
+		}
+		items = append(items, flowOptionItem{
+			Value: item.FlowID, Label: label + " (" + item.FlowID + ")", Enabled: true,
+			FlowID: item.FlowID, Name: item.Name,
+		})
+	}
+	writeOptions(w, r, limit, offset, items, total)
 }
 
 func (s *Server) handleFlow(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +368,12 @@ func (s *Server) handleFlowVersions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid flow_id", requestID(r.Context()))
 		return
 	}
-	items, err := s.flows.ListFlowVersions(r.Context(), domain, flowID)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	items, total, err := s.flows.ListFlowVersionsPage(r.Context(), domain, flowID, limit, offset)
 	if err != nil {
 		s.writeFlowError(w, r, err)
 		return
@@ -343,7 +390,45 @@ func (s *Server) handleFlowVersions(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt: item.UpdatedAt,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"flow_id": flowID, "versions": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
+}
+
+func (s *Server) handleFlowVersionOptions(w http.ResponseWriter, r *http.Request) {
+	if s.flows == nil {
+		writeFlowUnavailable(w, r)
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	flowID := r.PathValue("flow_id")
+	if !flowIDPattern.MatchString(flowID) {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid flow_id", requestID(r.Context()))
+		return
+	}
+	limit, offset, err := parseOptionPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	items, total, err := s.flows.ListFlowVersionsPage(r.Context(), domain, flowID, limit, offset)
+	if err != nil {
+		s.writeFlowError(w, r, err)
+		return
+	}
+	options := make([]flowVersionOptionItem, 0, len(items))
+	for _, item := range items {
+		label := "v" + strconv.Itoa(item.Version)
+		if item.Active {
+			label += "（当前发布）"
+		}
+		options = append(options, flowVersionOptionItem{
+			Value: item.Version, Label: label, Enabled: true,
+			Version: item.Version, Active: item.Active,
+		})
+	}
+	writeOptions(w, r, limit, offset, options, total)
 }
 
 func (s *Server) handleFlowVersion(w http.ResponseWriter, r *http.Request) {

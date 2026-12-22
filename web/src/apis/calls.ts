@@ -27,6 +27,26 @@ export async function listCalls(query: CallListQuery = {}): Promise<CallListResp
   }
 }
 
+export async function listAllCalls(
+  query: Omit<CallListQuery, 'limit' | 'offset'> = {},
+): Promise<CallListResponse> {
+  const pageSize = 200
+  const items: CallInfo[] = []
+  let offset = 0
+  for (;;) {
+    const page = await listCalls({ ...query, limit: pageSize, offset })
+    items.push(...page.items)
+    if (page.items.length === 0 || items.length >= page.total) break
+    offset += page.items.length
+  }
+  return {
+    items,
+    total: items.length,
+    limit: pageSize,
+    offset: 0,
+  }
+}
+
 export function getCall(callId: string, node: string): Promise<CallInfo> {
   return http.get<CallInfo>(`/calls/${encodeURIComponent(callId)}`, {
     params: { node: node || undefined },

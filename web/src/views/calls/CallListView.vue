@@ -344,7 +344,7 @@ onBeforeUnmount(() => {
         <el-pagination
           :current-page="page"
           :page-size="pageSize"
-          :page-sizes="[20, 50, 100]"
+          :page-sizes="[20, 50, 100, 200]"
           :total="displayTotal"
           layout="total, sizes, prev, pager, next"
           background

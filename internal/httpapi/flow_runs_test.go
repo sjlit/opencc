@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -90,9 +89,9 @@ func TestFlowRunAPIQueriesAndDomainIsolation(t *testing.T) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 	var listed struct {
-		Runs []ivr.FlowRun `json:"runs"`
+		Runs []ivr.FlowRun `json:"items"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+	if err := decodeAPIData(t, rec, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if len(listed.Runs) != 1 || listed.Runs[0].ID != "run-a" {
@@ -124,4 +123,13 @@ func TestFlowRunAPIQueriesAndDomainIsolation(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad from status %d: %s", rec.Code, rec.Body.String())
 	}
+}
+
+func (f *fakeFlowRunStore) ListRunsPage(_ context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, int64, error) {
+	runs, err := f.ListRuns(context.Background(), filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, total := fakePage(runs, filter.Limit, filter.Offset)
+	return items, total, nil
 }

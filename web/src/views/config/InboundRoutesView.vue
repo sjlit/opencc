@@ -1,29 +1,50 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 
-import { listFlowVersions, listFlows } from '@/apis/flows'
+import { listFlowOptions, listFlowVersionOptions } from '@/apis/options'
 import {
   createInboundRoute,
   deleteInboundRoute,
+  getInboundRoute,
   listInboundRoutes,
   updateInboundRoute,
+  type InboundRouteListQuery,
 } from '@/apis/routes'
-import type { FlowSummary, FlowVersionInfo, InboundRoute } from '@/apis/types'
+import type { FlowOptionItem, FlowVersionOptionItem, InboundRoute } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
-import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 
-const loading = ref(false)
-const errorMessage = ref('')
-const routes = ref<InboundRoute[]>([])
-const flows = ref<FlowSummary[]>([])
+const keyword = ref('')
+const enabledFilter = ref('')
+const flows = ref<FlowOptionItem[]>([])
+
+const {
+  items: routes,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+  afterDelete,
+} = usePagedList<InboundRoute, InboundRouteListQuery>((query) => listInboundRoutes(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载呼入路由失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
 const editingDestination = ref<string | null>(null)
-const flowVersions = ref<FlowVersionInfo[]>([])
+const flowVersions = ref<FlowVersionOptionItem[]>([])
 const versionsLoading = ref(false)
 const form = reactive({
   destination: '',
@@ -33,32 +54,34 @@ const form = reactive({
   revision: 0,
 })
 
-const versionOptions = computed(() => {
-  const options = [{ value: 0, label: '跟随当前发布版本 (active)' }]
-  for (const version of flowVersions.value) {
-    options.push({
-      value: version.version,
-      label: `v${version.version}${version.active ? '（当前发布）' : ''}`,
-    })
-  }
-  return options
-})
+const versionOptions = computed(() => [
+  { value: 0, label: '跟随当前发布版本 (active)' },
+  ...flowVersions.value.map((version) => ({ value: version.version, label: version.label })),
+])
 
-async function load(): Promise<void> {
-  loading.value = true
+async function loadFlows(): Promise<void> {
   try {
-    const [routesResponse, flowsResponse] = await Promise.all([
-      listInboundRoutes(),
-      listFlows(),
-    ])
-    routes.value = routesResponse.routes
-    flows.value = flowsResponse.flows
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载呼入路由失败')
-  } finally {
-    loading.value = false
+    flows.value = await listFlowOptions({ limit: 200 })
+  } catch {
+    flows.value = []
   }
+}
+
+function buildFilters(): InboundRouteListQuery {
+  return {
+    q: keyword.value.trim() || undefined,
+    enabled: enabledFilter.value === 'enabled' ? true : enabledFilter.value === 'disabled' ? false : undefined,
+  }
+}
+
+function handleSearch(): void {
+  void search(buildFilters())
+}
+
+function handleReset(): void {
+  keyword.value = ''
+  enabledFilter.value = ''
+  void reset()
 }
 
 async function loadFlowVersions(flowId: string): Promise<void> {
@@ -66,7 +89,7 @@ async function loadFlowVersions(flowId: string): Promise<void> {
   if (!flowId) return
   versionsLoading.value = true
   try {
-    flowVersions.value = (await listFlowVersions(flowId)).versions
+    flowVersions.value = await listFlowVersionOptions(flowId)
   } catch {
     flowVersions.value = []
   } finally {
@@ -107,10 +130,12 @@ async function openEdit(route: InboundRoute): Promise<void> {
 async function reloadCurrentRoute(): Promise<void> {
   await load()
   if (editingDestination.value) {
-    const fresh = routes.value.find((item) => item.destination === editingDestination.value)
-    if (fresh) {
+    try {
+      const fresh = await getInboundRoute(editingDestination.value)
       fillRoute(fresh)
       await loadFlowVersions(fresh.flow_id)
+    } catch {
+      // keep current dialog values
     }
   }
 }
@@ -159,7 +184,8 @@ async function submit(): Promise<void> {
         })
     if (result.outcome === 'saved' || result.outcome === 'pending') {
       dialogVisible.value = false
-      await load()
+      if (editingDestination.value) await load()
+      else handleReset()
     }
   } finally {
     submitting.value = false
@@ -181,7 +207,7 @@ async function handleDelete(route: InboundRoute): Promise<void> {
     fallbackError: '删除呼入路由失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved') await load()
+  if (result.outcome === 'saved') await afterDelete()
 }
 
 function flowLabel(flowId: string): string {
@@ -191,6 +217,7 @@ function flowLabel(flowId: string): string {
 
 onMounted(() => {
   void load()
+  void loadFlows()
 })
 </script>
 
@@ -214,6 +241,17 @@ onMounted(() => {
     />
 
     <el-card shadow="never">
+      <div class="filters">
+        <el-input v-model="keyword" placeholder="搜索被叫号码 / Flow ID" clearable class="filter-input">
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+          <el-option label="已启用" value="enabled" />
+          <el-option label="已禁用" value="disabled" />
+        </el-select>
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
+      </div>
       <el-table :data="routes" v-loading="loading" empty-text="暂无呼入路由">
         <el-table-column prop="destination" label="被叫号码" width="160" />
         <el-table-column label="流程" min-width="180">
@@ -241,6 +279,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-dialog

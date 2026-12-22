@@ -21,13 +21,17 @@ import {
   publishFlowVersion,
   validateFlow,
 } from '@/apis/flows'
+import { listFlowVersionOptions } from '@/apis/options'
 import type {
   FlowIssue,
   FlowVersion,
   FlowVersionInfo,
+  FlowVersionOptionItem,
   FlowWriteRequest,
 } from '@/apis/types'
 import JsonEditor from '@/components/JsonEditor.vue'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { useFlowEditorStore } from '@/stores/flowEditor'
 import { runConfigWrite } from '@/utils/configMutation'
 import { describeError } from '@/utils/errors'
@@ -47,7 +51,30 @@ const flowId = computed(() => String(route.params.flowId ?? ''))
 
 const loading = ref(false)
 const errorMessage = ref('')
-const versions = ref<FlowVersionInfo[]>([])
+const versionOptions = ref<FlowVersionOptionItem[]>([])
+const {
+  items: versions,
+  total: versionTotal,
+  page: versionPage,
+  pageSize: versionPageSize,
+  load: loadVersionPage,
+  setPage: setVersionPage,
+  setPageSize: setVersionPageSize,
+} = usePagedList<FlowVersionInfo, Record<string, never>>(
+  async (query) => {
+    const response = await listFlowVersions(flowId.value, {
+      limit: query.limit,
+      offset: query.offset,
+    })
+    return {
+      items: response.versions,
+      total: response.total,
+      limit: response.limit,
+      offset: response.offset,
+    }
+  },
+  { initialFilters: () => ({}), errorMessage: '加载流程版本失败', pageSize: 20 },
+)
 const currentVersion = ref(0)
 const flowVersion = ref<FlowVersion | null>(null)
 const versionDialog = ref(false)
@@ -61,7 +88,7 @@ const publishing = ref(false)
 const canvasRef = ref<InstanceType<typeof FlowCanvas> | null>(null)
 
 const activeVersion = computed(
-  () => versions.value.find((version) => version.active)?.version ?? 0,
+  () => versionOptions.value.find((version) => version.active)?.version ?? 0,
 )
 
 const jsonDirty = computed(() => {
@@ -82,8 +109,13 @@ function applyFlowVersion(flow: FlowVersion): void {
 }
 
 async function loadVersions(): Promise<void> {
-  const response = await listFlowVersions(flowId.value)
-  versions.value = response.versions
+  versionOptions.value = await listFlowVersionOptions(flowId.value)
+}
+
+async function openVersionDialog(): Promise<void> {
+  versionDialog.value = true
+  versionPage.value = 1
+  await loadVersionPage()
 }
 
 async function loadVersion(version: number): Promise<void> {
@@ -104,7 +136,7 @@ async function load(targetVersion?: number): Promise<void> {
       targetVersion ||
       currentVersion.value ||
       activeVersion.value ||
-      versions.value[0]?.version ||
+      versionOptions.value[0]?.version ||
       0
     if (!target) {
       errorMessage.value = '流程没有可用版本'
@@ -223,7 +255,7 @@ async function saveNewVersion(): Promise<void> {
       onConflict: () => load(),
       onPending: async () => {
         await loadVersions()
-        const latest = Math.max(...versions.value.map((item) => item.version))
+        const latest = Math.max(...versionOptions.value.map((item) => item.version))
         if (latest > 0) await load(latest)
       },
     })
@@ -525,14 +557,14 @@ onBeforeUnmount(() => {
           @change="handleVersionChange"
         >
           <el-option
-            v-for="version in versions"
+            v-for="version in versionOptions"
             :key="version.version"
             :label="`v${version.version}${version.active ? '（当前发布）' : ''}`"
             :value="version.version"
           />
         </el-select>
         <el-button :loading="loading" :icon="Refresh" @click="refreshCurrentVersion">刷新</el-button>
-        <el-button :icon="Upload" @click="versionDialog = true">版本管理</el-button>
+        <el-button :icon="Upload" @click="openVersionDialog">版本管理</el-button>
       </div>
     </div>
 
@@ -709,6 +741,13 @@ onBeforeUnmount(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="versionPage"
+        :page-size="versionPageSize"
+        :total="versionTotal"
+        @update:page="setVersionPage"
+        @update:page-size="setVersionPageSize"
+      />
     </el-dialog>
   </div>
 </template>

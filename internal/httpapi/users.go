@@ -62,7 +62,24 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	users, err := s.users.ListUsers(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	users, total, err := s.users.ListUsersPage(r.Context(), store.UserListFilter{
+		Domain:  domain,
+		Query:   queryString(r, "q"),
+		Role:    queryString(r, "role"),
+		Enabled: enabled,
+		Limit:   limit,
+		Offset:  offset,
+	})
 	if err != nil {
 		s.writeUserError(w, r, err)
 		return
@@ -71,7 +88,54 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	for _, user := range users {
 		result = append(result, userResponseFrom(user))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
+}
+
+func (s *Server) handleUserOptions(w http.ResponseWriter, r *http.Request) {
+	if s.users == nil {
+		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
+		return
+	}
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	limit, offset, err := parseOptionPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	role := queryString(r, "role")
+	users, total, err := s.users.ListUsersPage(r.Context(), store.UserListFilter{
+		Domain: domain, Query: queryString(r, "q"), Role: role, Enabled: enabled, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		s.writeUserError(w, r, err)
+		return
+	}
+	items := make([]userOptionItem, 0, len(users))
+	for _, user := range users {
+		label := user.DisplayName
+		if label == "" {
+			label = user.Username
+		}
+		if user.DisplayName != "" {
+			label = user.DisplayName + " (" + user.Username + ")"
+		}
+		items = append(items, userOptionItem{
+			Value: user.ID, Label: label, Enabled: user.Enabled, ACDEnabled: user.ACDEnabled,
+			Role: user.Role, Username: user.Username, DisplayName: user.DisplayName,
+		})
+	}
+	writeOptions(w, r, limit, offset, items, total)
 }
 
 func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +439,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeConfigReloadPending(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, nil)
 }
 
 func (s *Server) loadDomainUser(w http.ResponseWriter, r *http.Request, domain string) (*store.User, bool) {

@@ -1,16 +1,50 @@
 import { http } from './request'
 import type {
   InboundRoute,
-  InboundRoutesResponse,
   InboundRouteWriteRequest,
   OutboundRoute,
-  OutboundRoutesResponse,
   OutboundRouteWriteRequest,
+  PageQuery,
+  PageResult,
 } from './types'
 
-export async function listInboundRoutes(): Promise<InboundRoutesResponse> {
-  const data = await http.get<InboundRoutesResponse>('/inbound-routes')
-  return { routes: data.routes ?? [] }
+export interface InboundRouteListQuery extends PageQuery {
+  q?: string
+  enabled?: boolean
+  flow_id?: string
+}
+
+export interface OutboundRouteListQuery extends PageQuery {
+  q?: string
+  enabled?: boolean
+  trunk_name?: string
+}
+
+function cleanParams(query: Record<string, string | number | boolean | undefined>): Record<string, string | number | boolean> {
+  const params: Record<string, string | number | boolean> = {}
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue
+    if (typeof value === 'string') {
+      if (value.trim()) params[key] = value.trim()
+    } else {
+      params[key] = value
+    }
+  }
+  return params
+}
+
+export async function listInboundRoutes(
+  query: InboundRouteListQuery = {},
+): Promise<PageResult<InboundRoute>> {
+  const data = await http.get<PageResult<InboundRoute>>('/inbound-routes', {
+    params: cleanParams({ ...query }),
+  })
+  return {
+    items: data.items ?? [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? 0,
+  }
 }
 
 export function getInboundRoute(destination: string): Promise<InboundRoute> {
@@ -32,9 +66,18 @@ export function deleteInboundRoute(destination: string): Promise<void> {
   return http.delete<void>(`/inbound-routes/${encodeURIComponent(destination)}`)
 }
 
-export async function listOutboundRoutes(): Promise<OutboundRoutesResponse> {
-  const data = await http.get<OutboundRoutesResponse>('/outbound-routes')
-  return { routes: data.routes ?? [] }
+export async function listOutboundRoutes(
+  query: OutboundRouteListQuery = {},
+): Promise<PageResult<OutboundRoute>> {
+  const data = await http.get<PageResult<OutboundRoute>>('/outbound-routes', {
+    params: cleanParams({ ...query }),
+  })
+  return {
+    items: data.items ?? [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? 0,
+  }
 }
 
 export function getOutboundRoute(name: string): Promise<OutboundRoute> {

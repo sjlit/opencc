@@ -4,8 +4,8 @@ import { ElMessage } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
 
 import { originateCall } from '@/apis/calls'
-import { listDevices } from '@/apis/devices'
-import type { DeviceConfig, NodeSummary, OriginateRequest, OriginateResponse } from '@/apis/types'
+import { listDeviceOptions } from '@/apis/options'
+import type { DeviceOptionItem, NodeSummary, OriginateRequest, OriginateResponse } from '@/apis/types'
 import { useAuthStore } from '@/stores/auth'
 import { describeError } from '@/utils/errors'
 
@@ -26,7 +26,7 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-const devices = ref<DeviceConfig[]>([])
+const devices = ref<DeviceOptionItem[]>([])
 const devicesLoading = ref(false)
 const submitting = ref(false)
 const quickDeviceNumber = ref('')
@@ -57,7 +57,7 @@ function resetForm(): void {
 async function loadDevices(): Promise<void> {
   devicesLoading.value = true
   try {
-    devices.value = (await listDevices()).devices
+    devices.value = await listDeviceOptions({ limit: 200 })
   } catch {
     devices.value = []
   } finally {

@@ -1,6 +1,6 @@
 import axios from 'axios'
 
-import type { ConsoleTokenResponse } from './types'
+import type { ApiEnvelope, ConsoleTokenResponse } from './types'
 
 const REFRESH_LOCK = 'opencc-auth-refresh'
 
@@ -40,9 +40,9 @@ export function refreshAccessToken(): Promise<string | null> {
   if (!refreshPromise) {
     refreshPromise = withRefreshLock(async () => {
       try {
-        const { data } = await rawClient.post<ConsoleTokenResponse>('/auth/console/refresh')
-        setSession(data)
-        return data.access_token
+        const { data } = await rawClient.post<ApiEnvelope<ConsoleTokenResponse>>('/auth/console/refresh')
+        setSession(data.data)
+        return data.data.access_token
       } catch {
         clearSession()
         return null

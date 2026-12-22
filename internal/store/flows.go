@@ -253,6 +253,125 @@ func (r *FlowRepository) ListFlows(ctx context.Context, domain string) ([]FlowSu
 	return result, nil
 }
 
+type FlowListFilter struct {
+	Domain string
+	Query  string
+	Limit  int
+	Offset int
+}
+
+// ListFlowsPage returns one page of flow summaries ordered by flow_id. Each
+// flow summary is still built from all of its versions so latest version,
+// active release and updated_at stay consistent with ListFlows.
+func (r *FlowRepository) ListFlowsPage(ctx context.Context, filter FlowListFilter) ([]FlowSummary, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	base := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.Flow{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			pattern := LikePattern(q)
+			query = query.Where("("+likeClause("flow_id")+" OR "+likeClause("name")+")", pattern, pattern)
+		}
+		return query
+	}
+	var total int64
+	if err := base().Distinct("flow_id").Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count flows %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var flowIDs []string
+	if err := base().Distinct("flow_id").Order("flow_id ASC").Limit(limit).Offset(offset).Pluck("flow_id", &flowIDs).Error; err != nil {
+		return nil, 0, fmt.Errorf("list flow ids %s: %w", domain, err)
+	}
+	if len(flowIDs) == 0 {
+		return []FlowSummary{}, total, nil
+	}
+	var rows []model.Flow
+	if err := r.db.WithContext(ctx).
+		Select("flow_id", "name", "version", "updated_at").
+		Where("domain = ? AND flow_id IN ?", domain, flowIDs).
+		Order("flow_id, version DESC").
+		Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list flows %s: %w", domain, err)
+	}
+	active := make(map[string]int)
+	releases, err := r.listFlowReleasesForDomain(ctx, domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, release := range releases {
+		active[release.FlowID] = release.ActiveVersion
+	}
+	byID := make(map[string]*FlowSummary, len(flowIDs))
+	for _, row := range rows {
+		summary := byID[row.FlowID]
+		if summary == nil {
+			summary = &FlowSummary{
+				FlowID:        row.FlowID,
+				Name:          row.Name,
+				LatestVersion: row.Version,
+				ActiveVersion: active[row.FlowID],
+				UpdatedAt:     row.UpdatedAt,
+			}
+			byID[row.FlowID] = summary
+		}
+		if row.Version > summary.LatestVersion {
+			summary.LatestVersion = row.Version
+		}
+		if row.UpdatedAt.After(summary.UpdatedAt) {
+			summary.UpdatedAt = row.UpdatedAt
+		}
+	}
+	result := make([]FlowSummary, 0, len(flowIDs))
+	for _, flowID := range flowIDs {
+		if summary := byID[flowID]; summary != nil {
+			result = append(result, *summary)
+		}
+	}
+	return result, total, nil
+}
+
+func (r *FlowRepository) ListFlowVersionsPage(ctx context.Context, domain, flowID string, limit, offset int) ([]FlowVersionInfo, int64, error) {
+	domain = normalizeFlowDomain(domain)
+	if flowID == "" {
+		return nil, 0, ivr.ErrFlowNotFound
+	}
+	var total int64
+	if err := r.db.WithContext(ctx).Model(&model.Flow{}).
+		Where("domain = ? AND flow_id = ?", domain, flowID).
+		Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count flow versions %s/%s: %w", domain, flowID, err)
+	}
+	if total == 0 {
+		return nil, 0, ivr.ErrFlowNotFound
+	}
+	limit, offset = NormalizePage(limit, offset)
+	var rows []model.Flow
+	if err := r.db.WithContext(ctx).
+		Where("domain = ? AND flow_id = ?", domain, flowID).
+		Order("version DESC").
+		Limit(limit).Offset(offset).
+		Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list flow versions %s/%s: %w", domain, flowID, err)
+	}
+	active, _, err := r.activeVersionExact(ctx, domain, flowID)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]FlowVersionInfo, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, FlowVersionInfo{
+			Domain:    row.Domain,
+			FlowID:    row.FlowID,
+			Name:      row.Name,
+			Version:   row.Version,
+			Active:    row.Version == active,
+			CreatedAt: row.CreatedAt,
+			UpdatedAt: row.UpdatedAt,
+		})
+	}
+	return result, total, nil
+}
+
 func (r *FlowRepository) listFlowReleasesForDomain(ctx context.Context, domain string) ([]FlowRelease, error) {
 	var rows []model.FlowRelease
 	if err := r.db.WithContext(ctx).

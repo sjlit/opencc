@@ -117,6 +117,47 @@ func (r *UserRepository) GetUserByPrimaryDeviceNumber(ctx context.Context, domai
 	return &user, nil
 }
 
+type UserListFilter struct {
+	Domain  string
+	Query   string
+	Role    string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}
+
+func (r *UserRepository) ListUsersPage(ctx context.Context, filter UserListFilter) ([]User, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	build := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.User{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			pattern := LikePattern(q)
+			query = query.Where("("+likeClause("username")+" OR "+likeClause("display_name")+" OR "+likeClause("primary_device_number")+")", pattern, pattern, pattern)
+		}
+		if role := strings.TrimSpace(filter.Role); role != "" {
+			query = query.Where("role = ?", role)
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		return query
+	}
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count users %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.User
+	if err := build().Order("username ASC, id ASC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list users %s: %w", domain, err)
+	}
+	result := make([]User, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, userFromModel(row))
+	}
+	return result, total, nil
+}
+
 func (r *UserRepository) ListUsers(ctx context.Context, domain string) ([]User, error) {
 	domain = normalizeFlowDomain(domain)
 	var rows []model.User

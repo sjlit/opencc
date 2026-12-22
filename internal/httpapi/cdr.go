@@ -14,11 +14,6 @@ import (
 	"github.com/sjlit/opencc/internal/store"
 )
 
-const (
-	defaultCDRPageSize = 50
-	maxCDRPageSize     = 500
-)
-
 var cdrCallUUIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]{1,64}$`)
 
 type cdrCallResponse struct {
@@ -118,7 +113,7 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := parseCDRPagination(r)
+	limit, offset, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
@@ -181,7 +176,7 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	limit, offset, err := parseCDRPagination(r)
+	limit, offset, err := parsePageQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
@@ -290,30 +285,6 @@ func parseQueryUint64(raw string) uint64 {
 		return 0
 	}
 	return value
-}
-
-func parseCDRPagination(r *http.Request) (int, int, error) {
-	limit := defaultCDRPageSize
-	offset := 0
-	query := r.URL.Query()
-	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil || value <= 0 {
-			return 0, 0, fmt.Errorf("limit must be a positive integer")
-		}
-		if value > maxCDRPageSize {
-			value = maxCDRPageSize
-		}
-		limit = value
-	}
-	if raw := strings.TrimSpace(query.Get("offset")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil || value < 0 {
-			return 0, 0, fmt.Errorf("offset must be a non-negative integer")
-		}
-		offset = value
-	}
-	return limit, offset, nil
 }
 
 // parseCDREpoch accepts RFC3339 timestamps or unix seconds.

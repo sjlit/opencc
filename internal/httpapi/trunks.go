@@ -69,7 +69,20 @@ func (s *Server) handleTrunks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trunks, err := s.trunks.ListTrunks(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	trunks, total, err := s.trunks.ListTrunksPage(r.Context(), store.TrunkListFilter{
+		Domain: domain, Query: queryString(r, "q"), TrunkMode: queryString(r, "trunk_mode"),
+		Enabled: enabled, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.writeTrunkError(w, r, err)
 		return
@@ -78,7 +91,40 @@ func (s *Server) handleTrunks(w http.ResponseWriter, r *http.Request) {
 	for _, trunk := range trunks {
 		result = append(result, trunkResponseFrom(trunk))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"trunks": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
+}
+
+func (s *Server) handleTrunkOptions(w http.ResponseWriter, r *http.Request) {
+	if s.trunks == nil {
+		writeTrunkUnavailable(w, r)
+		return
+	}
+	domain, ok := s.requestDomain(w, r)
+	if !ok {
+		return
+	}
+	limit, offset, err := parseOptionPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	trunks, total, err := s.trunks.ListTrunksPage(r.Context(), store.TrunkListFilter{
+		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
+	})
+	if err != nil {
+		s.writeTrunkError(w, r, err)
+		return
+	}
+	items := make([]optionItem, 0, len(trunks))
+	for _, trunk := range trunks {
+		items = append(items, optionItem{Value: trunk.Name, Label: trunk.Name, Enabled: trunk.Enabled})
+	}
+	writeOptions(w, r, limit, offset, items, total)
 }
 
 func (s *Server) handleTrunk(w http.ResponseWriter, r *http.Request) {

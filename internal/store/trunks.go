@@ -219,6 +219,43 @@ func (r *TrunkRepository) ListTrunks(ctx context.Context, domain string) ([]Trun
 	return trunksFromModels(rows), nil
 }
 
+type TrunkListFilter struct {
+	Domain    string
+	Query     string
+	TrunkMode string
+	Enabled   *bool
+	Limit     int
+	Offset    int
+}
+
+func (r *TrunkRepository) ListTrunksPage(ctx context.Context, filter TrunkListFilter) ([]Trunk, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	build := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.Trunk{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			pattern := LikePattern(q)
+			query = query.Where("("+likeClause("name")+" OR "+likeClause("gateway_name")+" OR "+likeClause("proxy")+" OR "+likeClause("caller_id_number")+")", pattern, pattern, pattern, pattern)
+		}
+		if mode := strings.TrimSpace(filter.TrunkMode); mode != "" {
+			query = query.Where("trunk_mode = ?", mode)
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		return query
+	}
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count trunks %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.Trunk
+	if err := build().Order("name ASC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list trunks %s: %w", domain, err)
+	}
+	return trunksFromModels(rows), total, nil
+}
+
 func (r *TrunkRepository) ListRemoteRegisters(ctx context.Context, domain string) ([]Trunk, error) {
 	domain = normalizeFlowDomain(domain)
 	var rows []model.Trunk

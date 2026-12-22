@@ -239,7 +239,7 @@ describe('phase 2 API modules', () => {
   })
 
   it('handles flow versions, validation, publish and rollback', async () => {
-    getMock.mockResolvedValueOnce({ flow_id: 'main', versions: [] })
+    getMock.mockResolvedValueOnce({ items: [], total: 0, limit: 20, offset: 0 })
     await listFlowVersions('main')
     expect(getMock).toHaveBeenCalledWith('/flows/main/versions')
 
@@ -283,10 +283,10 @@ describe('phase 2 API modules', () => {
   })
 
   it('queries flow runs and audit logs with compact params', async () => {
-    getMock.mockResolvedValueOnce({ runs: [] })
+    getMock.mockResolvedValueOnce({ items: [], total: 0, limit: 50, offset: 0 })
     await listFlowRuns({ call_id: ' c1 ', flow_id: '', status: 'completed', limit: 50 })
     expect(getMock).toHaveBeenCalledWith('/flow-runs', {
-      params: { call_id: 'c1', flow_id: undefined, status: 'completed', limit: 50 },
+      params: { call_id: 'c1', flow_id: undefined, status: 'completed', limit: 50, offset: undefined },
     })
 
     getMock.mockResolvedValueOnce({ stats: [] })
@@ -295,7 +295,7 @@ describe('phase 2 API modules', () => {
       params: { flow_id: 'main', from: '2026-12-21T00:00:00Z' },
     })
 
-    getMock.mockResolvedValueOnce({ total: 0, limit: 50, offset: 0 })
+    getMock.mockResolvedValueOnce({ items: [], total: 0, limit: 50, offset: 0 })
     const audit = await listAuditLogs({ username: ' admin ', method: 'PUT', limit: 50, offset: 0 })
     expect(getMock).toHaveBeenCalledWith('/audit-logs', {
       params: { username: 'admin', method: 'PUT', limit: 50 },

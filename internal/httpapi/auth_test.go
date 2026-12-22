@@ -144,7 +144,7 @@ func TestMeLogoutPassword(t *testing.T) {
 	req = authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil), testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("logout status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if svc.logoutID != "test-session" {
@@ -155,7 +155,7 @@ func TestMeLogoutPassword(t *testing.T) {
 		strings.NewReader(`{"old_password":"old","new_password":"NewPwd#123"}`)), testDomain)
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("password status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if svc.changedOld != "old" || svc.changedNew != "NewPwd#123" {

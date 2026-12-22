@@ -1,21 +1,37 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Plus, Refresh } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 
-import { createFlow, listFlows } from '@/apis/flows'
+import { createFlow, listFlows, type FlowListQuery } from '@/apis/flows'
 import type { FlowSummary, FlowWriteRequest } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
-import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 
 const router = useRouter()
 
-const loading = ref(false)
-const errorMessage = ref('')
-const flows = ref<FlowSummary[]>([])
 const keyword = ref('')
+
+const {
+  items: flows,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+} = usePagedList<FlowSummary, FlowListQuery>((query) => listFlows(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载流程列表失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -25,24 +41,13 @@ const form = reactive({
   name: '',
 })
 
-const filteredFlows = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return flows.value
-  return flows.value.filter((flow) =>
-    [flow.flow_id, flow.name].filter(Boolean).join(' ').toLowerCase().includes(kw),
-  )
-})
+function handleSearch(): void {
+  void search({ q: keyword.value.trim() || undefined })
+}
 
-async function load(): Promise<void> {
-  loading.value = true
-  try {
-    flows.value = (await listFlows()).flows
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载流程列表失败')
-  } finally {
-    loading.value = false
-  }
+function handleReset(): void {
+  keyword.value = ''
+  void reset()
 }
 
 function openCreate(): void {
@@ -128,9 +133,11 @@ onMounted(() => {
     <el-card shadow="never">
       <div class="filters">
         <el-input v-model="keyword" placeholder="搜索 flow_id / 名称" clearable class="filter-input" />
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="filteredFlows" v-loading="loading" empty-text="暂无流程">
+      <el-table :data="flows" v-loading="loading" empty-text="暂无流程">
         <el-table-column prop="flow_id" label="Flow ID" min-width="150" />
         <el-table-column prop="name" label="名称" min-width="180" />
         <el-table-column label="最新版本" width="100">
@@ -150,6 +157,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
       <div class="hint">
         流程支持画布可视化编排与 JSON 编辑；校验、发布细节见 docs/flows.md。
       </div>

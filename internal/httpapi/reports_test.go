@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -102,7 +101,7 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 		t.Fatalf("unexpected query passthrough: %+v", svc.last)
 	}
 	var body reports.CallReport
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Summary.Total != 2 {
+	if err := decodeAPIData(t, rec, &body); err != nil || body.Summary.Total != 2 {
 		t.Fatalf("unexpected calls body: %s err=%v", rec.Body.String(), err)
 	}
 
@@ -214,7 +213,7 @@ func TestRetentionStatusAPI(t *testing.T) {
 	var body struct {
 		Targets []retention.Status `json:"targets"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+	if err := decodeAPIData(t, rec, &body); err != nil {
 		t.Fatal(err)
 	}
 	if len(body.Targets) != 1 || body.Targets[0].Target != retention.TargetCDR || body.Targets[0].LastDeletedRows != 5 {

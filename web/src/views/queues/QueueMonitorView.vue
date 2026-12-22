@@ -3,12 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 
-import { getQueueState, listQueues, listWaitingCalls } from '@/apis/queues'
-import type { QueueDefinition, QueueState, QueueWaitingCall } from '@/apis/types'
+import { listQueueOptions } from '@/apis/options'
+import { getQueueState, listWaitingCalls } from '@/apis/queues'
+import type { QueueOptionItem, QueueState, QueueWaitingCall } from '@/apis/types'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
+import TablePagination from '@/components/TablePagination.vue'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration, secondsSince, secondsUntil } from '@/utils/format'
 import { mergeQueueStates } from '@/utils/queueStates'
@@ -25,7 +27,7 @@ const waitingError = ref('')
 const queueError = computed(() =>
   [queueListError.value, queueStateError.value, waitingError.value].filter(Boolean).join('；'),
 )
-const queues = ref<QueueDefinition[]>([])
+const queues = ref<QueueOptionItem[]>([])
 const queueStates = ref<Record<string, QueueState>>({})
 const restWaiting = ref<QueueWaitingCall[]>([])
 const restWaitingLoaded = ref(false)
@@ -61,6 +63,26 @@ const waitingCalls = computed(() => {
   })
 })
 
+const waitingPage = ref(1)
+const waitingPageSize = ref(20)
+const pagedWaitingCalls = computed(() => {
+  const start = (waitingPage.value - 1) * waitingPageSize.value
+  return waitingCalls.value.slice(start, start + waitingPageSize.value)
+})
+
+watch([selectedQueue, keyword], () => {
+  waitingPage.value = 1
+})
+
+function setWaitingPage(next: number): void {
+  waitingPage.value = next
+}
+
+function setWaitingPageSize(size: number): void {
+  waitingPageSize.value = size
+  waitingPage.value = 1
+}
+
 const totalWaiting = computed(() => {
   if (liveWaiting.value || restWaitingLoaded.value) {
     const source = liveWaiting.value ? realtime.waitingList : restWaiting.value
@@ -95,7 +117,7 @@ function openCall(node?: string, callId?: string): void {
 async function loadQueues(): Promise<void> {
   const seq = ++queuesSeq
   try {
-    const next = (await listQueues()).queues
+    const next = await listQueueOptions({ limit: 200 })
     if (seq !== queuesSeq) return
     queues.value = next
     queueListError.value = ''
@@ -287,7 +309,7 @@ onBeforeUnmount(() => {
           <span class="muted">共 {{ totalWaiting }} 路；等待时长每秒本地刷新</span>
         </div>
       </template>
-      <el-table :data="waitingCalls" empty-text="当前没有等待中的来电">
+      <el-table :data="pagedWaitingCalls" empty-text="当前没有等待中的来电">
         <el-table-column label="队列" min-width="130">
           <template #default="{ row }">
             <el-tag size="small" type="warning">{{ row.queue_name }}</el-tag>
@@ -344,6 +366,13 @@ onBeforeUnmount(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="waitingPage"
+        :page-size="waitingPageSize"
+        :total="waitingCalls.length"
+        @update:page="setWaitingPage"
+        @update:page-size="setWaitingPageSize"
+      />
     </el-card>
   </div>
 </template>

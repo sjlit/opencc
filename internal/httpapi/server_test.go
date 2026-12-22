@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -75,7 +74,7 @@ func TestCallNodeFiltering(t *testing.T) {
 	var page struct {
 		Items []telephony.CallInfo `json:"items"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+	if err := decodeAPIData(t, rec, &page); err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Items) != 1 || page.Items[0].Node != "fs1" {
@@ -87,7 +86,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 	page.Items = nil
-	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+	if err := decodeAPIData(t, rec, &page); err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Items) != 1 || page.Items[0].Node != "fs2" {
@@ -106,7 +105,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("paginated list status %d: %s", rec.Code, rec.Body.String())
 	}
 	page.Items = nil
-	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+	if err := decodeAPIData(t, rec, &page); err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Items) != 1 {

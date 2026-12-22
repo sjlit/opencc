@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeRawJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
 		"version": version.String(),
 	})
@@ -22,7 +22,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if err := s.store.DB().PingContext(ctx); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "DB_UNAVAILABLE", err.Error(), requestID(r.Context()))
+			writeRawJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "DB_UNAVAILABLE", "message": err.Error()})
 			return
 		}
 	}
@@ -38,12 +38,12 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !connected {
-				writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", "no connected freeswitch node", requestID(r.Context()))
+				writeRawJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "ESL_UNAVAILABLE", "message": "no connected freeswitch node"})
 				return
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	writeRawJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
 func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {

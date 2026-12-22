@@ -43,7 +43,20 @@ func (s *Server) handleInboundRoutes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	routes, err := s.inboundRoutes.ListInboundRoutes(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	routes, total, err := s.inboundRoutes.ListInboundRoutesPage(r.Context(), store.InboundRouteListFilter{
+		Domain: domain, Query: queryString(r, "q"), FlowID: queryString(r, "flow_id"),
+		Enabled: enabled, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.writeInboundRouteError(w, r, err)
 		return
@@ -52,7 +65,7 @@ func (s *Server) handleInboundRoutes(w http.ResponseWriter, r *http.Request) {
 	for _, route := range routes {
 		result = append(result, inboundRouteResponseFrom(route))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routes": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
 }
 
 func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +226,7 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 	if !s.reloadSnapshotOrPending(w, r) {
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, nil)
 }
 
 func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, existing store.InboundRoute) (store.InboundRoute, error) {

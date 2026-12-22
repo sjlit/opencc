@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -55,7 +54,7 @@ func TestConsoleCookieLoginRefreshLogout(t *testing.T) {
 		AccessToken string           `json:"access_token"`
 		User        authUserResponse `json:"user"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &loginBody); err != nil {
+	if err := decodeAPIData(t, rec, &loginBody); err != nil {
 		t.Fatal(err)
 	}
 	if loginBody.AccessToken != "access-1" || loginBody.User.Username != "alice" {
@@ -156,7 +155,7 @@ func TestConsoleCookieLoginRefreshLogout(t *testing.T) {
 	req.Host = "example.com"
 	rec = httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("console logout status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var logoutCookie *http.Cookie

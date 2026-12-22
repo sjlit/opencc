@@ -48,7 +48,20 @@ func (s *Server) handleOutboundRoutes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	routes, err := s.outboundRoutes.ListOutboundRoutes(r.Context(), domain)
+	limit, offset, err := parsePageQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	enabled, err := queryBool(r, "enabled")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	routes, total, err := s.outboundRoutes.ListOutboundRoutesPage(r.Context(), store.OutboundRouteListFilter{
+		Domain: domain, Query: queryString(r, "q"), TrunkName: queryString(r, "trunk_name"),
+		Enabled: enabled, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.writeOutboundRouteError(w, r, err)
 		return
@@ -57,7 +70,7 @@ func (s *Server) handleOutboundRoutes(w http.ResponseWriter, r *http.Request) {
 	for _, route := range routes {
 		result = append(result, outboundRouteResponseFrom(route))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routes": result})
+	writePage(w, http.StatusOK, result, total, limit, offset)
 }
 
 func (s *Server) handleOutboundRoute(w http.ResponseWriter, r *http.Request) {

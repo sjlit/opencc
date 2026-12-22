@@ -203,3 +203,19 @@ func TestDeviceAPIErrors(t *testing.T) {
 		t.Fatalf("missing password status %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func (f *fakeDeviceStore) ListDevicesPage(_ context.Context, filter store.DeviceListFilter) ([]store.Device, int64, error) {
+	devices, err := f.ListDevices(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]store.Device, 0, len(devices))
+	for _, device := range devices {
+		if filter.Enabled != nil && device.Enabled != *filter.Enabled {
+			continue
+		}
+		result = append(result, device)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
+}

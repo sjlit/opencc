@@ -1,3 +1,94 @@
+
+export interface ApiEnvelope<T> {
+  code: string
+  message: string
+  data: T
+  request_id?: string
+}
+
+export interface PageQuery {
+  limit?: number
+  offset?: number
+}
+
+export interface PageResult<T> {
+  items: T[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface OptionItem {
+  value: string | number
+  label: string
+  enabled?: boolean
+}
+
+export interface OptionQueryBase {
+  limit?: number
+}
+
+export interface TrunkOptionItem {
+  value: string
+  label: string
+  enabled: boolean
+}
+
+export interface OptionResult<T = OptionItem> {
+  items: T[]
+  total: number
+  limit: number
+  offset?: number
+}
+
+export interface UserOptionItem {
+  value: number
+  label: string
+  enabled: boolean
+  acd_enabled: boolean
+  role: string
+  username: string
+  display_name?: string
+}
+
+export interface DeviceOptionItem {
+  value: string
+  label: string
+  enabled: boolean
+  number: string
+  display_name?: string
+}
+
+export interface QueueMemberBrief {
+  user_id: number
+  penalty?: number
+  enabled: boolean
+}
+
+export interface QueueOptionItem {
+  value: string
+  label: string
+  enabled: boolean
+  name: string
+  strategy: string
+  members?: QueueMemberBrief[]
+}
+
+export interface FlowOptionItem {
+  value: string
+  label: string
+  enabled: boolean
+  flow_id: string
+  name: string
+}
+
+export interface FlowVersionOptionItem {
+  value: number
+  label: string
+  enabled: boolean
+  version: number
+  active: boolean
+}
 export interface User {
   id: number
   domain: string
@@ -846,6 +937,9 @@ export interface FlowVersionInfo {
 export interface FlowVersionsResponse {
   flow_id: string
   versions: FlowVersionInfo[]
+  total: number
+  limit: number
+  offset: number
 }
 
 export interface FlowVersion {
@@ -1074,6 +1168,7 @@ export interface FlowRunListQuery {
   flow_id?: string
   status?: string
   limit?: number
+  offset?: number
 }
 
 export interface FlowRunStatsQuery {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -54,6 +55,44 @@ func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]acd.
 		return nil, fmt.Errorf("list queues %s: %w", domain, err)
 	}
 	return queuesFromModels(rows)
+}
+
+type QueueListFilter struct {
+	Domain  string
+	Query   string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}
+
+func (r *QueueRepository) ListQueuesPage(ctx context.Context, filter QueueListFilter) ([]acd.QueueDefinition, int64, error) {
+	domain := normalizeFlowDomain(filter.Domain)
+	build := func() *gorm.DB {
+		query := r.db.WithContext(ctx).Model(&model.Queue{}).Where("domain = ?", domain)
+		if q := strings.TrimSpace(filter.Query); q != "" {
+			query = query.Where(likeClause("name"), LikePattern(q))
+		}
+		if filter.Enabled != nil {
+			query = query.Where("enabled = ?", *filter.Enabled)
+		}
+		return query
+	}
+	var total int64
+	if err := build().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count queues %s: %w", domain, err)
+	}
+	limit, offset := NormalizePage(filter.Limit, filter.Offset)
+	var rows []model.Queue
+	if err := build().Preload("Members", func(db *gorm.DB) *gorm.DB {
+		return db.Order("penalty, user_id")
+	}).Order("name ASC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list queues %s: %w", domain, err)
+	}
+	items, err := queuesFromModels(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
 }
 
 func (r *QueueRepository) ListAllQueues(ctx context.Context) ([]acd.QueueDefinition, error) {

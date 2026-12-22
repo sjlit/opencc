@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -203,7 +202,7 @@ func TestUserCRUD(t *testing.T) {
 		t.Fatalf("password hash leaked: %s", rec.Body.String())
 	}
 	var created userResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+	if err := decodeAPIData(t, rec, &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.Username != "alice" || created.Domain != testDomain || created.Revision != 1 {
@@ -233,7 +232,7 @@ func TestUserCRUD(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodDelete, path, "", testDomain, "admin"))
-	if rec.Code != http.StatusNoContent {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -434,4 +433,30 @@ func TestUserUpdateRejectionHasNoSideEffect(t *testing.T) {
 		t.Fatalf("stale update status = %d: %s", rec.Code, rec.Body.String())
 	}
 	assertStillLoggedIn("wrong revision")
+}
+
+func (f *fakeUserStore) ListUsersPage(_ context.Context, filter store.UserListFilter) ([]store.User, int64, error) {
+	users, err := f.ListUsers(context.Background(), filter.Domain)
+	if err != nil {
+		return nil, 0, err
+	}
+	result := make([]store.User, 0, len(users))
+	for _, user := range users {
+		if filter.Role != "" && user.Role != filter.Role {
+			continue
+		}
+		if filter.Enabled != nil && user.Enabled != *filter.Enabled {
+			continue
+		}
+		if filter.Query != "" {
+			q := strings.ToLower(filter.Query)
+			haystack := strings.ToLower(user.Username + " " + user.DisplayName + " " + user.PrimaryDeviceNumber)
+			if !strings.Contains(haystack, q) {
+				continue
+			}
+		}
+		result = append(result, user)
+	}
+	items, total := fakePage(result, filter.Limit, filter.Offset)
+	return items, total, nil
 }

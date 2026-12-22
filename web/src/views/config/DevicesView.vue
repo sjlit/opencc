@@ -1,19 +1,36 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 
-import { createDevice, deleteDevice, listDevices, updateDevice } from '@/apis/devices'
+import { createDevice, deleteDevice, getDevice, listDevices, updateDevice, type DeviceListQuery } from '@/apis/devices'
 import type { DeviceConfig } from '@/apis/types'
+import TablePagination from '@/components/TablePagination.vue'
+import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
-import { describeError } from '@/utils/errors'
 import { deviceStateLabel } from '@/utils/telephony'
 
-const loading = ref(false)
-const errorMessage = ref('')
-const devices = ref<DeviceConfig[]>([])
 const keyword = ref('')
 const enabledFilter = ref('')
+
+const {
+  items: devices,
+  total,
+  page,
+  pageSize,
+  loading,
+  errorMessage,
+  load,
+  search,
+  reset,
+  setPage,
+  setPageSize,
+  afterDelete,
+} = usePagedList<DeviceConfig, DeviceListQuery>((query) => listDevices(query), {
+  initialFilters: () => ({}),
+  errorMessage: '加载设备列表失败',
+  pageSize: 20,
+})
 
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -29,32 +46,6 @@ const form = reactive({
   enabled: true,
   revision: 0,
 })
-
-const filteredDevices = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  return devices.value.filter((device) => {
-    if (enabledFilter.value === 'enabled' && !device.enabled) return false
-    if (enabledFilter.value === 'disabled' && device.enabled) return false
-    if (!kw) return true
-    return [device.number, device.display_name, device.caller_id_number]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
-      .includes(kw)
-  })
-})
-
-async function load(): Promise<void> {
-  loading.value = true
-  try {
-    devices.value = (await listDevices()).devices
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = describeError(error, '加载设备列表失败')
-  } finally {
-    loading.value = false
-  }
-}
 
 function resetForm(): void {
   editingNumber.value = null
@@ -92,11 +83,31 @@ function openEdit(device: DeviceConfig): void {
   dialogVisible.value = true
 }
 
+function buildFilters(): DeviceListQuery {
+  return {
+    q: keyword.value.trim() || undefined,
+    enabled: enabledFilter.value === 'enabled' ? true : enabledFilter.value === 'disabled' ? false : undefined,
+  }
+}
+
+function handleSearch(): void {
+  void search(buildFilters())
+}
+
+function handleReset(): void {
+  keyword.value = ''
+  enabledFilter.value = ''
+  void reset()
+}
+
 async function reloadCurrentDevice(): Promise<void> {
   await load()
   if (editingNumber.value) {
-    const fresh = devices.value.find((item) => item.number === editingNumber.value)
-    if (fresh) fillDevice(fresh)
+    try {
+      fillDevice(await getDevice(editingNumber.value))
+    } catch {
+      // keep the current dialog values when the row disappeared
+    }
   }
 }
 
@@ -156,7 +167,8 @@ async function submit(): Promise<void> {
         )
     if (result.outcome === 'saved' || result.outcome === 'pending') {
       dialogVisible.value = false
-      await load()
+      if (editingNumber.value) await load()
+      else handleReset()
     }
   } finally {
     submitting.value = false
@@ -178,7 +190,7 @@ async function handleDelete(device: DeviceConfig): Promise<void> {
     fallbackError: '删除设备失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved') await load()
+  if (result.outcome === 'saved') await afterDelete()
 }
 
 function registrationLabel(device: DeviceConfig): string {
@@ -226,9 +238,11 @@ onMounted(() => {
           <el-option label="已启用" value="enabled" />
           <el-option label="已禁用" value="disabled" />
         </el-select>
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="filteredDevices" v-loading="loading" empty-text="暂无设备">
+      <el-table :data="devices" v-loading="loading" empty-text="暂无设备">
         <el-table-column prop="number" label="分机号" width="140" />
         <el-table-column prop="display_name" label="显示名" min-width="140" />
         <el-table-column label="注册 / 状态" width="120">
@@ -264,6 +278,13 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
+      />
     </el-card>
 
     <el-dialog

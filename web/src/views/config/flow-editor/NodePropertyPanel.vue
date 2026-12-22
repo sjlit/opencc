@@ -3,9 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Delete, Plus } from '@element-plus/icons-vue'
 
-import { listFlows } from '@/apis/flows'
-import { listQueues } from '@/apis/queues'
-import type { FlowFieldInfo, FlowSummary } from '@/apis/types'
+import { listFlowOptions, listQueueOptions } from '@/apis/options'
+import type { FlowFieldInfo, FlowOptionItem } from '@/apis/types'
 import { useFlowEditorStore } from '@/stores/flowEditor'
 import { COMMON_CAUSES, fieldHelp, fieldLabel, kindLabel } from './labels'
 import { resultOptions } from './outcomes'
@@ -15,7 +14,7 @@ import StringMapField from './fields/StringMapField.vue'
 
 const store = useFlowEditorStore()
 
-const flows = ref<FlowSummary[]>([])
+const flows = ref<FlowOptionItem[]>([])
 const queueNames = ref<string[]>([])
 const nodeIdInput = ref('')
 const newNodeResult = ref('')
@@ -56,14 +55,14 @@ watch(
 )
 
 onMounted(() => {
-  void listFlows()
-    .then((response) => {
-      flows.value = response.flows
+  void listFlowOptions({ limit: 200 })
+    .then((items) => {
+      flows.value = items
     })
     .catch(() => undefined)
-  void listQueues()
-    .then((response) => {
-      queueNames.value = (response.queues ?? []).map((item) => item.name)
+  void listQueueOptions({ limit: 200 })
+    .then((items) => {
+      queueNames.value = items.map((item) => item.name)
     })
     .catch(() => undefined)
 })

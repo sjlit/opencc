@@ -1,16 +1,29 @@
 import { http } from './request'
-import type { FlowRun, FlowRunDetail, FlowRunListQuery, FlowRunStats, FlowRunStatsQuery } from './types'
+import type {
+  FlowRun,
+  FlowRunDetail,
+  FlowRunListQuery,
+  FlowRunStats,
+  FlowRunStatsQuery,
+  PageResult,
+} from './types'
 
-export async function listFlowRuns(query: FlowRunListQuery = {}): Promise<{ runs: FlowRun[] }> {
-  const data = await http.get<{ runs?: FlowRun[] }>('/flow-runs', {
+export async function listFlowRuns(query: FlowRunListQuery = {}): Promise<PageResult<FlowRun>> {
+  const data = await http.get<PageResult<FlowRun>>('/flow-runs', {
     params: {
       call_id: query.call_id?.trim() || undefined,
       flow_id: query.flow_id?.trim() || undefined,
       status: query.status?.trim() || undefined,
       limit: query.limit,
+      offset: query.offset,
     },
   })
-  return { runs: data.runs ?? [] }
+  return {
+    items: data.items ?? [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? 0,
+  }
 }
 
 export function getFlowRun(runId: string): Promise<FlowRunDetail> {

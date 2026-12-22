@@ -1,14 +1,36 @@
 import { http } from './request'
 import type {
+  PageQuery,
+  PageResult,
   Trunk,
-  TrunksResponse,
   TrunkState,
   TrunkWriteRequest,
 } from './types'
 
-export async function listTrunks(): Promise<TrunksResponse> {
-  const data = await http.get<TrunksResponse>('/trunks')
-  return { trunks: data.trunks ?? [] }
+export interface TrunkListQuery extends PageQuery {
+  q?: string
+  enabled?: boolean
+  trunk_mode?: string
+}
+
+function cleanParams(query: TrunkListQuery): Record<string, string | number | boolean> {
+  const params: Record<string, string | number | boolean> = {}
+  if (query.q?.trim()) params.q = query.q.trim()
+  if (query.enabled !== undefined) params.enabled = query.enabled
+  if (query.trunk_mode?.trim()) params.trunk_mode = query.trunk_mode.trim()
+  if (query.limit !== undefined) params.limit = query.limit
+  if (query.offset !== undefined) params.offset = query.offset
+  return params
+}
+
+export async function listTrunks(query: TrunkListQuery = {}): Promise<PageResult<Trunk>> {
+  const data = await http.get<PageResult<Trunk>>('/trunks', { params: cleanParams(query) })
+  return {
+    items: data.items ?? [],
+    total: data.total ?? 0,
+    limit: data.limit ?? 0,
+    offset: data.offset ?? 0,
+  }
 }
 
 export function getTrunk(name: string): Promise<Trunk> {
