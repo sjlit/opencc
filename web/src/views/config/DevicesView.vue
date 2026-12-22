@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Delete, EditPen, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
 import { createDevice, deleteDevice, getDevice, listDevices, updateDevice, type DeviceListQuery } from '@/apis/devices'
 import type { DeviceConfig } from '@/apis/types'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
 import { deviceStateLabel } from '@/utils/telephony'
@@ -231,18 +232,18 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-input v-model="keyword" placeholder="搜索分机号 / 显示名" clearable class="filter-input">
+        <label class="filter-field"><span class="filter-field__label">关键字</span><el-input v-model="keyword" placeholder="搜索分机号 / 显示名" clearable class="filter-input">
           <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
-        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+        </el-input></label>
+        <label class="filter-field"><span class="filter-field__label">启用状态</span><el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-select">
           <el-option label="已启用" value="enabled" />
           <el-option label="已禁用" value="disabled" />
-        </el-select>
+        </el-select></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="devices" v-loading="loading" empty-text="暂无设备">
+      <el-table border :data="devices" v-loading="loading" empty-text="暂无设备">
         <el-table-column prop="number" label="分机号" width="140" />
         <el-table-column prop="display_name" label="显示名" min-width="140" />
         <el-table-column label="注册 / 状态" width="120">
@@ -271,10 +272,10 @@ onMounted(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+            <RowActionButton :icon="EditPen" label="编辑" @click="openEdit(row)" />
+            <RowActionButton :icon="Delete" label="删除" type="danger" @click="handleDelete(row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -343,19 +344,6 @@ onMounted(() => {
   gap: 8px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-input {
-  width: 240px;
-}
 
-.filter-input-sm {
-  width: 140px;
-}
 </style>

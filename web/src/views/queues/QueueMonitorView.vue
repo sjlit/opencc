@@ -228,7 +228,7 @@ onBeforeUnmount(() => {
 
     <el-card shadow="never" class="section">
       <div class="filters">
-        <el-select v-model="selectedQueue" class="filter-select" placeholder="选择队列">
+        <label class="filter-field"><span class="filter-field__label">队列</span><el-select v-model="selectedQueue" class="filter-select" placeholder="选择队列">
           <el-option label="全部队列" value="all" />
           <el-option
             v-for="queue in queues"
@@ -236,13 +236,13 @@ onBeforeUnmount(() => {
             :label="queue.name"
             :value="queue.name"
           />
-        </el-select>
-        <el-input
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">关键字</span><el-input
           v-model="keyword"
           placeholder="搜索主叫 / 被叫 / Call ID"
           clearable
-          class="filter-keyword"
-        />
+          class="filter-input"
+        /></label>
       </div>
 
       <el-empty v-if="queueRows.length === 0" description="暂无队列定义" :image-size="72" />
@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
           <span class="muted">共 {{ totalWaiting }} 路；等待时长每秒本地刷新</span>
         </div>
       </template>
-      <el-table :data="pagedWaitingCalls" empty-text="当前没有等待中的来电">
+      <el-table border :data="pagedWaitingCalls" empty-text="当前没有等待中的来电">
         <el-table-column label="队列" min-width="130">
           <template #default="{ row }">
             <el-tag size="small" type="warning">{{ row.queue_name }}</el-tag>
@@ -382,20 +382,8 @@ onBeforeUnmount(() => {
   margin-bottom: 16px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-select {
-  width: 200px;
-}
 
-.filter-keyword {
-  width: 260px;
-}
 
 .queue-col {
   margin-bottom: 14px;

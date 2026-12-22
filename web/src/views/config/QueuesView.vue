@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Delete, EditPen, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
 import { listUserOptions } from '@/apis/options'
 import { createQueue, deleteQueue, getQueue, listQueues, updateQueue, type QueueListQuery } from '@/apis/queues'
 import type { QueueDefinition, QueueMember, UserOptionItem } from '@/apis/types'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
 import { queueStrategyLabel } from '@/utils/telephony'
@@ -313,17 +314,17 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-input v-model="keyword" placeholder="搜索队列名" clearable class="filter-input">
+        <label class="filter-field"><span class="filter-field__label">队列名</span><el-input v-model="keyword" placeholder="搜索队列名" clearable class="filter-input">
           <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
-        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+        </el-input></label>
+        <label class="filter-field"><span class="filter-field__label">启用状态</span><el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-select">
           <el-option label="已启用" value="enabled" />
           <el-option label="已禁用" value="disabled" />
-        </el-select>
+        </el-select></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
-      <el-table :data="queues" v-loading="loading" empty-text="暂无队列">
+      <el-table border :data="queues" v-loading="loading" empty-text="暂无队列">
         <el-table-column prop="name" label="队列名" min-width="120" />
         <el-table-column label="策略" width="120">
           <template #default="{ row }">{{ queueStrategyLabel(row.strategy) }}</template>
@@ -348,10 +349,10 @@ onMounted(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+            <RowActionButton :icon="EditPen" label="编辑" @click="openEdit(row)" />
+            <RowActionButton :icon="Delete" label="删除" type="danger" @click="handleDelete(row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -455,7 +456,7 @@ onMounted(() => {
             <div class="member-hint">
               只列出已启用且开启 ACD 的用户；取消勾选会以禁用成员保留在队列中。
             </div>
-            <el-table :data="memberRows" size="small" empty-text="没有可加入队列的 ACD 用户" max-height="240">
+            <el-table border :data="memberRows" size="small" empty-text="没有可加入队列的 ACD 用户" max-height="240">
               <el-table-column label="用户" min-width="180">
                 <template #default="{ row }">
                   {{ row.label }}

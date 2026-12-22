@@ -142,13 +142,23 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   `utils/telephony.ts` 的 `*Label` 基于其实现，新增 `*Tone` 函数；
   展示用 `components/StatusTag.vue`（状态点 + 文字，不只靠颜色）。
   等待紧迫度用 `utils/waitTone.ts` 的 `getWaitTone`（50% warn / 80% danger）。
-- 公共组件：`PageHeader`（页题 + 操作槽）、`FilterBar`（筛选条）、`StatCard`
-  （KPI，`dense` 档供大屏）、`StatusTag`、`WaitProgress`。新增页面优先复用
-  这些组件与 `main.css` 的工具类（`.section/.muted/.num/.filters` 等），
-  不要再在页面 scoped CSS 中重复定义。
+- 公共组件：`PageHeader`（页题 + 操作槽）、`StatCard`
+  （KPI，`dense` 档供大屏）、`StatusTag`、`WaitProgress`、`RowActionButton`
+  （表格行图标操作：tooltip + `aria-label`，电话控制类动词按钮仍用文字）。
+  新增页面优先复用这些组件与 `main.css` 的工具类
+  （`.section/.muted/.num/.filters/.filter-field` 等；筛选行走全局
+  `.filters` + `.filter-field`「标签在左、控件在右」横向行，控件宽度只认
+  全局 `.filter-input/.filter-select`（210px）与 `.filter-daterange`），
+  不要再在页面 scoped CSS 中重复定义。列表表格统一加 `border` 网格线，分页统一走
+  `TablePagination`（无底色、左对齐）。
 - 布局：侧栏恒深色（`rgb(21, 46, 77)`）、分组为可折叠 `el-sub-menu`（多组可同时展开，导航时自动展开当前组）、折叠宽度 64px（记忆到
   `localStorage['opencc:sidebar-collapsed']`）、<1024px 为抽屉；
-  「排队电话 / 监听会话」菜单带 WS 实时计数角标。
+  「排队电话 / 监听会话」菜单带 WS 实时计数角标。侧栏菜单为扁平整行，
+  激活项仅白色加粗 + 浅底。
+- 已打开页面页签：顶栏下方页签条，固定首页（运营角色为实时总览、坐席为
+  系统状态）不可关闭，其余页签可关闭，右键提供刷新（重挂载当前页，不保活）/
+  关闭 / 关闭其他 / 关闭全部；页签状态在 `stores/visitedTabs.ts`，按账号存
+  `sessionStorage`（登出不清除同账号记录）。
 
 ## 本地开发
 

@@ -2,12 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type MenuInstance, type FormRules } from 'element-plus'
-import { ArrowLeft, ArrowRight, Check, Monitor, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Check, Close, Monitor, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
 
 import ConfigReloadBanner from '@/components/ConfigReloadBanner.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useThemeStore } from '@/stores/theme'
+import { useVisitedTabsStore, type VisitedTab } from '@/stores/visitedTabs'
 import { formatDateTime, roleLabel } from '@/utils/format'
 import type { ThemeMode } from '@/utils/theme'
 import { activeMenuGroupKey, menuEntries, visibleMenuGroups } from './menu'
@@ -17,6 +18,107 @@ const router = useRouter()
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
 const theme = useThemeStore()
+const visitedTabs = useVisitedTabsStore()
+
+/** 页签刷新计数：右键「刷新」时递增，迫使 router-view 按新 key 重挂载。 */
+const refreshKeys = reactive<Record<string, number>>({})
+
+const affixTab = computed<VisitedTab>(() =>
+  auth.canOperate
+    ? { fullPath: '/realtime', title: '实时总览', name: 'realtime', affix: true }
+    : { fullPath: '/dashboard', title: '系统状态', name: 'dashboard', affix: true },
+)
+
+const tabsStorageKey = computed(() =>
+  auth.user ? `opencc:visited-tabs:${auth.user.domain}:${auth.user.username}` : null,
+)
+
+let lastTabsUser: string | null = null
+watch(
+  () => auth.user?.username ?? null,
+  (username) => {
+    if (username === lastTabsUser) return
+    lastTabsUser = username
+    visitedTabs.reset()
+    if (!username || !tabsStorageKey.value) return
+    try {
+      const raw = sessionStorage.getItem(tabsStorageKey.value)
+      const parsed = raw ? (JSON.parse(raw) as unknown) : []
+      if (Array.isArray(parsed)) {
+        visitedTabs.restore(
+          parsed.filter(
+            (item): item is VisitedTab =>
+              typeof item === 'object' &&
+              item !== null &&
+              typeof (item as VisitedTab).fullPath === 'string' &&
+              typeof (item as VisitedTab).title === 'string',
+          ),
+        )
+      }
+    } catch {
+      // 存储损坏时从固定页签重新开始
+    }
+    visitedTabs.ensureAffix(affixTab.value)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => visitedTabs.tabs,
+  (tabs) => {
+    if (tabsStorageKey.value) {
+      sessionStorage.setItem(tabsStorageKey.value, JSON.stringify(tabs))
+    }
+  },
+  { deep: true },
+)
+
+watch(
+  () => route.fullPath,
+  () => {
+    const title = route.meta.title
+    if (typeof title !== 'string' || !title || !route.name) return
+    visitedTabs.ensureAffix(affixTab.value)
+    visitedTabs.addTab({
+      fullPath: route.fullPath,
+      title,
+      name: String(route.name),
+    })
+  },
+  { immediate: true },
+)
+
+function activateTab(tab: VisitedTab): void {
+  if (route.fullPath !== tab.fullPath) void router.push(tab.fullPath)
+}
+
+function closeTab(tab: VisitedTab): void {
+  if (tab.affix) return
+  const wasActive = route.fullPath === tab.fullPath
+  const next = visitedTabs.closeTab(tab.fullPath)
+  if (wasActive) void router.push(next ?? affixTab.value.fullPath)
+}
+
+function refreshTab(tab: VisitedTab): void {
+  refreshKeys[tab.fullPath] = (refreshKeys[tab.fullPath] ?? 0) + 1
+  activateTab(tab)
+}
+
+function handleTabCommand(command: { action: string; path: string }): void {
+  const tab = visitedTabs.tabs.find((item) => item.fullPath === command.path)
+  if (!tab) return
+  if (command.action === 'refresh') {
+    refreshTab(tab)
+  } else if (command.action === 'close') {
+    closeTab(tab)
+  } else if (command.action === 'closeOthers') {
+    visitedTabs.closeOthers(tab.fullPath)
+    activateTab(tab)
+  } else if (command.action === 'closeAll') {
+    const next = visitedTabs.closeAll()
+    void router.push(next ?? affixTab.value.fullPath)
+  }
+}
 
 const activeMenu = computed(() => route.meta.menu ?? route.path)
 const visibleGroups = computed(() => visibleMenuGroups(auth.user?.role))
@@ -245,6 +347,7 @@ async function handleLogout(): Promise<void> {
     return
   }
   await realtime.stop()
+  visitedTabs.reset()
   await auth.logout()
   await router.replace({ name: 'login' })
 }
@@ -386,6 +489,45 @@ async function handleLogout(): Promise<void> {
         </div>
       </el-header>
 
+      <nav class="tabs-bar" aria-label="已打开页面">
+        <el-dropdown
+          v-for="tab in visitedTabs.tabs"
+          :key="tab.fullPath"
+          trigger="contextmenu"
+          @command="handleTabCommand"
+        >
+          <button
+            type="button"
+            class="tab-item"
+            :class="{ 'is-active': route.fullPath === tab.fullPath }"
+            :aria-current="route.fullPath === tab.fullPath ? 'page' : undefined"
+            title="右键可刷新/关闭页签"
+            @click="activateTab(tab)"
+          >
+            <span class="tab-title">{{ tab.title }}</span>
+            <span
+              v-if="!tab.affix"
+              class="tab-close"
+              :aria-label="`关闭${tab.title}`"
+              role="button"
+              @click.stop="closeTab(tab)"
+            >
+              <el-icon><Close /></el-icon>
+            </span>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :command="{ action: 'refresh', path: tab.fullPath }">刷新</el-dropdown-item>
+              <el-dropdown-item :command="{ action: 'close', path: tab.fullPath }" :disabled="tab.affix">
+                关闭
+              </el-dropdown-item>
+              <el-dropdown-item :command="{ action: 'closeOthers', path: tab.fullPath }">关闭其他</el-dropdown-item>
+              <el-dropdown-item :command="{ action: 'closeAll', path: tab.fullPath }">关闭全部</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </nav>
+
       <el-main class="layout-content">
         <el-alert
           v-if="auth.canOperate && realtime.status === 'reconnecting'"
@@ -404,7 +546,12 @@ async function handleLogout(): Promise<void> {
           class="connection-banner"
         />
         <ConfigReloadBanner />
-        <router-view />
+        <router-view v-slot="{ Component, route: viewRoute }">
+          <component
+            :is="Component"
+            :key="`${viewRoute.fullPath}#${refreshKeys[viewRoute.fullPath] ?? 0}`"
+          />
+        </router-view>
       </el-main>
     </el-container>
 
@@ -484,7 +631,7 @@ async function handleLogout(): Promise<void> {
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: var(--oc-radius-md);
   background: linear-gradient(135deg, var(--oc-primary), var(--oc-primary-active));
   color: #fff;
   font-size: 14px;
@@ -532,8 +679,6 @@ async function handleLogout(): Promise<void> {
 }
 
 .layout-menu :deep(.el-menu-item) {
-  margin: 2px 8px;
-  border-radius: var(--oc-radius-sm);
   color: var(--oc-sidebar-text);
 }
 
@@ -543,14 +688,12 @@ async function handleLogout(): Promise<void> {
 }
 
 .layout-menu :deep(.el-menu-item.is-active) {
-  background-color: var(--oc-sidebar-active-bg);
+  background-color: rgb(255 255 255 / 10%);
   color: #fff;
-  box-shadow: inset 3px 0 0 var(--oc-primary);
+  font-weight: 600;
 }
 
 .layout-menu :deep(.el-sub-menu__title) {
-  margin: 2px 8px;
-  border-radius: var(--oc-radius-sm);
   color: var(--oc-sidebar-text);
   font-weight: 500;
 }
@@ -561,9 +704,8 @@ async function handleLogout(): Promise<void> {
 }
 
 .layout-menu :deep(.el-sub-menu.is-active > .el-sub-menu__title) {
-  background-color: var(--oc-sidebar-active-bg);
-  color: #fff;
-  box-shadow: inset 3px 0 0 var(--oc-primary);
+  color: var(--oc-sidebar-text);
+  font-weight: 500;
 }
 
 .menu-badge {
@@ -666,7 +808,9 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   background: var(--oc-surface);
-  border-bottom: 1px solid var(--oc-border);
+  box-shadow: var(--oc-shadow-header);
+  position: relative;
+  z-index: 2;
   flex-shrink: 0;
 }
 
@@ -710,6 +854,63 @@ async function handleLogout(): Promise<void> {
   background: var(--oc-bg-page);
 }
 
+/* 已打开页面页签条：激活页签浅蓝底 + 底部蓝线，其余为灰字 */
+.tabs-bar {
+  display: flex;
+  align-items: stretch;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--oc-surface);
+  border-bottom: 1px solid var(--oc-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.tab-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--oc-text-2);
+  font-size: var(--oc-fs-sm);
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab-item:hover {
+  background: var(--oc-surface-hover);
+  color: var(--oc-text-1);
+}
+
+.tab-item.is-active {
+  background: var(--oc-primary-soft);
+  border-bottom-color: var(--oc-primary);
+  color: var(--oc-primary-text);
+  font-weight: 600;
+}
+
+.tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--oc-radius-sm);
+  font-size: 11px;
+  color: var(--oc-text-3);
+}
+
+.tab-close:hover {
+  color: var(--oc-danger);
+  background: var(--oc-danger-soft);
+}
+
 @media (max-width: 900px) {
   .user-meta {
     display: none;
@@ -741,7 +942,8 @@ async function handleLogout(): Promise<void> {
 }
 
 .sidebar-menu-popper .el-menu-item.is-active {
-  background-color: var(--oc-sidebar-active-bg);
+  background-color: rgb(255 255 255 / 10%);
   color: #fff;
+  font-weight: 600;
 }
 </style>

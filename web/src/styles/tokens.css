@@ -6,7 +6,7 @@
   color-scheme: light;
 
   /* 语义面 */
-  --oc-bg-page: #f4f6fa;
+  --oc-bg-page: #f9fbfd;
   --oc-surface: #ffffff;
   --oc-surface-2: #f8fafc;
   --oc-surface-hover: #f1f5f9;
@@ -71,13 +71,17 @@
   --oc-fs-sm: 13px;
   --oc-fs-base: 14px;
   --oc-fs-lg: 16px;
-  --oc-fs-xl: 20px;
+  --oc-fs-xl: 18px;
   --oc-fs-display: 28px;
   --oc-radius-sm: 6px;
-  --oc-radius-md: 10px;
-  --oc-radius-lg: 12px;
+  --oc-radius-md: 6px;
+  --oc-radius-lg: 6px;
+  --oc-radius-card: 10px;
+  --oc-control-border: #d2ddec;
+  --oc-shadow-card: 0 0 30px 8px rgb(0 0 0 / 4.6%);
+  --oc-shadow-header: 0 0 20px 4px rgb(0 0 0 / 2%), 0 8px 20px rgb(0 0 0 / 6%);
   --oc-shadow-elevated: 0 8px 24px rgb(15 23 42 / 8%);
-  --oc-focus-ring: 0 0 0 2px rgb(37 99 235 / 35%);
+  --oc-focus-ring: 0 0 0 1px rgb(37 99 235 / 60%);
   --oc-motion-fast: 150ms;
   --oc-motion-base: 200ms;
 
@@ -140,13 +144,13 @@
   --el-color-info-dark-2: #505d6f;
 
   /* Element Plus：表面 / 文字 / 边框 / 填充 */
-  --el-bg-color-page: #f4f6fa;
+  --el-bg-color-page: #f9fbfd;
   --el-bg-color: #ffffff;
   --el-bg-color-overlay: #ffffff;
   --el-text-color-primary: #0f172a;
   --el-text-color-regular: #475569;
   --el-text-color-secondary: #64748b;
-  --el-text-color-placeholder: #94a3b8;
+  --el-text-color-placeholder: #c1ccdb;
   --el-text-color-disabled: #b6c0cf;
   --el-border-color-darker: #b6c2d2;
   --el-border-color-dark: #c3cedd;
@@ -168,12 +172,13 @@
   --el-overlay-color: rgb(15 23 42 / 65%);
   --el-overlay-color-light: rgb(15 23 42 / 55%);
   --el-overlay-color-lighter: rgb(15 23 42 / 45%);
-  --el-box-shadow: 0 12px 32px 4px rgb(15 23 42 / 10%), 0 8px 20px rgb(15 23 42 / 8%);
-  --el-box-shadow-light: 0 0 12px rgb(15 23 42 / 8%);
-  --el-box-shadow-lighter: 0 0 6px rgb(15 23 42 / 6%);
-  --el-box-shadow-dark: 0 16px 48px 16px rgb(15 23 42 / 10%), 0 12px 32px rgb(15 23 42 / 12%), 0 8px 16px -8px rgb(15 23 42 / 12%);
+  --el-box-shadow: 0 8px 24px rgb(15 23 42 / 10%), 0 2px 6px rgb(15 23 42 / 6%);
+  --el-box-shadow-light: 0 4px 12px rgb(15 23 42 / 6%);
+  --el-box-shadow-lighter: 0 2px 8px rgb(15 23 42 / 5%);
+  --el-box-shadow-dark: 0 12px 32px rgb(15 23 42 / 12%), 0 4px 12px rgb(15 23 42 / 8%);
   --el-border-radius-base: 6px;
   --el-border-radius-small: 4px;
+  --el-input-border-color: var(--oc-control-border);
 
   /* 菜单与表格 */
   --el-menu-bg-color: rgb(21, 46, 77);
@@ -183,7 +188,7 @@
   --el-menu-item-height: 44px;
   --el-table-header-bg-color: #f8fafc;
   --el-table-border-color: #e2e8f0;
-  --el-table-row-hover-bg-color: #f1f5f9;
+  --el-table-row-hover-bg-color: #f5f8fd;
   --el-table-current-row-bg-color: #e9effd;
   --el-card-bg-color: #ffffff;
   --el-dialog-bg-color: #ffffff;
@@ -237,8 +242,11 @@ html.dark {
   --oc-flow-subflow: #f59e0b;
   --oc-flow-control: #94a3b8;
 
-  --oc-shadow-elevated: 0 8px 24px rgb(0 0 0 / 45%);
-  --oc-focus-ring: 0 0 0 2px rgb(59 130 246 / 45%);
+  --oc-control-border: #334052;
+  --oc-shadow-card: 0 0 24px 4px rgb(0 0 0 / 35%);
+  --oc-shadow-header: 0 8px 20px rgb(0 0 0 / 35%);
+  --oc-shadow-elevated: 0 8px 24px rgb(0 0 0 / 35%);
+  --oc-focus-ring: 0 0 0 1px rgb(59 130 246 / 60%);
 
   /* Element Plus：颜色家族（深色阶梯混深底生成） */
   --el-color-primary: #3b82f6;
@@ -302,7 +310,7 @@ html.dark {
   --el-text-color-primary: #e6edf3;
   --el-text-color-regular: #b8c2cc;
   --el-text-color-secondary: #8b98a8;
-  --el-text-color-placeholder: #5f7084;
+  --el-text-color-placeholder: #5b6b82;
   --el-text-color-disabled: #4d5a6a;
   --el-border-color-darker: #46536a;
   --el-border-color-dark: #3a4756;
@@ -323,6 +331,11 @@ html.dark {
   --el-overlay-color: rgb(0 0 0 / 70%);
   --el-overlay-color-light: rgb(0 0 0 / 60%);
   --el-overlay-color-lighter: rgb(0 0 0 / 50%);
+  --el-box-shadow: 0 8px 24px rgb(0 0 0 / 35%), 0 2px 6px rgb(0 0 0 / 25%);
+  --el-box-shadow-light: 0 4px 12px rgb(0 0 0 / 25%);
+  --el-box-shadow-lighter: 0 2px 8px rgb(0 0 0 / 20%);
+  --el-box-shadow-dark: 0 12px 32px rgb(0 0 0 / 40%);
+  --el-input-border-color: var(--oc-control-border);
   --el-menu-bg-color: rgb(21, 46, 77);
   --el-table-header-bg-color: #171e27;
   --el-table-border-color: #26303d;

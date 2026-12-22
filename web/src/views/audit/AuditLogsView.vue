@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh, Search, View } from '@element-plus/icons-vue'
 
 import { listAuditLogs } from '@/apis/audit'
 import type { AuditLog, AuditLogQuery } from '@/apis/types'
 import { describeError } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 import { resolveTimeRange, type TimeRangePreset } from '@/utils/timeRange'
+import RowActionButton from '@/components/RowActionButton.vue'
+import TablePagination from '@/components/TablePagination.vue'
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -128,34 +130,33 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-select v-model="preset" class="filter-preset">
+        <label class="filter-field"><span class="filter-field__label">快捷时间</span><el-select v-model="preset" class="filter-select">
           <el-option label="全部时间" value="all" />
           <el-option label="今天" value="today" />
           <el-option label="最近 24 小时" value="last24h" />
           <el-option label="最近 7 天" value="last7d" />
           <el-option label="自定义时间" value="custom" />
-        </el-select>
-        <el-date-picker
-          v-if="preset === 'custom'"
+        </el-select></label>
+        <label v-if="preset === 'custom'" class="filter-field"><span class="filter-field__label">时间范围</span><el-date-picker
           v-model="customRange"
           type="datetimerange"
           start-placeholder="开始时间"
           end-placeholder="结束时间"
           class="filter-daterange"
-        />
-        <el-input v-model="usernameFilter" placeholder="用户名" clearable class="filter-input-sm" />
-        <el-select v-model="methodFilter" placeholder="方法" clearable class="filter-input-sm">
+        /></label>
+        <label class="filter-field"><span class="filter-field__label">用户名</span><el-input v-model="usernameFilter" placeholder="用户名" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">方法</span><el-select v-model="methodFilter" placeholder="方法" clearable class="filter-select">
           <el-option label="POST" value="POST" />
           <el-option label="PUT" value="PUT" />
           <el-option label="PATCH" value="PATCH" />
           <el-option label="DELETE" value="DELETE" />
-        </el-select>
-        <el-input v-model="pathFilter" placeholder="路径" clearable class="filter-input" />
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">路径</span><el-input v-model="pathFilter" placeholder="路径" clearable class="filter-input" /></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="logs" v-loading="loading" empty-text="没有符合条件的审计日志">
+      <el-table border :data="logs" v-loading="loading" empty-text="没有符合条件的审计日志">
         <el-table-column label="时间" width="165">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
         </el-table-column>
@@ -171,25 +172,20 @@ onMounted(() => {
           <template #default="{ row }">{{ row.duration_ms }}ms</template>
         </el-table-column>
         <el-table-column prop="remote_addr" label="来源地址" width="140" />
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="56" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <RowActionButton :icon="View" label="详情" @click="openDetail(row)" />
           </template>
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          :current-page="page"
-          :page-size="pageSize"
-          :page-sizes="[20, 50, 100, 200]"
-          :total="total"
-          layout="total, sizes, prev, pager, next"
-          background
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="handlePageChange"
+        @update:page-size="handleSizeChange"
+      />
     </el-card>
 
     <el-drawer v-model="detailVisible" title="审计日志详情" size="520px">
@@ -218,33 +214,9 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-preset {
-  width: 150px;
-}
 
-.filter-daterange {
-  width: 360px;
-}
 
-.filter-input {
-  width: 200px;
-}
 
-.filter-input-sm {
-  width: 130px;
-}
 
-.pagination {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
 </style>

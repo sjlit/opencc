@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh, Search, View } from '@element-plus/icons-vue'
 
 import { listCDRCalls } from '@/apis/cdr'
 import type { CDRCall, CDRCallListQuery } from '@/apis/types'
@@ -10,6 +10,8 @@ import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration } from '@/utils/format'
 import { resolveTimeRange, type TimeRangePreset } from '@/utils/timeRange'
 import { cdrStateLabel, cdrStateTagType, directionLabel } from '@/utils/telephony'
+import RowActionButton from '@/components/RowActionButton.vue'
+import TablePagination from '@/components/TablePagination.vue'
 
 const router = useRouter()
 
@@ -145,44 +147,43 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-select v-model="preset" class="filter-preset">
+        <label class="filter-field"><span class="filter-field__label">快捷时间</span><el-select v-model="preset" class="filter-select">
           <el-option label="全部时间" value="all" />
           <el-option label="今天" value="today" />
           <el-option label="最近 24 小时" value="last24h" />
           <el-option label="最近 7 天" value="last7d" />
           <el-option label="自定义时间" value="custom" />
-        </el-select>
-        <el-date-picker
-          v-if="preset === 'custom'"
+        </el-select></label>
+        <label v-if="preset === 'custom'" class="filter-field"><span class="filter-field__label">时间范围</span><el-date-picker
           v-model="customRange"
           type="datetimerange"
           start-placeholder="开始时间"
           end-placeholder="结束时间"
           class="filter-daterange"
-        />
-        <el-input v-model="nodeFilter" placeholder="节点" clearable class="filter-input-sm" />
-        <el-select v-model="directionFilter" placeholder="方向" clearable class="filter-input-sm">
+        /></label>
+        <label class="filter-field"><span class="filter-field__label">节点</span><el-input v-model="nodeFilter" placeholder="节点" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">方向</span><el-select v-model="directionFilter" placeholder="方向" clearable class="filter-select">
           <el-option label="呼入" value="inbound" />
           <el-option label="呼出" value="outbound" />
-        </el-select>
-        <el-select v-model="stateFilter" placeholder="状态" clearable class="filter-input-sm">
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">状态</span><el-select v-model="stateFilter" placeholder="状态" clearable class="filter-select">
           <el-option label="已结束" value="ended" />
           <el-option label="已中断" value="interrupted" />
           <el-option label="已桥接" value="bridged" />
           <el-option label="已应答" value="answered" />
           <el-option label="结束中" value="ending" />
-        </el-select>
-        <el-input v-model="endReasonFilter" placeholder="结束原因" clearable class="filter-input-sm" />
-        <el-input v-model="callerFilter" placeholder="主叫号码" clearable class="filter-input" />
-        <el-input v-model="calleeFilter" placeholder="被叫号码" clearable class="filter-input" />
-        <el-input v-model="callerDeviceFilter" placeholder="主叫分机" clearable class="filter-input-sm" />
-        <el-input v-model="agentDeviceFilter" placeholder="接听坐席分机" clearable class="filter-input-sm" />
-        <el-input v-model="agentUserFilter" placeholder="坐席用户 ID" clearable class="filter-input-sm" />
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">结束原因</span><el-input v-model="endReasonFilter" placeholder="结束原因" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">主叫号码</span><el-input v-model="callerFilter" placeholder="主叫号码" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">被叫号码</span><el-input v-model="calleeFilter" placeholder="被叫号码" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">主叫分机</span><el-input v-model="callerDeviceFilter" placeholder="主叫分机" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">接听坐席分机</span><el-input v-model="agentDeviceFilter" placeholder="接听坐席分机" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">坐席用户 ID</span><el-input v-model="agentUserFilter" placeholder="坐席用户 ID" clearable class="filter-input" /></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="calls" v-loading="loading" empty-text="没有符合条件的通话记录">
+      <el-table border :data="calls" v-loading="loading" empty-text="没有符合条件的通话记录">
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="cdrStateTagType(row.state)">{{ cdrStateLabel(row.state) }}</el-tag>
@@ -223,25 +224,20 @@ onMounted(() => {
             <div class="muted">{{ row.node }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="56" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <RowActionButton :icon="View" label="详情" @click="openDetail(row)" />
           </template>
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          :current-page="page"
-          :page-size="pageSize"
-          :page-sizes="[20, 50, 100, 200]"
-          :total="total"
-          layout="total, sizes, prev, pager, next"
-          background
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="total"
+        @update:page="handlePageChange"
+        @update:page-size="handleSizeChange"
+      />
     </el-card>
   </div>
 </template>
@@ -251,35 +247,11 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-input {
-  width: 170px;
-}
 
-.filter-input-sm {
-  width: 140px;
-}
 
-.filter-preset {
-  width: 150px;
-}
 
-.filter-daterange {
-  width: 360px;
-}
 
-.pagination {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
 
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

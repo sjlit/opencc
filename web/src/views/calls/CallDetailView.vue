@@ -438,7 +438,7 @@ onBeforeUnmount(() => {
             </el-button>
           </div>
         </template>
-        <el-table :data="monitors" size="small" empty-text="暂无监听会话">
+        <el-table border :data="monitors" size="small" empty-text="暂无监听会话">
           <el-table-column label="状态" width="110">
             <template #default="{ row }">
               <el-tag size="small" :type="monitorStateTagType(row.state)">
@@ -484,7 +484,7 @@ onBeforeUnmount(() => {
         <template #header>
           <span>Leg 明细（{{ legs.length }}）</span>
         </template>
-        <el-table :data="legs" size="small" empty-text="暂无 Leg">
+        <el-table border :data="legs" size="small" empty-text="暂无 Leg">
           <el-table-column label="角色" min-width="130">
             <template #default="{ row }">
               <div class="tag-row">

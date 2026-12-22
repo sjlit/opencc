@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Delete, EditPen, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
 import { listTrunkOptions } from '@/apis/options'
 import {
@@ -14,6 +14,7 @@ import {
 } from '@/apis/routes'
 import type { OutboundRoute, TrunkOptionItem } from '@/apis/types'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
 import { formatDateTime } from '@/utils/format'
@@ -243,17 +244,17 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-input v-model="keyword" placeholder="搜索名称 / 前缀 / Trunk" clearable class="filter-input">
+        <label class="filter-field"><span class="filter-field__label">关键字</span><el-input v-model="keyword" placeholder="搜索名称 / 前缀 / Trunk" clearable class="filter-input">
           <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
-        <el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-input-sm">
+        </el-input></label>
+        <label class="filter-field"><span class="filter-field__label">启用状态</span><el-select v-model="enabledFilter" placeholder="启用状态" clearable class="filter-select">
           <el-option label="已启用" value="enabled" />
           <el-option label="已禁用" value="disabled" />
-        </el-select>
+        </el-select></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
-      <el-table :data="routes" v-loading="loading" empty-text="暂无呼出路由">
+      <el-table border :data="routes" v-loading="loading" empty-text="暂无呼出路由">
         <el-table-column prop="name" label="名称" min-width="130" />
         <el-table-column prop="priority" label="优先级" width="80" />
         <el-table-column prop="match_prefix" label="匹配前缀" width="120" />
@@ -276,10 +277,10 @@ onMounted(() => {
         <el-table-column label="更新时间" width="160">
           <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+            <RowActionButton :icon="EditPen" label="编辑" @click="openEdit(row)" />
+            <RowActionButton :icon="Delete" label="删除" type="danger" @click="handleDelete(row)" />
           </template>
         </el-table-column>
       </el-table>

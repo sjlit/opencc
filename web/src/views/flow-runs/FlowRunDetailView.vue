@@ -123,7 +123,7 @@ onMounted(() => {
 
       <el-card shadow="never">
         <template #header>节点执行步骤（{{ detail.steps.length }}）</template>
-        <el-table :data="detail.steps" empty-text="没有步骤记录" size="small">
+        <el-table border :data="detail.steps" empty-text="没有步骤记录" size="small">
           <el-table-column prop="seq" label="序号" width="70" />
           <el-table-column prop="node_id" label="节点 ID" width="130" />
           <el-table-column prop="title" label="标题" width="120" />

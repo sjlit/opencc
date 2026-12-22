@@ -431,7 +431,7 @@ onBeforeUnmount(() => {
           <span class="muted">每 3 秒刷新队列统计；等待电话实时推送，断线自动轮询</span>
         </div>
       </template>
-      <el-table :data="queueRows" v-loading="loading" empty-text="暂无队列">
+      <el-table border :data="queueRows" v-loading="loading" empty-text="暂无队列">
         <el-table-column label="队列" min-width="170">
           <template #default="{ row }">
             <div class="ellipsis" :title="row.definition.name">{{ row.definition.name }}</div>
@@ -491,7 +491,7 @@ onBeforeUnmount(() => {
               <span class="muted">共 {{ waitingCalls.length }} 路等待</span>
             </div>
           </template>
-          <el-table :data="waitingCalls" empty-text="当前没有等待中的来电" max-height="360">
+          <el-table border :data="waitingCalls" empty-text="当前没有等待中的来电" max-height="360">
             <el-table-column label="队列" min-width="130">
               <template #default="{ row }">
                 <el-tag size="small" type="warning">{{ row.queue_name }}</el-tag>

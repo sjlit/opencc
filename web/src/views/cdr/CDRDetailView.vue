@@ -151,7 +151,7 @@ onMounted(() => {
 
       <el-card shadow="never" class="section">
         <template #header>Leg 明细（{{ detail.legs.length }}）</template>
-        <el-table :data="detail.legs" empty-text="没有 leg 记录" size="small">
+        <el-table border :data="detail.legs" empty-text="没有 leg 记录" size="small">
           <el-table-column label="角色" width="80">
             <template #default="{ row }">{{ legRoleLabel(row.leg_role) }}</template>
           </el-table-column>
@@ -190,7 +190,7 @@ onMounted(() => {
 
       <el-card shadow="never" class="section">
         <template #header>排队尝试（{{ detail.queue_attempts.length }}）</template>
-        <el-table :data="detail.queue_attempts" empty-text="没有排队记录" size="small">
+        <el-table border :data="detail.queue_attempts" empty-text="没有排队记录" size="small">
           <el-table-column prop="queue_name" label="队列" width="120" />
           <el-table-column prop="id" label="尝试 ID" min-width="170" />
           <el-table-column label="入队时间" width="160">
@@ -218,7 +218,7 @@ onMounted(() => {
 
       <el-card shadow="never">
         <template #header>流程执行（{{ detail.flows.length }}）</template>
-        <el-table :data="detail.flows" empty-text="没有流程执行记录" size="small">
+        <el-table border :data="detail.flows" empty-text="没有流程执行记录" size="small">
           <el-table-column prop="flow_id" label="流程" width="120" />
           <el-table-column prop="flow_version" label="版本" width="70" />
           <el-table-column prop="flow_node_id" label="节点" width="120" />

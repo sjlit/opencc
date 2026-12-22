@@ -8,11 +8,17 @@
   --el-button-active-border-color: var(--oc-primary-active);
 }
 
-/* 深色主色配墨字（亮蓝 + 白字仅 3.68:1，墨字 5.23:1），仅作用域于主按钮 */
-html.dark .el-button--primary {
+/* 深色主色配墨字（亮蓝 + 白字仅 3.68:1，墨字 5.23:1），仅作用域于主按钮（不含 link） */
+html.dark .el-button--primary:not(.is-link) {
   --el-button-text-color: #0b0f14;
   --el-button-hover-text-color: #0b0f14;
   --el-button-active-text-color: #0b0f14;
+}
+/* 深色 link 主按钮（表格行操作等）用亮蓝字保证可见度 */
+html.dark .el-button--primary.is-link {
+  --el-button-text-color: var(--oc-primary-text);
+  --el-button-hover-text-color: var(--oc-primary-text);
+  --el-button-active-text-color: var(--oc-primary-text);
 }
 
 /* Tag 文字-浅底配对（基色字在 light-9 浅底上不达 AA） */
@@ -42,18 +48,75 @@ html.dark .el-button--primary {
   --el-tag-border-color: transparent;
 }
 
-/* 卡片统一圆角与边框 */
+/* 卡片：10px 圆角 + 弥散柔影（llsa 面板风格），浅色去边框、深色保留边框兜底 */
 .el-card {
-  border-radius: var(--oc-radius-md);
+  border-radius: var(--oc-radius-card);
+  --el-card-border-color: transparent;
+  box-shadow: var(--oc-shadow-card);
+}
+html.dark .el-card {
   --el-card-border-color: var(--oc-border);
 }
 .el-dialog {
   border-radius: var(--oc-radius-lg);
 }
+.el-dialog__title {
+  font-size: 15px;
+  font-weight: 600;
+}
 
-/* 表格数字与时间对齐友好：表头次级底由变量承接，行 hover 变量承接 */
+/* 浮层统一轻阴影与基线圆角 */
+.el-popper {
+  border-radius: var(--el-border-radius-base);
+  box-shadow: var(--el-box-shadow-light);
+}
+
+/* 页头主操作按钮 pill（筛选行查询按钮保持方角） */
+.page-header__actions .el-button--primary,
+.header-actions .el-button--primary {
+  border-radius: 999px;
+}
+.el-tag {
+  border-radius: var(--oc-radius-sm);
+}
+
+/* 输入边框色在组件作用域统一（EP 在组件上定义同名变量，:root 继承会被压过）；
+   聚焦仅边框变色（变量承接），不额外加光晕；placeholder 颜色走令牌、字号 12px */
+.el-input,
+.el-textarea,
+.el-date-editor {
+  --el-input-border-color: var(--oc-control-border);
+}
+.el-input {
+  --el-input-focus-border-color: var(--oc-primary);
+}
+.el-input__inner::placeholder,
+.el-textarea__inner::placeholder,
+.el-range-input::placeholder {
+  font-size: var(--oc-fs-xs);
+}
+.el-select {
+  --el-border-color: var(--oc-control-border);
+  --el-select-input-focus-border-color: var(--oc-primary);
+}
+
+/* 表格：表头深字加粗，行 hover 与网格线由变量/ border 属性承接；字号 13px */
 .el-table {
-  --el-table-header-text-color: var(--oc-text-2);
+  --el-table-header-text-color: var(--oc-text-1);
+  --el-font-size-base: var(--oc-fs-sm);
+}
+.el-table th.el-table__cell {
+  font-weight: 600;
+}
+/* 表格内 tag：浅底深字、无边框、全圆角 pill（作用域仅限表格，颜色走语义软色变量） */
+.el-table .el-tag {
+  border: none;
+  border-radius: 999px;
+  height: 22px;
+  padding: 0 10px;
+  font-size: var(--oc-fs-xs);
+  font-weight: 400;
+  line-height: 22px;
 }
 
 /* Vue Flow 暗色画布（核心样式变量 + 库默认控件） */

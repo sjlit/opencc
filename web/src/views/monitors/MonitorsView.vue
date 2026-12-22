@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
     />
 
     <el-card shadow="never">
-      <el-table :data="monitors" v-loading="loading" empty-text="当前没有监听会话">
+      <el-table border :data="monitors" v-loading="loading" empty-text="当前没有监听会话">
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="monitorStateTagType(row.state)">

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Phone, Refresh } from '@element-plus/icons-vue'
+import { Phone, Refresh, View } from '@element-plus/icons-vue'
 
 import { hangupCall, listCalls } from '@/apis/calls'
 import { getSystemNodes } from '@/apis/system'
@@ -24,6 +24,8 @@ import {
 } from '@/utils/telephony'
 
 import OriginateDialog from './components/OriginateDialog.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
+import TablePagination from '@/components/TablePagination.vue'
 
 const router = useRouter()
 const realtime = useRealtimeStore()
@@ -262,33 +264,33 @@ onBeforeUnmount(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-select v-model="nodeFilter" placeholder="节点" clearable class="filter-node">
+        <label class="filter-field"><span class="filter-field__label">节点</span><el-select v-model="nodeFilter" placeholder="节点" clearable class="filter-select">
           <el-option
             v-for="node in nodes"
             :key="node.name"
             :label="`${node.name}${node.connected ? '' : '（未连接）'}`"
             :value="node.name"
           />
-        </el-select>
-        <el-input
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">分机号</span><el-input
           v-model="deviceFilter"
           placeholder="分机号"
           clearable
           class="filter-input"
           @keyup.enter="handleSearch"
-        />
-        <el-input
+        /></label>
+        <label class="filter-field"><span class="filter-field__label">坐席用户 ID</span><el-input
           v-model="userFilter"
           placeholder="坐席用户 ID"
           clearable
           class="filter-input"
           @keyup.enter="handleSearch"
-        />
+        /></label>
         <el-button type="primary" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="displayCalls" v-loading="loading && !realtime.callsInitialized" empty-text="当前没有活跃通话">
+      <el-table border :data="displayCalls" v-loading="loading && !realtime.callsInitialized" empty-text="当前没有活跃通话">
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="callStateTagType(row.state)">
@@ -326,7 +328,7 @@ onBeforeUnmount(() => {
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <RowActionButton :icon="View" label="详情" @click="openDetail(row)" />
             <el-button
               link
               type="danger"
@@ -340,18 +342,13 @@ onBeforeUnmount(() => {
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          :current-page="page"
-          :page-size="pageSize"
-          :page-sizes="[20, 50, 100, 200]"
-          :total="displayTotal"
-          layout="total, sizes, prev, pager, next"
-          background
-          @current-change="handlePageChange"
-          @size-change="handleSizeChange"
-        />
-      </div>
+      <TablePagination
+        :page="page"
+        :page-size="pageSize"
+        :total="displayTotal"
+        @update:page="handlePageChange"
+        @update:page-size="handleSizeChange"
+      />
     </el-card>
 
     <OriginateDialog v-model="originateVisible" :nodes="nodes" @created="handleOriginated" />
@@ -368,27 +365,9 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-node {
-  width: 170px;
-}
 
-.filter-input {
-  width: 180px;
-}
 
-.pagination {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
 
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

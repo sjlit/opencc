@@ -24,8 +24,8 @@ const emit = defineEmits<{
       :page-size="pageSize"
       :page-sizes="pageSizes"
       :total="total"
-      layout="total, sizes, prev, pager, next, jumper"
-      background
+      layout="total, sizes, prev, pager, next"
+      :pager-count="5"
       @current-change="emit('update:page', $event)"
       @size-change="emit('update:pageSize', $event)"
     />
@@ -35,7 +35,7 @@ const emit = defineEmits<{
 <style scoped>
 .table-pagination {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   margin-top: 16px;
 }
 </style>

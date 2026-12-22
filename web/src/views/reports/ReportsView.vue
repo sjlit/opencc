@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import dayjs from 'dayjs'
 import { ElMessage } from 'element-plus'
-import { Download, Refresh } from '@element-plus/icons-vue'
+import { Download, Refresh, View } from '@element-plus/icons-vue'
 
 import { listAgents } from '@/apis/agents'
 import { listQueueOptions } from '@/apis/options'
@@ -24,6 +24,7 @@ import type { AgentState, QueueOptionItem } from '@/apis/types'
 import ReportChart from '@/components/ReportChart.vue'
 import StatCard from '@/components/StatCard.vue'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import { useThemeStore } from '@/stores/theme'
 import { getChartPalette } from '@/utils/chartTheme'
 import { describeError } from '@/utils/errors'
@@ -356,39 +357,39 @@ function handleSearch(): void {
 
     <el-card shadow="never" class="section">
       <div class="filters">
-        <el-date-picker
+        <label class="filter-field"><span class="filter-field__label">时间范围</span><el-date-picker
           v-model="range"
           type="datetimerange"
           range-separator="至"
           start-placeholder="开始时间"
           end-placeholder="结束时间"
           :clearable="false"
-        />
+        /></label>
         <el-button-group>
           <el-button @click="setPreset('today')">今天</el-button>
           <el-button @click="setPreset('yesterday')">昨天</el-button>
           <el-button @click="setPreset(7)">近7天</el-button>
           <el-button @click="setPreset(30)">近30天</el-button>
         </el-button-group>
-        <el-select v-if="activeTab !== 'agents'" v-model="interval" style="width: 110px">
+        <label v-if="activeTab !== 'agents'" class="filter-field"><span class="filter-field__label">间隔</span><el-select v-model="interval" style="width: 110px">
           <el-option label="按小时" value="hour" />
           <el-option label="按天" value="day" />
-        </el-select>
-        <el-select v-if="activeTab === 'calls'" v-model="direction" clearable placeholder="全部方向" style="width: 140px">
+        </el-select></label>
+        <label v-if="activeTab === 'calls'" class="filter-field"><span class="filter-field__label">方向</span><el-select v-model="direction" clearable placeholder="全部方向" class="filter-select">
           <el-option label="呼入" value="inbound" />
           <el-option label="呼出" value="outbound" />
-        </el-select>
-        <el-select v-if="activeTab === 'queues'" v-model="queueName" clearable filterable placeholder="全部队列" style="width: 180px">
+        </el-select></label>
+        <label v-if="activeTab === 'queues'" class="filter-field"><span class="filter-field__label">队列</span><el-select v-model="queueName" clearable filterable placeholder="全部队列" class="filter-select">
           <el-option v-for="queue in queues" :key="queue.name" :label="queue.name" :value="queue.name" />
-        </el-select>
-        <el-select v-if="activeTab === 'agents'" v-model="agentUserId" clearable filterable placeholder="全部坐席" style="width: 200px">
+        </el-select></label>
+        <label v-if="activeTab === 'agents'" class="filter-field"><span class="filter-field__label">坐席</span><el-select v-model="agentUserId" clearable filterable placeholder="全部坐席" class="filter-select">
           <el-option
             v-for="agent in agents"
             :key="agent.user_id"
             :label="agent.display_name || agent.username || `#${agent.user_id}`"
             :value="agent.user_id"
           />
-        </el-select>
+        </el-select></label>
         <el-button type="primary" @click="handleSearch">查询</el-button>
       </div>
       <div class="hint muted">
@@ -415,7 +416,7 @@ function handleSearch(): void {
           </el-card>
           <el-card shadow="never" class="section">
             <template #header>分时段明细</template>
-            <el-table :data="callReport.series" size="small" empty-text="暂无数据">
+            <el-table border :data="callReport.series" size="small" empty-text="暂无数据">
               <el-table-column label="时段" min-width="160">
                 <template #default="{ row }">{{ prettyBucket(row.bucket) }}</template>
               </el-table-column>
@@ -451,7 +452,7 @@ function handleSearch(): void {
           </el-card>
           <el-card shadow="never" class="section">
             <template #header>队列汇总</template>
-            <el-table :data="queueReport.queues" size="small" empty-text="暂无数据">
+            <el-table border :data="queueReport.queues" size="small" empty-text="暂无数据">
               <el-table-column prop="queue_name" label="队列" min-width="140" />
               <el-table-column prop="offered" label="进入" width="80" />
               <el-table-column prop="answered" label="应答" width="80" />
@@ -500,7 +501,7 @@ function handleSearch(): void {
           </el-card>
           <el-card shadow="never" class="section">
             <template #header>坐席明细</template>
-            <el-table :data="agentReport.agents" size="small" empty-text="暂无数据">
+            <el-table border :data="agentReport.agents" size="small" empty-text="暂无数据">
               <el-table-column label="坐席" min-width="150">
                 <template #default="{ row }">{{ rowLabel(row) }}</template>
               </el-table-column>
@@ -534,9 +535,9 @@ function handleSearch(): void {
               <el-table-column label="应答通话时长" width="130">
                 <template #default="{ row }">{{ formatDuration(row.talk_seconds) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="110" fixed="right">
+              <el-table-column label="操作" width="56" fixed="right">
                 <template #default="{ row }">
-                  <el-button link type="primary" @click="openTimeline(row)">状态时间线</el-button>
+                  <RowActionButton :icon="View" label="状态时间线" @click="openTimeline(row)" />
                 </template>
               </el-table-column>
             </el-table>
@@ -549,7 +550,7 @@ function handleSearch(): void {
     <el-drawer v-model="timelineVisible" :title="timelineTitle" size="60%" destroy-on-close>
       <el-alert v-if="timelineNote" :title="timelineNote" type="info" :closable="false" class="section" />
       <el-alert v-if="timelineError" :title="timelineError" type="error" :closable="false" class="section" />
-      <el-table v-loading="timelineLoading" :data="timelineRows" size="small" empty-text="暂无状态记录">
+      <el-table border v-loading="timelineLoading" :data="timelineRows" size="small" empty-text="暂无状态记录">
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag size="small" :type="STATE_TAG_TYPES[row.state] || 'info'">
@@ -589,8 +590,7 @@ function handleSearch(): void {
 .section { margin-bottom: 16px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .header-actions { display: flex; gap: 8px; }
-.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.hint { margin-top: 10px; font-size: 12px; line-height: 1.6; }
+.hint { font-size: 12px; line-height: 1.6; }
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .muted { color: var(--oc-text-3); }
 .page-title { margin: 0; }

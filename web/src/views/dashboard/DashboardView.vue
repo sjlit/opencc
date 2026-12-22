@@ -163,7 +163,7 @@ onMounted(() => {
 
     <el-card v-if="auth.isAdmin" shadow="never" class="section">
       <template #header>FreeSWITCH 节点</template>
-      <el-table :data="status?.nodes ?? []" v-loading="loading" empty-text="暂无节点">
+      <el-table border :data="status?.nodes ?? []" v-loading="loading" empty-text="暂无节点">
         <el-table-column prop="name" label="节点" min-width="110" />
         <el-table-column prop="addr" label="地址" min-width="160" />
         <el-table-column label="连接状态" width="110">
@@ -290,7 +290,7 @@ onMounted(() => {
         :closable="false"
         class="section"
       />
-      <el-table :data="retentionStatus" size="small" empty-text="暂无保留策略状态">
+      <el-table border :data="retentionStatus" size="small" empty-text="暂无保留策略状态">
         <el-table-column label="数据" min-width="140">
           <template #default="{ row }">{{ retentionTargetLabel(row.target) }}</template>
         </el-table-column>

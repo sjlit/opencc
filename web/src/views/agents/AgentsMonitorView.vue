@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh } from '@element-plus/icons-vue'
+import { Refresh, View } from '@element-plus/icons-vue'
 
 import { listAgents, logoutAgent, resumeAgent } from '@/apis/agents'
 import { listDeviceOptions, listQueueOptions } from '@/apis/options'
@@ -10,6 +10,7 @@ import type { AgentState, DeviceOptionItem, QueueOptionItem } from '@/apis/types
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
 import StatCard from '@/components/StatCard.vue'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
@@ -336,20 +337,20 @@ onBeforeUnmount(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-input
+        <label class="filter-field"><span class="filter-field__label">关键字</span><el-input
           v-model="keyword"
           placeholder="搜索姓名 / 用户名 / 分机 / 用户 ID"
           clearable
-          class="filter-keyword"
-        />
-        <el-select v-model="stateFilter" placeholder="状态" class="filter-select">
+          class="filter-input"
+        /></label>
+        <label class="filter-field"><span class="filter-field__label">状态</span><el-select v-model="stateFilter" placeholder="状态" class="filter-select">
           <el-option label="全部状态" value="all" />
           <el-option label="未登录" value="logged_out" />
           <el-option label="可用" value="available" />
           <el-option label="暂停" value="paused" />
           <el-option label="话后处理" value="wrap_up" />
-        </el-select>
-        <el-select v-model="queueFilter" placeholder="队列" class="filter-select">
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">队列</span><el-select v-model="queueFilter" placeholder="队列" class="filter-select">
           <el-option label="全部队列" value="all" />
           <el-option
             v-for="queue in queues"
@@ -357,17 +358,17 @@ onBeforeUnmount(() => {
             :label="queue.name"
             :value="queue.name"
           />
-        </el-select>
-        <el-select v-model="registrationFilter" placeholder="注册状态" class="filter-select">
+        </el-select></label>
+        <label class="filter-field"><span class="filter-field__label">注册状态</span><el-select v-model="registrationFilter" placeholder="注册状态" class="filter-select">
           <el-option label="全部注册状态" value="all" />
           <el-option label="已注册" value="registered" />
           <el-option label="未注册" value="unregistered" />
-        </el-select>
+        </el-select></label>
         <el-button @click="resetFilters">重置</el-button>
         <span class="muted filter-count">共 {{ filteredAgents.length }} 条</span>
       </div>
 
-      <el-table :data="pagedAgents" v-loading="loading" empty-text="暂无坐席数据">
+      <el-table border :data="pagedAgents" v-loading="loading" empty-text="暂无坐席数据">
         <el-table-column label="坐席" min-width="170" fixed="left">
           <template #default="{ row }">
             <div class="agent-name">{{ agentName(row) }}</div>
@@ -510,7 +511,7 @@ onBeforeUnmount(() => {
               >
                 监听
               </el-button>
-              <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
+              <RowActionButton :icon="View" label="详情" @click="openDetail(row)" />
             </div>
           </template>
         </el-table-column>
@@ -612,21 +613,8 @@ onBeforeUnmount(() => {
 
 
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-keyword {
-  width: 260px;
-}
 
-.filter-select {
-  width: 150px;
-}
 
 .filter-count {
   margin-left: auto;

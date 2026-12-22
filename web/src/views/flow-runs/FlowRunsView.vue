@@ -2,11 +2,12 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh, Search, View } from '@element-plus/icons-vue'
 
 import { getFlowRunStats, listFlowRuns } from '@/apis/flowRuns'
 import type { FlowRun, FlowRunListQuery, FlowRunStats } from '@/apis/types'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import { usePagedList } from '@/composables/usePagedList'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDurationMs } from '@/utils/format'
@@ -131,21 +132,21 @@ onMounted(() => {
 
     <el-card shadow="never" class="section">
       <div class="filters">
-        <el-input v-model="callIdFilter" placeholder="Call ID" clearable class="filter-input" />
-        <el-input v-model="flowIdFilter" placeholder="Flow ID" clearable class="filter-input-sm" />
-        <el-select v-model="statusFilter" placeholder="状态" clearable class="filter-input-sm">
+        <label class="filter-field"><span class="filter-field__label">Call ID</span><el-input v-model="callIdFilter" placeholder="Call ID" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">Flow ID</span><el-input v-model="flowIdFilter" placeholder="Flow ID" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">状态</span><el-select v-model="statusFilter" placeholder="状态" clearable class="filter-select">
           <el-option
             v-for="option in statusOptions"
             :key="option"
             :label="flowRunStatusLabel(option)"
             :value="option"
           />
-        </el-select>
+        </el-select></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="runs" v-loading="loading" empty-text="没有符合条件的流程运行">
+      <el-table border :data="runs" v-loading="loading" empty-text="没有符合条件的流程运行">
         <el-table-column label="开始时间" width="165">
           <template #default="{ row }">{{ formatDateTime(row.started_at) }}</template>
         </el-table-column>
@@ -179,9 +180,9 @@ onMounted(() => {
             <span class="mono">{{ row.id }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="56" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openRun(row)">详情</el-button>
+            <RowActionButton :icon="View" label="详情" @click="openRun(row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -199,7 +200,7 @@ onMounted(() => {
         <div class="card-header">
           <span>运行统计</span>
           <div class="stats-filters">
-            <el-select v-model="statsPreset" class="filter-preset">
+            <el-select v-model="statsPreset" class="filter-select">
               <el-option label="全部时间" value="all" />
               <el-option label="今天" value="today" />
               <el-option label="最近 24 小时" value="last24h" />
@@ -226,7 +227,7 @@ onMounted(() => {
         :closable="false"
         class="section"
       />
-      <el-table :data="stats" v-loading="statsLoading" empty-text="没有统计数据" size="small">
+      <el-table border :data="stats" v-loading="statsLoading" empty-text="没有统计数据" size="small">
         <el-table-column prop="flow_id" label="流程" min-width="140" />
         <el-table-column prop="flow_version" label="版本" width="80" />
         <el-table-column label="状态" width="130">
@@ -253,33 +254,14 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-input {
-  width: 220px;
-}
 
-.filter-input-sm {
-  width: 150px;
-}
 
 .filter-limit {
   width: 140px;
 }
 
-.filter-preset {
-  width: 150px;
-}
 
-.filter-daterange {
-  width: 360px;
-}
 
 .card-header {
   display: flex;

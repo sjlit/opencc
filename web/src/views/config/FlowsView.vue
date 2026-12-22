@@ -132,12 +132,12 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-input v-model="keyword" placeholder="搜索 flow_id / 名称" clearable class="filter-input" />
+        <label class="filter-field"><span class="filter-field__label">关键字</span><el-input v-model="keyword" placeholder="搜索 flow_id / 名称" clearable class="filter-input" /></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="flows" v-loading="loading" empty-text="暂无流程">
+      <el-table border :data="flows" v-loading="loading" empty-text="暂无流程">
         <el-table-column prop="flow_id" label="Flow ID" min-width="150" />
         <el-table-column prop="name" label="名称" min-width="180" />
         <el-table-column label="最新版本" width="100">
@@ -202,13 +202,7 @@ onMounted(() => {
   gap: 8px;
 }
 
-.filters {
-  margin-bottom: 14px;
-}
 
-.filter-input {
-  width: 260px;
-}
 
 .hint {
   margin-top: 10px;

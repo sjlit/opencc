@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search, View } from '@element-plus/icons-vue'
+import { Delete, EditPen, Plus, Refresh, Search, View } from '@element-plus/icons-vue'
 
 import { createTrunk, deleteTrunk, getTrunk, getTrunkState, listTrunks, updateTrunk, type TrunkListQuery } from '@/apis/trunks'
 import type { Trunk, TrunkState } from '@/apis/types'
 import TablePagination from '@/components/TablePagination.vue'
+import RowActionButton from '@/components/RowActionButton.vue'
 import { usePagedList } from '@/composables/usePagedList'
 import { runConfigWrite } from '@/utils/configMutation'
 import { describeError } from '@/utils/errors'
@@ -289,12 +290,12 @@ onMounted(() => {
 
     <el-card shadow="never">
       <div class="filters">
-        <el-input v-model="keyword" placeholder="搜索名称 / 模式 / 网关 / 主叫" clearable class="filter-input" />
+        <label class="filter-field"><span class="filter-field__label">关键字</span><el-input v-model="keyword" placeholder="搜索名称 / 模式 / 网关 / 主叫" clearable class="filter-input" /></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="trunks" v-loading="loading" empty-text="暂无 Trunk">
+      <el-table border :data="trunks" v-loading="loading" empty-text="暂无 Trunk">
         <el-table-column prop="name" label="名称" min-width="130" />
         <el-table-column label="模式" width="170">
           <template #default="{ row }">{{ trunkModeLabel(row.trunk_mode) }}</template>
@@ -325,11 +326,11 @@ onMounted(() => {
         <el-table-column label="更新时间" width="160">
           <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
+        <el-table-column label="操作" width="104" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" :icon="View" @click="openState(row)">状态</el-button>
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+            <RowActionButton :icon="View" label="状态" @click="openState(row)" />
+            <RowActionButton :icon="EditPen" label="编辑" @click="openEdit(row)" />
+            <RowActionButton :icon="Delete" label="删除" type="danger" @click="handleDelete(row)" />
           </template>
         </el-table-column>
       </el-table>
@@ -544,17 +545,7 @@ onMounted(() => {
   gap: 8px;
 }
 
-.filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
 
-.filter-input {
-  width: 260px;
-}
 
 .full-width {
   width: 100%;

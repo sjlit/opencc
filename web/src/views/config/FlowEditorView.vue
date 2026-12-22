@@ -711,7 +711,7 @@ onBeforeUnmount(() => {
       <div class="dialog-summary">
         流程 {{ flowId }}，当前支持版本不可变保存；发布/回滚会把指定版本设为当前生效版本。
       </div>
-      <el-table :data="versions" size="small" empty-text="没有版本记录" max-height="420">
+      <el-table border :data="versions" size="small" empty-text="没有版本记录" max-height="420">
         <el-table-column label="版本" width="80">
           <template #default="{ row }">v{{ row.version }}</template>
         </el-table-column>

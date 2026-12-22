@@ -25,8 +25,8 @@ withDefaults(
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 8px;
-  border-radius: var(--oc-radius-sm);
+  padding: 0 10px;
+  border-radius: 999px;
   font-size: var(--oc-fs-xs);
   font-weight: 500;
   line-height: 1;
