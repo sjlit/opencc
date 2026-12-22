@@ -79,7 +79,6 @@
   --oc-radius-card: 10px;
   --oc-control-border: #d2ddec;
   --oc-shadow-card: 0 0 30px 8px rgb(0 0 0 / 4.6%);
-  --oc-shadow-header: 0 0 20px 4px rgb(0 0 0 / 2%), 0 8px 20px rgb(0 0 0 / 6%);
   --oc-shadow-elevated: 0 8px 24px rgb(15 23 42 / 8%);
   --oc-focus-ring: 0 0 0 1px rgb(37 99 235 / 60%);
   --oc-motion-fast: 150ms;
@@ -244,7 +243,6 @@ html.dark {
 
   --oc-control-border: #334052;
   --oc-shadow-card: 0 0 24px 4px rgb(0 0 0 / 35%);
-  --oc-shadow-header: 0 8px 20px rgb(0 0 0 / 35%);
   --oc-shadow-elevated: 0 8px 24px rgb(0 0 0 / 35%);
   --oc-focus-ring: 0 0 0 1px rgb(59 130 246 / 60%);
 

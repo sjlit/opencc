@@ -9,7 +9,7 @@ import {
   type FormRules,
   type MenuInstance,
 } from 'element-plus'
-import { ArrowLeft, ArrowRight, Check, Close, Monitor, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Check, Close, Expand, Fold, Lock, Monitor, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
 
 import ConfigReloadBanner from '@/components/ConfigReloadBanner.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -410,6 +410,8 @@ narrowQuery.addEventListener('change', onNarrowChange)
 onBeforeUnmount(() => narrowQuery.removeEventListener('change', onNarrowChange))
 
 const menuCollapsed = computed(() => !narrow.value && collapsed.value)
+/** 侧栏当前是否可见：窄屏看抽屉开关，宽屏看折叠态（供折叠按钮图标/文案统一驱动）。 */
+const sidebarVisible = computed(() => (narrow.value ? drawerOpen.value : !collapsed.value))
 const logoWide = computed(() => !menuCollapsed.value)
 const asideWidth = computed(() => {
   if (narrow.value) return drawerOpen.value ? '232px' : '0px'
@@ -608,16 +610,16 @@ async function handleLogout(): Promise<void> {
     <el-container class="layout-main">
       <el-header class="layout-header">
         <div class="header-left">
-          <el-tooltip :content="menuCollapsed ? '展开菜单' : '收起菜单'" placement="bottom">
+          <el-tooltip :content="sidebarVisible ? '收起菜单' : '展开菜单'" placement="bottom">
             <el-button
               text
               circle
-              :aria-label="menuCollapsed ? '展开菜单' : '收起菜单'"
+              :aria-label="sidebarVisible ? '收起菜单' : '展开菜单'"
               @click="toggleCollapsed"
             >
               <el-icon>
-                <ArrowRight v-if="menuCollapsed" />
-                <ArrowLeft v-else />
+                <Fold v-if="sidebarVisible" />
+                <Expand v-else />
               </el-icon>
             </el-button>
           </el-tooltip>
@@ -662,15 +664,23 @@ async function handleLogout(): Promise<void> {
           <el-dropdown trigger="click">
             <span class="user-trigger">
               <span class="avatar">{{ avatarInitial }}</span>
-              <span class="user-meta">{{ displayName }}</span>
-              <span class="user-meta"><el-tag size="small" type="info">{{ roleLabel(auth.user?.role) }}</el-tag></span>
             </span>
             <template #dropdown>
+              <div class="user-menu-head">
+                <span class="avatar avatar--lg">{{ avatarInitial }}</span>
+                <span class="user-menu-text">
+                  <span class="user-menu-name-row">
+                    <span class="user-menu-name">{{ displayName }}</span>
+                    <el-tag size="small" type="info">{{ roleLabel(auth.user?.role) }}</el-tag>
+                  </span>
+                  <span class="user-menu-account">{{ auth.user?.username }}@{{ auth.user?.domain }}</span>
+                </span>
+              </div>
               <el-dropdown-menu>
-                <el-dropdown-item disabled>
-                  {{ auth.user?.domain }} / {{ auth.user?.username }}
+                <el-dropdown-item @click="openPasswordDialog">
+                  <el-icon><Lock /></el-icon>
+                  修改密码
                 </el-dropdown-item>
-                <el-dropdown-item divided @click="openPasswordDialog">修改密码</el-dropdown-item>
                 <el-dropdown-item @click="handleLogout">
                   <el-icon><SwitchButton /></el-icon>
                   退出登录
@@ -847,7 +857,6 @@ async function handleLogout(): Promise<void> {
   padding: 0 14px;
   color: #fff;
   white-space: nowrap;
-  border-bottom: 1px solid rgb(255 255 255 / 8%);
   overflow: hidden;
 }
 
@@ -1034,7 +1043,6 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   background: var(--oc-surface);
-  box-shadow: var(--oc-shadow-header);
   position: relative;
   z-index: 2;
   flex-shrink: 0;
@@ -1055,7 +1063,6 @@ async function handleLogout(): Promise<void> {
 .user-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   cursor: pointer;
   color: var(--oc-text-1);
 }
@@ -1074,19 +1081,64 @@ async function handleLogout(): Promise<void> {
   flex-shrink: 0;
 }
 
+.avatar--lg {
+  width: 36px;
+  height: 36px;
+  font-size: 15px;
+}
+
+.user-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 180px;
+  padding: 10px 16px 12px;
+  border-bottom: 1px solid var(--oc-border);
+}
+
+.user-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.user-menu-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.user-menu-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--oc-text-1);
+  white-space: nowrap;
+}
+
+.user-menu-account {
+  font-size: 12px;
+  color: var(--oc-text-3);
+  white-space: nowrap;
+}
+
 .layout-content {
   padding: 0;
   overflow: auto;
   background: var(--oc-bg-page);
 }
 
-/* 已打开页面页签条外壳：箭头固定在两侧，中间为可横滚的页签区（原生滚动条隐藏） */
+/* 已打开页面页签条外壳：箭头固定在两侧，中间为可横滚的胶囊页签区（原生滚动条隐藏）。
+   页签条与 header 同为 surface 白底、无边线，两者连成一个整体工具区；整体与下方 body 的隔离靠页签条底部的一层阴影，
+   阴影须压在内容区背景之上，故本壳层需 positioned + z-index（header 同理）。 */
 .tabs-shell {
   display: flex;
-  align-items: stretch;
-  height: 28px;
+  align-items: center;
+  height: 36px;
   background: var(--oc-surface);
-  border-bottom: 1px solid var(--oc-border);
+  box-shadow: var(--oc-shadow-elevated);
+  position: relative;
+  z-index: 2;
   flex-shrink: 0;
 }
 
@@ -1095,9 +1147,12 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   justify-content: center;
   width: 26px;
+  height: 26px;
   flex-shrink: 0;
+  margin: 0 2px;
   padding: 0;
   border: 0;
+  border-radius: 999px;
   background: transparent;
   color: var(--oc-text-2);
   font-size: 12px;
@@ -1116,7 +1171,8 @@ async function handleLogout(): Promise<void> {
 
 .tabs-bar {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 4px;
   flex: 1;
   min-width: 0;
   padding: 0 8px;
@@ -1137,9 +1193,10 @@ async function handleLogout(): Promise<void> {
   flex: 0 1 auto;
   /* 收缩下限：窄于此值不再压标题，改为页签条横向滚动（含关闭按钮与左右间距约 46px） */
   min-width: 84px;
+  height: 26px;
   padding: 0 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: var(--oc-text-2);
   font-size: var(--oc-fs-sm);
@@ -1164,7 +1221,6 @@ async function handleLogout(): Promise<void> {
 
 .tab-item.is-active {
   background: var(--oc-primary-soft);
-  border-bottom-color: var(--oc-primary);
   color: var(--oc-primary-text);
   font-weight: 600;
 }
@@ -1175,7 +1231,7 @@ async function handleLogout(): Promise<void> {
   justify-content: center;
   width: 16px;
   height: 16px;
-  border-radius: var(--oc-radius-sm);
+  border-radius: 999px;
   font-size: 11px;
   color: var(--oc-text-3);
 }
@@ -1183,12 +1239,6 @@ async function handleLogout(): Promise<void> {
 .tab-close:hover {
   color: var(--oc-danger);
   background: var(--oc-danger-soft);
-}
-
-@media (max-width: 900px) {
-  .user-meta {
-    display: none;
-  }
 }
 
 @media (max-width: 767px) {
