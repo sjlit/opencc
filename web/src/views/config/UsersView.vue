@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'config-users' })
 import { computed, onMounted, reactive, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, EditPen, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
@@ -210,6 +213,11 @@ async function handleDelete(user: User): Promise<void> {
 }
 
 onMounted(() => {
+  void load()
+  void loadDeviceOptions()
+})
+
+useRefreshOnActivated(() => {
   void load()
   void loadDeviceOptions()
 })

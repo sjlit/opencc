@@ -1,4 +1,5 @@
 <script setup lang="ts">
+defineOptions({ name: 'realtime' })
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'

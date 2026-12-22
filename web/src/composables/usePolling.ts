@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 
 export interface PollingOptions {
   intervalMs: number
@@ -12,6 +12,8 @@ export interface PollingOptions {
  * intervalMs. Slow requests never overlap: the next timer starts only after
  * the previous run settles. Polling pauses while the tab is hidden and
  * resumes with an immediate refresh when it becomes visible again.
+ * Inside KeepAlive it also pauses on deactivation and refreshes immediately
+ * on reactivation, so cached pages do not poll in the background.
  */
 export function usePolling(
   task: () => Promise<void> | void,
@@ -23,6 +25,8 @@ export function usePolling(
   let disposed = false
   let inFlight = false
   let pending = false
+  // KeepAlive 停用期间为 true：期间所有调度/刷新均为无操作，重新激活时立即刷新。
+  let deactivated = false
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -45,7 +49,7 @@ export function usePolling(
 
   function schedule(): void {
     clearTimer()
-    if (disposed || !started || !isEnabled() || isHidden()) return
+    if (disposed || !started || deactivated || !isEnabled() || isHidden()) return
     timer = setTimeout(() => {
       timer = null
       void execute()
@@ -53,7 +57,7 @@ export function usePolling(
   }
 
   async function execute(): Promise<void> {
-    if (disposed || !started || !isEnabled() || isHidden()) return
+    if (disposed || !started || deactivated || !isEnabled() || isHidden()) return
     if (inFlight) {
       pending = true
       return
@@ -75,7 +79,7 @@ export function usePolling(
   }
 
   function refresh(): void {
-    if (disposed || !started || !isEnabled()) return
+    if (disposed || !started || deactivated || !isEnabled()) return
     clearTimer()
     if (inFlight) {
       pending = true
@@ -100,6 +104,19 @@ export function usePolling(
     if (!isEnabled() || isHidden()) return
     if (options.immediate === false) schedule()
     else void execute()
+  })
+
+  onDeactivated(() => {
+    deactivated = true
+    clearTimer()
+  })
+
+  onActivated(() => {
+    // 首次激活紧跟在 onMounted 之后，轮询已在运行，不重复刷新。
+    if (!deactivated) return
+    deactivated = false
+    if (!isEnabled() || isHidden()) return
+    refresh()
   })
 
   onBeforeUnmount(() => {

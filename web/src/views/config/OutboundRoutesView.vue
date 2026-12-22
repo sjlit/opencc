@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'config-outbound-routes' })
 import { computed, onMounted, reactive, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, EditPen, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
@@ -218,6 +221,11 @@ function callerIDModeLabel(mode?: string): string {
 }
 
 onMounted(() => {
+  void load()
+  void loadTrunks()
+})
+
+useRefreshOnActivated(() => {
   void load()
   void loadTrunks()
 })

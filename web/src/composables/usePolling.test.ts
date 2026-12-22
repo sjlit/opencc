@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 
 import { usePolling, type PollingOptions } from './usePolling'
 
@@ -134,6 +134,58 @@ describe('usePolling', () => {
     await vi.advanceTimersByTimeAsync(1000)
     await flushPromises()
     expect(task).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
+  })
+
+  it('pauses while deactivated in KeepAlive and refreshes on reactivation', async () => {
+    const task = vi.fn().mockResolvedValue(undefined)
+    const showFirst = ref(true)
+    const First = defineComponent({
+      name: 'first',
+      setup() {
+        usePolling(task, { intervalMs: 1000 })
+        return () => h('div', 'first')
+      },
+    })
+    const Second = defineComponent({
+      name: 'second',
+      setup() {
+        return () => h('div', 'second')
+      },
+    })
+    const Root = defineComponent({
+      setup() {
+        return () =>
+          h(KeepAlive, { include: ['first', 'second'] }, () => [
+            showFirst.value ? h(First, { key: 'first' }) : h(Second, { key: 'second' }),
+          ])
+      },
+    })
+    const wrapper = mount(Root)
+    await flushPromises()
+    expect(task).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(task).toHaveBeenCalledTimes(2)
+
+    // 切走（停用）：缓存实例不再轮询。
+    showFirst.value = false
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(task).toHaveBeenCalledTimes(2)
+
+    // 切回：立即刷新一次并恢复轮询。
+    showFirst.value = true
+    await nextTick()
+    await flushPromises()
+    expect(task).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(task).toHaveBeenCalledTimes(4)
 
     wrapper.unmount()
   })

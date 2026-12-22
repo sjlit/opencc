@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'flow-runs' })
 import { onMounted, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
@@ -109,6 +112,11 @@ function openRun(run: FlowRun): void {
 }
 
 onMounted(() => {
+  void load()
+  void fetchStats()
+})
+
+useRefreshOnActivated(() => {
   void load()
   void fetchStats()
 })

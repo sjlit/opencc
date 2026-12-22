@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'audit-logs' })
 import { onMounted, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
 
@@ -110,6 +113,8 @@ function statusTagType(status: number): 'success' | 'warning' | 'danger' {
 onMounted(() => {
   void fetchLogs()
 })
+
+useRefreshOnActivated(fetchLogs)
 </script>
 
 <template>

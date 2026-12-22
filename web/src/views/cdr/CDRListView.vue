@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'cdr-list' })
 import { onMounted, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
@@ -127,6 +130,9 @@ function openDetail(row: CDRCall): void {
 onMounted(() => {
   void fetchCalls()
 })
+
+// 保留筛选/分页，切回时刷新一次数据。
+useRefreshOnActivated(fetchCalls)
 </script>
 
 <template>

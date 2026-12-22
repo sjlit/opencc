@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'dashboard' })
 import { computed, onMounted, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 
@@ -116,6 +119,8 @@ async function handleReloadConfig(): Promise<void> {
 onMounted(() => {
   void loadAll()
 })
+
+useRefreshOnActivated(loadAll)
 </script>
 
 <template>

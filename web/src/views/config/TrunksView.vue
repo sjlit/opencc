@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'config-trunks' })
 import { onMounted, reactive, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, EditPen, Plus, Refresh, Search, View } from '@element-plus/icons-vue'
 
@@ -267,6 +270,8 @@ function registrationTagType(state: TrunkState): 'success' | 'info' | 'danger' {
 onMounted(() => {
   void load()
 })
+
+useRefreshOnActivated(load)
 </script>
 
 <template>

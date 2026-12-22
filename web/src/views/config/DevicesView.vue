@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'config-devices' })
 import { onMounted, reactive, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, EditPen, Plus, Refresh, Search } from '@element-plus/icons-vue'
 
@@ -209,6 +212,8 @@ function registrationTagType(device: DeviceConfig): 'success' | 'info' | 'warnin
 onMounted(() => {
   void load()
 })
+
+useRefreshOnActivated(load)
 </script>
 
 <template>

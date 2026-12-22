@@ -1,7 +1,12 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { nextPathAfterClose, useVisitedTabsStore, type VisitedTab } from './visitedTabs'
+import {
+  cachedNamesForTabs,
+  nextPathAfterClose,
+  useVisitedTabsStore,
+  type VisitedTab,
+} from './visitedTabs'
 
 const tabs: VisitedTab[] = [
   { fullPath: '/realtime', title: '实时总览', affix: true },
@@ -14,6 +19,31 @@ describe('visitedTabs helpers', () => {
     expect(nextPathAfterClose(tabs, '/config/users')).toBe('/cdr')
     expect(nextPathAfterClose(tabs, '/cdr')).toBe('/config/users')
     expect(nextPathAfterClose(tabs, '/realtime')).toBe('/config/users')
+  })
+})
+
+describe('cachedNamesForTabs', () => {
+  it('keeps only opened keep-alive route names, deduplicated', () => {
+    const named: VisitedTab[] = [
+      { fullPath: '/realtime', title: '实时总览', name: 'realtime', affix: true },
+      { fullPath: '/cdr', title: '通话记录', name: 'cdr-list' },
+      { fullPath: '/cdr?type=a', title: '通话记录', name: 'cdr-list' },
+      { fullPath: '/config/flows/1', title: '流程编辑', name: 'flow-edit' },
+      { fullPath: '/no-name', title: '无名页' },
+    ]
+    expect(cachedNamesForTabs(named, new Set(['realtime', 'cdr-list', 'flow-edit']))).toEqual([
+      'realtime',
+      'cdr-list',
+      'flow-edit',
+    ])
+    // flow-edit 声明不保活时不进入名单；页签关闭后名单随之收窄。
+    expect(cachedNamesForTabs(named, new Set(['realtime', 'cdr-list']))).toEqual([
+      'realtime',
+      'cdr-list',
+    ])
+    expect(cachedNamesForTabs(named.slice(0, 1), new Set(['realtime', 'cdr-list']))).toEqual([
+      'realtime',
+    ])
   })
 })
 

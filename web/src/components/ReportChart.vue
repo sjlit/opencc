@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { BarChart, LineChart } from 'echarts/charts'
 import {
@@ -56,6 +56,11 @@ onMounted(() => {
   } else {
     window.addEventListener('resize', handleResize)
   }
+})
+
+// KeepAlive 切回时容器刚重新挂载，尺寸可能与离页前不同，强制重排。
+onActivated(() => {
+  chart?.resize()
 })
 
 watch(

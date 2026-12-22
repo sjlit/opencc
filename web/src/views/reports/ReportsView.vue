@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'reports' })
 import { computed, onMounted, ref, watch } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import dayjs from 'dayjs'
 import { ElMessage } from 'element-plus'
 import { Download, Refresh, View } from '@element-plus/icons-vue'
@@ -336,6 +339,11 @@ watch([activeTab, interval, direction, queueName, agentUserId], () => {
 })
 
 onMounted(() => {
+  void loadDirectories()
+  void loadActiveTab()
+})
+
+useRefreshOnActivated(() => {
   void loadDirectories()
   void loadActiveTab()
 })

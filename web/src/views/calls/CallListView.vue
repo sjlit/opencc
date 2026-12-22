@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+defineOptions({ name: 'calls' })
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Phone, Refresh, View } from '@element-plus/icons-vue'
@@ -50,6 +59,9 @@ const hangupLoading = ref<Record<string, boolean>>({})
 
 let requestSeq = 0
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
+// KeepAlive 停用期间页签的实时事件 watcher 仍会触发，先置位暂停请求调度；
+// 激活后数据由轮询立即刷新（REST 兜底）或 WS store（实时模式）接管。
+let deactivated = false
 
 const liveCallsActive = computed(() => realtime.callsInitialized && realtime.connected)
 
@@ -169,7 +181,7 @@ function handleSizeChange(nextSize: number): void {
 }
 
 function scheduleRefresh(): void {
-  if (liveCallsActive.value) return
+  if (deactivated || liveCallsActive.value) return
   if (refreshTimer) clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => {
     refreshTimer = null
@@ -230,6 +242,21 @@ onMounted(() => {
   realtime.ensureSubscription(REALTIME_CHANNELS.calls.id, REALTIME_CHANNELS.calls.spec)
   void loadNodes()
   void fetchCalls()
+})
+
+onDeactivated(() => {
+  deactivated = true
+  if (refreshTimer) {
+    clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
+})
+
+onActivated(() => {
+  if (!deactivated) return
+  deactivated = false
+  // 不在此手动 fetchCalls：REST 兜底模式由 usePolling 激活时立即刷新，
+  // 实时模式列表直接来自 WS store，同时调用只会多发一次重复请求。
 })
 
 onBeforeUnmount(() => {

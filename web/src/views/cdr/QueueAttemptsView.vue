@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'cdr-queue-attempts' })
 import { onMounted, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
@@ -128,6 +131,8 @@ function openCall(row: CDRQueueAttempt): void {
 onMounted(() => {
   void fetchAttempts()
 })
+
+useRefreshOnActivated(fetchAttempts)
 </script>
 
 <template>

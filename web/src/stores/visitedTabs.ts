@@ -23,6 +23,23 @@ export function tabsAfterCloseAll(tabs: VisitedTab[]): VisitedTab[] {
   return tabs.filter((tab) => tab.affix)
 }
 
+/**
+ * 当前应纳入 KeepAlive include 的路由名：页签打开且路由声明了 keepAlive。
+ * 页签关闭后名字随之移出 include，Vue 会修剪对应缓存并卸载实例。
+ */
+export function cachedNamesForTabs(
+  tabs: VisitedTab[],
+  keepAliveNames: ReadonlySet<string>,
+): string[] {
+  const names: string[] = []
+  for (const tab of tabs) {
+    if (tab.name && keepAliveNames.has(tab.name) && !names.includes(tab.name)) {
+      names.push(tab.name)
+    }
+  }
+  return names
+}
+
 export const useVisitedTabsStore = defineStore('visitedTabs', {
   state: () => ({
     tabs: [] as VisitedTab[],

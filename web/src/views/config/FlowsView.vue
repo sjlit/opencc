@@ -1,5 +1,8 @@
 <script setup lang="ts">
+defineOptions({ name: 'flows' })
 import { onMounted, reactive, ref } from 'vue'
+
+import { useRefreshOnActivated } from '@/composables/useRefreshOnActivated'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -109,6 +112,8 @@ function openEdit(flow: FlowSummary): void {
 onMounted(() => {
   void load()
 })
+
+useRefreshOnActivated(load)
 </script>
 
 <template>

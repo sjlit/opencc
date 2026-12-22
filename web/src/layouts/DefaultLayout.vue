@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, type FormInstance, type MenuInstance, type FormRules } from 'element-plus'
+import {
+  ElMain,
+  ElMessage,
+  ElMessageBox,
+  type FormInstance,
+  type FormRules,
+  type MenuInstance,
+} from 'element-plus'
 import { ArrowLeft, ArrowRight, Check, Close, Monitor, Moon, Sunny, SwitchButton } from '@element-plus/icons-vue'
 
 import ConfigReloadBanner from '@/components/ConfigReloadBanner.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useThemeStore } from '@/stores/theme'
-import { useVisitedTabsStore, type VisitedTab } from '@/stores/visitedTabs'
+import { cachedNamesForTabs, useVisitedTabsStore, type VisitedTab } from '@/stores/visitedTabs'
 import { formatDateTime, roleLabel } from '@/utils/format'
 import type { ThemeMode } from '@/utils/theme'
 import { activeMenuGroupKey, menuEntries, visibleMenuGroups } from './menu'
@@ -20,8 +27,29 @@ const realtime = useRealtimeStore()
 const theme = useThemeStore()
 const visitedTabs = useVisitedTabsStore()
 
-/** 页签刷新计数：右键「刷新」时递增，迫使 router-view 按新 key 重挂载。 */
+/** 页签刷新计数：右键「刷新」时递增，迫使 router-view 按新 key 重挂载（保活页同时短暂移出 include 清理旧实例）。 */
 const refreshKeys = reactive<Record<string, number>>({})
+
+/** 路由表中声明 keepAlive 的路由名集合（KeepAlive include 按此过滤）。 */
+const keepAliveRouteNames = computed<ReadonlySet<string>>(
+  () =>
+    new Set(
+      router
+        .getRoutes()
+        .filter((item) => item.meta.keepAlive && item.name)
+        .map((item) => String(item.name)),
+    ),
+)
+
+/** 临时移出 KeepAlive include 的路由名：右键刷新时用，移出即修剪缓存、卸载实例。 */
+const suppressCacheNames = ref<string[]>([])
+
+/** 当前打开页签中应保活的路由名；关闭页签时名字移出，缓存随之被修剪。 */
+const cachedViews = computed(() =>
+  cachedNamesForTabs(visitedTabs.tabs, keepAliveRouteNames.value).filter(
+    (name) => !suppressCacheNames.value.includes(name),
+  ),
+)
 
 const affixTab = computed<VisitedTab>(() =>
   auth.canOperate
@@ -96,11 +124,29 @@ function closeTab(tab: VisitedTab): void {
   if (tab.affix) return
   const wasActive = route.fullPath === tab.fullPath
   const next = visitedTabs.closeTab(tab.fullPath)
+  pruneScrollPositions([tab])
   if (wasActive) void router.push(next ?? affixTab.value.fullPath)
 }
 
-function refreshTab(tab: VisitedTab): void {
+async function refreshTab(tab: VisitedTab): Promise<void> {
+  const name = tab.name
+  // 递增 refreshKeys 使组件 key 变化：保活页据此新建实例，非保活页直接重挂载。
   refreshKeys[tab.fullPath] = (refreshKeys[tab.fullPath] ?? 0) + 1
+  // 刷新后回到全新状态：清掉该页保存的滚动位置；正在浏览该页时直接回顶部。
+  pruneScrollPositions([tab], true)
+  if (route.fullPath === tab.fullPath) scrollContentToTop()
+  if (name && keepAliveRouteNames.value.has(name)) {
+    // 仅移出 include 只会修剪已停用的缓存实例（激活中的当前实例不会被卸载），
+    // 故先靠新 key 换实例形成停用旧实例，再短暂移出 include 清掉该旧缓存。
+    if (!suppressCacheNames.value.includes(name)) {
+      suppressCacheNames.value = [...suppressCacheNames.value, name]
+    }
+    activateTab(tab)
+    await nextTick()
+    await nextTick()
+    suppressCacheNames.value = suppressCacheNames.value.filter((item) => item !== name)
+    return
+  }
   activateTab(tab)
 }
 
@@ -108,17 +154,162 @@ function handleTabCommand(command: { action: string; path: string }): void {
   const tab = visitedTabs.tabs.find((item) => item.fullPath === command.path)
   if (!tab) return
   if (command.action === 'refresh') {
-    refreshTab(tab)
+    void refreshTab(tab)
   } else if (command.action === 'close') {
     closeTab(tab)
   } else if (command.action === 'closeOthers') {
+    const removed = visitedTabs.tabs.filter((item) => !item.affix && item.fullPath !== tab.fullPath)
     visitedTabs.closeOthers(tab.fullPath)
+    pruneScrollPositions(removed)
     activateTab(tab)
   } else if (command.action === 'closeAll') {
+    const removed = visitedTabs.tabs.filter((item) => !item.affix)
     const next = visitedTabs.closeAll()
+    pruneScrollPositions(removed)
     void router.push(next ?? affixTab.value.fullPath)
   }
 }
+
+/* ---- 内容区滚动位置（按路由名，保活页切回时恢复） ---- */
+// el-main 的 ref 是组件实例而非 DOM 元素，必须取其 $el（<main>）读写 scrollTop。
+const contentRef = ref<InstanceType<typeof ElMain>>()
+const scrollPositions = reactive<Record<string, number>>({})
+
+function contentScrollEl(): HTMLElement | undefined {
+  const el = contentRef.value?.$el
+  return el instanceof HTMLElement ? el : undefined
+}
+
+function currentRouteName(): string {
+  return typeof route.name === 'string' ? route.name : ''
+}
+
+function onContentScroll(): void {
+  const name = currentRouteName()
+  const el = contentScrollEl()
+  if (name && el) scrollPositions[name] = el.scrollTop
+}
+
+function restoreContentScroll(): void {
+  const el = contentScrollEl()
+  if (!el) return
+  const name = currentRouteName()
+  el.scrollTop = name && keepAliveRouteNames.value.has(name) ? (scrollPositions[name] ?? 0) : 0
+}
+
+/**
+ * 页签关闭/刷新后清掉被移除页签保存的滚动位置，使重新打开回到顶部。
+ * 同名路由仍有页签打开时保留（其滚动位置仍有效）。
+ */
+function pruneScrollPositions(removedTabs: VisitedTab[], force = false): void {
+  for (const tab of removedTabs) {
+    if (!tab.name) continue
+    // force=true 为页签刷新：页签仍在也要清；关闭路径则在页签已移除后调用。
+    if (force || !visitedTabs.tabs.some((item) => item.name === tab.name)) {
+      delete scrollPositions[tab.name]
+    }
+  }
+}
+
+function scrollContentToTop(): void {
+  const el = contentScrollEl()
+  if (el) el.scrollTop = 0
+}
+
+/* ---- 页签条溢出：隐藏原生滚动条，箭头 + 自动滚入 + 滚轮横移 ---- */
+const tabsBarRef = ref<HTMLElement>()
+const tabsOverflow = ref(false)
+const canScrollTabsLeft = ref(false)
+const canScrollTabsRight = ref(false)
+let tabsResizeObserver: ResizeObserver | null = null
+
+function updateTabsScrollState(): void {
+  const el = tabsBarRef.value
+  if (!el) {
+    tabsOverflow.value = false
+    canScrollTabsLeft.value = false
+    canScrollTabsRight.value = false
+    return
+  }
+  tabsOverflow.value = el.scrollWidth > el.clientWidth + 1
+  canScrollTabsLeft.value = el.scrollLeft > 0
+  canScrollTabsRight.value = el.scrollLeft < el.scrollWidth - el.clientWidth - 1
+}
+
+function scrollTabsBy(direction: -1 | 1): void {
+  const el = tabsBarRef.value
+  if (!el) return
+  el.scrollBy({ left: direction * el.clientWidth * 0.8 })
+}
+
+/** 把激活页签滚到可见（容器内计算，避免 scrollIntoView 连带滚动外层内容区）。 */
+function scrollActiveTabIntoView(): void {
+  const el = tabsBarRef.value
+  const active = el?.querySelector<HTMLElement>('.tab-item.is-active')
+  if (!el || !active) return
+  const barRect = el.getBoundingClientRect()
+  const activeRect = active.getBoundingClientRect()
+  if (activeRect.left < barRect.left) {
+    el.scrollLeft -= barRect.left - activeRect.left + 8
+  } else if (activeRect.right > barRect.right) {
+    el.scrollLeft += activeRect.right - barRect.right + 8
+  }
+}
+
+function onTabsWheel(event: WheelEvent): void {
+  const el = tabsBarRef.value
+  if (!el || !tabsOverflow.value) return
+  const delta = Math.abs(event.deltaY) > Math.abs(event.deltaX) ? event.deltaY : event.deltaX
+  if (!delta) return
+  const step = event.deltaMode === 1 ? delta * 16 : delta
+  const maxLeft = el.scrollWidth - el.clientWidth
+  const next = Math.min(maxLeft, Math.max(0, el.scrollLeft + step))
+  if (next === el.scrollLeft) return
+  event.preventDefault()
+  el.scrollLeft = next
+}
+
+onMounted(() => {
+  const el = tabsBarRef.value
+  if (!el) return
+  // 非 passive：溢出消费纵向滚轮时阻止外层页面滚动；触控板横向手势走原生。
+  el.addEventListener('wheel', onTabsWheel, { passive: false })
+  if (typeof ResizeObserver !== 'undefined') {
+    // 箭头出现/消失会改变页签区宽度，尺寸变化后顺带把激活页签滚回可见。
+    tabsResizeObserver = new ResizeObserver(() => {
+      updateTabsScrollState()
+      scrollActiveTabIntoView()
+    })
+    tabsResizeObserver.observe(el)
+  }
+  updateTabsScrollState()
+})
+
+onBeforeUnmount(() => {
+  tabsBarRef.value?.removeEventListener('wheel', onTabsWheel)
+  tabsResizeObserver?.disconnect()
+  tabsResizeObserver = null
+})
+
+watch(
+  () => route.fullPath,
+  async () => {
+    await nextTick()
+    restoreContentScroll()
+    scrollActiveTabIntoView()
+    updateTabsScrollState()
+  },
+)
+
+watch(
+  () => visitedTabs.tabs.length,
+  () => {
+    void nextTick(() => {
+      updateTabsScrollState()
+      scrollActiveTabIntoView()
+    })
+  },
+)
 
 const activeMenu = computed(() => route.meta.menu ?? route.path)
 const visibleGroups = computed(() => visibleMenuGroups(auth.user?.role))
@@ -347,6 +538,7 @@ async function handleLogout(): Promise<void> {
     return
   }
   await realtime.stop()
+  for (const key of Object.keys(scrollPositions)) delete scrollPositions[key]
   visitedTabs.reset()
   await auth.logout()
   await router.replace({ name: 'login' })
@@ -489,46 +681,73 @@ async function handleLogout(): Promise<void> {
         </div>
       </el-header>
 
-      <nav class="tabs-bar" aria-label="已打开页面">
-        <el-dropdown
-          v-for="tab in visitedTabs.tabs"
-          :key="tab.fullPath"
-          trigger="contextmenu"
-          @command="handleTabCommand"
+      <div class="tabs-shell">
+        <button
+          v-if="tabsOverflow"
+          type="button"
+          class="tab-arrow"
+          :disabled="!canScrollTabsLeft"
+          aria-label="向左滚动页签"
+          @click="scrollTabsBy(-1)"
         >
-          <button
-            type="button"
-            class="tab-item"
-            :class="{ 'is-active': route.fullPath === tab.fullPath }"
-            :aria-current="route.fullPath === tab.fullPath ? 'page' : undefined"
-            title="右键可刷新/关闭页签"
-            @click="activateTab(tab)"
+          <el-icon><ArrowLeft /></el-icon>
+        </button>
+        <nav
+          ref="tabsBarRef"
+          class="tabs-bar"
+          aria-label="已打开页面"
+          @scroll.passive="updateTabsScrollState"
+        >
+          <el-dropdown
+            v-for="tab in visitedTabs.tabs"
+            :key="tab.fullPath"
+            trigger="contextmenu"
+            @command="handleTabCommand"
           >
-            <span class="tab-title">{{ tab.title }}</span>
-            <span
-              v-if="!tab.affix"
-              class="tab-close"
-              :aria-label="`关闭${tab.title}`"
-              role="button"
-              @click.stop="closeTab(tab)"
+            <button
+              type="button"
+              class="tab-item"
+              :class="{ 'is-active': route.fullPath === tab.fullPath }"
+              :aria-current="route.fullPath === tab.fullPath ? 'page' : undefined"
+              :title="tab.title"
+              @click="activateTab(tab)"
             >
-              <el-icon><Close /></el-icon>
-            </span>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item :command="{ action: 'refresh', path: tab.fullPath }">刷新</el-dropdown-item>
-              <el-dropdown-item :command="{ action: 'close', path: tab.fullPath }" :disabled="tab.affix">
-                关闭
-              </el-dropdown-item>
-              <el-dropdown-item :command="{ action: 'closeOthers', path: tab.fullPath }">关闭其他</el-dropdown-item>
-              <el-dropdown-item :command="{ action: 'closeAll', path: tab.fullPath }">关闭全部</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </nav>
+              <span class="tab-title">{{ tab.title }}</span>
+              <span
+                v-if="!tab.affix"
+                class="tab-close"
+                :aria-label="`关闭${tab.title}`"
+                role="button"
+                @click.stop="closeTab(tab)"
+              >
+                <el-icon><Close /></el-icon>
+              </span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item :command="{ action: 'refresh', path: tab.fullPath }">刷新</el-dropdown-item>
+                <el-dropdown-item :command="{ action: 'close', path: tab.fullPath }" :disabled="tab.affix">
+                  关闭
+                </el-dropdown-item>
+                <el-dropdown-item :command="{ action: 'closeOthers', path: tab.fullPath }">关闭其他</el-dropdown-item>
+                <el-dropdown-item :command="{ action: 'closeAll', path: tab.fullPath }">关闭全部</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </nav>
+        <button
+          v-if="tabsOverflow"
+          type="button"
+          class="tab-arrow"
+          :disabled="!canScrollTabsRight"
+          aria-label="向右滚动页签"
+          @click="scrollTabsBy(1)"
+        >
+          <el-icon><ArrowRight /></el-icon>
+        </button>
+      </div>
 
-      <el-main class="layout-content">
+      <el-main ref="contentRef" class="layout-content" @scroll.passive="onContentScroll">
         <el-alert
           v-if="auth.canOperate && realtime.status === 'reconnecting'"
           title="实时连接已断开，正在自动重连；当前页面数据可能不是最新。"
@@ -547,7 +766,14 @@ async function handleLogout(): Promise<void> {
         />
         <ConfigReloadBanner />
         <router-view v-slot="{ Component, route: viewRoute }">
+          <KeepAlive v-if="viewRoute.meta.keepAlive" :include="cachedViews">
+            <component
+              :is="Component"
+              :key="`${viewRoute.fullPath}#${refreshKeys[viewRoute.fullPath] ?? 0}`"
+            />
+          </KeepAlive>
           <component
+            v-else
             :is="Component"
             :key="`${viewRoute.fullPath}#${refreshKeys[viewRoute.fullPath] ?? 0}`"
           />
@@ -854,24 +1080,63 @@ async function handleLogout(): Promise<void> {
   background: var(--oc-bg-page);
 }
 
-/* 已打开页面页签条：激活页签浅蓝底 + 底部蓝线，其余为灰字 */
-.tabs-bar {
+/* 已打开页面页签条外壳：箭头固定在两侧，中间为可横滚的页签区（原生滚动条隐藏） */
+.tabs-shell {
   display: flex;
   align-items: stretch;
   height: 28px;
-  padding: 0 8px;
   background: var(--oc-surface);
   border-bottom: 1px solid var(--oc-border);
+  flex-shrink: 0;
+}
+
+.tab-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--oc-text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tab-arrow:hover:not(:disabled) {
+  background: var(--oc-surface-hover);
+  color: var(--oc-text-1);
+}
+
+.tab-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tabs-bar {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  flex-shrink: 0;
-  scrollbar-width: thin;
+  /* 隐藏原生滚动条（避免占用高度/各 OS 样式不一），溢出时靠箭头与滚轮横移 */
+  scrollbar-width: none;
+}
+
+.tabs-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .tab-item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
+  /* 收缩下限：窄于此值不再压标题，改为页签条横向滚动（含关闭按钮与左右间距约 46px） */
+  min-width: 84px;
   padding: 0 12px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -881,6 +1146,15 @@ async function handleLogout(): Promise<void> {
   font-family: inherit;
   white-space: nowrap;
   cursor: pointer;
+}
+
+/* 页签多时标题截断省略，先收缩页签再触发横向滚动 */
+.tab-title {
+  max-width: 140px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tab-item:hover {

@@ -9,6 +9,8 @@ declare module 'vue-router' {
     roles?: string[]
     public?: boolean
     menu?: string
+    /** true 时页面进入 KeepAlive 缓存（按路由名纳入 include），切页签不销毁。 */
+    keepAlive?: boolean
   }
 }
 
@@ -30,25 +32,25 @@ const router = createRouter({
           path: 'realtime',
           name: 'realtime',
           component: () => import('@/views/realtime/RealtimeOverviewView.vue'),
-          meta: { title: '实时总览', roles: ['admin', 'supervisor'] },
+          meta: { title: '实时总览', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'agents',
           name: 'agents',
           component: () => import('@/views/agents/AgentsMonitorView.vue'),
-          meta: { title: '坐席监控', roles: ['admin', 'supervisor'] },
+          meta: { title: '坐席监控', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'queues',
           name: 'queues',
           component: () => import('@/views/queues/QueueMonitorView.vue'),
-          meta: { title: '排队电话', roles: ['admin', 'supervisor'] },
+          meta: { title: '排队电话', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'calls',
           name: 'calls',
           component: () => import('@/views/calls/CallListView.vue'),
-          meta: { title: '通话', roles: ['admin', 'supervisor'] },
+          meta: { title: '通话', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'calls/:node/:callId',
@@ -60,19 +62,19 @@ const router = createRouter({
           path: 'monitors',
           name: 'monitors',
           component: () => import('@/views/monitors/MonitorsView.vue'),
-          meta: { title: '监听会话', roles: ['admin', 'supervisor'] },
+          meta: { title: '监听会话', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'cdr',
           name: 'cdr-list',
           component: () => import('@/views/cdr/CDRListView.vue'),
-          meta: { title: '通话记录', roles: ['admin', 'supervisor'] },
+          meta: { title: '通话记录', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'cdr/queue-attempts',
           name: 'cdr-queue-attempts',
           component: () => import('@/views/cdr/QueueAttemptsView.vue'),
-          meta: { title: '排队记录', roles: ['admin', 'supervisor'] },
+          meta: { title: '排队记录', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'cdr/:node/:callId',
@@ -84,7 +86,7 @@ const router = createRouter({
           path: 'flow-runs',
           name: 'flow-runs',
           component: () => import('@/views/flow-runs/FlowRunsView.vue'),
-          meta: { title: '流程运行', roles: ['admin', 'supervisor'] },
+          meta: { title: '流程运行', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'flow-runs/:runId',
@@ -96,49 +98,49 @@ const router = createRouter({
           path: 'reports',
           name: 'reports',
           component: () => import('@/views/reports/ReportsView.vue'),
-          meta: { title: '运营报表', roles: ['admin', 'supervisor'] },
+          meta: { title: '运营报表', roles: ['admin', 'supervisor'], keepAlive: true },
         },
         {
           path: 'config/users',
           name: 'config-users',
           component: () => import('@/views/config/UsersView.vue'),
-          meta: { title: '用户管理', roles: ['admin'] },
+          meta: { title: '用户管理', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/devices',
           name: 'config-devices',
           component: () => import('@/views/config/DevicesView.vue'),
-          meta: { title: '设备管理', roles: ['admin'] },
+          meta: { title: '设备管理', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/queues',
           name: 'config-queues',
           component: () => import('@/views/config/QueuesView.vue'),
-          meta: { title: '队列管理', roles: ['admin'] },
+          meta: { title: '队列管理', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/trunks',
           name: 'config-trunks',
           component: () => import('@/views/config/TrunksView.vue'),
-          meta: { title: 'Trunk 管理', roles: ['admin'] },
+          meta: { title: 'Trunk 管理', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/inbound-routes',
           name: 'config-inbound-routes',
           component: () => import('@/views/config/InboundRoutesView.vue'),
-          meta: { title: '呼入路由', roles: ['admin'] },
+          meta: { title: '呼入路由', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/outbound-routes',
           name: 'config-outbound-routes',
           component: () => import('@/views/config/OutboundRoutesView.vue'),
-          meta: { title: '呼出路由', roles: ['admin'] },
+          meta: { title: '呼出路由', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/flows',
           name: 'flows',
           component: () => import('@/views/config/FlowsView.vue'),
-          meta: { title: '流程管理', roles: ['admin'] },
+          meta: { title: '流程管理', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'config/flows/:flowId',
@@ -150,13 +152,13 @@ const router = createRouter({
           path: 'audit-logs',
           name: 'audit-logs',
           component: () => import('@/views/audit/AuditLogsView.vue'),
-          meta: { title: '审计日志', roles: ['admin'] },
+          meta: { title: '审计日志', roles: ['admin'], keepAlive: true },
         },
         {
           path: 'dashboard',
           name: 'dashboard',
           component: () => import('@/views/dashboard/DashboardView.vue'),
-          meta: { title: '系统状态' },
+          meta: { title: '系统状态', keepAlive: true },
         },
       ],
     },
