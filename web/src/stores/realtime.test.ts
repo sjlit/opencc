@@ -143,6 +143,44 @@ describe('realtime store', () => {
     expect(store.agentList).toEqual([])
   })
 
+  it('resets live collections on disconnect/reconnect until a fresh snapshot arrives', () => {
+    const store = useRealtimeStore()
+    store.ensureSubscription('agents-live', {
+      types: ['device.state.changed'],
+      intervalMs: 1000,
+    })
+    store.start()
+    const client = connect(store)
+    client.options.onFrame({
+      op: 'snapshot',
+      id: 'agents-live',
+      type: 'device.state.changed',
+      revision: 5,
+      data: [agent(1, 'available')],
+    })
+    expect(store.agentsInitialized).toBe(true)
+    expect(store.agentList).toHaveLength(1)
+
+    client.options.onStatus?.('reconnecting')
+    expect(store.agentsInitialized).toBe(false)
+    expect(store.agentList).toEqual([])
+
+    client.options.onStatus?.('connected')
+    client.options.onOpen?.()
+    expect(store.agentsInitialized).toBe(false)
+    expect(store.agentList).toEqual([])
+
+    client.options.onFrame({
+      op: 'snapshot',
+      id: 'agents-live',
+      type: 'device.state.changed',
+      revision: 1,
+      data: [agent(2, 'paused')],
+    })
+    expect(store.agentsInitialized).toBe(true)
+    expect(store.agentList.map((item) => item.user_id)).toEqual([2])
+  })
+
   it('tracks refcounted subscriptions and resends them on reconnect', () => {
     const store = useRealtimeStore()
     const spec = { types: ['queue.waiting.changed'], filter: { queue_names: ['support'] }, intervalMs: 1000 }

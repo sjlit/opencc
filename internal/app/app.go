@@ -15,7 +15,6 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/httpapi"
@@ -52,11 +51,10 @@ type App struct {
 	gatewayReloader    *GatewayReloader
 	api                *httpapi.Server
 	auth               *auth.Service
-	eventBroker        *events.MemoryBroker
-	agentWatcher       *source.AgentStateWatcher
-	queueWatcher       *source.QueueWaitingWatcher
-	callWatcher        *source.CallStateWatcher
-	monitorWatcher     *source.MonitorStateWatcher
+	callStateProjector *source.CallStateProjector
+	agentProjector     *source.AgentStateProjector
+	waitingProjector   *source.QueueWaitingProjector
+	monitorProjector   *source.MonitorStateProjector
 	pushHub            *push.Hub
 	pushTickets        *push.TicketStore
 	recovery           *nodeRecovery
@@ -160,8 +158,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
 	})
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
-	eventBroker := events.NewMemoryBroker(8192)
-	callEventSink := source.NewCallEventSink(eventBroker, logger)
+	pushHub := push.NewHub(push.HubOptions{
+		Logger: logger,
+		ValidateSession: func(ctx context.Context, sessionID string) bool {
+			return authService.ValidateSessionID(ctx, sessionID)
+		},
+	})
+	callEventSink := source.NewCallEventSink(pushHub, logger)
+	callStateProjector := source.NewCallStateProjector(pushHub, logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
 		Repository: cdrStore,
 		Channels:   nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
@@ -204,7 +208,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
 		DefaultDomain:      cfg.Telephony.DefaultDomain,
-		Sink:               newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink),
+		Sink:               newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink, callStateProjector),
 		ForceHangup:        forceHangup,
 	})
 	edgeConfig := telephony.EdgeConfig{
@@ -226,7 +230,15 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	calls.Devices().SetRequireRegistration(requireRegistration)
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
-	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger, telephony.WithMonitorEdge(edgeConfig))
+	var monitorStateChanged func(domain string)
+	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger,
+		telephony.WithMonitorEdge(edgeConfig),
+		telephony.WithMonitorStateChange(func(domain string) {
+			if monitorStateChanged != nil {
+				monitorStateChanged(domain)
+			}
+		}),
+	)
 	recordingMetaWriter := newRecordingMetaWriter(st, cfg.Recording.Root, logger)
 	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
 		Enabled: cfg.Recording.Enabled,
@@ -247,18 +259,23 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		},
 	})
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
+	var waitingStateChanged func(domain string)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueProvider(st.Queues()),
 		acd.WithQueueMedia(queueMedia),
 		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
-		acd.WithAssignmentSink(source.NewAssignedSink(eventBroker, logger)),
+		acd.WithAssignmentSink(source.NewAssignedSink(pushHub, logger)),
+		acd.WithWaitingChangeSink(waitingChangeSinkFunc(func(domain string) {
+			if waitingStateChanged != nil {
+				waitingStateChanged(domain)
+			}
+		})),
 		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
 	// Queue definitions live only in ACD memory: seed them from the startup
 	// snapshot (already loaded above). Enqueue never reads the provider.
 	if snap := snapshots.Current(); snap != nil {
 		if err := acdMgr.ReloadAll(ctx, snap.QueueDefinitions(), snap.Generation); err != nil {
-			_ = eventBroker.Close()
 			return nil, fmt.Errorf("seed acd queues: %w", err)
 		}
 	}
@@ -304,85 +321,68 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		AgentHistoryRetention: cfg.Reports.AgentStateRetention.Duration,
 		AgentHistoryInterval:  cfg.Reports.AgentStatePurgeInterval.Duration,
 	})
-	agentWatcher := source.NewAgentStateWatcher(source.AgentStateWatcherOptions{
-		Domains:   eventDomains,
-		Views:     calls.Devices(),
-		Users:     st.Users(),
-		Publisher: eventBroker,
-		Logger:    logger,
+	agentProjector := source.NewAgentStateProjector(source.AgentStateProjectorOptions{
+		Domains: eventDomains,
+		Views:   calls.Devices(),
+		Users:   st.Users(),
+		Sink:    pushHub,
+		Logger:  logger,
 	})
-	agentWatcher.Init(ctx)
-	queueWatcher := source.NewQueueWaitingWatcher(source.QueueWaitingWatcherOptions{
-		Domains:   eventDomains,
-		Source:    acdMgr,
-		Publisher: eventBroker,
-		Logger:    logger,
+	agentProjector.Init(ctx)
+	waitingProjector := source.NewQueueWaitingProjector(source.QueueWaitingProjectorOptions{
+		Domains: eventDomains,
+		Source:  acdMgr,
+		Sink:    pushHub,
+		Logger:  logger,
 	})
-	queueWatcher.Init(ctx)
-	callWatcher := source.NewCallStateWatcher(source.CallStateWatcherOptions{
-		Domains:   eventDomains,
-		Source:    calls,
-		Publisher: eventBroker,
-		Logger:    logger,
+	waitingProjector.Init(ctx)
+	monitorProjector := source.NewMonitorStateProjector(source.MonitorStateProjectorOptions{
+		Domains: eventDomains,
+		Source:  monitors,
+		Sink:    pushHub,
+		Logger:  logger,
 	})
-	callWatcher.Init(ctx)
-	monitorWatcher := source.NewMonitorStateWatcher(source.MonitorStateWatcherOptions{
-		Domains:   eventDomains,
-		Source:    monitors,
-		Publisher: eventBroker,
-		Logger:    logger,
-	})
-	monitorWatcher.Init(ctx)
-	pushHub := push.NewHub(push.HubOptions{
-		Broker: eventBroker,
-		Logger: logger,
-	})
-	pushHub.RegisterSnapshot(events.TypeDeviceState, agentSnapshotProvider{watcher: agentWatcher})
-	pushHub.RegisterSnapshot(events.TypeQueueWaiting, queueWaitingSnapshotProvider{watcher: queueWatcher})
-	pushHub.RegisterSnapshot(events.TypeCallState, push.SnapshotProviderFunc(func(_ context.Context, domain, _ string, filter events.Filter) (push.Snapshot, error) {
-		items, revision := callWatcher.Snapshot(domain, filter)
-		return push.Snapshot{Items: items, Revision: revision}, nil
-	}))
-	pushHub.RegisterSnapshot(events.TypeMonitorState, push.SnapshotProviderFunc(func(_ context.Context, domain, _ string, filter events.Filter) (push.Snapshot, error) {
-		items, revision := monitorWatcher.Snapshot(domain, filter)
-		return push.Snapshot{Items: items, Revision: revision}, nil
-	}))
+	monitorProjector.Init(ctx)
+	calls.SetStateChangedHandler(agentProjector.NotifyRuntimeChanged)
+	waitingStateChanged = waitingProjector.NotifyWaitingChanged
+	monitorStateChanged = monitorProjector.NotifyStateChanged
 	pushTickets := push.NewTicketStore(30 * time.Second)
 	recovery := newNodeRecovery(cfg, logger, nodes, calls, acdMgr)
 	api := httpapi.New(httpapi.Deps{
-		Config:          cfg,
-		Logger:          logger,
-		Nodes:           nodes,
-		Calls:           calls,
-		Service:         control,
-		DeviceControl:   control,
-		Monitors:        monitors,
-		Queues:          st.Queues(),
-		ACD:             acdMgr,
-		QueueStates:     acdMgr,
-		QueueWaiting:    acdMgr,
-		Devices:         st.Devices(),
-		CDR:             cdrStore,
-		Flows:           st.Flows(),
-		FlowRuns:        st.FlowRuns(),
-		FSXML:           fsxml.NewFullProvider(snapshots, snapshots, snapshots, snapshots),
-		ConfigSnapshot:  snapshots,
-		GatewayReloader: gatewayReloader,
-		InboundRoutes:   st.InboundRoutes(),
-		Trunks:          st.Trunks(),
-		OutboundRoutes:  st.OutboundRoutes(),
-		Store:           st,
-		Auth:            authService,
-		Users:           st.Users(),
-		Audit:           st.AuditLogs(),
-		Push:            pushHub,
-		Tickets:         pushTickets,
-		Console:         webassets.Assets(),
-		Recordings:      st.Recordings(),
-		Retention:       retentionMgr,
-		ReportService:   reportService,
-		NodeReady:       recovery.AllReady,
-		NodeState:       recovery.NodeState,
+		Config:            cfg,
+		Logger:            logger,
+		Nodes:             nodes,
+		Calls:             calls,
+		Service:           control,
+		DeviceControl:     control,
+		Monitors:          monitors,
+		Queues:            st.Queues(),
+		ACD:               acdMgr,
+		QueueStates:       acdMgr,
+		QueueWaiting:      acdMgr,
+		Devices:           st.Devices(),
+		CDR:               cdrStore,
+		Flows:             st.Flows(),
+		FlowRuns:          st.FlowRuns(),
+		FSXML:             fsxml.NewFullProvider(snapshots, snapshots, snapshots, snapshots),
+		ConfigSnapshot:    snapshots,
+		GatewayReloader:   gatewayReloader,
+		InboundRoutes:     st.InboundRoutes(),
+		Trunks:            st.Trunks(),
+		OutboundRoutes:    st.OutboundRoutes(),
+		Store:             st,
+		Auth:              authService,
+		Users:             st.Users(),
+		Audit:             st.AuditLogs(),
+		Push:              pushHub,
+		Tickets:           pushTickets,
+		DirectoryNotifier: agentProjector,
+		Console:           webassets.Assets(),
+		Recordings:        st.Recordings(),
+		Retention:         retentionMgr,
+		ReportService:     reportService,
+		NodeReady:         recovery.AllReady,
+		NodeState:         recovery.NodeState,
 	})
 
 	app := &App{
@@ -408,11 +408,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		gatewayReloader:    gatewayReloader,
 		api:                api,
 		auth:               authService,
-		eventBroker:        eventBroker,
-		agentWatcher:       agentWatcher,
-		queueWatcher:       queueWatcher,
-		callWatcher:        callWatcher,
-		monitorWatcher:     monitorWatcher,
+		callStateProjector: callStateProjector,
+		agentProjector:     agentProjector,
+		waitingProjector:   waitingProjector,
+		monitorProjector:   monitorProjector,
 		pushHub:            pushHub,
 		pushTickets:        pushTickets,
 		recovery:           recovery,
@@ -466,21 +465,21 @@ func (a *App) Run(ctx context.Context) error {
 			return fmt.Errorf("start push hub: %w", err)
 		}
 	}
-	if a.agentWatcher != nil {
-		watcher := a.agentWatcher
-		a.runLoop(func() { watcher.Run(runCtx) })
+	if a.callStateProjector != nil {
+		projector := a.callStateProjector
+		a.runLoop(func() { projector.Run(runCtx) })
 	}
-	if a.queueWatcher != nil {
-		watcher := a.queueWatcher
-		a.runLoop(func() { watcher.Run(runCtx) })
+	if a.agentProjector != nil {
+		projector := a.agentProjector
+		a.runLoop(func() { projector.Run(runCtx) })
 	}
-	if a.callWatcher != nil {
-		watcher := a.callWatcher
-		a.runLoop(func() { watcher.Run(runCtx) })
+	if a.waitingProjector != nil {
+		projector := a.waitingProjector
+		a.runLoop(func() { projector.Run(runCtx) })
 	}
-	if a.monitorWatcher != nil {
-		watcher := a.monitorWatcher
-		a.runLoop(func() { watcher.Run(runCtx) })
+	if a.monitorProjector != nil {
+		projector := a.monitorProjector
+		a.runLoop(func() { projector.Run(runCtx) })
 	}
 	if a.nodes != nil {
 		if err := a.nodes.Start(runCtx); err != nil {
@@ -741,12 +740,6 @@ func (a *App) close() {
 	if a.nodes != nil {
 		a.nodes.Close()
 	}
-	// All telephony/ACD producers are stopped now; close the event broker
-	// before the database and HTTP audit writers.
-	if a.eventBroker != nil {
-		_ = a.eventBroker.Close()
-	}
-
 	// Stop audit writes before the database is closed.
 	if a.api != nil {
 		auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

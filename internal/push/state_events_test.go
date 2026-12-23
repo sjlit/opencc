@@ -1,7 +1,6 @@
 package push
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -9,28 +8,35 @@ import (
 	"github.com/sjlit/opencc/internal/events"
 )
 
-func TestHubCallAndMonitorStateEvents(t *testing.T) {
-	broker, hub, _ := newTestPush(t, HubOptions{})
-	hub.RegisterSnapshot(events.TypeCallState, &fakeSnapshotProvider{
-		snapshot: Snapshot{Items: []json.RawMessage{json.RawMessage(`{"call_id":"call-1","node":"fs1"}`)}, Revision: 1},
-	})
-	hub.RegisterSnapshot(events.TypeMonitorState, &fakeSnapshotProvider{
-		snapshot: Snapshot{Items: []json.RawMessage{json.RawMessage(`{"id":"mon-1","target_call_id":"call-1"}`)}, Revision: 1},
-	})
+func TestHubCallAndMonitorStateBatches(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
+	hub.ApplyState("example.com", events.TypeCallState, []events.StateChange{{
+		Action: events.ActionUpsert, Key: "fs1:call-1", CallID: "call-1",
+		UserIDs: []uint64{7}, DeviceNumbers: []string{"2001"}, QueueNames: []string{"sales"},
+		Item: json.RawMessage(`{"call_id":"call-1","node":"fs1","state":"bridged"}`),
+	}})
+	hub.ApplyState("example.com", events.TypeMonitorState, []events.StateChange{{
+		Action: events.ActionUpsert, Key: "mon-1", CallID: "call-1", DeviceNumbers: []string{"1001", "2001"},
+		Item: json.RawMessage(`{"id":"mon-1","target_call_id":"call-1","state":"active"}`),
+	}})
 	client := testClient(t, hub, "example.com", 1)
 
 	sendFrame(t, client, `{"op":"subscribe","id":"calls-live","types":["call.state.changed"],"filter":{"device_numbers":["2001"],"queue_names":["sales"],"user_ids":[7],"call_ids":["call-1"]}}`)
 	if frame := readTestFrame(t, client); frame.Op != opAck || frame.ID != "calls-live" {
 		t.Fatalf("unexpected call ack: %+v", frame)
 	}
-	if frame := readTestFrame(t, client); frame.Op != opSnapshot || frame.Type != events.TypeCallState || frame.Revision != 1 {
-		t.Fatalf("unexpected call snapshot: %+v", frame)
+	snapshot := readTestFrame(t, client)
+	if snapshot.Op != opSnapshot || snapshot.Type != events.TypeCallState || snapshot.Revision != 1 {
+		t.Fatalf("unexpected call snapshot: %+v", snapshot)
 	}
 
-	publishJSON(t, broker, events.TypeCallState, "example.com", events.CallStateChange{
-		Action: events.ActionUpsert, Key: "fs1:call-1", CallID: "call-1", Node: "fs1", Revision: 2,
-		UserIDs: []uint64{7}, DeviceNumbers: []string{"2001"}, QueueNames: []string{"sales"},
-		State: json.RawMessage(`{"call_id":"call-1","node":"fs1","state":"bridged"}`),
+	hub.ApplyState("example.com", events.TypeCallState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "fs1:call-1", CallID: "call-1",
+			UserIDs: []uint64{7}, DeviceNumbers: []string{"2001"}, QueueNames: []string{"sales"},
+			Item: json.RawMessage(`{"call_id":"call-1","node":"fs1","state":"ending"}`)},
+		{Action: events.ActionUpsert, Key: "fs1:call-2", CallID: "call-2",
+			UserIDs: []uint64{7}, DeviceNumbers: []string{"9999"}, QueueNames: []string{"sales"},
+			Item: json.RawMessage(`{"call_id":"call-2","node":"fs1","state":"ringing"}`)},
 	})
 	frame := readTestFrame(t, client)
 	if frame.Op != opDelta || frame.Type != events.TypeCallState || frame.Revision != 2 {
@@ -40,24 +46,17 @@ func TestHubCallAndMonitorStateEvents(t *testing.T) {
 	if err := json.Unmarshal(frame.Data, &delta); err != nil || len(delta.Upsert) != 1 {
 		t.Fatalf("delta = %s err=%v", frame.Data, err)
 	}
+	expectNoFrame(t, client, 40*time.Millisecond)
 
-	// Filtered out event (different device/queue/call) is not sent.
-	publishJSON(t, broker, events.TypeCallState, "example.com", events.CallStateChange{
-		Action: events.ActionUpsert, Key: "fs1:call-2", CallID: "call-2", Revision: 3,
-		DeviceNumbers: []string{"9999"}, QueueNames: []string{"sales"}, UserIDs: []uint64{7},
-		State: json.RawMessage(`{"call_id":"call-2"}`),
-	})
-	expectNoFrame(t, client, 50*time.Millisecond)
-
-	// Remove event matches using metadata and removes the key.
-	publishJSON(t, broker, events.TypeCallState, "example.com", events.CallStateChange{
-		Action: events.ActionRemove, Key: "fs1:call-1", CallID: "call-1", Revision: 4,
-		UserIDs: []uint64{7}, DeviceNumbers: []string{"2001"}, QueueNames: []string{"sales"},
+	// Removing a matched call emits remove using the old entry metadata.
+	hub.ApplyState("example.com", events.TypeCallState, []events.StateChange{
+		{Action: events.ActionRemove, Key: "fs1:call-1", CallID: "call-1"},
 	})
 	frame = readTestFrame(t, client)
-	if frame.Op != opDelta || frame.Revision != 4 {
+	if frame.Op != opDelta || frame.Revision != 3 {
 		t.Fatalf("unexpected remove delta: %+v", frame)
 	}
+	delta = events.Delta{}
 	if err := json.Unmarshal(frame.Data, &delta); err != nil || len(delta.Remove) != 1 || delta.Remove[0] != "fs1:call-1" {
 		t.Fatalf("remove delta = %s err=%v", frame.Data, err)
 	}
@@ -70,12 +69,13 @@ func TestHubCallAndMonitorStateEvents(t *testing.T) {
 	if frame := readTestFrame(t, client); frame.Op != opSnapshot || frame.Type != events.TypeMonitorState {
 		t.Fatalf("unexpected monitor snapshot: %+v", frame)
 	}
-	publishJSON(t, broker, events.TypeMonitorState, "example.com", events.MonitorStateChange{
-		Action: events.ActionUpsert, Key: "mon-1", CallID: "call-1", Revision: 2,
-		DeviceNumbers: []string{"1001", "2001"}, State: json.RawMessage(`{"id":"mon-1","mode":"barge"}`),
-	})
+	hub.ApplyState("example.com", events.TypeMonitorState, []events.StateChange{{
+		Action: events.ActionUpsert, Key: "mon-1", CallID: "call-1",
+		DeviceNumbers: []string{"1001", "2001"},
+		Item:          json.RawMessage(`{"id":"mon-1","mode":"barge"}`),
+	}})
 	frame = readTestFrame(t, client)
-	if frame.Op != opDelta || frame.Type != events.TypeMonitorState {
+	if frame.Op != opDelta || frame.Type != events.TypeMonitorState || frame.Revision != 2 {
 		t.Fatalf("unexpected monitor delta: %+v", frame)
 	}
 
@@ -86,5 +86,4 @@ func TestHubCallAndMonitorStateEvents(t *testing.T) {
 		t.Fatalf("unexpected call.* ack: %+v", frame)
 	}
 	expectNoFrame(t, client2, 50*time.Millisecond)
-	_ = context.Background()
 }

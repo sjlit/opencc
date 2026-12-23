@@ -53,6 +53,13 @@ type QueueProvider interface {
 	LoadQueue(ctx context.Context, domain, name string) (*QueueDefinition, error)
 }
 
+// WaitingChangeSink receives a non-blocking notification whenever the set of
+// waiting callers in a domain may have changed. The caller re-reads the
+// waiting list through the manager; implementations must not block the actor.
+type WaitingChangeSink interface {
+	WaitingChanged(domain string)
+}
+
 type Strategy string
 
 const (

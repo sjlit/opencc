@@ -9,6 +9,12 @@ type DeviceAPI struct {
 	m *Manager
 }
 
+func (d *DeviceAPI) notifyChanged() {
+	if d != nil && d.m != nil {
+		d.m.notifyStateChanged()
+	}
+}
+
 func (d *DeviceAPI) SetRequireRegistration(required bool) {
 	if d == nil || d.m == nil {
 		return
@@ -16,6 +22,7 @@ func (d *DeviceAPI) SetRequireRegistration(required bool) {
 	d.m.mu.Lock()
 	d.m.devices.SetRequireRegistration(required)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) RegistrationRequired() bool {
@@ -43,6 +50,7 @@ func (d *DeviceAPI) SetRegistration(domain, number string, reg Registration) {
 	d.m.mu.Lock()
 	d.m.devices.SetRegistration(domain, number, reg)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) SetRegistrationFromSync(domain, number string, reg Registration, queryStarted time.Time) bool {
@@ -50,8 +58,12 @@ func (d *DeviceAPI) SetRegistrationFromSync(domain, number string, reg Registrat
 		return false
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.SetRegistrationFromSync(domain, number, reg, queryStarted)
+	changed := d.m.devices.SetRegistrationFromSync(domain, number, reg, queryStarted)
+	d.m.mu.Unlock()
+	if changed {
+		d.notifyChanged()
+	}
+	return changed
 }
 
 func (d *DeviceAPI) ClearRegistration(domain, number string) {
@@ -61,6 +73,7 @@ func (d *DeviceAPI) ClearRegistration(domain, number string) {
 	d.m.mu.Lock()
 	d.m.devices.ClearRegistration(domain, number)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) ReconcileNodeRegistrations(registrar string, seen map[DeviceKey]struct{}, startedAt time.Time) int {
@@ -68,8 +81,12 @@ func (d *DeviceAPI) ReconcileNodeRegistrations(registrar string, seen map[Device
 		return 0
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.ReconcileNodeRegistrations(registrar, seen, startedAt)
+	removed := d.m.devices.ReconcileNodeRegistrations(registrar, seen, startedAt)
+	d.m.mu.Unlock()
+	if removed > 0 {
+		d.notifyChanged()
+	}
+	return removed
 }
 
 func (d *DeviceAPI) ClearNodeRegistrations(node string) {
@@ -79,6 +96,7 @@ func (d *DeviceAPI) ClearNodeRegistrations(node string) {
 	d.m.mu.Lock()
 	d.m.devices.ClearNodeRegistrations(node)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) ClearAllRegistrations() {
@@ -88,6 +106,7 @@ func (d *DeviceAPI) ClearAllRegistrations() {
 	d.m.mu.Lock()
 	d.m.devices.ClearAllRegistrations()
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) SweepExpiredRegistrations(now time.Time) int {
@@ -95,8 +114,12 @@ func (d *DeviceAPI) SweepExpiredRegistrations(now time.Time) int {
 		return 0
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.SweepExpiredRegistrations(now)
+	removed := d.m.devices.SweepExpiredRegistrations(now)
+	d.m.mu.Unlock()
+	if removed > 0 {
+		d.notifyChanged()
+	}
+	return removed
 }
 
 func (d *DeviceAPI) AgentLogin(domain string, userID uint64, deviceNumber string) (AgentView, error) {
@@ -104,8 +127,10 @@ func (d *DeviceAPI) AgentLogin(domain string, userID uint64, deviceNumber string
 		return AgentView{}, ErrNodeUnavailable
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.AgentLogin(domain, userID, deviceNumber)
+	view, err := d.m.devices.AgentLogin(domain, userID, deviceNumber)
+	d.m.mu.Unlock()
+	d.notifyChanged()
+	return view, err
 }
 
 func (d *DeviceAPI) AgentLogout(domain string, userID uint64) (AgentView, error) {
@@ -113,8 +138,10 @@ func (d *DeviceAPI) AgentLogout(domain string, userID uint64) (AgentView, error)
 		return AgentView{}, ErrNodeUnavailable
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.AgentLogout(domain, userID)
+	view, err := d.m.devices.AgentLogout(domain, userID)
+	d.m.mu.Unlock()
+	d.notifyChanged()
+	return view, err
 }
 
 func (d *DeviceAPI) AgentPause(domain string, userID uint64, reason string) (AgentView, error) {
@@ -122,8 +149,10 @@ func (d *DeviceAPI) AgentPause(domain string, userID uint64, reason string) (Age
 		return AgentView{}, ErrNodeUnavailable
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.AgentPause(domain, userID, reason)
+	view, err := d.m.devices.AgentPause(domain, userID, reason)
+	d.m.mu.Unlock()
+	d.notifyChanged()
+	return view, err
 }
 
 func (d *DeviceAPI) AgentResume(domain string, userID uint64) (AgentView, error) {
@@ -131,8 +160,10 @@ func (d *DeviceAPI) AgentResume(domain string, userID uint64) (AgentView, error)
 		return AgentView{}, ErrNodeUnavailable
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.AgentResume(domain, userID)
+	view, err := d.m.devices.AgentResume(domain, userID)
+	d.m.mu.Unlock()
+	d.notifyChanged()
+	return view, err
 }
 
 func (d *DeviceAPI) DisableAgentACD(domain string, userID uint64) bool {
@@ -140,8 +171,10 @@ func (d *DeviceAPI) DisableAgentACD(domain string, userID uint64) bool {
 		return false
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.DisableAgentACD(domain, userID)
+	ok := d.m.devices.DisableAgentACD(domain, userID)
+	d.m.mu.Unlock()
+	d.notifyChanged()
+	return ok
 }
 
 func (d *DeviceAPI) RestoreAgentACD(domain string, userID uint64) {
@@ -151,6 +184,7 @@ func (d *DeviceAPI) RestoreAgentACD(domain string, userID uint64) {
 	d.m.mu.Lock()
 	d.m.devices.RestoreAgentACD(domain, userID)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) AgentInfo(domain string, userID uint64) (AgentView, bool) {
@@ -194,8 +228,10 @@ func (d *DeviceAPI) TryAcquireForACD(domain string, userID uint64, req AcquireRe
 		return AgentView{}, ErrNodeUnavailable
 	}
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.TryAcquireForACD(domain, userID, req)
+	view, err := d.m.devices.TryAcquireForACD(domain, userID, req)
+	d.m.mu.Unlock()
+	d.notifyChanged()
+	return view, err
 }
 
 func (d *DeviceAPI) MarkConnected(domain string, userID uint64, callKey CallKey) {
@@ -205,6 +241,7 @@ func (d *DeviceAPI) MarkConnected(domain string, userID uint64, callKey CallKey)
 	d.m.mu.Lock()
 	d.m.devices.MarkConnected(domain, userID, callKey)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) SetConnectID(domain string, userID uint64, callKey CallKey, connectID string) {
@@ -214,6 +251,7 @@ func (d *DeviceAPI) SetConnectID(domain string, userID uint64, callKey CallKey, 
 	d.m.mu.Lock()
 	d.m.devices.SetConnectID(domain, userID, callKey, connectID)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) MarkLegAnswered(node, legID string) {
@@ -223,6 +261,7 @@ func (d *DeviceAPI) MarkLegAnswered(node, legID string) {
 	d.m.mu.Lock()
 	d.m.devices.MarkLegAnswered(node, legID)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) MarkLegConnected(node string, legIDs ...string) {
@@ -232,6 +271,7 @@ func (d *DeviceAPI) MarkLegConnected(node string, legIDs ...string) {
 	d.m.mu.Lock()
 	d.m.devices.MarkLegConnected(node, legIDs...)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) ReleaseOffer(domain string, userID uint64, callKey CallKey, cooldown time.Duration, missed bool) {
@@ -241,6 +281,7 @@ func (d *DeviceAPI) ReleaseOffer(domain string, userID uint64, callKey CallKey, 
 	d.m.mu.Lock()
 	d.m.devices.ReleaseOffer(domain, userID, callKey, cooldown, missed)
 	d.m.mu.Unlock()
+	d.notifyChanged()
 }
 
 func (d *DeviceAPI) UserByDevice(domain, number string) (DeviceUser, bool) {

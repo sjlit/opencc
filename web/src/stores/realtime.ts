@@ -152,6 +152,25 @@ export const useRealtimeStore = defineStore('realtime', () => {
     }
   }
 
+  function resetCollections(): void {
+    agentState.value = emptyCollection()
+    waitingState.value = emptyCollection()
+    callState.value = emptyCollection()
+    monitorState.value = emptyCollection()
+    callEvents.value = []
+    callEventSeq.value = 0
+  }
+
+  function handleStatus(next: ConnectionStatus): void {
+    const previous = status.value
+    status.value = next
+    // A new connection or a reconnect invalidates all previous snapshots.
+    // Views must fall back until each subscription receives its new snapshot.
+    if (next !== 'connected' || previous !== 'connected') {
+      resetCollections()
+    }
+  }
+
   function handleFrame(frame: ServerFrame): void {
     switch (frame.op) {
       case 'ack':
@@ -208,9 +227,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
     client = new EventSocketClient({
       fetchTicket: async () => (await issueEventTicket()).ticket,
       buildUrl: (ticket) => buildEventWsUrl(ticket),
-      onStatus: (next) => {
-        status.value = next
-      },
+      onStatus: handleStatus,
       onOpen: () => {
         for (const [id, entry] of subscriptions) {
           sendSubscribe(id, entry.spec)
@@ -236,12 +253,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
     lastMessageAt.value = ''
     lastError.value = ''
     errorSeq.value = 0
-    agentState.value = emptyCollection()
-    waitingState.value = emptyCollection()
-    callState.value = emptyCollection()
-    monitorState.value = emptyCollection()
-    callEvents.value = []
-    callEventSeq.value = 0
+    resetCollections()
   }
 
   function ensureSubscription(id: string, spec: SubscribeSpec): void {

@@ -226,6 +226,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeUserError(w, r, err)
 		return
 	}
+	s.notifyDirectoryChanged(domain)
 	created, err := s.users.GetUserByUsername(r.Context(), username)
 	if err != nil {
 		s.writeUserError(w, r, err)
@@ -262,6 +263,8 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	passwordChanged := false
 	wasACDEnabled := user.ACDEnabled
+	wasRole := user.Role
+	wasEnabled := user.Enabled
 	if body.DisplayName != nil {
 		user.DisplayName = strings.TrimSpace(*body.DisplayName)
 		if len(user.DisplayName) > 128 {
@@ -375,6 +378,21 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 			s.logger.Warn("revoke disabled user sessions failed", "user_id", user.ID, "error", err)
 		}
 	}
+	s.notifyDirectoryChanged(domain)
+	roleChanged := user.Role != wasRole
+	enabledChanged := user.Enabled != wasEnabled
+	switch {
+	case roleChanged || (wasEnabled && !user.Enabled):
+		s.disconnectPushUser(user.ID, "", "account_changed")
+	case passwordChanged:
+		except := ""
+		if user.ID == principal.UserID {
+			except = principal.SessionID
+		}
+		s.disconnectPushUser(user.ID, except, "password_changed")
+	case enabledChanged:
+		s.disconnectPushUser(user.ID, "", "account_changed")
+	}
 	updated, err := s.users.GetUserByID(r.Context(), user.ID)
 	if err != nil {
 		s.writeUserError(w, r, err)
@@ -432,6 +450,8 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeUserError(w, r, err)
 		return
 	}
+	s.notifyDirectoryChanged(domain)
+	s.disconnectPushUser(user.ID, "", "account_deleted")
 	if !s.reloadSnapshotOrPending(w, r) {
 		return
 	}

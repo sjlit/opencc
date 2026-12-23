@@ -152,6 +152,26 @@ func (r *SessionRepository) ConsumeRefreshToken(ctx context.Context, tokenHash, 
 	return &session, user, nil
 }
 
+// SessionIDByRefreshToken returns the session id owning a current or previous
+// refresh token hash. An unknown token returns an empty id without an error.
+func (r *SessionRepository) SessionIDByRefreshToken(ctx context.Context, tokenHash string) (string, error) {
+	if tokenHash == "" {
+		return "", nil
+	}
+	var row model.AuthSession
+	err := r.db.WithContext(ctx).
+		Select("id").
+		Where("(token_hash = ? OR (previous_token_hash <> '' AND previous_token_hash = ?))", tokenHash, tokenHash).
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", fmt.Errorf("lookup refresh token session: %w", err)
+	}
+	return row.ID, nil
+}
+
 // RevokeRefreshToken revokes the session matching the current or previous
 // refresh token hash. Missing tokens are a no-op so logout is idempotent.
 func (r *SessionRepository) RevokeRefreshToken(ctx context.Context, tokenHash string) error {

@@ -119,11 +119,12 @@ type monitorSession struct {
 // lifecycle. It is a CallEventSink and must be registered on the telephony
 // Manager after construction.
 type MonitorManager struct {
-	calls   *Manager
-	nodes   *esl.NodeManager
-	domains *DomainRouter
-	edge    edge.Config
-	logger  *slog.Logger
+	calls          *Manager
+	nodes          *esl.NodeManager
+	domains        *DomainRouter
+	edge           edge.Config
+	logger         *slog.Logger
+	onStateChanged func(domain string)
 
 	mutex        sync.Mutex
 	monitors     map[string]*monitorSession
@@ -140,6 +141,21 @@ func WithMonitorEdge(cfg edge.Config) MonitorOption {
 	return func(m *MonitorManager) {
 		m.edge = cfg
 	}
+}
+
+// WithMonitorStateChange registers a non-blocking notification invoked after
+// monitor session state changes. The callback must not block the manager lock.
+func WithMonitorStateChange(fn func(domain string)) MonitorOption {
+	return func(m *MonitorManager) {
+		m.onStateChanged = fn
+	}
+}
+
+func (m *MonitorManager) notifyChangedLocked(domain string) {
+	if m == nil || m.onStateChanged == nil || domain == "" {
+		return
+	}
+	m.onStateChanged(domain)
 }
 
 func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...MonitorOption) *MonitorManager {
@@ -250,7 +266,9 @@ func (m *MonitorManager) expire() []monitorHangup {
 			}
 		case monitorStateEnded, monitorStateFailed:
 			if session.state.EndedAt != nil && now.Sub(*session.state.EndedAt) > monitorRetention {
+				domain := session.state.Domain
 				delete(m.monitors, id)
+				m.notifyChangedLocked(domain)
 			}
 		}
 	}
@@ -362,12 +380,14 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 	m.monitors[monitorID] = session
 	m.byTarget[target.key] = monitorID
 	m.bySupervisor[session.supervisor] = monitorID
+	m.notifyChangedLocked(domain)
 	m.mutex.Unlock()
 
 	if err := m.calls.TryReserveDevice(domain, supervisor, monitorID, target.node); err != nil {
 		m.mutex.Lock()
 		m.removeMappingsLocked(session)
 		delete(m.monitors, monitorID)
+		m.notifyChangedLocked(domain)
 		m.mutex.Unlock()
 		if errors.Is(err, ErrDeviceBusy) {
 			return MonitorState{}, ErrMonitorSupervisorBusy
@@ -394,6 +414,7 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 	if session.state.State == monitorStateStarting {
 		session.state.State = monitorStateOriginating
 		session.state.JobID = jobID
+		m.notifyChangedLocked(domain)
 	}
 	state := cloneMonitorState(session)
 	m.mutex.Unlock()
@@ -440,6 +461,7 @@ func (m *MonitorManager) Stop(ctx context.Context, domain, id string) error {
 	session.state.EndReason = "stopped"
 	session.endingAt = time.Now()
 	leg := session.state.SupervisorLegID
+	m.notifyChangedLocked(session.state.Domain)
 	m.mutex.Unlock()
 
 	m.logger.Info("monitor stop requested", "monitor_id", id, "node", session.state.Node, "supervisor_leg", leg)
@@ -505,6 +527,7 @@ func (m *MonitorManager) SetMode(ctx context.Context, domain, id string, mode Mo
 	if session.state.State == monitorStateActive {
 		session.state.Mode = mode
 		session.state.WhisperTo = whisperTo
+		m.notifyChangedLocked(session.state.Domain)
 	}
 	state := cloneMonitorState(session)
 	m.mutex.Unlock()
@@ -893,6 +916,7 @@ func (m *MonitorManager) handleSupervisorEventLocked(session *monitorSession, ev
 		}
 		m.applyDTMFDigitLocked(session, digit[0])
 	}
+	m.notifyChangedLocked(session.state.Domain)
 }
 
 func (m *MonitorManager) applyDTMFDigitLocked(session *monitorSession, digit byte) {
@@ -914,6 +938,7 @@ func (m *MonitorManager) applyDTMFDigitLocked(session *monitorSession, digit byt
 		session.endingAt = time.Now()
 		session.state.EndReason = "supervisor_ended"
 	}
+	m.notifyChangedLocked(session.state.Domain)
 }
 
 func (m *MonitorManager) handleTargetEvent(session *monitorSession, event *esl.Event) {
@@ -969,6 +994,7 @@ func (m *MonitorManager) stopSupervisorAsync(session *monitorSession, reason str
 	}
 	leg := session.state.SupervisorLegID
 	nodeName := session.state.Node
+	m.notifyChangedLocked(session.state.Domain)
 	m.mutex.Unlock()
 	if leg == "" {
 		leg = session.state.ID
@@ -1057,6 +1083,7 @@ func (m *MonitorManager) finalizeLocked(session *monitorSession, state, reason, 
 	session.state.EndedAt = &now
 	m.releaseReservationLocked(session)
 	m.removeMappingsLocked(session)
+	m.notifyChangedLocked(session.state.Domain)
 	m.logger.Info("monitor ended",
 		"monitor_id", session.state.ID,
 		"domain", session.state.Domain,

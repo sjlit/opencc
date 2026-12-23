@@ -51,21 +51,22 @@ type AcdAssignmentInfo struct {
 // AgentView is a read-only projection of one user's ACD state. It is not a
 // persisted entity: agent identity is user.role plus this runtime state.
 type AgentView struct {
-	UserID              uint64             `json:"user_id"`
-	Domain              string             `json:"domain"`
-	ACDState            AcdState           `json:"acd_state"`
-	CurrentDeviceNumber string             `json:"current_device_number,omitempty"`
-	Registered          bool               `json:"registered"`
-	Registrar           string             `json:"registrar,omitempty"`
-	PauseReason         string             `json:"pause_reason,omitempty"`
-	StateSince          time.Time          `json:"state_since"`
-	WrapUpUntil         *time.Time         `json:"wrap_up_until,omitempty"`
-	NextEligibleAt      *time.Time         `json:"next_eligible_at,omitempty"`
-	LastAssignedAt      *time.Time         `json:"last_assigned_at,omitempty"`
-	LastCallEndedAt     *time.Time         `json:"last_call_ended_at,omitempty"`
-	IdleSince           *time.Time         `json:"idle_since,omitempty"`
-	Assignment          *AcdAssignmentInfo `json:"assignment,omitempty"`
-	Stats               AcdStats           `json:"stats"`
+	UserID                uint64             `json:"user_id"`
+	Domain                string             `json:"domain"`
+	ACDState              AcdState           `json:"acd_state"`
+	CurrentDeviceNumber   string             `json:"current_device_number,omitempty"`
+	Registered            bool               `json:"registered"`
+	Registrar             string             `json:"registrar,omitempty"`
+	RegistrationExpiresAt *time.Time         `json:"registration_expires_at,omitempty"`
+	PauseReason           string             `json:"pause_reason,omitempty"`
+	StateSince            time.Time          `json:"state_since"`
+	WrapUpUntil           *time.Time         `json:"wrap_up_until,omitempty"`
+	NextEligibleAt        *time.Time         `json:"next_eligible_at,omitempty"`
+	LastAssignedAt        *time.Time         `json:"last_assigned_at,omitempty"`
+	LastCallEndedAt       *time.Time         `json:"last_call_ended_at,omitempty"`
+	IdleSince             *time.Time         `json:"idle_since,omitempty"`
+	Assignment            *AcdAssignmentInfo `json:"assignment,omitempty"`
+	Stats                 AcdStats           `json:"stats"`
 }
 
 type AcdAssignment struct {
@@ -664,6 +665,10 @@ func (r *DeviceRegistry) agentViewLocked(userKey UserKey, agent *userRuntime, no
 			(reg.ExpiresAt == nil || now.Before(*reg.ExpiresAt)) {
 			view.Registered = true
 			view.Registrar = reg.Registrar
+			if reg.ExpiresAt != nil {
+				expires := *reg.ExpiresAt
+				view.RegistrationExpiresAt = &expires
+			}
 		}
 	}
 	if agent.pauseReason != "" {

@@ -309,6 +309,7 @@ func (s *actorState) enqueue(msg message) reply {
 		stats: &qs.stats,
 	}
 	s.attach(w, qs)
+	s.m.notifyWaitingChanged(req.Domain)
 	qs.stats.Enqueued++
 	id := w.id
 	w.expireTimer = time.AfterFunc(maxWait, func() { s.m.post(message{kind: msgExpire, id: id}) })

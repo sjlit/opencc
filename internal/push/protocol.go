@@ -22,15 +22,15 @@ const (
 	opEvent        = "event"
 	opError        = "error"
 
-	CodeInvalidFrame        = "INVALID_FRAME"
-	CodeInvalidType         = "INVALID_TYPE"
-	CodeInvalidFilter       = "INVALID_FILTER"
-	CodeInvalidInterval     = "INVALID_INTERVAL"
-	CodeDuplicate           = "DUPLICATE_SUBSCRIPTION"
-	CodeTooManySubs         = "TOO_MANY_SUBSCRIPTIONS"
-	CodeLimitExceeded       = "LIMIT_EXCEEDED"
-	CodeSnapshotUnavailable = "SNAPSHOT_UNAVAILABLE"
-	CodeInternal            = "INTERNAL"
+	CodeInvalidFrame    = "INVALID_FRAME"
+	CodeInvalidType     = "INVALID_TYPE"
+	CodeInvalidFilter   = "INVALID_FILTER"
+	CodeInvalidInterval = "INVALID_INTERVAL"
+	CodeDuplicate       = "DUPLICATE_SUBSCRIPTION"
+	CodeTooManySubs     = "TOO_MANY_SUBSCRIPTIONS"
+	CodeLimitExceeded   = "LIMIT_EXCEEDED"
+	CodeForbidden       = "FORBIDDEN"
+	CodeInternal        = "INTERNAL"
 )
 
 type protocolError struct {

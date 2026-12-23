@@ -60,16 +60,13 @@ func writeWSFrame(t *testing.T, conn *websocket.Conn, value any) {
 
 func TestEventPushEndToEnd(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	broker := events.NewMemoryBroker(64)
-	hub := push.NewHub(push.HubOptions{Broker: broker, Logger: logger})
-	hub.RegisterSnapshot(events.TypeDeviceState, push.SnapshotProviderFunc(
-		func(context.Context, string, string, events.Filter) (push.Snapshot, error) {
-			return push.Snapshot{
-				Items:    []json.RawMessage{json.RawMessage(`{"user_id":1,"acd_state":"available","revision":5}`)},
-				Revision: 5,
-			}, nil
-		},
-	))
+	hub := push.NewHub(push.HubOptions{Logger: logger})
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{{
+		Action: events.ActionUpsert,
+		Key:    "1",
+		UserID: 1,
+		Item:   json.RawMessage(`{"user_id":1,"acd_state":"available"}`),
+	}})
 	if err := hub.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +81,6 @@ func TestEventPushEndToEnd(t *testing.T) {
 	httpServer := httptest.NewServer(server.Handler())
 	t.Cleanup(func() {
 		hub.Close()
-		_ = broker.Close()
 		httpServer.Close()
 	})
 
@@ -164,7 +160,7 @@ func TestEventPushEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := broker.Publish(context.Background(), event); err != nil {
+	if err := hub.Publish(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
 	eventFrame := readWSFrame(t, conn)
@@ -180,7 +176,7 @@ func TestEventPushEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected state subscribe ack: %+v", frame)
 	}
 	snapshot := readWSFrame(t, conn)
-	if snapshot.Op != "snapshot" || snapshot.Revision != 5 || snapshot.Type != events.TypeDeviceState {
+	if snapshot.Op != "snapshot" || snapshot.Revision != 1 || snapshot.Type != events.TypeDeviceState {
 		t.Fatalf("unexpected snapshot frame: %+v", snapshot)
 	}
 

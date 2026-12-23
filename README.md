@@ -21,8 +21,9 @@ Playwright E2E、只读冒烟脚本、发布工作流和部署/验收文档：
 domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 `/api/v1/devices/{number}/...`，坐席账号绑定 `primary_device_number` 后可使用
 `/api/v1/me/device/*` 和 `/api/v1/me/agent/*` 自服务接口。WebSocket 实时事件推送
-（一次性 ticket、动态订阅/退订、状态快照 + 增量、通话分配/接听/挂断、坐席状态和
-排队电话明细）已接入，事件 Broker 以接口抽象并默认使用内存实现，详见
+（一次性 ticket、动态订阅/退订、按批次版本化的状态快照 + 增量、通话分配/接听/
+挂断、坐席状态和排队电话明细、按角色过滤和 session 失效关闭）已接入；状态投影由
+业务 owner 主动推送，不再轮询生成，详见
 [docs/api.md](docs/api.md) 的“事件推送（WebSocket）”。ACD 登录/暂停通过
 `/api/v1/users/{id}/agent/*` 或 `/api/v1/me/agent/*` 管理，运行时状态统一由
 `telephony.Manager` 的 Runtime 状态持有。队列定义和成员

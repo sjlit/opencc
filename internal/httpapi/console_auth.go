@@ -248,6 +248,15 @@ func (s *Server) handleConsoleLogout(w http.ResponseWriter, r *http.Request) {
 	s.clearConsoleRefreshCookie(w, r)
 	if s.authService != nil {
 		if refreshToken != "" {
+			if resolver, ok := s.authService.(interface {
+				SessionIDForRefreshToken(context.Context, string) (string, error)
+			}); ok {
+				if sessionID, err := resolver.SessionIDForRefreshToken(r.Context(), refreshToken); err != nil {
+					s.logger.Warn("console logout session lookup failed", "error", err)
+				} else if sessionID != "" {
+					s.disconnectPushSession(sessionID, "logout")
+				}
+			}
 			if revoker, ok := s.authService.(interface {
 				LogoutRefreshToken(context.Context, string) error
 			}); ok {
@@ -262,6 +271,7 @@ func (s *Server) handleConsoleLogout(w http.ResponseWriter, r *http.Request) {
 				if err := s.authService.Logout(r.Context(), principal.SessionID); err != nil {
 					s.logger.Warn("console logout revoke failed", "error", err, "user_id", principal.UserID)
 				}
+				s.disconnectPushSession(principal.SessionID, "logout")
 			}
 		}
 	}

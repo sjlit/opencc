@@ -84,6 +84,7 @@ type manager struct {
 	attemptSink QueueAttemptSink
 	assignSink  AssignmentSink
 	media       QueueMedia
+	waitingSink WaitingChangeSink
 	// maxWaitingCallsPerDomain bounds waiting callers across all queues in one
 	// domain. Zero disables the domain-level guard.
 	maxWaitingCallsPerDomain int
@@ -122,6 +123,21 @@ func WithQueueProvider(provider QueueProvider) Option {
 	return func(m *manager) {
 		m.provider = provider
 	}
+}
+
+// WithWaitingChangeSink registers a non-blocking notification sink for
+// changes to the waiting-call projection.
+func WithWaitingChangeSink(sink WaitingChangeSink) Option {
+	return func(m *manager) {
+		m.waitingSink = sink
+	}
+}
+
+func (m *manager) notifyWaitingChanged(domain string) {
+	if m == nil || m.waitingSink == nil || domain == "" {
+		return
+	}
+	m.waitingSink.WaitingChanged(domain)
 }
 
 // WithQueueAttemptSink records queue attempt lifecycle events. The sink runs

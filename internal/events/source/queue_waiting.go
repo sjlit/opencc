@@ -2,10 +2,10 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
@@ -18,116 +18,101 @@ type WaitingCallsSource interface {
 	WaitingCalls(ctx context.Context, domain string) ([]acd.WaitingCall, error)
 }
 
-// QueueWaitingWatcherOptions configures QueueWaitingWatcher.
-type QueueWaitingWatcherOptions struct {
-	Domains   []string
-	Source    WaitingCallsSource
-	Publisher events.Publisher
-	Logger    *slog.Logger
-	Interval  time.Duration
+// QueueWaitingProjectorOptions configures QueueWaitingProjector.
+type QueueWaitingProjectorOptions struct {
+	Domains []string
+	Source  WaitingCallsSource
+	Sink    events.StateSink
+	Logger  *slog.Logger
 }
 
-// QueueWaitingWatcher polls ACD waiting queues, diffs them against the
-// previous snapshot and publishes queue.waiting.changed upsert/remove events.
-// It also serves the initial snapshot for queue.waiting.changed subscriptions.
-type QueueWaitingWatcher struct {
-	domains   []string
-	source    WaitingCallsSource
-	publisher events.Publisher
-	logger    *slog.Logger
-	interval  time.Duration
-
-	mu          sync.Mutex
-	states      map[string]map[string]events.QueueWaitingCall
-	revisions   map[string]uint64
-	initialized map[string]bool
+// QueueWaitingProjector projects ACD waiting lists into versioned
+// queue.waiting.changed batches. The ACD actor triggers refreshes at every
+// waiting transition; there is no polling ticker.
+type QueueWaitingProjector struct {
+	domains []string
+	source  WaitingCallsSource
+	sink    events.StateSink
+	logger  *slog.Logger
+	signal  *refreshSignal
+	states  map[string]map[string]events.QueueWaitingCall
+	retries map[string]int
 }
 
-func NewQueueWaitingWatcher(opts QueueWaitingWatcherOptions) *QueueWaitingWatcher {
-	interval := opts.Interval
-	if interval <= 0 {
-		interval = defaultSourceInterval
+func NewQueueWaitingProjector(opts QueueWaitingProjectorOptions) *QueueWaitingProjector {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
 	}
-	return &QueueWaitingWatcher{
-		domains:     normalizeDomains(opts.Domains),
-		source:      opts.Source,
-		publisher:   opts.Publisher,
-		logger:      opts.Logger,
-		interval:    interval,
-		states:      make(map[string]map[string]events.QueueWaitingCall),
-		revisions:   make(map[string]uint64),
-		initialized: make(map[string]bool),
+	return &QueueWaitingProjector{
+		domains: normalizeDomains(opts.Domains),
+		source:  opts.Source,
+		sink:    opts.Sink,
+		logger:  opts.Logger,
+		signal:  newRefreshSignal(),
+		states:  make(map[string]map[string]events.QueueWaitingCall),
+		retries: make(map[string]int),
 	}
 }
 
-// Init seeds the waiting snapshot without publishing events. Call it before
-// serving push subscriptions.
-func (w *QueueWaitingWatcher) Init(ctx context.Context) {
+func (w *QueueWaitingProjector) Init(ctx context.Context) {
 	if w == nil {
 		return
 	}
 	for _, domain := range w.domains {
-		items, err := w.fetch(ctx, domain)
-		if err != nil {
-			if w.logger != nil {
-				w.logger.Warn("queue waiting initial snapshot failed", "domain", domain, "error", err)
-			}
-			w.mu.Lock()
-			if w.states[domain] == nil {
-				w.states[domain] = make(map[string]events.QueueWaitingCall)
-			}
-			w.initialized[domain] = true
-			w.mu.Unlock()
-			continue
-		}
-		w.apply(domain, items, false)
+		w.refresh(ctx, domain)
 	}
 }
 
-// Run polls waiting queues until ctx is cancelled.
-func (w *QueueWaitingWatcher) Run(ctx context.Context) {
+func (w *QueueWaitingProjector) Run(ctx context.Context) {
 	if w == nil {
 		return
 	}
-	ticker := time.NewTicker(w.interval)
-	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			w.tick(ctx)
+		case <-w.signal.wait():
+			_, domains := w.signal.take(w.domains)
+			for _, domain := range domains {
+				if ctx.Err() != nil {
+					return
+				}
+				w.refresh(ctx, domain)
+			}
 		}
 	}
 }
 
-func (w *QueueWaitingWatcher) tick(ctx context.Context) {
-	for _, domain := range w.domains {
-		if ctx.Err() != nil {
-			return
+// NotifyWaitingChanged tells the projector that one domain's waiting list
+// changed. It is safe to call from the ACD actor goroutine.
+func (w *QueueWaitingProjector) NotifyWaitingChanged(domain string) {
+	if w == nil {
+		return
+	}
+	w.signal.notify(domain)
+}
+
+func (w *QueueWaitingProjector) refresh(ctx context.Context, domain string) {
+	if w.source == nil || w.sink == nil {
+		return
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	waiters, err := w.source.WaitingCalls(queryCtx, domain)
+	if err != nil {
+		if w.logger != nil {
+			w.logger.Warn("queue waiting refresh failed", "domain", domain, "error", err)
 		}
-		items, err := w.fetch(ctx, domain)
-		if err != nil {
-			if w.logger != nil {
-				w.logger.Warn("queue waiting poll failed", "domain", domain, "error", err)
-			}
+		w.scheduleRetry(domain)
+		return
+	}
+	delete(w.retries, domain)
+	next := make(map[string]events.QueueWaitingCall, len(waiters))
+	for _, waiter := range waiters {
+		if waiter.CallID == "" {
 			continue
 		}
-		w.apply(domain, items, true)
-	}
-}
-
-func (w *QueueWaitingWatcher) fetch(ctx context.Context, domain string) ([]events.QueueWaitingCall, error) {
-	if w.source == nil {
-		return nil, nil
-	}
-	waiters, err := w.source.WaitingCalls(ctx, domain)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]events.QueueWaitingCall, 0, len(waiters))
-	for _, waiter := range waiters {
-		items = append(items, events.QueueWaitingCall{
+		next[waiter.CallID] = events.QueueWaitingCall{
 			CallID:         waiter.CallID,
 			Node:           waiter.Node,
 			QueueAttemptID: waiter.QueueAttemptID,
@@ -137,133 +122,69 @@ func (w *QueueWaitingWatcher) fetch(ctx context.Context, domain string) ([]event
 			Direction:      waiter.Direction,
 			EnqueuedAt:     waiter.EnqueuedAt,
 			MaxWaitSeconds: int64(waiter.MaxWait / time.Second),
-		})
-	}
-	return items, nil
-}
-
-func (w *QueueWaitingWatcher) apply(domain string, fetched []events.QueueWaitingCall, publish bool) {
-	next := make(map[string]events.QueueWaitingCall, len(fetched))
-	for _, item := range fetched {
-		if item.CallID == "" {
-			continue
 		}
-		next[item.CallID] = item
 	}
-
-	w.mu.Lock()
-	initialized := w.initialized[domain]
 	prev := w.states[domain]
-	w.mu.Unlock()
-
-	var upserts []events.QueueWaitingCall
-	var removes []events.QueueWaitingChange
-	if !initialized {
-		w.mu.Lock()
-		w.states[domain] = next
-		if _, ok := w.revisions[domain]; !ok {
-			w.revisions[domain] = 0
-		}
-		w.initialized[domain] = true
-		w.mu.Unlock()
-		return
+	ids := make(map[string]struct{}, len(next)+len(prev))
+	for id := range next {
+		ids[id] = struct{}{}
 	}
-	for id, item := range next {
-		old, ok := prev[id]
-		if ok && reflect.DeepEqual(old, item) {
-			continue
-		}
-		upserts = append(upserts, item)
+	for id := range prev {
+		ids[id] = struct{}{}
 	}
-	for id, old := range prev {
-		if _, ok := next[id]; !ok {
-			removes = append(removes, events.QueueWaitingChange{
-				Action:    events.ActionRemove,
-				Key:       id,
-				CallID:    id,
-				QueueName: old.QueueName,
+	sorted := make([]string, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	changes := make([]events.StateChange, 0)
+	for _, id := range sorted {
+		newItem, hasNew := next[id]
+		oldItem, hadOld := prev[id]
+		switch {
+		case hasNew && hadOld:
+			if reflect.DeepEqual(oldItem, newItem) {
+				continue
+			}
+			changes = append(changes, queueWaitingUpsert(newItem))
+		case hasNew:
+			changes = append(changes, queueWaitingUpsert(newItem))
+		case hadOld:
+			changes = append(changes, events.StateChange{
+				Action:     events.ActionRemove,
+				Key:        id,
+				CallID:     id,
+				QueueNames: []string{oldItem.QueueName},
 			})
 		}
 	}
-	if len(upserts) == 0 && len(removes) == 0 {
-		return
-	}
-	sort.Slice(upserts, func(i, j int) bool {
-		if upserts[i].QueueName != upserts[j].QueueName {
-			return upserts[i].QueueName < upserts[j].QueueName
-		}
-		if !upserts[i].EnqueuedAt.Equal(upserts[j].EnqueuedAt) {
-			return upserts[i].EnqueuedAt.Before(upserts[j].EnqueuedAt)
-		}
-		return upserts[i].CallID < upserts[j].CallID
-	})
-	sort.Slice(removes, func(i, j int) bool { return removes[i].CallID < removes[j].CallID })
-
-	var revision uint64
-	w.mu.Lock()
-	revision = w.revisions[domain] + 1
-	w.revisions[domain] = revision
 	w.states[domain] = next
-	w.mu.Unlock()
-
-	if !publish {
+	if len(changes) == 0 {
 		return
 	}
-	// Queue waiting removal changes were collected before the revision was
-	// known; publish them first in deterministic order, then upserts.
-	if w.publisher != nil {
-		for i := range removes {
-			removes[i].Revision = revision
-			event, err := events.NewEvent(events.TypeQueueWaiting, domain, removes[i])
-			if err == nil {
-				if err := w.publisher.Publish(context.Background(), event); err != nil && w.logger != nil {
-					w.logger.Debug("publish queue.waiting.changed remove failed", "error", err)
-				}
-			}
-		}
-		for i := range upserts {
-			item := upserts[i]
-			payload := events.QueueWaitingChange{
-				Action:    events.ActionUpsert,
-				Key:       item.CallID,
-				CallID:    item.CallID,
-				QueueName: item.QueueName,
-				Revision:  revision,
-				Item:      &item,
-			}
-			event, err := events.NewEvent(events.TypeQueueWaiting, domain, payload)
-			if err == nil {
-				if err := w.publisher.Publish(context.Background(), event); err != nil && w.logger != nil {
-					w.logger.Debug("publish queue.waiting.changed upsert failed", "error", err)
-				}
-			}
-		}
-	}
+	w.sink.ApplyState(domain, events.TypeQueueWaiting, changes)
 }
 
-// Snapshot returns matching waiting calls and the domain revision.
-func (w *QueueWaitingWatcher) Snapshot(domain string, filter events.Filter) ([]events.QueueWaitingCall, uint64) {
-	if w == nil {
-		return nil, 0
+func (w *QueueWaitingProjector) scheduleRetry(domain string) {
+	attempt := w.retries[domain] + 1
+	w.retries[domain] = attempt
+	delay := 5 * time.Second
+	for i := 1; i < attempt && delay < 30*time.Second; i++ {
+		delay *= 2
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
 	}
-	domain = normalizeDomain(domain)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	items := make([]events.QueueWaitingCall, 0, len(w.states[domain]))
-	for _, item := range w.states[domain] {
-		if !filter.MatchQueue(item.QueueName) {
-			continue
-		}
-		items = append(items, item)
+	time.AfterFunc(delay, func() { w.NotifyWaitingChanged(domain) })
+}
+
+func queueWaitingUpsert(item events.QueueWaitingCall) events.StateChange {
+	raw, _ := json.Marshal(item)
+	return events.StateChange{
+		Action:     events.ActionUpsert,
+		Key:        item.CallID,
+		Item:       raw,
+		CallID:     item.CallID,
+		QueueNames: []string{item.QueueName},
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].QueueName != items[j].QueueName {
-			return items[i].QueueName < items[j].QueueName
-		}
-		if !items[i].EnqueuedAt.Equal(items[j].EnqueuedAt) {
-			return items[i].EnqueuedAt.Before(items[j].EnqueuedAt)
-		}
-		return items[i].CallID < items[j].CallID
-	})
-	return items, w.revisions[domain]
 }

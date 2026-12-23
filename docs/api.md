@@ -1719,6 +1719,10 @@ curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
 - 连接 `ws(s)://<host>/api/v1/events/ws?ticket=<ticket>`；
 - `GET /api/v1/events/ws` 不走 Bearer 中间件，由 handler 校验 ticket；
 - 每个连接只能收到 ticket 对应用户 domain 的事件；
+- 订阅按角色授权：admin/supervisor 可订阅全部状态与 `call.*`；agent 只能订阅
+  带自身 `user_ids` 或主分机 `device_numbers` 过滤的 `device.state.changed`；
+- 连接绑定 auth session，logout、账号禁用/删除、角色变更、改密或周期 session
+  校验失效时服务端关闭连接；
 - 心跳：服务端每 20 秒 ping，写/握手使用 10 秒超时。
 
 ### 2. 动态订阅与取消
@@ -1780,7 +1784,10 @@ curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
 
 - key：`device.state.changed` 用 `user_id`；`queue.waiting.changed` 用 `call_id`；
 - `upsert` 是完整最新项，`remove` 是离开集合的 key；
-- 快照和增量带 `revision`，客户端丢弃版本不高于已应用快照的增量。
+- 快照和增量带 `revision`。一个状态批次只产生一个 `revision` 和一帧增量；
+  开启 `interval_ms` 时多批次会合并成一帧并携带最新 `revision`（允许跳号，帧内
+  包含自上次发送版本以来的完整聚合变化）。客户端丢弃 `revision <= 已应用版本`
+  的帧。状态从匹配 filter 变为不匹配时会收到对应 key 的 `remove`。
 
 ### 4. 事件目录
 
@@ -1810,8 +1817,8 @@ curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
   `display_name`、`acd_state`、`current_device_number`、`registered`、`registrar`、
   `pause_reason`、`state_since`、`wrap_up_until`、`next_eligible_at`、
   `last_assigned_at`、`last_call_ended_at`、`idle_since`、`assignment`、`stats`、
-  `revision`。扫描周期 200ms，覆盖登录/暂停/话后/分配/注册及话后/冷却/注册过期等
-  时间驱动变化。
+  `revision`。由 runtime/用户目录变更通知驱动；话后/冷却到期按最近 deadline 的
+  timer 刷新，不轮询全部坐席。
 - `queue.waiting.changed`：等待电话明细，包含 `call_id`、`node`、
   `queue_attempt_id`、`queue_name`、`caller`、`callee`、`direction`、`enqueued_at`、
   `max_wait_seconds`。不推送等待时长和名次字段，由前端根据 `enqueued_at` 本地计算。
@@ -1823,7 +1830,7 @@ curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
 - 入站帧最大 64KB，非法 JSON/未知 `op` 返回 `INVALID_FRAME`；
 - 每连接最多 64 个订阅、每个订阅过滤值合计最多 256 个；
 - 订阅 id 重复返回 `DUPLICATE_SUBSCRIPTION`，超限返回 `TOO_MANY_SUBSCRIPTIONS`
-  或 `LIMIT_EXCEEDED`；
+  或 `LIMIT_EXCEEDED`；角色不允许的订阅返回 `FORBIDDEN`；
 - 每连接有界发送队列（256 帧），慢客户端会直接断开（可能无法收到 close code
   `1013`），不阻塞事件分发和其他连接；客户端重连后重新订阅并获取快照即可，
   不补发断线期间事件；

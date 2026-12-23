@@ -17,6 +17,27 @@ const (
 	eventWSHeartbeat     = 20 * time.Second
 )
 
+func (s *Server) notifyDirectoryChanged(domain string) {
+	if s == nil || s.directoryNotifier == nil {
+		return
+	}
+	s.directoryNotifier.NotifyUserDirectoryChanged(domain)
+}
+
+func (s *Server) disconnectPushSession(sessionID, reason string) {
+	if s == nil || s.push == nil {
+		return
+	}
+	s.push.DisconnectSession(sessionID, reason)
+}
+
+func (s *Server) disconnectPushUser(userID uint64, exceptSessionID, reason string) {
+	if s == nil || s.push == nil {
+		return
+	}
+	s.push.DisconnectUser(userID, exceptSessionID, reason)
+}
+
 func (s *Server) handleEventTicket(w http.ResponseWriter, r *http.Request) {
 	if s.push == nil || s.tickets == nil {
 		writeError(w, http.StatusServiceUnavailable, "PUSH_UNAVAILABLE", "event push is not configured", requestID(r.Context()))

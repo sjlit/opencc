@@ -36,23 +36,7 @@ func (f *fakeWaitingSource) set(domain string, calls ...acd.WaitingCall) {
 	f.mu.Unlock()
 }
 
-func queueWaitingChanges(t *testing.T, list []events.Event) []events.QueueWaitingChange {
-	t.Helper()
-	out := make([]events.QueueWaitingChange, 0, len(list))
-	for _, event := range list {
-		if event.Type != events.TypeQueueWaiting {
-			t.Fatalf("unexpected event type %s", event.Type)
-		}
-		var change events.QueueWaitingChange
-		if err := json.Unmarshal(event.Data, &change); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, change)
-	}
-	return out
-}
-
-func TestQueueWaitingWatcherSnapshotAndDeltas(t *testing.T) {
+func TestQueueWaitingProjectorSnapshotAndDeltas(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	src := &fakeWaitingSource{calls: make(map[string][]acd.WaitingCall)}
 	src.set("example.com",
@@ -67,27 +51,25 @@ func TestQueueWaitingWatcherSnapshotAndDeltas(t *testing.T) {
 			EnqueuedAt: now.Add(-time.Second), MaxWait: 60 * time.Second,
 		},
 	)
-	pub := &capturePublisher{}
-	watcher := NewQueueWaitingWatcher(QueueWaitingWatcherOptions{
-		Domains: []string{"example.com"}, Source: src, Publisher: pub,
+	sink := &captureStateSink{}
+	projector := NewQueueWaitingProjector(QueueWaitingProjectorOptions{
+		Domains: []string{"example.com"}, Source: src, Sink: sink,
 	})
-	ctx := context.Background()
-	watcher.Init(ctx)
-	if len(pub.take()) != 0 {
-		t.Fatal("Init must not publish")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	projector.Init(ctx)
+	init := sink.take()
+	if len(init) != 1 || len(init[0].changes) != 2 {
+		t.Fatalf("init batches: %+v", init)
 	}
-	items, rev := watcher.Snapshot("example.com", events.Filter{})
-	if rev != 0 || len(items) != 2 {
-		t.Fatalf("snapshot len=%d rev=%d", len(items), rev)
-	}
-	if items[0].QueueName != "sales" || items[1].QueueName != "support" {
-		t.Fatalf("snapshot not sorted by queue: %+v", items)
-	}
-	if items[0].MaxWaitSeconds != 120 || items[0].Caller != "13800000002" || items[0].QueueAttemptID != "attempt-b" {
-		t.Fatalf("unexpected waiting detail: %+v", items[0])
+	var first events.QueueWaitingCall
+	if err := json.Unmarshal(init[0].changes[0].Item, &first); err != nil || first.CallID != "call-a" ||
+		first.QueueName != "support" || first.MaxWaitSeconds != 60 {
+		t.Fatalf("unexpected first item: %+v err=%v", first, err)
 	}
 
-	// offer call-b (removed from waiting), update call-a caller and add call-c.
+	go projector.Run(ctx)
+	// Offer call-b, update call-a caller and add call-c in one source state.
 	src.set("example.com",
 		acd.WaitingCall{
 			CallID: "call-a", Node: "fs1", QueueAttemptID: "attempt-a", QueueName: "support",
@@ -100,37 +82,19 @@ func TestQueueWaitingWatcherSnapshotAndDeltas(t *testing.T) {
 			EnqueuedAt: now, MaxWait: 90 * time.Second,
 		},
 	)
-	watcher.tick(ctx)
-	changes := queueWaitingChanges(t, pub.take())
-	if len(changes) != 3 {
-		t.Fatalf("changes = %d: %+v", len(changes), changes)
+	projector.NotifyWaitingChanged("example.com")
+	batch := waitForBatch(t, sink, time.Second)
+	if len(batch.changes) != 3 {
+		t.Fatalf("changes = %d: %+v", len(batch.changes), batch.changes)
 	}
-	if changes[0].Action != events.ActionRemove || changes[0].CallID != "call-b" ||
-		changes[0].QueueName != "sales" || changes[0].Revision != 1 {
-		t.Fatalf("unexpected remove change: %+v", changes[0])
+	byKey := make(map[string]events.StateChange, len(batch.changes))
+	for _, change := range batch.changes {
+		byKey[change.Key] = change
 	}
-	upserts := map[string]events.QueueWaitingChange{}
-	for _, change := range changes[1:] {
-		if change.Action != events.ActionUpsert || change.Item == nil || change.Revision != 1 {
-			t.Fatalf("unexpected upsert change: %+v", change)
-		}
-		upserts[change.CallID] = change
+	if byKey["call-b"].Action != events.ActionRemove {
+		t.Fatalf("unexpected remove change: %+v", batch.changes)
 	}
-	if upserts["call-a"].Item.Caller != "13900000001" || upserts["call-c"].Item.QueueName != "sales" {
-		t.Fatalf("unexpected upserts: %+v", upserts)
-	}
-
-	items, rev = watcher.Snapshot("example.com", events.Filter{QueueNames: []string{"sales"}})
-	if rev != 1 || len(items) != 1 || items[0].CallID != "call-c" {
-		t.Fatalf("filtered snapshot: rev=%d items=%+v", rev, items)
-	}
-
-	// No changes: no events and no revision bump.
-	watcher.tick(ctx)
-	if got := pub.take(); len(got) != 0 {
-		t.Fatalf("unexpected events on idle tick: %+v", got)
-	}
-	if _, rev = watcher.Snapshot("example.com", events.Filter{}); rev != 1 {
-		t.Fatalf("revision changed on idle tick: %d", rev)
+	if byKey["call-a"].Action != events.ActionUpsert || byKey["call-c"].Action != events.ActionUpsert {
+		t.Fatalf("unexpected upserts: %+v", batch.changes)
 	}
 }

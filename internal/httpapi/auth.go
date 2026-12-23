@@ -176,6 +176,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "AUTH_ERROR", "logout failed", requestID(r.Context()))
 		return
 	}
+	s.disconnectPushSession(principal.SessionID, "logout")
 	writeJSON(w, http.StatusOK, nil)
 }
 
@@ -215,6 +216,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "AUTH_ERROR", "change password failed", requestID(r.Context()))
 		return
 	}
+	s.disconnectPushUser(principal.UserID, principal.SessionID, "password_changed")
 	writeJSON(w, http.StatusOK, nil)
 }
 

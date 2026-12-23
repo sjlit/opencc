@@ -268,6 +268,7 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 	qs.waiters.Remove(w.element)
 	w.element, w.phase, w.agent = nil, phaseOffering, agent
 	s.setWaiting(qs, qs.waiters.Len())
+	s.m.notifyWaitingChanged(w.req.Domain)
 	timeout := min(w.ringTimeout, time.Until(w.deadline))
 	id := w.id
 	w.offerSeq++

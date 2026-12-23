@@ -174,38 +174,45 @@ type AuthService interface {
 	RevokeUserSessions(ctx context.Context, userID uint64, exceptSessionID string) error
 }
 
+// DirectoryNotifier receives non-blocking user-directory change notifications
+// so realtime agent state can refresh without polling the database.
+type DirectoryNotifier interface {
+	NotifyUserDirectoryChanged(domain string)
+}
+
 type Deps struct {
-	Config          *config.Config
-	Logger          *slog.Logger
-	Nodes           *esl.NodeManager
-	Calls           *telephony.Manager
-	Service         telephony.CallService
-	DeviceControl   telephony.DeviceService
-	Queues          QueueStore
-	ACD             QueueReloader
-	QueueStates     QueueStateProvider
-	QueueWaiting    QueueWaitingProvider
-	Devices         DeviceStore
-	CDR             CDRStore
-	Flows           FlowStore
-	FlowRuns        FlowRunStore
-	InboundRoutes   InboundRouteStore
-	Trunks          TrunkStore
-	OutboundRoutes  OutboundRouteStore
-	Monitors        MonitorService
-	ConfigSnapshot  ConfigSnapshot
-	GatewayReloader GatewayReloader
-	FSXML           fsxml.Provider
-	Store           *store.Store
-	Auth            AuthService
-	Users           UserStore
-	Audit           AuditStore
-	Push            *push.Hub
-	Tickets         *push.TicketStore
-	Console         fs.FS
-	Recordings      RecordingStore
-	Retention       RetentionStatusProvider
-	ReportService   ReportService
+	Config            *config.Config
+	Logger            *slog.Logger
+	Nodes             *esl.NodeManager
+	Calls             *telephony.Manager
+	Service           telephony.CallService
+	DeviceControl     telephony.DeviceService
+	Queues            QueueStore
+	ACD               QueueReloader
+	QueueStates       QueueStateProvider
+	QueueWaiting      QueueWaitingProvider
+	Devices           DeviceStore
+	CDR               CDRStore
+	Flows             FlowStore
+	FlowRuns          FlowRunStore
+	InboundRoutes     InboundRouteStore
+	Trunks            TrunkStore
+	OutboundRoutes    OutboundRouteStore
+	Monitors          MonitorService
+	ConfigSnapshot    ConfigSnapshot
+	GatewayReloader   GatewayReloader
+	FSXML             fsxml.Provider
+	Store             *store.Store
+	Auth              AuthService
+	Users             UserStore
+	Audit             AuditStore
+	Push              *push.Hub
+	Tickets           *push.TicketStore
+	Console           fs.FS
+	Recordings        RecordingStore
+	Retention         RetentionStatusProvider
+	ReportService     ReportService
+	DirectoryNotifier DirectoryNotifier
 	// NodeReady reports whether all configured FreeSWITCH nodes completed
 	// clean-slate recovery. Nil means readiness only checks connectivity.
 	NodeReady func() bool
@@ -214,51 +221,52 @@ type Deps struct {
 }
 
 type Server struct {
-	cfg              *config.Config
-	logger           *slog.Logger
-	nodes            *esl.NodeManager
-	calls            *telephony.Manager
-	service          telephony.CallService
-	deviceControl    telephony.DeviceService
-	queues           QueueStore
-	acd              QueueReloader
-	queueStates      QueueStateProvider
-	queueWaiting     QueueWaitingProvider
-	devices          DeviceStore
-	cdr              CDRStore
-	flows            FlowStore
-	flowRuns         FlowRunStore
-	inboundRoutes    InboundRouteStore
-	trunks           TrunkStore
-	outboundRoutes   OutboundRouteStore
-	monitors         MonitorService
-	configSnapshot   ConfigSnapshot
-	gatewayReloader  GatewayReloader
-	fsxml            fsxml.Provider
-	store            *store.Store
-	authService      AuthService
-	users            UserStore
-	audit            AuditStore
-	push             *push.Hub
-	tickets          *push.TicketStore
-	console          fs.FS
-	recordings       RecordingStore
-	retention        RetentionStatusProvider
-	reportService    ReportService
-	nodeReady        func() bool
-	nodeState        func(node string) string
-	recordingTickets *recordingTicketStore
-	auditCh          chan store.AuditLog
-	auditStop        chan struct{}
-	auditDone        chan struct{}
-	auditCloseOnce   sync.Once
-	loginLimiter     *rateLimiter
-	reportSem        chan struct{}
-	trustedProxies   []*net.IPNet
-	edgeToken        string
-	edgeAllowedCIDRs []*net.IPNet
-	handler          http.Handler
-	startAt          time.Time
+	cfg               *config.Config
+	logger            *slog.Logger
+	nodes             *esl.NodeManager
+	calls             *telephony.Manager
+	service           telephony.CallService
+	deviceControl     telephony.DeviceService
+	queues            QueueStore
+	acd               QueueReloader
+	queueStates       QueueStateProvider
+	queueWaiting      QueueWaitingProvider
+	devices           DeviceStore
+	cdr               CDRStore
+	flows             FlowStore
+	flowRuns          FlowRunStore
+	inboundRoutes     InboundRouteStore
+	trunks            TrunkStore
+	outboundRoutes    OutboundRouteStore
+	monitors          MonitorService
+	configSnapshot    ConfigSnapshot
+	gatewayReloader   GatewayReloader
+	fsxml             fsxml.Provider
+	store             *store.Store
+	authService       AuthService
+	users             UserStore
+	audit             AuditStore
+	push              *push.Hub
+	tickets           *push.TicketStore
+	console           fs.FS
+	recordings        RecordingStore
+	retention         RetentionStatusProvider
+	reportService     ReportService
+	directoryNotifier DirectoryNotifier
+	nodeReady         func() bool
+	nodeState         func(node string) string
+	recordingTickets  *recordingTicketStore
+	auditCh           chan store.AuditLog
+	auditStop         chan struct{}
+	auditDone         chan struct{}
+	auditCloseOnce    sync.Once
+	loginLimiter      *rateLimiter
+	reportSem         chan struct{}
+	trustedProxies    []*net.IPNet
+	edgeToken         string
+	edgeAllowedCIDRs  []*net.IPNet
+	handler           http.Handler
+	startAt           time.Time
 }
 
 func New(deps Deps) *Server {
@@ -267,43 +275,44 @@ func New(deps Deps) *Server {
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:              deps.Config,
-		logger:           logger,
-		nodes:            deps.Nodes,
-		calls:            deps.Calls,
-		service:          deps.Service,
-		deviceControl:    deps.DeviceControl,
-		queues:           deps.Queues,
-		acd:              deps.ACD,
-		queueStates:      deps.QueueStates,
-		queueWaiting:     deps.QueueWaiting,
-		devices:          deps.Devices,
-		cdr:              deps.CDR,
-		flows:            deps.Flows,
-		flowRuns:         deps.FlowRuns,
-		inboundRoutes:    deps.InboundRoutes,
-		trunks:           deps.Trunks,
-		outboundRoutes:   deps.OutboundRoutes,
-		monitors:         deps.Monitors,
-		configSnapshot:   deps.ConfigSnapshot,
-		gatewayReloader:  deps.GatewayReloader,
-		fsxml:            deps.FSXML,
-		store:            deps.Store,
-		authService:      deps.Auth,
-		users:            deps.Users,
-		audit:            deps.Audit,
-		push:             deps.Push,
-		tickets:          deps.Tickets,
-		console:          deps.Console,
-		recordings:       deps.Recordings,
-		retention:        deps.Retention,
-		reportService:    deps.ReportService,
-		nodeReady:        deps.NodeReady,
-		nodeState:        deps.NodeState,
-		recordingTickets: newRecordingTicketStore(),
-		loginLimiter:     newRateLimiter(),
-		reportSem:        make(chan struct{}, 4),
-		startAt:          time.Now(),
+		cfg:               deps.Config,
+		logger:            logger,
+		nodes:             deps.Nodes,
+		calls:             deps.Calls,
+		service:           deps.Service,
+		deviceControl:     deps.DeviceControl,
+		queues:            deps.Queues,
+		acd:               deps.ACD,
+		queueStates:       deps.QueueStates,
+		queueWaiting:      deps.QueueWaiting,
+		devices:           deps.Devices,
+		cdr:               deps.CDR,
+		flows:             deps.Flows,
+		flowRuns:          deps.FlowRuns,
+		inboundRoutes:     deps.InboundRoutes,
+		trunks:            deps.Trunks,
+		outboundRoutes:    deps.OutboundRoutes,
+		monitors:          deps.Monitors,
+		configSnapshot:    deps.ConfigSnapshot,
+		gatewayReloader:   deps.GatewayReloader,
+		fsxml:             deps.FSXML,
+		store:             deps.Store,
+		authService:       deps.Auth,
+		users:             deps.Users,
+		audit:             deps.Audit,
+		push:              deps.Push,
+		tickets:           deps.Tickets,
+		console:           deps.Console,
+		recordings:        deps.Recordings,
+		retention:         deps.Retention,
+		reportService:     deps.ReportService,
+		directoryNotifier: deps.DirectoryNotifier,
+		nodeReady:         deps.NodeReady,
+		nodeState:         deps.NodeState,
+		recordingTickets:  newRecordingTicketStore(),
+		loginLimiter:      newRateLimiter(),
+		reportSem:         make(chan struct{}, 4),
+		startAt:           time.Now(),
 	}
 	if s.cfg != nil {
 		s.trustedProxies = parseTrustedProxies(s.cfg.HTTP.TrustedProxies)

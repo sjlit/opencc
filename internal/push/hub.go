@@ -1,12 +1,12 @@
 package push
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	defaultSendQueueSize    = 256
-	defaultMaxSubscriptions = 64
-	defaultMaxFilterValues  = 256
-	defaultMinInterval      = 100 * time.Millisecond
-	defaultMaxInterval      = 5 * time.Second
-	defaultFlushTick        = 50 * time.Millisecond
+	defaultSendQueueSize      = 256
+	defaultMaxSubscriptions   = 64
+	defaultMaxFilterValues    = 256
+	defaultMinInterval        = 100 * time.Millisecond
+	defaultMaxInterval        = 5 * time.Second
+	defaultFlushTick          = 50 * time.Millisecond
+	defaultSessionCheckPeriod = 30 * time.Second
 )
 
 const (
@@ -32,46 +33,73 @@ const (
 	CloseTryAgainLater   = 1013
 )
 
-var ErrHubClosed = errors.New("push hub closed")
+var (
+	ErrHubClosed      = errors.New("push hub closed")
+	ErrSessionInvalid = errors.New("session is invalid or revoked")
+)
 
 // HubOptions configures the push Hub.
 type HubOptions struct {
-	Broker           events.Broker
-	Logger           *slog.Logger
-	SendQueueSize    int
-	MaxSubscriptions int
-	MaxFilterValues  int
-	MinInterval      time.Duration
-	MaxInterval      time.Duration
-	FlushTick        time.Duration
-	Now              func() time.Time
+	Logger               *slog.Logger
+	SendQueueSize        int
+	MaxSubscriptions     int
+	MaxFilterValues      int
+	MinInterval          time.Duration
+	MaxInterval          time.Duration
+	FlushTick            time.Duration
+	Now                  func() time.Time
+	ValidateSession      func(ctx context.Context, sessionID string) bool
+	SessionCheckInterval time.Duration
 }
 
-// Hub owns browser connections, their dynamic subscriptions, state snapshot
-// initialisation and delta aggregation. Its state is guarded by a single
-// mutex; all operations under the mutex are in-memory and non-blocking.
+// Hub owns browser connections, their dynamic subscriptions and the
+// authoritative versioned state collections exposed to realtime clients.
+//
+// State producers submit complete change batches through ApplyState. Each
+// batch gets one revision and is delivered as one delta per matching
+// subscription. There is no intermediate lossy queue: a client that cannot
+// keep up is closed and recovers by resubscribing (which returns a fresh
+// snapshot).
 type Hub struct {
-	broker           events.Broker
-	logger           *slog.Logger
-	sendQueueSize    int
-	maxSubscriptions int
-	maxFilterValues  int
-	minInterval      time.Duration
-	maxInterval      time.Duration
-	flushTick        time.Duration
-	now              func() time.Time
+	logger               *slog.Logger
+	sendQueueSize        int
+	maxSubscriptions     int
+	maxFilterValues      int
+	minInterval          time.Duration
+	maxInterval          time.Duration
+	flushTick            time.Duration
+	now                  func() time.Time
+	validateSession      func(ctx context.Context, sessionID string) bool
+	sessionCheckInterval time.Duration
 
 	mu        sync.Mutex
 	clients   map[*Client]struct{}
-	providers map[string]SnapshotProvider
+	states    map[stateKey]*stateCollection
 	started   bool
 	closed    bool
 	ctx       context.Context
 	cancel    context.CancelFunc
-	brokerSub events.Subscription
-
-	closeOnce sync.Once
 	schedWG   sync.WaitGroup
+	closeOnce sync.Once
+}
+
+type stateKey struct {
+	domain    string
+	eventType string
+}
+
+type stateCollection struct {
+	revision uint64
+	entries  map[string]stateEntry
+}
+
+type stateEntry struct {
+	raw           json.RawMessage
+	userID        uint64
+	userIDs       []uint64
+	callID        string
+	deviceNumbers []string
+	queueNames    []string
 }
 
 // Client is one WebSocket connection registered with a Hub. The HTTP layer
@@ -81,6 +109,7 @@ type Client struct {
 	hub       *Hub
 	principal auth.Principal
 	domain    string
+	sessionID string
 	send      chan []byte
 	done      chan struct{}
 
@@ -92,14 +121,12 @@ type Client struct {
 }
 
 type subscription struct {
-	id          string
-	types       []string
-	filter      events.Filter
-	interval    time.Duration
-	stateTypes  []string
-	snapshotRev map[string]uint64
-	nextFlush   time.Time
-	buffers     map[string]*stateBuffer
+	id        string
+	types     []string
+	filter    events.Filter
+	interval  time.Duration
+	nextFlush time.Time
+	buffers   map[string]*stateBuffer
 }
 
 type stateBuffer struct {
@@ -109,6 +136,9 @@ type stateBuffer struct {
 }
 
 func NewHub(opts HubOptions) *Hub {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
 	sendQueue := opts.SendQueueSize
 	if sendQueue <= 0 {
 		sendQueue = defaultSendQueueSize
@@ -137,38 +167,30 @@ func NewHub(opts HubOptions) *Hub {
 	if now == nil {
 		now = time.Now
 	}
+	sessionInterval := opts.SessionCheckInterval
+	if sessionInterval <= 0 {
+		sessionInterval = defaultSessionCheckPeriod
+	}
 	return &Hub{
-		broker:           opts.Broker,
-		logger:           opts.Logger,
-		sendQueueSize:    sendQueue,
-		maxSubscriptions: maxSubs,
-		maxFilterValues:  maxFilter,
-		minInterval:      minInterval,
-		maxInterval:      maxInterval,
-		flushTick:        flushTick,
-		now:              now,
-		clients:          make(map[*Client]struct{}),
-		providers:        make(map[string]SnapshotProvider),
+		logger:               opts.Logger,
+		sendQueueSize:        sendQueue,
+		maxSubscriptions:     maxSubs,
+		maxFilterValues:      maxFilter,
+		minInterval:          minInterval,
+		maxInterval:          maxInterval,
+		flushTick:            flushTick,
+		now:                  now,
+		validateSession:      opts.ValidateSession,
+		sessionCheckInterval: sessionInterval,
+		clients:              make(map[*Client]struct{}),
+		states:               make(map[stateKey]*stateCollection),
 	}
 }
 
-// RegisterSnapshot installs the snapshot provider for a state event type.
-func (h *Hub) RegisterSnapshot(eventType string, provider SnapshotProvider) {
-	if h == nil || provider == nil {
-		return
-	}
-	h.mu.Lock()
-	h.providers[eventType] = provider
-	h.mu.Unlock()
-}
-
-// Start subscribes to the broker and starts the aggregation scheduler.
+// Start starts the periodic delta flushing and session validation loops.
 func (h *Hub) Start(ctx context.Context) error {
 	if h == nil {
 		return ErrHubClosed
-	}
-	if h.broker == nil {
-		return errors.New("push hub requires a broker")
 	}
 	h.mu.Lock()
 	if h.closed {
@@ -186,32 +208,27 @@ func (h *Hub) Start(ctx context.Context) error {
 	h.ctx = runCtx
 	h.cancel = cancel
 	h.started = true
-	h.mu.Unlock()
-
-	sub, err := h.broker.Subscribe(runCtx, events.Selector{}, h.onBrokerEvent)
-	if err != nil {
-		cancel()
-		h.mu.Lock()
-		h.started = false
-		h.mu.Unlock()
-		return err
-	}
-
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		_ = sub.Close()
-		return ErrHubClosed
-	}
-	h.brokerSub = sub
+	startSessionLoop := h.validateSession != nil
 	h.schedWG.Add(1)
+	if startSessionLoop {
+		h.schedWG.Add(1)
+	}
 	h.mu.Unlock()
 
-	go h.schedulerLoop(runCtx)
+	go func() {
+		defer h.schedWG.Done()
+		h.schedulerLoop(runCtx)
+	}()
+	if startSessionLoop {
+		go func() {
+			defer h.schedWG.Done()
+			h.sessionLoop(runCtx)
+		}()
+	}
 	return nil
 }
 
-// Close unsubscribes from the broker and gracefully closes all clients.
+// Close unsubscribes clients and stops the scheduler.
 func (h *Hub) Close() {
 	if h == nil {
 		return
@@ -222,15 +239,10 @@ func (h *Hub) Close() {
 		if h.cancel != nil {
 			h.cancel()
 		}
-		sub := h.brokerSub
-		h.brokerSub = nil
 		for client := range h.clients {
 			h.dropClientLocked(client, CloseGoingAway, "server shutting down")
 		}
 		h.mu.Unlock()
-		if sub != nil {
-			_ = sub.Close()
-		}
 		h.schedWG.Wait()
 	})
 }
@@ -240,9 +252,24 @@ func (h *Hub) Connect(ctx context.Context, principal auth.Principal) (*Client, e
 	if h == nil {
 		return nil, ErrHubClosed
 	}
+	if !principal.Enabled {
+		return nil, errors.New("principal is disabled")
+	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+	}
+	if h.validateSession != nil {
+		sessionID := strings.TrimSpace(principal.SessionID)
+		if sessionID == "" {
+			return nil, ErrSessionInvalid
+		}
+		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		valid := h.validateSession(checkCtx, sessionID)
+		cancel()
+		if !valid {
+			return nil, ErrSessionInvalid
 		}
 	}
 	h.mu.Lock()
@@ -254,6 +281,7 @@ func (h *Hub) Connect(ctx context.Context, principal auth.Principal) (*Client, e
 		hub:       h,
 		principal: principal,
 		domain:    events.NormalizeDomain(principal.Domain),
+		sessionID: strings.TrimSpace(principal.SessionID),
 		send:      make(chan []byte, h.sendQueueSize),
 		done:      make(chan struct{}),
 		subs:      make(map[string]*subscription),
@@ -271,8 +299,8 @@ func (c *Client) Outbound() <-chan []byte {
 	return c.send
 }
 
-// Done is closed when the hub removes the client (slow consumer, server
-// shutdown) or the handle layer calls Close.
+// Done is closed when the hub removes the client (slow consumer, session
+// revocation, server shutdown) or the handle layer calls Close.
 func (c *Client) Done() <-chan struct{} {
 	if c == nil {
 		return nil
@@ -325,7 +353,7 @@ func (c *Client) HandleFrame(ctx context.Context, raw []byte) {
 			h.sendError(c, id, err)
 			return
 		}
-		h.handleSubscribe(ctx, c, validated)
+		h.handleSubscribe(c, validated)
 	case opUnsubscribe:
 		if id == "" {
 			h.sendError(c, "", newProtocolError(CodeInvalidFrame, "subscription id is required"))
@@ -337,7 +365,254 @@ func (c *Client) HandleFrame(ctx context.Context, raw []byte) {
 	}
 }
 
-func (h *Hub) handleSubscribe(ctx context.Context, client *Client, req validatedSubscribe) {
+// ApplyState commits one atomic state batch and notifies matching
+// subscriptions with a single delta frame (or buffers it for throttled
+// subscriptions).
+func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange) {
+	if h == nil || len(changes) == 0 {
+		return
+	}
+	domain = events.NormalizeDomain(domain)
+	if domain == "" || !isStateType(eventType) {
+		return
+	}
+	coalesced := make([]events.StateChange, 0, len(changes))
+	index := make(map[string]int, len(changes))
+	for _, change := range changes {
+		change.Key = strings.TrimSpace(change.Key)
+		if change.Key == "" {
+			continue
+		}
+		if pos, ok := index[change.Key]; ok {
+			coalesced[pos] = change
+			continue
+		}
+		index[change.Key] = len(coalesced)
+		coalesced = append(coalesced, change)
+	}
+	if len(coalesced) == 0 {
+		return
+	}
+	sort.Slice(coalesced, func(i, j int) bool { return coalesced[i].Key < coalesced[j].Key })
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	key := stateKey{domain: domain, eventType: eventType}
+	st := h.states[key]
+	if st == nil {
+		st = &stateCollection{entries: make(map[string]stateEntry)}
+		h.states[key] = st
+	}
+
+	type effectiveChange struct {
+		key    string
+		old    stateEntry
+		hadOld bool
+		next   stateEntry
+		hasNew bool
+	}
+	effective := make([]effectiveChange, 0, len(coalesced))
+	for _, change := range coalesced {
+		oldEntry, hadOld := st.entries[change.Key]
+		switch strings.ToLower(strings.TrimSpace(change.Action)) {
+		case events.ActionRemove:
+			if !hadOld {
+				continue
+			}
+			delete(st.entries, change.Key)
+			effective = append(effective, effectiveChange{key: change.Key, old: oldEntry, hadOld: true})
+		default:
+			if len(change.Item) == 0 {
+				continue
+			}
+			nextEntry := entryFromStateChange(change)
+			if hadOld && bytes.Equal(oldEntry.raw, nextEntry.raw) {
+				continue
+			}
+			st.entries[change.Key] = nextEntry
+			effective = append(effective, effectiveChange{
+				key: change.Key, old: oldEntry, hadOld: hadOld, next: nextEntry, hasNew: true,
+			})
+		}
+	}
+	if len(effective) == 0 {
+		return
+	}
+	st.revision++
+	revision := st.revision
+
+	for client := range h.clients {
+		if client.closed || client.domain != domain {
+			continue
+		}
+		for _, sub := range client.subs {
+			if !sub.matchesType(eventType) {
+				continue
+			}
+			upserts := make([]json.RawMessage, 0)
+			removes := make([]string, 0)
+			for _, item := range effective {
+				oldMatched := item.hadOld && entryMatches(eventType, item.old, sub.filter)
+				newMatched := item.hasNew && entryMatches(eventType, item.next, sub.filter)
+				switch {
+				case oldMatched && !newMatched:
+					removes = append(removes, item.key)
+				case newMatched:
+					upserts = append(upserts, item.next.raw)
+				}
+			}
+			if len(upserts) == 0 && len(removes) == 0 {
+				continue
+			}
+			if sub.interval <= 0 {
+				h.sendDeltaLocked(client, sub.id, eventType, revision, upserts, removes)
+				if client.closed {
+					break
+				}
+				continue
+			}
+			buf := sub.buffers[eventType]
+			if buf == nil {
+				buf = &stateBuffer{
+					upsert: make(map[string]json.RawMessage),
+					remove: make(map[string]struct{}),
+				}
+				sub.buffers[eventType] = buf
+			}
+			for _, item := range effective {
+				oldMatched := item.hadOld && entryMatches(eventType, item.old, sub.filter)
+				newMatched := item.hasNew && entryMatches(eventType, item.next, sub.filter)
+				switch {
+				case oldMatched && !newMatched:
+					delete(buf.upsert, item.key)
+					buf.remove[item.key] = struct{}{}
+				case newMatched:
+					delete(buf.remove, item.key)
+					buf.upsert[item.key] = item.next.raw
+				}
+			}
+			buf.maxRev = revision
+		}
+		if client.closed {
+			continue
+		}
+	}
+}
+
+// Publish implements events.Publisher for discrete call.* events. State
+// projections must use ApplyState instead.
+func (h *Hub) Publish(ctx context.Context, event events.Event) error {
+	if h == nil {
+		return ErrHubClosed
+	}
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+	}
+	switch event.Type {
+	case events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup:
+	default:
+		return nil
+	}
+	var meta struct {
+		UserID       uint64 `json:"user_id"`
+		DeviceNumber string `json:"device_number"`
+		QueueName    string `json:"queue_name"`
+		CallID       string `json:"call_id"`
+	}
+	if err := json.Unmarshal(event.Data, &meta); err != nil {
+		return nil
+	}
+	frameData, err := marshalFrame(eventFrame{
+		Op:      opEvent,
+		EventID: event.ID,
+		Type:    event.Type,
+		Time:    event.Time,
+		Data:    event.Data,
+	})
+	if err != nil {
+		return nil
+	}
+	domain := events.NormalizeDomain(event.Domain)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return ErrHubClosed
+	}
+	for client := range h.clients {
+		if client.closed || client.domain != domain {
+			continue
+		}
+		matched := false
+		for _, sub := range client.subs {
+			if sub.matchesType(event.Type) &&
+				sub.filter.MatchCall(meta.UserID, meta.DeviceNumber, meta.QueueName, meta.CallID) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			h.enqueueBytesLocked(client, frameData)
+		}
+	}
+	return nil
+}
+
+// DisconnectSession closes every WebSocket bound to one auth session.
+func (h *Hub) DisconnectSession(sessionID, reason string) {
+	if h == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "session ended"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if client.sessionID == sessionID {
+			h.dropClientLocked(client, ClosePolicyViolation, reason)
+		}
+	}
+}
+
+// DisconnectUser closes all connections for one user, optionally keeping the
+// given session (for example the current admin session after a password
+// change).
+func (h *Hub) DisconnectUser(userID uint64, exceptSessionID, reason string) {
+	if h == nil || userID == 0 {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "account changed"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if client.principal.UserID != userID {
+			continue
+		}
+		if exceptSessionID != "" && client.sessionID == exceptSessionID {
+			continue
+		}
+		h.dropClientLocked(client, ClosePolicyViolation, reason)
+	}
+}
+
+func (h *Hub) handleSubscribe(client *Client, req validatedSubscribe) {
+	if err := authorizeSubscribe(client.principal, req); err != nil {
+		h.sendError(client, req.id, err)
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || client.closed {
@@ -356,35 +631,18 @@ func (h *Hub) handleSubscribe(ctx context.Context, client *Client, req validated
 	stateTypes := matchedStateTypes(req.types)
 	snapshots := make(map[string]Snapshot, len(stateTypes))
 	for _, eventType := range stateTypes {
-		provider := h.providers[eventType]
-		if provider == nil {
-			h.sendErrorLocked(client, req.id, newProtocolError(CodeSnapshotUnavailable,
-				"snapshot provider unavailable for %s", eventType))
-			return
-		}
-		snapshot, err := provider.Snapshot(ctx, client.domain, eventType, req.filter)
-		if err != nil {
-			h.sendErrorLocked(client, req.id, newProtocolError(CodeSnapshotUnavailable,
-				"snapshot failed for %s: %v", eventType, err))
-			return
-		}
-		snapshots[eventType] = snapshot
+		snapshots[eventType] = h.snapshotLocked(client.domain, eventType, req.filter)
 	}
 	now := h.now()
 	sub := &subscription{
-		id:          req.id,
-		types:       req.types,
-		filter:      req.filter,
-		interval:    req.interval,
-		stateTypes:  stateTypes,
-		snapshotRev: make(map[string]uint64, len(stateTypes)),
-		buffers:     make(map[string]*stateBuffer),
+		id:       req.id,
+		types:    req.types,
+		filter:   req.filter,
+		interval: req.interval,
+		buffers:  make(map[string]*stateBuffer),
 	}
 	if req.interval > 0 {
 		sub.nextFlush = now.Add(req.interval)
-	}
-	for eventType, snapshot := range snapshots {
-		sub.snapshotRev[eventType] = snapshot.Revision
 	}
 	client.subs[sub.id] = sub
 	metrics.Gauge("push_subscriptions", nil).Add(1)
@@ -404,7 +662,31 @@ func (h *Hub) handleSubscribe(ctx context.Context, client *Client, req validated
 			Revision: snapshot.Revision,
 			Data:     items,
 		})
+		if client.closed {
+			return
+		}
 	}
+}
+
+func (h *Hub) snapshotLocked(domain, eventType string, filter events.Filter) Snapshot {
+	st := h.states[stateKey{domain: domain, eventType: eventType}]
+	if st == nil {
+		return Snapshot{Items: []json.RawMessage{}, Revision: 0}
+	}
+	keys := make([]string, 0, len(st.entries))
+	for key := range st.entries {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	items := make([]json.RawMessage, 0, len(keys))
+	for _, key := range keys {
+		entry := st.entries[key]
+		if !entryMatches(eventType, entry, filter) {
+			continue
+		}
+		items = append(items, entry.raw)
+	}
+	return Snapshot{Items: items, Revision: st.revision}
 }
 
 func (h *Hub) handleUnsubscribe(client *Client, id string) {
@@ -439,9 +721,8 @@ func matchedStateTypes(patterns []string) []string {
 	return result
 }
 
-// typeMatches keeps the historical call.* wildcard scoped to discrete call
-// events. Full call snapshots require call.state.changed (or call.state.*),
-// which also avoids forcing a snapshot provider on existing call.* clients.
+// typeMatches keeps call.* scoped to discrete call events. Full call snapshots
+// require call.state.changed (or call.state.*).
 func typeMatches(pattern, eventType string) bool {
 	if eventType == events.TypeCallState {
 		pattern = strings.TrimSpace(pattern)
@@ -462,6 +743,89 @@ func (s *subscription) matchesType(eventType string) bool {
 	return false
 }
 
+func isStateType(eventType string) bool {
+	switch eventType {
+	case events.TypeDeviceState, events.TypeQueueWaiting, events.TypeCallState, events.TypeMonitorState:
+		return true
+	default:
+		return false
+	}
+}
+
+func entryFromStateChange(change events.StateChange) stateEntry {
+	entry := stateEntry{
+		raw:           append(json.RawMessage(nil), change.Item...),
+		userID:        change.UserID,
+		userIDs:       append([]uint64(nil), change.UserIDs...),
+		callID:        change.CallID,
+		deviceNumbers: append([]string(nil), change.DeviceNumbers...),
+		queueNames:    append([]string(nil), change.QueueNames...),
+	}
+	sort.Strings(entry.deviceNumbers)
+	sort.Strings(entry.queueNames)
+	return entry
+}
+
+func entryMatches(eventType string, entry stateEntry, filter events.Filter) bool {
+	switch eventType {
+	case events.TypeDeviceState:
+		device := ""
+		if len(entry.deviceNumbers) > 0 {
+			device = entry.deviceNumbers[0]
+		}
+		return filter.MatchAgent(entry.userID, device)
+	case events.TypeQueueWaiting:
+		queue := ""
+		if len(entry.queueNames) > 0 {
+			queue = entry.queueNames[0]
+		}
+		return filter.MatchQueue(queue)
+	case events.TypeCallState:
+		return filter.MatchCallState(entry.callID, entry.userIDs, entry.deviceNumbers, entry.queueNames)
+	case events.TypeMonitorState:
+		return filter.MatchMonitorState(entry.callID, entry.deviceNumbers)
+	default:
+		return false
+	}
+}
+
+// authorizeSubscribe enforces the same role boundary as the REST API. Agents
+// may only observe their own device/agent state; call, queue and monitor
+// streams are reserved for supervisors and administrators.
+func authorizeSubscribe(principal auth.Principal, req validatedSubscribe) error {
+	role := strings.ToLower(strings.TrimSpace(principal.Role))
+	if role == "admin" || role == "supervisor" {
+		return nil
+	}
+	for _, pattern := range req.types {
+		pattern = strings.TrimSpace(pattern)
+		if pattern != events.TypeDeviceState && pattern != "device.*" && pattern != "device.state.*" {
+			return newProtocolError(CodeForbidden, "role %s cannot subscribe to %s", role, pattern)
+		}
+	}
+	filter := req.filter
+	if len(filter.QueueNames) > 0 || len(filter.CallIDs) > 0 {
+		return newProtocolError(CodeForbidden, "queue_names and call_ids filters are not allowed for this role")
+	}
+	scoped := false
+	for _, id := range filter.UserIDs {
+		if id != principal.UserID {
+			return newProtocolError(CodeForbidden, "user_ids filter may only contain the current user")
+		}
+		scoped = true
+	}
+	for _, number := range filter.DeviceNumbers {
+		if principal.PrimaryDeviceNumber == "" || number != principal.PrimaryDeviceNumber {
+			return newProtocolError(CodeForbidden, "device_numbers filter may only contain your primary device")
+		}
+		scoped = true
+	}
+	if !scoped {
+		return newProtocolError(CodeForbidden, "a subscription must be scoped to your user or primary device")
+	}
+	return nil
+}
+
 func (h *Hub) sendError(client *Client, id string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -480,9 +844,7 @@ func (h *Hub) enqueueLocked(client *Client, frame any) {
 	}
 	data, err := marshalFrame(frame)
 	if err != nil {
-		if h.logger != nil {
-			h.logger.Warn("marshal push frame failed", "error", err)
-		}
+		h.logger.Warn("marshal push frame failed", "error", err)
 		return
 	}
 	h.enqueueBytesLocked(client, data)
@@ -514,241 +876,20 @@ func (h *Hub) dropClientLocked(client *Client, code int, reason string) {
 	if code == CloseTryAgainLater {
 		metrics.Counter("push_slow_clients_closed_total", nil).Add(1)
 	}
+	if code == ClosePolicyViolation {
+		metrics.Counter("push_policy_clients_closed_total", nil).Add(1)
+	}
 	delete(h.clients, client)
 	close(client.done)
 }
 
-func (h *Hub) onBrokerEvent(event events.Event) {
-	switch event.Type {
-	case events.TypeDeviceState:
-		h.handleAgentStateEvent(event)
-	case events.TypeQueueWaiting:
-		h.handleQueueWaitingEvent(event)
-	case events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup:
-		h.handleCallEvent(event)
-	case events.TypeCallState:
-		h.handleCallStateEvent(event)
-	case events.TypeMonitorState:
-		h.handleMonitorStateEvent(event)
-	}
-}
-
-func (h *Hub) handleCallStateEvent(event events.Event) {
-	var change events.CallStateChange
-	if err := json.Unmarshal(event.Data, &change); err != nil {
-		return
-	}
-	remove := change.Action == events.ActionRemove
-	if !remove && len(change.State) == 0 {
-		return
-	}
-	key := strings.TrimSpace(change.Key)
-	if key == "" {
-		key = change.Node + ":" + change.CallID
-	}
-	if key == "" {
-		return
-	}
-	h.dispatchState(event, change.Revision, change.State, key, remove, func(filter events.Filter) bool {
-		return filter.MatchCallState(change.CallID, change.UserIDs, change.DeviceNumbers, change.QueueNames)
-	})
-}
-
-func (h *Hub) handleMonitorStateEvent(event events.Event) {
-	var change events.MonitorStateChange
-	if err := json.Unmarshal(event.Data, &change); err != nil {
-		return
-	}
-	remove := change.Action == events.ActionRemove
-	if !remove && len(change.State) == 0 {
-		return
-	}
-	key := strings.TrimSpace(change.Key)
-	if key == "" {
-		return
-	}
-	h.dispatchState(event, change.Revision, change.State, key, remove, func(filter events.Filter) bool {
-		return filter.MatchMonitorState(change.CallID, change.DeviceNumbers)
-	})
-}
-
-func (h *Hub) handleCallEvent(event events.Event) {
-	var meta struct {
-		UserID       uint64 `json:"user_id"`
-		DeviceNumber string `json:"device_number"`
-		QueueName    string `json:"queue_name"`
-		CallID       string `json:"call_id"`
-	}
-	if err := json.Unmarshal(event.Data, &meta); err != nil {
-		return
-	}
-	frameData, err := marshalFrame(eventFrame{
-		Op:      opEvent,
-		EventID: event.ID,
-		Type:    event.Type,
-		Time:    event.Time,
-		Data:    event.Data,
-	})
-	if err != nil {
-		return
-	}
-	domain := events.NormalizeDomain(event.Domain)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return
-	}
-	for client := range h.clients {
-		if client.closed || client.domain != domain {
-			continue
-		}
-		matched := false
-		for _, sub := range client.subs {
-			if sub.matchesType(event.Type) &&
-				sub.filter.MatchCall(meta.UserID, meta.DeviceNumber, meta.QueueName, meta.CallID) {
-				matched = true
-				break
-			}
-		}
-		if matched {
-			h.enqueueBytesLocked(client, frameData)
-		}
-	}
-}
-
-func (h *Hub) handleAgentStateEvent(event events.Event) {
-	var change events.AgentStateChange
-	if err := json.Unmarshal(event.Data, &change); err != nil {
-		return
-	}
-	remove := change.Action == events.ActionRemove
-	var item json.RawMessage
-	var deviceNumber string
-	key := change.Key
-	if !remove {
-		if change.State == nil {
-			return
-		}
-		encoded, err := json.Marshal(change.State)
-		if err != nil {
-			return
-		}
-		item = encoded
-		deviceNumber = change.State.CurrentDeviceNumber
-		if key == "" {
-			key = strconv.FormatUint(change.UserID, 10)
-		}
-	} else {
-		deviceNumber = change.DeviceNumber
-		if key == "" {
-			key = strconv.FormatUint(change.UserID, 10)
-		}
-	}
-	h.dispatchState(event, change.Revision, item, key, remove, func(filter events.Filter) bool {
-		return filter.MatchAgent(change.UserID, deviceNumber)
-	})
-}
-
-func (h *Hub) handleQueueWaitingEvent(event events.Event) {
-	var change events.QueueWaitingChange
-	if err := json.Unmarshal(event.Data, &change); err != nil {
-		return
-	}
-	remove := change.Action == events.ActionRemove
-	var item json.RawMessage
-	queueName := change.QueueName
-	callID := change.CallID
-	key := change.Key
-	if !remove {
-		if change.Item == nil {
-			return
-		}
-		encoded, err := json.Marshal(change.Item)
-		if err != nil {
-			return
-		}
-		item = encoded
-		if queueName == "" {
-			queueName = change.Item.QueueName
-		}
-		if callID == "" {
-			callID = change.Item.CallID
-		}
-	}
-	if key == "" {
-		key = callID
-	}
-	if key == "" {
-		return
-	}
-	h.dispatchState(event, change.Revision, item, key, remove, func(filter events.Filter) bool {
-		return filter.MatchQueue(queueName)
-	})
-}
-
-func (h *Hub) dispatchState(
-	event events.Event,
-	revision uint64,
-	item json.RawMessage,
-	key string,
-	remove bool,
-	match func(events.Filter) bool,
-) {
-	domain := events.NormalizeDomain(event.Domain)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return
-	}
-	for client := range h.clients {
-		if client.closed || client.domain != domain {
-			continue
-		}
-		for _, sub := range client.subs {
-			if !sub.matchesType(event.Type) {
-				continue
-			}
-			if revision != 0 && revision <= sub.snapshotRev[event.Type] {
-				continue
-			}
-			if !match(sub.filter) {
-				continue
-			}
-			if sub.interval <= 0 {
-				h.sendDeltaLocked(client, sub.id, event.Type, revision, item, key, remove)
-				if client.closed {
-					break
-				}
-				continue
-			}
-			buf := sub.buffers[event.Type]
-			if buf == nil {
-				buf = &stateBuffer{
-					upsert: make(map[string]json.RawMessage),
-					remove: make(map[string]struct{}),
-				}
-				sub.buffers[event.Type] = buf
-			}
-			if remove {
-				delete(buf.upsert, key)
-				buf.remove[key] = struct{}{}
-			} else {
-				delete(buf.remove, key)
-				buf.upsert[key] = item
-			}
-			if revision > buf.maxRev {
-				buf.maxRev = revision
-			}
-		}
-	}
-}
-
-func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uint64, item json.RawMessage, key string, remove bool) {
+func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uint64, upserts []json.RawMessage, removes []string) {
 	delta := events.Delta{}
-	if remove {
-		delta.Remove = []string{key}
-	} else {
-		delta.Upsert = []json.RawMessage{item}
+	if len(upserts) > 0 {
+		delta.Upsert = upserts
+	}
+	if len(removes) > 0 {
+		delta.Remove = removes
 	}
 	h.enqueueLocked(client, deltaFrame{
 		Op:       opDelta,
@@ -761,7 +902,6 @@ func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uin
 }
 
 func (h *Hub) schedulerLoop(ctx context.Context) {
-	defer h.schedWG.Done()
 	ticker := time.NewTicker(h.flushTick)
 	defer ticker.Stop()
 	for {
@@ -770,6 +910,52 @@ func (h *Hub) schedulerLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			h.flushDue()
+		}
+	}
+}
+
+func (h *Hub) sessionLoop(ctx context.Context) {
+	ticker := time.NewTicker(h.sessionCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.validateSessions(ctx)
+		}
+	}
+}
+
+func (h *Hub) validateSessions(ctx context.Context) {
+	h.mu.Lock()
+	ids := make(map[string]struct{})
+	for client := range h.clients {
+		if client.sessionID != "" {
+			ids[client.sessionID] = struct{}{}
+		}
+	}
+	h.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	invalid := make(map[string]struct{})
+	for id := range ids {
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ok := h.validateSession(checkCtx, id)
+		cancel()
+		if !ok {
+			invalid[id] = struct{}{}
+		}
+	}
+	if len(invalid) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if _, bad := invalid[client.sessionID]; bad {
+			h.dropClientLocked(client, ClosePolicyViolation, "session expired or revoked")
 		}
 	}
 }
@@ -846,3 +1032,6 @@ func (h *Hub) flushSubscriptionLocked(client *Client, sub *subscription, now tim
 		}
 	}
 }
+
+var _ events.Publisher = (*Hub)(nil)
+var _ events.StateSink = (*Hub)(nil)

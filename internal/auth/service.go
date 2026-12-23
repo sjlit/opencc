@@ -38,6 +38,7 @@ type SessionRepository interface {
 	ConsumeRefreshToken(ctx context.Context, tokenHash, newTokenHash string) (*store.AuthSession, *store.User, error)
 	RevokeSession(ctx context.Context, id string) error
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
+	SessionIDByRefreshToken(ctx context.Context, tokenHash string) (string, error)
 	RevokeUserSessions(ctx context.Context, userID uint64, exceptID string) error
 	DeleteExpiredSessions(ctx context.Context, before time.Time) error
 }
@@ -202,6 +203,34 @@ func (s *Service) LogoutRefreshToken(ctx context.Context, refreshToken string) e
 		return nil
 	}
 	return s.sessions.RevokeRefreshToken(ctx, hashToken(strings.TrimSpace(refreshToken)))
+}
+
+// SessionIDForRefreshToken resolves the session owning a raw refresh token so
+// long-lived push connections can be closed on console logout.
+func (s *Service) SessionIDForRefreshToken(ctx context.Context, refreshToken string) (string, error) {
+	if s == nil || strings.TrimSpace(refreshToken) == "" {
+		return "", nil
+	}
+	return s.sessions.SessionIDByRefreshToken(ctx, hashToken(strings.TrimSpace(refreshToken)))
+}
+
+// ValidateSessionID reports whether a session is still active and its user is
+// still enabled. Realtime push uses it to close revoked connections.
+func (s *Service) ValidateSessionID(ctx context.Context, sessionID string) bool {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	_, _, err := s.sessions.ValidateSession(ctx, sessionID)
+	if err == nil {
+		return true
+	}
+	// Transient database failures must not disconnect healthy clients; the
+	// next validation tick retries. Only authoritative revocation/disable
+	// errors close the connection.
+	if errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrUserNotFound) {
+		return false
+	}
+	return true
 }
 
 // RevokeUserSessions invalidates all sessions for a user, optionally keeping

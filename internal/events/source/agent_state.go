@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"sort"
@@ -14,13 +15,7 @@ import (
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
-const (
-	defaultSourceInterval = 200 * time.Millisecond
-	defaultDirRefresh     = 5 * time.Second
-)
-
-// AgentViewSource is the runtime registry surface needed by the watcher.
-// *telephony.DeviceAPI implements it through Agents(domain).
+// AgentViewSource is the runtime registry surface needed by the projector.
 type AgentViewSource interface {
 	Agents(domain string) []telephony.AgentView
 }
@@ -31,197 +26,299 @@ type UserLister interface {
 	ListUsers(ctx context.Context, domain string) ([]store.User, error)
 }
 
-// AgentStateWatcherOptions configures AgentStateWatcher.
-type AgentStateWatcherOptions struct {
-	Domains          []string
-	Views            AgentViewSource
-	Users            UserLister
-	Publisher        events.Publisher
-	Logger           *slog.Logger
-	Interval         time.Duration
-	DirectoryRefresh time.Duration
+// AgentStateProjectorOptions configures AgentStateProjector.
+type AgentStateProjectorOptions struct {
+	Domains []string
+	Views   AgentViewSource
+	Users   UserLister
+	Sink    events.StateSink
+	Logger  *slog.Logger
 }
 
-// AgentStateWatcher periodically builds complete agent/device state snapshots
-// from the runtime registry and the agent directory. It diffs each scan
-// against the previous result, publishes device.state.changed events for
-// changed items, and serves snapshot queries for push subscriptions.
-//
-// Polling deliberately covers time-derived transitions (wrap-up expiry,
-// cooldown eligibility, SIP registration expiry) without instrumenting every
-// Runtime mutation path.
-type AgentStateWatcher struct {
-	domains          []string
-	views            AgentViewSource
-	users            UserLister
-	publisher        events.Publisher
-	logger           *slog.Logger
-	interval         time.Duration
-	directoryRefresh time.Duration
+// AgentStateProjector projects the runtime registry and agent directory into
+// versioned device.state.changed batches. It refreshes on explicit runtime and
+// directory notifications (plus a timer for the next wrap-up/cooldown expiry)
+// instead of polling on a ticker.
+type AgentStateProjector struct {
+	domains []string
+	views   AgentViewSource
+	users   UserLister
+	sink    events.StateSink
+	logger  *slog.Logger
 
-	mu          sync.Mutex
-	directory   map[string]map[uint64]store.User
-	dirReady    map[string]bool
-	lastDir     time.Time
-	states      map[string]map[uint64]events.AgentState
-	revisions   map[string]uint64
-	initialized map[string]bool
+	signal *refreshSignal
+
+	dirMu       sync.Mutex
+	pendingDirs map[string]struct{}
+	loadingDirs map[string]struct{}
+	dirFailures map[string]int
+	dirWake     chan struct{}
+	dirResults  chan directoryLoadResult
+
+	directory map[string]map[uint64]store.User
+	dirReady  map[string]bool
+	states    map[string]map[uint64]events.AgentState
+	deadlines map[string]time.Time
+	nextWake  time.Time
 }
 
-func NewAgentStateWatcher(opts AgentStateWatcherOptions) *AgentStateWatcher {
-	interval := opts.Interval
-	if interval <= 0 {
-		interval = defaultSourceInterval
+func NewAgentStateProjector(opts AgentStateProjectorOptions) *AgentStateProjector {
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
 	}
-	refresh := opts.DirectoryRefresh
-	if refresh <= 0 {
-		refresh = defaultDirRefresh
-	}
-	domains := normalizeDomains(opts.Domains)
-	return &AgentStateWatcher{
-		domains:          domains,
-		views:            opts.Views,
-		users:            opts.Users,
-		publisher:        opts.Publisher,
-		logger:           opts.Logger,
-		interval:         interval,
-		directoryRefresh: refresh,
-		directory:        make(map[string]map[uint64]store.User),
-		dirReady:         make(map[string]bool),
-		states:           make(map[string]map[uint64]events.AgentState),
-		revisions:        make(map[string]uint64),
-		initialized:      make(map[string]bool),
+	return &AgentStateProjector{
+		domains:     normalizeDomains(opts.Domains),
+		views:       opts.Views,
+		users:       opts.Users,
+		sink:        opts.Sink,
+		logger:      opts.Logger,
+		signal:      newRefreshSignal(),
+		pendingDirs: make(map[string]struct{}),
+		loadingDirs: make(map[string]struct{}),
+		dirFailures: make(map[string]int),
+		dirWake:     make(chan struct{}, 1),
+		dirResults:  make(chan directoryLoadResult, 16),
+		directory:   make(map[string]map[uint64]store.User),
+		dirReady:    make(map[string]bool),
+		states:      make(map[string]map[uint64]events.AgentState),
+		deadlines:   make(map[string]time.Time),
 	}
 }
 
-// Init loads the agent directory and seeds the state snapshot without
-// publishing events. Call it before HTTP traffic starts so the first
-// subscribe snapshot is immediately populated.
-func (w *AgentStateWatcher) Init(ctx context.Context) {
+type directoryLoadResult struct {
+	domain string
+	users  map[uint64]store.User
+	err    error
+}
+
+// Init loads the directory and seeds the push state collections before
+// subscriptions are accepted. A failed initial load is retried from Run.
+func (w *AgentStateProjector) Init(ctx context.Context) {
 	if w == nil {
 		return
 	}
 	if w.users != nil {
-		w.refreshDirectory(ctx)
+		for _, domain := range w.domains {
+			users, err := w.fetchDirectory(ctx, domain)
+			if err != nil {
+				if w.logger != nil {
+					w.logger.Warn("agent state directory refresh failed", "domain", domain, "error", err)
+				}
+				w.scheduleDirectoryRetry(domain)
+				continue
+			}
+			w.directory[domain] = users
+			w.dirReady[domain] = true
+		}
 	}
-	w.scan(ctx, false)
+	w.refreshDomains(w.domains)
 }
 
-// Run polls state changes until ctx is cancelled.
-func (w *AgentStateWatcher) Run(ctx context.Context) {
+// Run refreshes state on explicit notifications and deadline timers.
+func (w *AgentStateProjector) Run(ctx context.Context) {
 	if w == nil {
 		return
 	}
-	ticker := time.NewTicker(w.interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	defer timer.Stop()
 	for {
+		var timerC <-chan time.Time
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		if !w.nextWake.IsZero() {
+			delay := time.Until(w.nextWake)
+			if delay < 0 {
+				delay = 0
+			}
+			timer.Reset(delay)
+			timerC = timer.C
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			w.tick(ctx)
+		case <-w.signal.wait():
+			_, domains := w.signal.take(w.domains)
+			w.refreshDomains(uniqueDomains(domains))
+		case <-w.dirWake:
+			w.startDirectoryLoads(ctx)
+		case result := <-w.dirResults:
+			w.dirMu.Lock()
+			delete(w.loadingDirs, result.domain)
+			if result.err == nil {
+				delete(w.dirFailures, result.domain)
+			}
+			w.dirMu.Unlock()
+			if result.err != nil {
+				if w.logger != nil {
+					w.logger.Warn("agent state directory refresh failed", "domain", result.domain, "error", result.err)
+				}
+				w.scheduleDirectoryRetry(result.domain)
+			} else {
+				w.directory[result.domain] = result.users
+				w.dirReady[result.domain] = true
+				w.refreshDomains([]string{result.domain})
+			}
+			w.startDirectoryLoads(ctx)
+		case <-timerC:
+			w.refreshDomains(w.domains)
 		}
 	}
 }
 
-func (w *AgentStateWatcher) tick(ctx context.Context) {
-	if w.users != nil && w.directoryRefreshDue() {
-		w.refreshDirectory(ctx)
+// NotifyRuntimeChanged marks the runtime view dirty for the next refresh.
+func (w *AgentStateProjector) NotifyRuntimeChanged() {
+	if w == nil {
+		return
 	}
-	w.scan(ctx, true)
+	w.signal.notifyAll()
 }
 
-func (w *AgentStateWatcher) directoryRefreshDue() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.lastDir.IsZero() || time.Since(w.lastDir) >= w.directoryRefresh
+// NotifyDirectoryChanged marks one domain's user directory dirty.
+func (w *AgentStateProjector) NotifyDirectoryChanged(domain string) {
+	if w == nil {
+		return
+	}
+	domain = normalizeDomain(domain)
+	if domain == "" {
+		w.signal.notifyAll()
+		return
+	}
+	w.dirMu.Lock()
+	w.pendingDirs[domain] = struct{}{}
+	w.dirMu.Unlock()
+	select {
+	case w.dirWake <- struct{}{}:
+	default:
+	}
 }
 
-func (w *AgentStateWatcher) refreshDirectory(ctx context.Context) {
+// NotifyUserDirectoryChanged implements the HTTP API notifier interface.
+func (w *AgentStateProjector) NotifyUserDirectoryChanged(domain string) {
+	w.NotifyDirectoryChanged(domain)
+}
+
+func (w *AgentStateProjector) fetchDirectory(ctx context.Context, domain string) (map[uint64]store.User, error) {
+	if w.users == nil {
+		return nil, nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	users, err := w.users.ListUsers(queryCtx, domain)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uint64]store.User, len(users))
+	for _, user := range users {
+		if !user.Enabled || !user.ACDEnabled || user.Role != store.UserRoleAgent {
+			continue
+		}
+		byID[user.ID] = user
+	}
+	return byID, nil
+}
+
+// startDirectoryLoads launches one goroutine per pending domain so a slow or
+// failing directory query cannot block runtime state refreshes in Run.
+func (w *AgentStateProjector) startDirectoryLoads(ctx context.Context) {
 	if w.users == nil {
 		return
 	}
-	loaded := make(map[string]map[uint64]store.User, len(w.domains))
-	ready := make(map[string]bool, len(w.domains))
-	for _, domain := range w.domains {
-		users, err := w.users.ListUsers(ctx, domain)
-		if err != nil {
-			if w.logger != nil {
-				w.logger.Warn("agent state directory refresh failed", "domain", domain, "error", err)
-			}
+	w.dirMu.Lock()
+	domains := make([]string, 0, len(w.pendingDirs))
+	for domain := range w.pendingDirs {
+		if _, loading := w.loadingDirs[domain]; loading {
 			continue
 		}
-		byID := make(map[uint64]store.User, len(users))
-		for _, user := range users {
-			if !user.Enabled || !user.ACDEnabled || user.Role != store.UserRoleAgent {
-				continue
+		delete(w.pendingDirs, domain)
+		w.loadingDirs[domain] = struct{}{}
+		domains = append(domains, domain)
+	}
+	w.dirMu.Unlock()
+	for _, domain := range domains {
+		domain := domain
+		go func() {
+			users, err := w.fetchDirectory(ctx, domain)
+			result := directoryLoadResult{domain: domain, users: users, err: err}
+			select {
+			case w.dirResults <- result:
+			case <-ctx.Done():
 			}
-			byID[user.ID] = user
-		}
-		loaded[domain] = byID
-		ready[domain] = true
+		}()
 	}
-	w.mu.Lock()
-	for domain, users := range loaded {
-		w.directory[domain] = users
-	}
-	for domain := range ready {
-		w.dirReady[domain] = true
-	}
-	w.lastDir = time.Now()
-	w.mu.Unlock()
 }
 
-// Snapshot returns the current matching agent states and the domain revision.
-func (w *AgentStateWatcher) Snapshot(domain string, filter events.Filter) ([]events.AgentState, uint64) {
-	if w == nil {
-		return nil, 0
-	}
-	domain = normalizeDomain(domain)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	states := w.states[domain]
-	items := make([]events.AgentState, 0, len(states))
-	for _, state := range states {
-		if !filter.MatchAgent(state.UserID, state.CurrentDeviceNumber) {
-			continue
+func (w *AgentStateProjector) scheduleDirectoryRetry(domain string) {
+	w.dirMu.Lock()
+	w.dirFailures[domain]++
+	attempt := w.dirFailures[domain]
+	w.dirMu.Unlock()
+	delay := 5 * time.Second
+	for i := 1; i < attempt && delay < 30*time.Second; i++ {
+		delay *= 2
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
 		}
-		items = append(items, state)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].UserID < items[j].UserID })
-	return items, w.revisions[domain]
+	time.AfterFunc(delay, func() { w.NotifyDirectoryChanged(domain) })
 }
 
-func (w *AgentStateWatcher) scan(ctx context.Context, publish bool) {
-	if w == nil {
+func (w *AgentStateProjector) refreshDomains(domains []string) {
+	if len(domains) == 0 {
 		return
 	}
-	for _, domain := range w.domains {
-		if err := ctx.Err(); err != nil {
-			return
+	for _, domain := range domains {
+		domain = normalizeDomain(domain)
+		if domain == "" {
+			continue
 		}
-		candidates := w.buildCandidates(ctx, domain)
-		w.applyCandidates(domain, candidates, publish)
+		candidates, deadline := w.buildCandidates(domain)
+		w.applyCandidates(domain, candidates)
+		if deadline.IsZero() {
+			delete(w.deadlines, domain)
+		} else {
+			w.deadlines[domain] = deadline
+		}
+	}
+	w.nextWake = time.Time{}
+	for _, deadline := range w.deadlines {
+		if w.nextWake.IsZero() || deadline.Before(w.nextWake) {
+			w.nextWake = deadline
+		}
 	}
 }
 
-func (w *AgentStateWatcher) buildCandidates(ctx context.Context, domain string) map[uint64]events.AgentState {
+func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]events.AgentState, time.Time) {
 	var views []telephony.AgentView
 	if w.views != nil {
 		views = w.views.Agents(domain)
 	}
 	viewByID := make(map[uint64]telephony.AgentView, len(views))
+	now := time.Now()
+	var nextDeadline time.Time
+	consider := func(at *time.Time) {
+		if at == nil || !at.After(now) {
+			return
+		}
+		if nextDeadline.IsZero() || at.Before(nextDeadline) {
+			nextDeadline = *at
+		}
+	}
 	for _, view := range views {
 		viewByID[view.UserID] = view
+		consider(view.WrapUpUntil)
+		consider(view.NextEligibleAt)
+		consider(view.RegistrationExpiresAt)
 	}
-	w.mu.Lock()
-	users := w.directory[domain]
-	ready := w.dirReady[domain]
-	w.mu.Unlock()
-
 	candidates := make(map[uint64]events.AgentState)
-	if w.users != nil && ready {
-		for id, user := range users {
+	if w.users != nil && w.dirReady[domain] {
+		for id, user := range w.directory[domain] {
 			item := events.AgentState{
 				UserID:      id,
 				Domain:      domain,
@@ -234,106 +331,74 @@ func (w *AgentStateWatcher) buildCandidates(ctx context.Context, domain string) 
 			}
 			candidates[id] = item
 		}
-		return candidates
+		return candidates, nextDeadline
 	}
-	// Fallback when no directory is configured (or the very first directory
-	// load failed): expose the runtime registry entries only.
 	for id, view := range viewByID {
 		item := events.AgentState{UserID: id, Domain: domain}
 		applyView(&item, view)
 		candidates[id] = item
 	}
-	return candidates
+	return candidates, nextDeadline
 }
 
-func (w *AgentStateWatcher) applyCandidates(domain string, candidates map[uint64]events.AgentState, publish bool) {
-	type change struct {
-		action string
-		prev   events.AgentState
-		next   events.AgentState
-		key    uint64
+func (w *AgentStateProjector) applyCandidates(domain string, candidates map[uint64]events.AgentState) {
+	if w.sink == nil {
+		return
 	}
-	var changes []change
-	w.mu.Lock()
-	initialized := w.initialized[domain]
 	prev := w.states[domain]
-	w.mu.Unlock()
-	if initialized {
-		for id, next := range candidates {
-			old, ok := prev[id]
-			if ok && agentStateEqual(old, next) {
+	ids := make(map[uint64]struct{}, len(candidates)+len(prev))
+	for id := range candidates {
+		ids[id] = struct{}{}
+	}
+	for id := range prev {
+		ids[id] = struct{}{}
+	}
+	sorted := make([]uint64, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	changes := make([]events.StateChange, 0)
+	for _, id := range sorted {
+		next, hasNext := candidates[id]
+		old, hadOld := prev[id]
+		switch {
+		case hasNext && hadOld:
+			next.Revision = 0
+			old.Revision = 0
+			if reflect.DeepEqual(old, next) {
 				continue
 			}
-			changes = append(changes, change{action: events.ActionUpsert, prev: old, next: next, key: id})
-		}
-		for id, old := range prev {
-			if _, ok := candidates[id]; !ok {
-				changes = append(changes, change{action: events.ActionRemove, prev: old, key: id})
-			}
+			changes = append(changes, agentStateUpsert(next))
+		case hasNext:
+			changes = append(changes, agentStateUpsert(next))
+		case hadOld:
+			changes = append(changes, events.StateChange{
+				Action: events.ActionRemove,
+				Key:    strconv.FormatUint(id, 10),
+				UserID: id,
+			})
 		}
 	}
-
+	w.states[domain] = candidates
 	if len(changes) == 0 {
-		if initialized {
-			return
-		}
-		w.mu.Lock()
-		w.states[domain] = candidates
-		if _, ok := w.revisions[domain]; !ok {
-			w.revisions[domain] = 0
-		}
-		w.initialized[domain] = true
-		w.mu.Unlock()
 		return
 	}
+	w.sink.ApplyState(domain, events.TypeDeviceState, changes)
+}
 
-	sort.Slice(changes, func(i, j int) bool { return changes[i].key < changes[j].key })
-	var revision uint64
-	w.mu.Lock()
-	revision = w.revisions[domain] + 1
-	w.revisions[domain] = revision
-	w.initialized[domain] = true
-	nextStates := make(map[uint64]events.AgentState, len(candidates))
-	for id, item := range candidates {
-		old, existed := prev[id]
-		if existed && agentStateEqual(old, item) {
-			item.Revision = old.Revision
-		} else {
-			item.Revision = revision
-		}
-		nextStates[id] = item
+func agentStateUpsert(state events.AgentState) events.StateChange {
+	raw, _ := json.Marshal(state)
+	devices := []string(nil)
+	if state.CurrentDeviceNumber != "" {
+		devices = []string{state.CurrentDeviceNumber}
 	}
-	w.states[domain] = nextStates
-	w.mu.Unlock()
-
-	if !publish || w.publisher == nil {
-		return
-	}
-	for _, item := range changes {
-		payload := events.AgentStateChange{
-			Action:   item.action,
-			Key:      strconv.FormatUint(item.key, 10),
-			UserID:   item.key,
-			Revision: revision,
-		}
-		if item.action == events.ActionUpsert {
-			stateCopy := candidates[item.key]
-			stateCopy.Revision = revision
-			payload.State = &stateCopy
-			payload.DeviceNumber = stateCopy.CurrentDeviceNumber
-		} else {
-			payload.DeviceNumber = item.prev.CurrentDeviceNumber
-		}
-		event, err := events.NewEvent(events.TypeDeviceState, domain, payload)
-		if err != nil {
-			if w.logger != nil {
-				w.logger.Warn("build device.state.changed event failed", "domain", domain, "user_id", item.key, "error", err)
-			}
-			continue
-		}
-		if err := w.publisher.Publish(context.Background(), event); err != nil && w.logger != nil {
-			w.logger.Debug("publish device.state.changed failed", "error", err)
-		}
+	return events.StateChange{
+		Action:        events.ActionUpsert,
+		Key:           strconv.FormatUint(state.UserID, 10),
+		Item:          raw,
+		UserID:        state.UserID,
+		DeviceNumbers: devices,
 	}
 }
 
@@ -370,17 +435,15 @@ func applyView(item *events.AgentState, view telephony.AgentView) {
 	}
 }
 
-func agentStateEqual(a, b events.AgentState) bool {
-	a.Revision = 0
-	b.Revision = 0
-	return reflect.DeepEqual(a, b)
-}
-
 func normalizeDomain(domain string) string {
 	return events.NormalizeDomain(domain)
 }
 
 func normalizeDomains(domains []string) []string {
+	return uniqueDomains(domains)
+}
+
+func uniqueDomains(domains []string) []string {
 	seen := make(map[string]struct{}, len(domains))
 	result := make([]string, 0, len(domains))
 	for _, domain := range domains {
@@ -394,5 +457,6 @@ func normalizeDomains(domains []string) []string {
 		seen[normalized] = struct{}{}
 		result = append(result, normalized)
 	}
+	sort.Strings(result)
 	return result
 }

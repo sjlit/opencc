@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
@@ -32,6 +33,7 @@ type ManagerOptions struct {
 	EventSink          CallEventSink
 	ForceHangup        func(CallInfo)
 	OnNodeFault        func(node, reason string)
+	OnStateChanged     func()
 }
 
 // Manager is the single owner of call/leg, device binding/reservation and
@@ -49,6 +51,7 @@ type Manager struct {
 	eventSinks         []CallEventSink
 	forceHangup        func(CallInfo)
 	nodeFault          func(node, reason string)
+	stateChanged       atomic.Pointer[func()]
 	devices            *registry.DeviceRegistry
 
 	mu          sync.Mutex
@@ -115,6 +118,9 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 	if cfg.EventSink != nil {
 		m.eventSinks = append(m.eventSinks, cfg.EventSink)
 	}
+	if cfg.OnStateChanged != nil {
+		m.SetStateChangedHandler(cfg.OnStateChanged)
+	}
 	m.forceCond = sync.NewCond(&m.forceMu)
 	m.opsCond = sync.NewCond(&m.mu)
 	return m
@@ -150,9 +156,12 @@ func (m *Manager) sweepReservations(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.mu.Lock()
-			m.devices.SweepExpiredReservations()
-			m.devices.SweepExpiredRegistrations(time.Now())
+			removed := m.devices.SweepExpiredReservations()
+			removed += m.devices.SweepExpiredRegistrations(time.Now())
 			m.mu.Unlock()
+			if removed > 0 {
+				m.notifyStateChanged()
+			}
 		}
 	}
 }
@@ -212,7 +221,7 @@ func (m *Manager) applyEvent(event *esl.Event) func() {
 	}
 	if kind, ok := registrationEventKind(event); ok {
 		m.handleRegistrationEventLocked(event, kind)
-		return nil
+		return func() { m.notifyStateChanged() }
 	}
 	if event.Name() == "BACKGROUND_JOB" {
 		return func() {
@@ -279,6 +288,9 @@ func (m *Manager) applyEvent(event *esl.Event) func() {
 			m.mu.Unlock()
 			if exists {
 				m.emitUpdated(info)
+				if eventAffectsAgentState(event) {
+					m.notifyStateChanged()
+				}
 				m.notifyCallEvent(key, event)
 			}
 		}
@@ -288,9 +300,44 @@ func (m *Manager) applyEvent(event *esl.Event) func() {
 	}
 }
 
+// SetStateChangedHandler installs a non-blocking notification invoked after
+// call, device or agent runtime state changes are committed. It is used by
+// realtime state projectors so they do not need to poll.
+func (m *Manager) SetStateChangedHandler(fn func()) {
+	if m == nil {
+		return
+	}
+	if fn == nil {
+		m.stateChanged.Store(nil)
+		return
+	}
+	m.stateChanged.Store(&fn)
+}
+
+func (m *Manager) notifyStateChanged() {
+	if m == nil {
+		return
+	}
+	if fn := m.stateChanged.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
+}
+
 func (m *Manager) emitUpdated(info CallInfo) {
 	if m.sink != nil {
 		m.sink.CallUpdated(info)
+	}
+}
+
+func eventAffectsAgentState(event *esl.Event) bool {
+	if event == nil {
+		return false
+	}
+	switch event.Name() {
+	case "CHANNEL_CREATE", "CHANNEL_ANSWER", "CHANNEL_BRIDGE", "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -299,6 +346,7 @@ func (m *Manager) finishClose(key CallKey, info CallInfo) {
 		m.sink.CallClosed(info)
 	}
 	m.notifyCallClosed(key, info.EndReason)
+	m.notifyStateChanged()
 	if m.forceHangup != nil {
 		hasForceClose := false
 		for _, leg := range info.Legs {
@@ -544,20 +592,26 @@ func (m *Manager) IsDeviceBusy(domain, deviceNumber string) bool {
 
 func (m *Manager) TryReserveDevice(domain, deviceNumber, callID, node string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.devices.TryReserve(domain, deviceNumber, callID, node)
+	err := m.devices.TryReserve(domain, deviceNumber, callID, node)
+	m.mu.Unlock()
+	if err == nil {
+		m.notifyStateChanged()
+	}
+	return err
 }
 
 func (m *Manager) ReleaseDeviceReservation(domain, deviceNumber, callID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.devices.ReleaseReservation(domain, deviceNumber, callID)
+	m.mu.Unlock()
+	m.notifyStateChanged()
 }
 
 func (m *Manager) ReleaseDeviceCall(key CallKey) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.devices.ReleaseCall(key)
+	m.mu.Unlock()
+	m.notifyStateChanged()
 }
 
 // ReleaseNodeDevices clears leftover device bindings, reservations and
@@ -565,8 +619,9 @@ func (m *Manager) ReleaseDeviceCall(key CallKey) {
 // CloseNode has closed all calls.
 func (m *Manager) ReleaseNodeDevices(node string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.devices.ReleaseNode(node)
+	m.mu.Unlock()
+	m.notifyStateChanged()
 }
 
 func registrationEventKind(event *esl.Event) (string, bool) {
@@ -838,6 +893,7 @@ func (m *Manager) CloseNode(ctx context.Context, node, reason string) error {
 	for _, item := range closed {
 		m.finishClose(item.key, item.info)
 	}
+	m.notifyStateChanged()
 	return nil
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,33 +23,8 @@ type testFrame struct {
 	Data     json.RawMessage `json:"data"`
 }
 
-type fakeSnapshotProvider struct {
-	mu         sync.Mutex
-	snapshot   Snapshot
-	err        error
-	lastType   string
-	lastDomain string
-	lastFilter events.Filter
-}
-
-func (p *fakeSnapshotProvider) Snapshot(_ context.Context, domain, eventType string, filter events.Filter) (Snapshot, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.lastType = eventType
-	p.lastDomain = domain
-	p.lastFilter = filter
-	if p.err != nil {
-		return Snapshot{}, p.err
-	}
-	return p.snapshot, nil
-}
-
-func newTestPush(t *testing.T, opts HubOptions) (*events.MemoryBroker, *Hub, context.Context) {
+func newTestPush(t *testing.T, opts HubOptions) *Hub {
 	t.Helper()
-	broker := events.NewMemoryBroker(64)
-	if opts.Broker == nil {
-		opts.Broker = broker
-	}
 	if opts.MinInterval == 0 {
 		opts.MinInterval = 10 * time.Millisecond
 	}
@@ -67,17 +42,29 @@ func newTestPush(t *testing.T, opts HubOptions) (*events.MemoryBroker, *Hub, con
 	}
 	t.Cleanup(func() {
 		hub.Close()
-		_ = broker.Close()
 		cancel()
 	})
-	return broker, hub, ctx
+	return hub
 }
 
 func testClient(t *testing.T, hub *Hub, domain string, userID uint64) *Client {
 	t.Helper()
-	client, err := hub.Connect(context.Background(), auth.Principal{
-		UserID: userID, Username: "tester", Domain: domain, Role: "agent", Enabled: true,
+	return testPrincipalClient(t, hub, auth.Principal{
+		UserID: userID, Username: "tester", Domain: domain, Role: "supervisor", Enabled: true,
 	})
+}
+
+func testAgentClient(t *testing.T, hub *Hub, domain string, userID uint64, device string) *Client {
+	t.Helper()
+	return testPrincipalClient(t, hub, auth.Principal{
+		UserID: userID, Username: "agent", Domain: domain, Role: "agent",
+		PrimaryDeviceNumber: device, Enabled: true,
+	})
+}
+
+func testPrincipalClient(t *testing.T, hub *Hub, principal auth.Principal) *Client {
+	t.Helper()
+	client, err := hub.Connect(context.Background(), principal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,20 +101,20 @@ func sendFrame(t *testing.T, client *Client, raw string) {
 	client.HandleFrame(context.Background(), []byte(raw))
 }
 
-func publishJSON(t *testing.T, broker events.Broker, eventType, domain string, payload any) events.Event {
+func publishEvent(t *testing.T, hub *Hub, eventType, domain string, payload any) events.Event {
 	t.Helper()
 	event, err := events.NewEvent(eventType, domain, payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := broker.Publish(context.Background(), event); err != nil {
+	if err := hub.Publish(context.Background(), event); err != nil {
 		t.Fatal(err)
 	}
 	return event
 }
 
 func TestHubCallEventDedupeAndUnsubscribe(t *testing.T) {
-	broker, hub, _ := newTestPush(t, HubOptions{})
+	hub := newTestPush(t, HubOptions{})
 	client := testClient(t, hub, "example.com", 1)
 
 	sendFrame(t, client, `{"op":"subscribe","id":"s1","types":["call.*"],"filter":{"user_ids":[1]}}`)
@@ -139,40 +126,34 @@ func TestHubCallEventDedupeAndUnsubscribe(t *testing.T) {
 		t.Fatalf("unexpected ack: %+v", frame)
 	}
 
-	publishJSON(t, broker, events.TypeCallAnswered, "example.com", map[string]any{
+	publishEvent(t, hub, events.TypeCallAnswered, "example.com", map[string]any{
 		"call_id": "c1", "user_id": 1, "device_number": "1001", "queue_name": "sales",
 	})
 	frame := readTestFrame(t, client)
 	if frame.Op != opEvent || frame.Type != events.TypeCallAnswered || frame.ID == "" {
 		t.Fatalf("unexpected event frame: %+v", frame)
 	}
-	// Both subscriptions match the event but it must be delivered once.
+	// Both subscriptions match the event but it is delivered once.
 	expectNoFrame(t, client, 50*time.Millisecond)
 
 	// Different agent, different domain and non-subscribed type are not sent.
-	publishJSON(t, broker, events.TypeCallAssigned, "example.com", map[string]any{
+	publishEvent(t, hub, events.TypeCallAssigned, "example.com", map[string]any{
 		"call_id": "c2", "user_id": 2, "device_number": "1002", "queue_name": "sales",
 	})
-	publishJSON(t, broker, events.TypeCallHungup, "other.com", map[string]any{
+	publishEvent(t, hub, events.TypeCallHungup, "other.com", map[string]any{
 		"call_id": "c1", "user_id": 1, "device_number": "1001", "queue_name": "sales",
-	})
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "1", UserID: 1, Revision: 1,
-		State: &events.AgentState{UserID: 1, Domain: "example.com", ACDState: "available"},
 	})
 	expectNoFrame(t, client, 100*time.Millisecond)
 
-	// Unsubscribe s1: call.assigned is no longer delivered, call.answered via
-	// s2 still is.
 	sendFrame(t, client, `{"op":"unsubscribe","id":"s1"}`)
 	if frame := readTestFrame(t, client); frame.Op != opUnsubscribed || frame.ID != "s1" {
 		t.Fatalf("unexpected unsubscribe frame: %+v", frame)
 	}
-	publishJSON(t, broker, events.TypeCallAssigned, "example.com", map[string]any{
+	publishEvent(t, hub, events.TypeCallAssigned, "example.com", map[string]any{
 		"call_id": "c3", "user_id": 1, "device_number": "1001", "queue_name": "sales",
 	})
 	expectNoFrame(t, client, 50*time.Millisecond)
-	publishJSON(t, broker, events.TypeCallAnswered, "example.com", map[string]any{
+	publishEvent(t, hub, events.TypeCallAnswered, "example.com", map[string]any{
 		"call_id": "c3", "user_id": 1, "device_number": "1001", "queue_name": "sales",
 	})
 	if frame := readTestFrame(t, client); frame.Op != opEvent || frame.Type != events.TypeCallAnswered {
@@ -180,66 +161,46 @@ func TestHubCallEventDedupeAndUnsubscribe(t *testing.T) {
 	}
 }
 
-func TestHubStateSnapshotBatchDeltasAndStaleDiscard(t *testing.T) {
-	provider := &fakeSnapshotProvider{snapshot: Snapshot{
-		Items: []json.RawMessage{
-			json.RawMessage(`{"user_id":1,"acd_state":"available","revision":10}`),
-		},
-		Revision: 10,
-	}}
-	broker, hub, _ := newTestPush(t, HubOptions{})
-	hub.RegisterSnapshot(events.TypeDeviceState, provider)
+func TestHubStateBatchIsOneDeltaPerRevision(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
 	client := testClient(t, hub, "example.com", 1)
 
-	sendFrame(t, client, `{"op":"subscribe","id":"mon","types":["device.state.changed"],"filter":{"user_ids":[1,2]},"interval_ms":40}`)
-	if frame := readTestFrame(t, client); frame.Op != opAck || frame.ID != "mon" {
+	// Seed two agents before subscribing.
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, DeviceNumbers: []string{"1001"},
+			Item: json.RawMessage(`{"user_id":1,"acd_state":"available"}`)},
+		{Action: events.ActionUpsert, Key: "2", UserID: 2, DeviceNumbers: []string{"1002"},
+			Item: json.RawMessage(`{"user_id":2,"acd_state":"available"}`)},
+	})
+	sendFrame(t, client, `{"op":"subscribe","id":"agents","types":["device.state.changed"],"filter":{"user_ids":[1,2]}}`)
+	if frame := readTestFrame(t, client); frame.Op != opAck {
 		t.Fatalf("unexpected ack: %+v", frame)
 	}
 	snapshot := readTestFrame(t, client)
-	if snapshot.Op != opSnapshot || snapshot.Type != events.TypeDeviceState || snapshot.Revision != 10 {
+	if snapshot.Op != opSnapshot || snapshot.Revision != 1 {
 		t.Fatalf("unexpected snapshot: %+v", snapshot)
 	}
-	var snapshotItems []map[string]any
-	if err := json.Unmarshal(snapshot.Data, &snapshotItems); err != nil || len(snapshotItems) != 1 {
-		t.Fatalf("unexpected snapshot data: %s err=%v", snapshot.Data, err)
+	if items := decodeRawList(t, snapshot.Data); len(items) != 2 {
+		t.Fatalf("snapshot items = %+v", items)
 	}
-	provider.mu.Lock()
-	if provider.lastType != events.TypeDeviceState || provider.lastDomain != "example.com" ||
-		len(provider.lastFilter.UserIDs) != 2 {
-		t.Fatalf("provider not called with subscription filter: %+v", provider)
-	}
-	provider.mu.Unlock()
 
-	// Revision 10 is already covered by the snapshot and must be discarded.
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "1", UserID: 1, Revision: 10,
-		State: &events.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", Revision: 10},
-	})
-	// Multiple changes in the window collapse to the latest per key.
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "1", UserID: 1, Revision: 11,
-		State: &events.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", Revision: 11},
-	})
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "1", UserID: 1, Revision: 12,
-		State: &events.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Revision: 12},
-	})
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "2", UserID: 2, Revision: 12,
-		State: &events.AgentState{UserID: 2, Domain: "example.com", ACDState: "paused", Revision: 12},
-	})
-	// Filtered out (user 3).
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "3", UserID: 3, Revision: 12,
-		State: &events.AgentState{UserID: 3, Domain: "example.com", ACDState: "paused", Revision: 12},
+	// One batch changing two matching agents and one filtered-out agent must
+	// produce exactly one delta with both upserts, not one frame per item.
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, DeviceNumbers: []string{"1001"},
+			Item: json.RawMessage(`{"user_id":1,"acd_state":"paused"}`)},
+		{Action: events.ActionUpsert, Key: "2", UserID: 2, DeviceNumbers: []string{"1002"},
+			Item: json.RawMessage(`{"user_id":2,"acd_state":"paused"}`)},
+		{Action: events.ActionUpsert, Key: "3", UserID: 3, DeviceNumbers: []string{"1003"},
+			Item: json.RawMessage(`{"user_id":3,"acd_state":"paused"}`)},
 	})
 	delta := readTestFrame(t, client)
-	if delta.Op != opDelta || delta.ID != "mon" || delta.Type != events.TypeDeviceState || delta.Revision != 12 {
-		t.Fatalf("unexpected delta frame: %+v", delta)
+	if delta.Op != opDelta || delta.Revision != 2 {
+		t.Fatalf("unexpected delta: %+v", delta)
 	}
 	var payload struct {
-		Upsert []events.AgentState `json:"upsert"`
-		Remove []string            `json:"remove"`
+		Upsert []map[string]any `json:"upsert"`
+		Remove []string         `json:"remove"`
 	}
 	if err := json.Unmarshal(delta.Data, &payload); err != nil {
 		t.Fatal(err)
@@ -247,68 +208,126 @@ func TestHubStateSnapshotBatchDeltasAndStaleDiscard(t *testing.T) {
 	if len(payload.Upsert) != 2 || len(payload.Remove) != 0 {
 		t.Fatalf("unexpected delta payload: %+v", payload)
 	}
-	if payload.Upsert[0].UserID != 1 || payload.Upsert[0].ACDState != "available" ||
-		payload.Upsert[1].UserID != 2 {
-		t.Fatalf("delta items not latest/sorted: %+v", payload.Upsert)
-	}
+	expectNoFrame(t, client, 50*time.Millisecond)
 
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionRemove, Key: "2", UserID: 2, Revision: 13,
+	// Remove plus another change in one batch is still one frame.
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionRemove, Key: "2", UserID: 2},
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, DeviceNumbers: []string{"1001"},
+			Item: json.RawMessage(`{"user_id":1,"acd_state":"available"}`)},
 	})
-	removeFrame := readTestFrame(t, client)
-	if removeFrame.Op != opDelta || removeFrame.Revision != 13 {
-		t.Fatalf("unexpected remove delta: %+v", removeFrame)
+	delta = readTestFrame(t, client)
+	if delta.Op != opDelta || delta.Revision != 3 {
+		t.Fatalf("unexpected remove delta: %+v", delta)
 	}
 	payload.Upsert, payload.Remove = nil, nil
-	if err := json.Unmarshal(removeFrame.Data, &payload); err != nil {
+	if err := json.Unmarshal(delta.Data, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Remove) != 1 || payload.Remove[0] != "2" {
+	if len(payload.Upsert) != 1 || len(payload.Remove) != 1 || payload.Remove[0] != "2" {
 		t.Fatalf("unexpected remove payload: %+v", payload)
 	}
+}
 
-	// Unsubscribe stops further deltas.
-	sendFrame(t, client, `{"op":"unsubscribe","id":"mon"}`)
-	if frame := readTestFrame(t, client); frame.Op != opUnsubscribed {
-		t.Fatalf("unexpected unsubscribe ack: %+v", frame)
-	}
-	publishJSON(t, broker, events.TypeDeviceState, "example.com", events.AgentStateChange{
-		Action: events.ActionUpsert, Key: "1", UserID: 1, Revision: 14,
-		State: &events.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", Revision: 14},
+func TestHubIntervalBatchingCoalescesChanges(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
+	client := testClient(t, hub, "example.com", 1)
+	sendFrame(t, client, `{"op":"subscribe","id":"mon","types":["device.state.changed"],"interval_ms":40}`)
+	_ = readTestFrame(t, client) // ack
+	_ = readTestFrame(t, client) // initial snapshot
+
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, Item: json.RawMessage(`{"user_id":1,"acd_state":"paused"}`)},
 	})
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, Item: json.RawMessage(`{"user_id":1,"acd_state":"available"}`)},
+		{Action: events.ActionUpsert, Key: "2", UserID: 2, Item: json.RawMessage(`{"user_id":2,"acd_state":"paused"}`)},
+	})
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionRemove, Key: "2", UserID: 2},
+	})
+	delta := readTestFrame(t, client)
+	if delta.Op != opDelta || delta.Revision != 3 {
+		t.Fatalf("unexpected coalesced delta: %+v", delta)
+	}
+	var payload struct {
+		Upsert []map[string]any `json:"upsert"`
+		Remove []string         `json:"remove"`
+	}
+	if err := json.Unmarshal(delta.Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Upsert) != 1 || payload.Upsert[0]["acd_state"] != "available" ||
+		len(payload.Remove) != 1 || payload.Remove[0] != "2" {
+		t.Fatalf("unexpected coalesced payload: %+v", payload)
+	}
 	expectNoFrame(t, client, 80*time.Millisecond)
 }
 
-func TestHubImmediateStateDeltaAndQueueWaitingFilter(t *testing.T) {
-	queueProvider := &fakeSnapshotProvider{snapshot: Snapshot{
-		Items: []json.RawMessage{
-			json.RawMessage(`{"call_id":"c1","queue_name":"sales","caller":"13800000000","enqueued_at":"2026-12-21T10:00:00Z","max_wait_seconds":120}`),
-		},
-		Revision: 3,
-	}}
-	broker, hub, _ := newTestPush(t, HubOptions{})
-	hub.RegisterSnapshot(events.TypeQueueWaiting, queueProvider)
+func TestHubFilteredStateTransitionEmitsRemove(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
 	client := testClient(t, hub, "example.com", 1)
-
-	sendFrame(t, client, `{"op":"subscribe","id":"q","types":["queue.waiting.changed"],"filter":{"queue_names":["sales"]}}`)
-	if frame := readTestFrame(t, client); frame.Op != opAck {
-		t.Fatalf("unexpected ack: %+v", frame)
-	}
-	if snapshot := readTestFrame(t, client); snapshot.Op != opSnapshot || snapshot.Revision != 3 {
-		t.Fatalf("unexpected snapshot: %+v", snapshot)
-	}
-	// Other queue is filtered out.
-	publishJSON(t, broker, events.TypeQueueWaiting, "example.com", events.QueueWaitingChange{
-		Action: events.ActionUpsert, Key: "c2", CallID: "c2", QueueName: "support", Revision: 4,
-		Item: &events.QueueWaitingCall{CallID: "c2", QueueName: "support"},
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, DeviceNumbers: []string{"1001"},
+			Item: json.RawMessage(`{"user_id":1,"current_device_number":"1001","acd_state":"available"}`)},
 	})
-	expectNoFrame(t, client, 60*time.Millisecond)
-	publishJSON(t, broker, events.TypeQueueWaiting, "example.com", events.QueueWaitingChange{
-		Action: events.ActionUpsert, Key: "c3", CallID: "c3", QueueName: "sales", Revision: 4,
-		Item: &events.QueueWaitingCall{CallID: "c3", QueueName: "sales", Caller: "138"},
+	sendFrame(t, client, `{"op":"subscribe","id":"dev","types":["device.state.changed"],"filter":{"device_numbers":["1001"]}}`)
+	_ = readTestFrame(t, client) // ack
+	_ = readTestFrame(t, client) // snapshot with user 1
+
+	// Agent changes device; the new state no longer matches the filter, so the
+	// client must still receive a remove for the key it previously held.
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "1", UserID: 1, DeviceNumbers: []string{"1002"},
+			Item: json.RawMessage(`{"user_id":1,"current_device_number":"1002","acd_state":"available"}`)},
+	})
+	delta := readTestFrame(t, client)
+	if delta.Op != opDelta || delta.Revision != 2 {
+		t.Fatalf("unexpected transition delta: %+v", delta)
+	}
+	var payload struct {
+		Upsert []json.RawMessage `json:"upsert"`
+		Remove []string          `json:"remove"`
+	}
+	if err := json.Unmarshal(delta.Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Remove) != 1 || payload.Remove[0] != "1" || len(payload.Upsert) != 0 {
+		t.Fatalf("expected remove on filter exit: %+v", payload)
+	}
+
+	// Agent 2 enters the filter -> upsert.
+	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "2", UserID: 2, DeviceNumbers: []string{"1001"},
+			Item: json.RawMessage(`{"user_id":2,"current_device_number":"1001","acd_state":"paused"}`)},
+	})
+	delta = readTestFrame(t, client)
+	if delta.Op != opDelta || delta.Revision != 3 {
+		t.Fatalf("unexpected enter delta: %+v", delta)
+	}
+}
+
+func TestHubQueueWaitingFilteredSnapshotAndDelta(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
+	client := testClient(t, hub, "example.com", 1)
+	hub.ApplyState("example.com", events.TypeQueueWaiting, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "c1", CallID: "c1", QueueNames: []string{"sales"},
+			Item: json.RawMessage(`{"call_id":"c1","queue_name":"sales","caller":"138"}`)},
+		{Action: events.ActionUpsert, Key: "c2", CallID: "c2", QueueNames: []string{"support"},
+			Item: json.RawMessage(`{"call_id":"c2","queue_name":"support","caller":"139"}`)},
+	})
+	sendFrame(t, client, `{"op":"subscribe","id":"q","types":["queue.waiting.changed"],"filter":{"queue_names":["sales"]}}`)
+	_ = readTestFrame(t, client)
+	snapshot := readTestFrame(t, client)
+	if len(decodeRawList(t, snapshot.Data)) != 1 {
+		t.Fatalf("unexpected filtered snapshot: %s", snapshot.Data)
+	}
+	hub.ApplyState("example.com", events.TypeQueueWaiting, []events.StateChange{
+		{Action: events.ActionUpsert, Key: "c3", CallID: "c3", QueueNames: []string{"sales"},
+			Item: json.RawMessage(`{"call_id":"c3","queue_name":"sales"}`)},
 	})
 	frame := readTestFrame(t, client)
-	if frame.Op != opDelta || frame.Type != events.TypeQueueWaiting || frame.Revision != 4 {
+	if frame.Op != opDelta || frame.Type != events.TypeQueueWaiting || frame.Revision != 2 {
 		t.Fatalf("unexpected queue delta: %+v", frame)
 	}
 	var payload struct {
@@ -324,7 +343,7 @@ func TestHubImmediateStateDeltaAndQueueWaitingFilter(t *testing.T) {
 }
 
 func TestHubSlowClientIsClosedWithoutBlockingOthers(t *testing.T) {
-	broker, hub, _ := newTestPush(t, HubOptions{SendQueueSize: 1})
+	hub := newTestPush(t, HubOptions{SendQueueSize: 1})
 	slow := testClient(t, hub, "example.com", 1)
 	fast := testClient(t, hub, "example.com", 2)
 	for _, client := range []*Client{slow, fast} {
@@ -333,12 +352,11 @@ func TestHubSlowClientIsClosedWithoutBlockingOthers(t *testing.T) {
 			t.Fatalf("unexpected ack: %+v", frame)
 		}
 	}
-	publishJSON(t, broker, events.TypeCallAnswered, "example.com", map[string]any{"call_id": "c1", "user_id": 1})
+	publishEvent(t, hub, events.TypeCallAnswered, "example.com", map[string]any{"call_id": "c1", "user_id": 1})
 	if frame := readTestFrame(t, fast); frame.Op != opEvent {
 		t.Fatalf("fast client frame: %+v", frame)
 	}
-	// slow's outbound queue now holds one event; the next event drops it.
-	publishJSON(t, broker, events.TypeCallAnswered, "example.com", map[string]any{"call_id": "c2", "user_id": 1})
+	publishEvent(t, hub, events.TypeCallAnswered, "example.com", map[string]any{"call_id": "c2", "user_id": 1})
 	if frame := readTestFrame(t, fast); frame.Op != opEvent {
 		t.Fatalf("fast client frame: %+v", frame)
 	}
@@ -350,35 +368,31 @@ func TestHubSlowClientIsClosedWithoutBlockingOthers(t *testing.T) {
 	if code, _ := slow.CloseInfo(); code != CloseTryAgainLater {
 		t.Fatalf("slow close code = %d", code)
 	}
-	// A third event still reaches the healthy client.
-	publishJSON(t, broker, events.TypeCallAnswered, "example.com", map[string]any{"call_id": "c3", "user_id": 1})
+	publishEvent(t, hub, events.TypeCallAnswered, "example.com", map[string]any{"call_id": "c3", "user_id": 1})
 	if frame := readTestFrame(t, fast); frame.Op != opEvent {
 		t.Fatalf("fast client after slow close: %+v", frame)
 	}
 }
 
-func TestHubProtocolErrors(t *testing.T) {
-	provider := &fakeSnapshotProvider{snapshot: Snapshot{Revision: 0}}
-	_, hub, _ := newTestPush(t, HubOptions{MaxSubscriptions: 1, MaxFilterValues: 1})
-	hub.RegisterSnapshot(events.TypeDeviceState, provider)
+func TestHubProtocolErrorsAndRoleAuthorization(t *testing.T) {
+	hub := newTestPush(t, HubOptions{MaxSubscriptions: 1, MaxFilterValues: 1})
 	client := testClient(t, hub, "example.com", 1)
-
-	expectError := func(raw, wantCode string) testFrame {
+	expectError := func(c *Client, raw, wantCode string) testFrame {
 		t.Helper()
-		sendFrame(t, client, raw)
-		frame := readTestFrame(t, client)
+		sendFrame(t, c, raw)
+		frame := readTestFrame(t, c)
 		if frame.Op != opError || frame.Code != wantCode {
 			t.Fatalf("frame = %+v, want error code %s", frame, wantCode)
 		}
 		return frame
 	}
-	expectError(`{"op":"subscribe","id":"bad-type","types":["unknown.event"]}`, CodeInvalidType)
-	expectError(`{"op":"subscribe","id":"bad-json"`, CodeInvalidFrame)
-	expectError(`{"op":"nope","id":"x"}`, CodeInvalidFrame)
-	expectError(`{"op":"subscribe","id":"bad-interval","types":["call.*"],"interval_ms":1}`, CodeInvalidInterval)
-	expectError(`{"op":"subscribe","id":"too-many-values","types":["call.*"],"filter":{"user_ids":[1,2]}}`, CodeLimitExceeded)
-	expectError(`{"op":"subscribe","id":"wrong-filter-queue","types":["queue.waiting.changed"],"filter":{"user_ids":[1]}}`, CodeInvalidFilter)
-	expectError(`{"op":"subscribe","id":"wrong-filter-agent","types":["device.state.changed"],"filter":{"queue_names":["sales"]}}`, CodeInvalidFilter)
+	expectError(client, `{"op":"subscribe","id":"bad-type","types":["unknown.event"]}`, CodeInvalidType)
+	expectError(client, `{"op":"subscribe","id":"bad-json"`, CodeInvalidFrame)
+	expectError(client, `{"op":"nope","id":"x"}`, CodeInvalidFrame)
+	expectError(client, `{"op":"subscribe","id":"bad-interval","types":["call.*"],"interval_ms":1}`, CodeInvalidInterval)
+	expectError(client, `{"op":"subscribe","id":"too-many-values","types":["call.*"],"filter":{"user_ids":[1,2]}}`, CodeLimitExceeded)
+	expectError(client, `{"op":"subscribe","id":"wrong-filter-queue","types":["queue.waiting.changed"],"filter":{"user_ids":[1]}}`, CodeInvalidFilter)
+	expectError(client, `{"op":"subscribe","id":"wrong-filter-agent","types":["device.state.changed"],"filter":{"queue_names":["sales"]}}`, CodeInvalidFilter)
 
 	sendFrame(t, client, `{"op":"subscribe","id":"ok","types":["device.state.changed"]}`)
 	if frame := readTestFrame(t, client); frame.Op != opAck {
@@ -387,23 +401,92 @@ func TestHubProtocolErrors(t *testing.T) {
 	if frame := readTestFrame(t, client); frame.Op != opSnapshot {
 		t.Fatalf("expected snapshot, got %+v", frame)
 	}
-	expectError(`{"op":"subscribe","id":"ok","types":["call.*"]}`, CodeDuplicate)
-	expectError(`{"op":"subscribe","id":"second","types":["call.*"]}`, CodeTooManySubs)
+	expectError(client, `{"op":"subscribe","id":"ok","types":["call.*"]}`, CodeDuplicate)
+	expectError(client, `{"op":"subscribe","id":"second","types":["call.*"]}`, CodeTooManySubs)
 
-	// Snapshot provider failure returns an error frame and does not register.
-	provider.mu.Lock()
-	provider.err = errors.New("snapshot failed")
-	provider.mu.Unlock()
-	other := testClient(t, hub, "example.com", 2)
-	sendFrame(t, other, `{"op":"subscribe","id":"snap","types":["device.state.changed"]}`)
-	frame := readTestFrame(t, other)
-	if frame.Op != opError || frame.Code != CodeSnapshotUnavailable {
-		t.Fatalf("frame = %+v", frame)
+	// An agent cannot subscribe to the whole-domain call/agent/monitor stream,
+	// and its device-state subscription must be scoped to itself.
+	agent := testAgentClient(t, hub, "example.com", 7, "1007")
+	expectError(agent, `{"op":"subscribe","id":"a1","types":["call.state.changed"]}`, CodeForbidden)
+	expectError(agent, `{"op":"subscribe","id":"a2","types":["device.state.changed"]}`, CodeForbidden)
+	expectError(agent, `{"op":"subscribe","id":"a3","types":["device.state.changed"],"filter":{"user_ids":[8]}}`, CodeForbidden)
+	expectError(agent, `{"op":"subscribe","id":"a4","types":["device.state.changed"],"filter":{"device_numbers":["9999"]}}`, CodeForbidden)
+	sendFrame(t, agent, `{"op":"subscribe","id":"own","types":["device.state.changed"],"filter":{"user_ids":[7]}}`)
+	if frame := readTestFrame(t, agent); frame.Op != opAck {
+		t.Fatalf("agent own subscription ack: %+v", frame)
+	}
+	_ = readTestFrame(t, agent) // snapshot
+}
+
+func TestHubDisconnectsRevokedSessions(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
+	alice := testPrincipalClient(t, hub, auth.Principal{
+		UserID: 1, Username: "alice", Domain: "example.com", Role: "supervisor", SessionID: "sess-a", Enabled: true,
+	})
+	bob := testPrincipalClient(t, hub, auth.Principal{
+		UserID: 2, Username: "bob", Domain: "example.com", Role: "supervisor", SessionID: "sess-b", Enabled: true,
+	})
+	hub.DisconnectSession("sess-a", "logout")
+	select {
+	case <-alice.Done():
+	case <-time.After(time.Second):
+		t.Fatal("session client not closed")
+	}
+	if code, _ := alice.CloseInfo(); code != ClosePolicyViolation {
+		t.Fatalf("close code = %d", code)
+	}
+	select {
+	case <-bob.Done():
+		t.Fatal("unrelated session was closed")
+	default:
+	}
+	hub.DisconnectUser(2, "", "account_changed")
+	select {
+	case <-bob.Done():
+	case <-time.After(time.Second):
+		t.Fatal("user client not closed")
+	}
+}
+
+func TestHubSessionValidatorRejectsAndClosesInvalidConnections(t *testing.T) {
+	var revoked atomic.Bool
+	hub := newTestPush(t, HubOptions{
+		SessionCheckInterval: 10 * time.Millisecond,
+		ValidateSession: func(_ context.Context, sessionID string) bool {
+			return sessionID != "revoked" && !revoked.Load()
+		},
+	})
+	if _, err := hub.Connect(context.Background(), auth.Principal{
+		UserID: 3, Username: "bad", Domain: "example.com", Role: "supervisor", SessionID: "revoked", Enabled: true,
+	}); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("Connect invalid session error = %v", err)
+	}
+	if _, err := hub.Connect(context.Background(), auth.Principal{
+		UserID: 4, Username: "empty", Domain: "example.com", Role: "supervisor", Enabled: true,
+	}); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("Connect empty session error = %v", err)
+	}
+	client := testPrincipalClient(t, hub, auth.Principal{
+		UserID: 1, Username: "a", Domain: "example.com", Role: "supervisor", SessionID: "ok", Enabled: true,
+	})
+	select {
+	case <-client.Done():
+		t.Fatal("valid session client closed")
+	case <-time.After(30 * time.Millisecond):
+	}
+	revoked.Store(true)
+	select {
+	case <-client.Done():
+	case <-time.After(time.Second):
+		t.Fatal("revoked session client not closed")
+	}
+	if code, _ := client.CloseInfo(); code != ClosePolicyViolation {
+		t.Fatalf("close code = %d", code)
 	}
 }
 
 func TestHubCloseClosesClients(t *testing.T) {
-	_, hub, _ := newTestPush(t, HubOptions{})
+	hub := newTestPush(t, HubOptions{})
 	client := testClient(t, hub, "example.com", 1)
 	hub.Close()
 	select {
@@ -413,5 +496,34 @@ func TestHubCloseClosesClients(t *testing.T) {
 	}
 	if code, _ := client.CloseInfo(); code != CloseGoingAway {
 		t.Fatalf("close code = %d", code)
+	}
+}
+
+func decodeRawList(t *testing.T, data json.RawMessage) []map[string]any {
+	t.Helper()
+	var items []map[string]any
+	if err := json.Unmarshal(data, &items); err != nil {
+		t.Fatalf("decode raw list %s: %v", data, err)
+	}
+	return items
+}
+
+func TestHubStartCloseConcurrent(t *testing.T) {
+	for i := 0; i < 25; i++ {
+		hub := NewHub(HubOptions{
+			ValidateSession:      func(context.Context, string) bool { return true },
+			SessionCheckInterval: time.Millisecond,
+		})
+		done := make(chan struct{})
+		go func() {
+			_ = hub.Start(context.Background())
+			close(done)
+		}()
+		hub.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("Start/Close deadlocked")
+		}
 	}
 }

@@ -141,6 +141,7 @@ func (s *actorState) detach(w *waiter) {
 		if w.element != nil {
 			qs.waiters.Remove(w.element)
 			w.element = nil
+			s.m.notifyWaitingChanged(w.req.Domain)
 		}
 		delete(qs.live, w.id)
 		s.setWaiting(qs, qs.waiters.Len())
@@ -515,6 +516,7 @@ func (s *actorState) requeue(w *waiter, fault offerFault, cause error) {
 	w.mediaMu.Unlock()
 	s.insertOrdered(w, qs)
 	s.setWaiting(qs, qs.waiters.Len())
+	s.m.notifyWaitingChanged(w.req.Domain)
 	if time.Now().After(w.deadline) {
 		s.finish(w, QueueAttemptTimeout, ErrQueueTimeout, faultNone)
 		return

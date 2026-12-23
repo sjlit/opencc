@@ -227,3 +227,7 @@ func WithConnectEdge(cfg EdgeConfig) ConnectOption {
 func WithMonitorEdge(cfg EdgeConfig) MonitorOption {
 	return monitor.WithMonitorEdge(cfg)
 }
+
+func WithMonitorStateChange(fn func(domain string)) MonitorOption {
+	return monitor.WithMonitorStateChange(fn)
+}

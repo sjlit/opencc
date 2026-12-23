@@ -146,34 +146,44 @@ Runtime Manager（单状态锁）
 
 ## 实时事件推送
 
-`internal/events` 定义事件信封、payload、过滤器和 `Broker` 接口；当前实现是进程内
-`MemoryBroker`（有界队列、单分发 goroutine、发布永不阻塞）。业务模块只依赖
-`events.Publisher.Publish`，后续接入 Redis Pub/Sub 或 NATS 只需要新增 `Broker`
-适配器，不改业务生产代码和推送协议。
+`internal/events` 定义事件信封、payload、过滤器、状态批次契约和离散事件
+`Publisher` 接口。push Hub 直接持有按 `(domain, eventType)` 分组的版本化状态集合；
+状态 owner 在真正发生变化时主动推送批次，不再通过轮询 watcher 或会静默丢弃事件的
+中间队列生成状态。
 
 数据流：
 
 ```text
+CallSink ─────────► CallStateProjector ────────┐
+Runtime/用户目录 ──► AgentStateProjector ─────┤
+ACD 等待队列 ──► QueueWaitingProjector ───────┤──► push.Hub (ApplyState)
+MonitorManager ──► MonitorStateProjector ─────┘          │
+                                                         ▼
+                                         版本化集合 + 过滤/节流/快照
+                                                         │
+                                                         ▼
+                                        WebSocket (coder/websocket)
+
 ACD offer 成功 ──► CallAssignedSink ──┐
-CallInfo 快照 ──► CallEventSink ──────┤
-Runtime/用户目录 ──► AgentStateWatcher ──┤──► events.Broker ──► push.Hub
-ACD 等待队列 ──► QueueWaitingWatcher ──────────┘                       │
-                                                                       ▼
-                                                      动态订阅、过滤、快照/增量聚合
-                                                                       │
-                                                                       ▼
-                                                      WebSocket (coder/websocket)
+CallInfo 快照 ──► CallEventSink ──────┴──► Hub.Publish (call.* 离散事件)
 ```
 
-- `call.assigned` 在 ACD Connect 成功后产生；`call.answered` / `call.hungup` 从
-  `CallSink` 的不可变快照按坐席 leg 去重推导；`device.state.changed` 和
-  `queue.waiting.changed` 由 200ms 差异检测产生（覆盖时间驱动状态变化），Hub 订阅
-  时通过 `SnapshotProvider` 返回当前快照和 revision，再应用后续增量。
+- 状态 owner 显式通知：Call 状态来自 `CallSink`；设备/坐席状态来自 runtime
+  Manager/DeviceAPI 的变更通知，用户目录变化由 HTTP 用户管理通知；ACD actor 在
+  waiting 变化点通知；MonitorManager 在状态迁移点通知。Agent 的 wrap-up 到期等
+  时间派生状态由最近 deadline 的 timer 触发刷新，不轮询全部实体。
+- Hub 的 `ApplyState` 将一个批次的变更原子地应用到集合，批次只推进一次
+  revision，并对每个匹配订阅只发一帧 delta；订阅快照与 revision 在同一把锁内
+  获取。过滤按变更前后状态判断成员关系，状态从“匹配”变为“不匹配”时会发送
+  remove。
 - HTTP 端点：`POST /api/v1/events/tickets` 用 Bearer JWT 换取 30 秒一次性 ticket；
-  `GET /api/v1/events/ws?ticket=...` 升级 WebSocket。浏览器握手不携带 Bearer，
-  所以 WS 路径在 JWT 中间件中放行、由 handler 校验 ticket。
+  `GET /api/v1/events/ws?ticket=...` 升级 WebSocket。订阅按角色授权：admin/
+  supervisor 可订阅全部状态和 call.*；agent 只能订阅自己或绑定设备范围内的
+  `device.state.changed`。连接绑定 auth session，logout、禁用、角色变更、改密或
+  周期 session 校验失败时会关闭连接。
 - 事件无持久化、无回放；慢客户端（每连接 256 帧有界队列溢出）直接断开，不阻塞
-  Runtime/ACD Actor。断线或服务重启后客户端重新订阅并获取快照。
+  Runtime/ACD Actor。断线或服务重启后客户端重新订阅并获取快照；快照到达前前端
+  不把上一次连接的集合当作 live 数据。
 - 推送模块是单实例内存实现，不改变 `docs/deployment-boundaries.md` 的单 opencc
   部署边界；多实例共享推送状态不在当前支持范围内。
 
@@ -646,11 +656,10 @@ Manager
   提供按批清理任务，retention 为 0 时禁用；状态通过
   `GET /api/v1/system/retention/status` 暴露，指标为 `retention_*`；录音清理会解析
   真实路径并校验必须位于 recording.root 内；
-- 实时：`source.CallStateWatcher` 轮询 `telephony.Manager.Snapshots` 并发布
-  `call.state.changed`（key=`node:call_id`，快照/增量）；`source.MonitorStateWatcher`
-  轮询 `MonitorManager.List` 并发布 `monitor.state.changed`；push Hub 为两种状态
-  型事件注册 snapshot provider 并支持过滤；`call.*` 通配保持离散事件语义，
-  call 状态需显式订阅；前端新增 `calls-live`/`monitors-live` 频道和值班大屏；
+- 实时：`source.CallStateProjector` 从 `CallSink` 直接发布 `call.state.changed`
+  （key=`node:call_id`）；`source.MonitorStateProjector` 从 MonitorManager 变更通知
+  发布 `monitor.state.changed`；`call.*` 通配保持离散事件语义，call 状态需显式
+  订阅；前端新增 `calls-live`/`monitors-live` 频道和值班大屏；
 - 安全：控制台新增 `/api/v1/auth/console/*` Cookie 会话端点（HttpOnly、
   SameSite=Strict、同源 Origin 校验、可配 Secure），`/console/` 增加 CSP 与
   Permissions-Policy 安全头；

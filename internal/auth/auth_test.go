@@ -138,6 +138,17 @@ func (f *fakeSessions) validateLocked(id string) (*store.AuthSession, *store.Use
 	return session, &user, nil
 }
 
+func (f *fakeSessions) SessionIDByRefreshToken(_ context.Context, tokenHash string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, session := range f.sessions {
+		if session.TokenHash == tokenHash || (session.PreviousTokenHash != "" && session.PreviousTokenHash == tokenHash) {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
 func (f *fakeSessions) RevokeRefreshToken(_ context.Context, tokenHash string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
