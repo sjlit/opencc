@@ -39,6 +39,17 @@ func StartOfHour(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, Location())
 }
 
+// NextHour returns the wall-clock start of the hour after the one containing
+// t. Using wall-clock fields keeps DST transitions aligned.
+func NextHour(t time.Time) time.Time {
+	start := StartOfHour(t)
+	next := time.Date(start.Year(), start.Month(), start.Day(), start.Hour()+1, 0, 0, 0, Location())
+	if !next.After(start) {
+		return start.Add(time.Hour)
+	}
+	return next
+}
+
 // StartOfDay returns the start of the system-time-zone day containing t.
 func StartOfDay(t time.Time) time.Time {
 	t = In(t)

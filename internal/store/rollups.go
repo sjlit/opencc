@@ -2,348 +2,773 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-// alignedRollupWindow reports whether [from, to) consists solely of complete
-// system-time-zone hour buckets. Partial boundary hours must be read from raw
-// facts because an hourly rollup cannot be clipped.
-func alignedRollupWindow(from, to time.Time) bool {
-	return from.Equal(timebase.StartOfHour(from)) && to.Equal(timebase.StartOfHour(to))
+var reportKinds = []string{
+	model.ReportKindCalls,
+	model.ReportKindQueues,
+	model.ReportKindAgentState,
+	model.ReportKindAgentActivity,
 }
 
-// rollupCoverage returns the buckets that have at least one rollup row for the
-// domain. A bucket absent from the map has never been built (or was purged)
-// and is therefore read from raw facts instead of being treated as zero.
-func (r *ReportRepository) rollupCoverage(
-	ctx context.Context,
-	table any,
-	domain string,
-	from, to time.Time,
-) (map[time.Time]bool, error) {
-	var rows []struct {
-		BucketStart time.Time `gorm:"column:bucket_start"`
+const (
+	reportBucketPending     = "pending"
+	reportBucketDirty       = "dirty"
+	reportBucketReady       = "ready"
+	reportBucketFailed      = "failed"
+	reportBucketClaimLease  = 2 * time.Minute
+	reportBootstrapLookback = 366 * 24 * time.Hour
+)
+
+func reportKindFromStore(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case reports.RollupKindCalls:
+		return model.ReportKindCalls
+	case reports.RollupKindQueues:
+		return model.ReportKindQueues
+	case reports.RollupKindAgentState:
+		return model.ReportKindAgentState
+	case reports.RollupKindAgentActivity:
+		return model.ReportKindAgentActivity
+	default:
+		return strings.TrimSpace(kind)
 	}
-	if err := r.db.WithContext(ctx).Model(table).
-		Select("DISTINCT bucket_start").
-		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", domain, from, to).
-		Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	covered := make(map[time.Time]bool, len(rows))
-	for _, row := range rows {
-		covered[timebase.StartOfHour(row.BucketStart)] = true
-	}
-	return covered, nil
 }
 
-// DirtyRollupBuckets finds hourly buckets touched by raw rows updated since
-// the supplied watermark. Buckets are computed in the system time zone.
-func (r *ReportRepository) DirtyRollupBuckets(ctx context.Context, since time.Time) ([]reports.DirtyBucket, error) {
-	seen := make(map[reports.DirtyBucket]struct{})
-	add := func(domain string, at time.Time) {
-		if domain == "" || at.IsZero() {
-			return
-		}
-		bucket := timebase.StartOfHour(at)
-		seen[reports.DirtyBucket{Domain: domain, BucketStart: bucket}] = struct{}{}
-	}
-	type timedRow struct {
-		Domain     string
-		StartedAt  time.Time
-		UpdatedAt  time.Time
-		EndedAt    *time.Time
-		LastSeenAt *time.Time
-	}
-	// Calls and queue attempts contribute to the bucket of their start time.
-	var calls []struct {
-		Domain    string
-		StartedAt time.Time
-	}
-	if err := r.db.WithContext(ctx).Model(&model.CDRCall{}).
-		Select("domain, started_at").
-		Where("updated_at >= ? OR finalized_at >= ?", since, since).
-		Find(&calls).Error; err != nil {
-		return nil, fmt.Errorf("dirty call rollup buckets: %w", err)
-	}
-	for _, row := range calls {
-		add(row.Domain, row.StartedAt)
-	}
-	var attempts []struct {
-		Domain     string
-		EnqueuedAt time.Time
-	}
-	if err := r.db.WithContext(ctx).Model(&model.CDRQueueAttempt{}).
-		Select("domain, enqueued_at").
-		Where("updated_at >= ? OR finalized_at >= ?", since, since).
-		Find(&attempts).Error; err != nil {
-		return nil, fmt.Errorf("dirty queue rollup buckets: %w", err)
-	}
-	for _, row := range attempts {
-		add(row.Domain, row.EnqueuedAt)
-	}
-	var legs []struct {
-		Domain    string
-		StartedAt time.Time
-	}
-	if err := r.db.WithContext(ctx).Model(&model.CDRLeg{}).
-		Select("domain, started_at").
-		Where("updated_at >= ?", since).
-		Find(&legs).Error; err != nil {
-		return nil, fmt.Errorf("dirty agent activity rollup buckets: %w", err)
-	}
-	for _, row := range legs {
-		add(row.Domain, row.StartedAt)
-	}
-	// An interval closing or receiving a heartbeat can touch every hour it
-	// spans, including historical buckets.
-	var intervals []model.AgentStateInterval
-	if err := r.db.WithContext(ctx).
-		Select("domain", "started_at", "ended_at", "last_seen_at", "updated_at").
-		Where("updated_at >= ? OR last_seen_at >= ? OR ended_at >= ? OR ended_at IS NULL", since, since, since).
-		Find(&intervals).Error; err != nil {
-		return nil, fmt.Errorf("dirty agent state rollup buckets: %w", err)
+// --- fact-write dirty marking ---
+
+type reportDirtyKey struct {
+	kind   string
+	domain string
+	bucket time.Time
+}
+
+// markReportBucketsDirty increments the revision and marks each bucket dirty
+// inside the fact write transaction. It is intentionally batched by callers
+// so one flush only touches each (kind,domain,hour) row once.
+func markReportBucketsDirty(tx *gorm.DB, marks map[reportDirtyKey]struct{}) error {
+	if len(marks) == 0 {
+		return nil
 	}
 	now := timebase.Now()
-	for _, row := range intervals {
-		start := timebase.StartOfHour(row.StartedAt)
-		end := now
-		if row.EndedAt != nil && !row.EndedAt.IsZero() {
-			end = *row.EndedAt
-		} else if row.LastSeenAt != nil && !row.LastSeenAt.IsZero() && row.LastSeenAt.After(end) {
-			end = *row.LastSeenAt
+	keys := make([]reportDirtyKey, 0, len(marks))
+	for key := range marks {
+		if key.kind == "" || key.domain == "" || key.bucket.IsZero() {
+			continue
 		}
-		last := timebase.StartOfHour(end)
-		for bucket := start; !bucket.After(last); bucket = bucket.Add(time.Hour) {
-			seen[reports.DirtyBucket{Domain: row.Domain, BucketStart: bucket}] = struct{}{}
-			if len(seen) > 100000 {
-				break
-			}
-		}
+		keys = append(keys, key)
 	}
-	result := make([]reports.DirtyBucket, 0, len(seen))
-	for bucket := range seen {
-		result = append(result, bucket)
-	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].Domain == result[j].Domain {
-			return result[i].BucketStart.Before(result[j].BucketStart)
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].kind != keys[j].kind {
+			return keys[i].kind < keys[j].kind
 		}
-		return result[i].Domain < result[j].Domain
+		if keys[i].domain != keys[j].domain {
+			return keys[i].domain < keys[j].domain
+		}
+		return keys[i].bucket.Before(keys[j].bucket)
 	})
-	return result, nil
+	for _, key := range keys {
+		bucket := timebase.StartOfHour(key.bucket)
+		err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{
+				{Name: "kind"}, {Name: "domain"}, {Name: "bucket_start"},
+			},
+			DoUpdates: clause.Assignments(map[string]any{
+				"revision":   gorm.Expr("revision + 1"),
+				"status":     reportBucketDirty,
+				"updated_at": now,
+			}),
+		}).Create(&model.ReportBucket{
+			Kind:        key.kind,
+			Domain:      key.domain,
+			BucketStart: bucket,
+			Status:      reportBucketPending,
+			Revision:    0,
+			UpdatedAt:   now,
+		}).Error
+		if err != nil {
+			return fmt.Errorf("mark report bucket dirty %s/%s/%s: %w", key.kind, key.domain, timebase.Format(bucket), err)
+		}
+	}
+	return nil
 }
 
-// RebuildRollupBucket recomputes all report rollups for one system-time-zone
-// hour bucket and replaces the bucket atomically.
-func (r *ReportRepository) RebuildRollupBucket(ctx context.Context, domain string, bucketStart time.Time) error {
+func addReportMark(marks map[reportDirtyKey]struct{}, kind, domain string, at time.Time) {
+	if marks == nil || at.IsZero() {
+		return
+	}
 	domain = normalizeFlowDomain(domain)
-	bucketStart = timebase.StartOfHour(bucketStart)
-	bucketEnd := bucketStart.Add(time.Hour)
+	if domain == "" {
+		return
+	}
+	marks[reportDirtyKey{kind: kind, domain: domain, bucket: timebase.StartOfHour(at)}] = struct{}{}
+}
+
+// --- worker-facing bucket lifecycle ---
+
+func (r *ReportRepository) EnsureReportBuckets(ctx context.Context, domains []string, now time.Time) error {
+	if r == nil || r.db == nil {
+		return errors.New("store database is not configured")
+	}
+	closed := timebase.StartOfHour(now)
+	if len(domains) == 0 {
+		return nil
+	}
+	for _, raw := range domains {
+		domain := normalizeFlowDomain(raw)
+		if domain == "" {
+			continue
+		}
+		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			for _, kind := range reportKinds {
+				if err := ensureReportWatermarkTx(tx, kind, domain, now, closed); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureReportWatermarkTx(tx *gorm.DB, kind, domain string, now, closed time.Time) error {
+	var wm model.ReportWatermark
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("kind = ? AND domain = ?", kind, domain).
+		First(&wm).Error
+	now = timebase.In(now)
+	closed = timebase.StartOfHour(closed)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		earliest, err := reportBootstrapStart(tx, kind, domain, now)
+		if err != nil {
+			return err
+		}
+		if earliest.After(closed) {
+			earliest = closed
+		}
+		// New watermarks publish the current closed boundary immediately.
+		// Historical buckets are inserted as pending backfill rows and become
+		// visible from the newest hour backwards as the worker rebuilds them.
+		wm = model.ReportWatermark{
+			Kind:         kind,
+			Domain:       domain,
+			StartAt:      closed,
+			DataUntil:    closed,
+			EnsuredUntil: closed,
+			UpdatedAt:    now,
+		}
+		if err := tx.Create(&wm).Error; err != nil {
+			return fmt.Errorf("create report watermark %s/%s: %w", kind, domain, err)
+		}
+		if earliest.Before(closed) {
+			if err := insertReportBucketRows(tx, kind, domain, earliest, closed, now); err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
+		return fmt.Errorf("load report watermark %s/%s: %w", kind, domain, err)
+	}
+	from := wm.EnsuredUntil
+	if from.IsZero() || from.Before(wm.DataUntil) {
+		from = wm.DataUntil
+	}
+	if from.IsZero() || from.Before(wm.StartAt) {
+		from = wm.StartAt
+	}
+	if from.IsZero() {
+		from = closed
+	}
+	if from.Before(closed) {
+		if err := insertReportBucketRows(tx, kind, domain, from, closed, now); err != nil {
+			return err
+		}
+	}
+	if wm.EnsuredUntil.Before(closed) {
+		if err := tx.Model(&model.ReportWatermark{}).
+			Where("kind = ? AND domain = ?", kind, domain).
+			Updates(map[string]any{"ensured_until": closed, "updated_at": now}).Error; err != nil {
+			return fmt.Errorf("advance ensured report watermark %s/%s: %w", kind, domain, err)
+		}
+	}
+	return nil
+}
+
+func reportBootstrapStart(tx *gorm.DB, kind, domain string, now time.Time) (time.Time, error) {
+	var earliest sql.NullTime
+	var query string
+	var args []any
+	switch kind {
+	case model.ReportKindCalls:
+		query = "SELECT MIN(started_at) FROM cdr_calls WHERE domain = ?"
+		args = []any{domain}
+	case model.ReportKindQueues:
+		query = "SELECT MIN(enqueued_at) FROM cdr_queue_attempts WHERE domain = ?"
+		args = []any{domain}
+	case model.ReportKindAgentState:
+		query = "SELECT MIN(started_at) FROM agent_state_intervals WHERE domain = ?"
+		args = []any{domain}
+	case model.ReportKindAgentActivity:
+		query = `SELECT MIN(l.started_at) FROM cdr_legs AS l
+			JOIN cdr_calls AS c ON c.node = l.node AND c.call_id = l.call_id
+			WHERE l.domain = ? AND l.leg_role = ? AND l.user_id > 0`
+		args = []any{domain, "agent"}
+	default:
+		return timebase.StartOfHour(now), nil
+	}
+	if err := tx.Raw(query, args...).Row().Scan(&earliest); err != nil {
+		return time.Time{}, fmt.Errorf("bootstrap report start %s/%s: %w", kind, domain, err)
+	}
+	earliestAt := timebase.StartOfHour(now)
+	if earliest.Valid && !earliest.Time.IsZero() {
+		earliestAt = timebase.StartOfHour(earliest.Time)
+	}
+	minAllowed := timebase.StartOfHour(now.Add(-reportBootstrapLookback))
+	if earliestAt.Before(minAllowed) {
+		earliestAt = minAllowed
+	}
+	return earliestAt, nil
+}
+
+func insertReportBucketRows(tx *gorm.DB, kind, domain string, from, to, now time.Time) error {
+	from = timebase.StartOfHour(from)
+	to = timebase.StartOfHour(to)
+	if !from.Before(to) {
+		return nil
+	}
+	rows := make([]model.ReportBucket, 0, 128)
+	for cursor := from; cursor.Before(to); cursor = timebase.NextHour(cursor) {
+		rows = append(rows, model.ReportBucket{
+			Kind:        kind,
+			Domain:      domain,
+			BucketStart: cursor,
+			Status:      reportBucketPending,
+			UpdatedAt:   now,
+		})
+		if len(rows) >= 500 {
+			if err := insertReportBucketChunk(tx, rows); err != nil {
+				return err
+			}
+			rows = rows[:0]
+		}
+	}
+	if len(rows) > 0 {
+		if err := insertReportBucketChunk(tx, rows); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertReportBucketChunk(tx *gorm.DB, rows []model.ReportBucket) error {
+	if err := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{
+			{Name: "kind"}, {Name: "domain"}, {Name: "bucket_start"},
+		},
+		DoNothing: true,
+	}).CreateInBatches(rows, 500).Error; err != nil {
+		return fmt.Errorf("insert report bucket rows: %w", err)
+	}
+	return nil
+}
+
+// ClaimRollupBuckets leases due closed-hour bucket rebuild jobs. A lease
+// avoids relying on database-specific SKIP LOCKED syntax.
+func (r *ReportRepository) ClaimRollupBuckets(
+	ctx context.Context,
+	workerID string,
+	now time.Time,
+	limit int,
+) ([]reports.BucketTask, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("store database is not configured")
+	}
+	if limit <= 0 || limit > 256 {
+		limit = 32
+	}
+	now = timebase.In(now)
+	closed := timebase.StartOfHour(now)
+	leaseCutoff := now.Add(-reportBucketClaimLease)
+	var candidates []model.ReportBucket
+	if err := r.db.WithContext(ctx).
+		Where("bucket_start < ?", closed).
+		Where("(status IN ? OR built_revision < revision)",
+			[]string{reportBucketPending, reportBucketDirty, reportBucketFailed}).
+		Where("(next_attempt_at IS NULL OR next_attempt_at <= ?)", now).
+		Where("(claimed_at IS NULL OR claimed_at < ?)", leaseCutoff).
+		Order("bucket_start DESC, kind ASC, domain ASC").
+		Limit(limit).
+		Find(&candidates).Error; err != nil {
+		return nil, fmt.Errorf("list report bucket candidates: %w", err)
+	}
+	tasks := make([]reports.BucketTask, 0, len(candidates))
+	for _, row := range candidates {
+		res := r.db.WithContext(ctx).Model(&model.ReportBucket{}).
+			Where("kind = ? AND domain = ? AND bucket_start = ?", row.Kind, row.Domain, row.BucketStart).
+			Where("(claimed_at IS NULL OR claimed_at < ?)", leaseCutoff).
+			Updates(map[string]any{
+				"claimed_by": workerID,
+				"claimed_at": now,
+				"updated_at": now,
+			})
+		if res.Error != nil {
+			return nil, fmt.Errorf("claim report bucket %s/%s/%s: %w",
+				row.Kind, row.Domain, timebase.Format(row.BucketStart), res.Error)
+		}
+		if res.RowsAffected == 0 {
+			continue
+		}
+		tasks = append(tasks, reports.BucketTask{
+			Kind:        reportKindFromStore(row.Kind),
+			Domain:      row.Domain,
+			BucketStart: timebase.In(row.BucketStart),
+			Revision:    row.Revision,
+			ClaimedBy:   workerID,
+		})
+	}
+	return tasks, nil
+}
+
+func (r *ReportRepository) RebuildRollupBucket(
+	ctx context.Context,
+	task reports.BucketTask,
+	closedBoundary time.Time,
+) error {
+	kind := reportKindFromStore(task.Kind)
+	if kind == "" || task.Domain == "" || task.BucketStart.IsZero() {
+		return errors.New("invalid report bucket task")
+	}
+	domain := normalizeFlowDomain(task.Domain)
+	bucketStart := timebase.StartOfHour(task.BucketStart)
+	closedBoundary = timebase.StartOfHour(closedBoundary)
+	if !bucketStart.Before(closedBoundary) {
+		return errors.New("refusing to build the open current hour")
+	}
 	now := timebase.Now()
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
-			Delete(&model.ReportCallRollup{}).Error; err != nil {
-			return fmt.Errorf("clear call rollup: %w", err)
+		var row model.ReportBucket
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("kind = ? AND domain = ? AND bucket_start = ?", kind, domain, bucketStart).
+			First(&row).Error; err != nil {
+			return fmt.Errorf("lock report bucket: %w", err)
 		}
-		var callRows []struct {
-			Direction                string `gorm:"column:direction"`
-			Total                    int64  `gorm:"column:total"`
-			SystemAnswered           int64  `gorm:"column:system_answered"`
-			Answered                 int64  `gorm:"column:answered"`
-			BillSeconds              int64  `gorm:"column:bill_seconds"`
-			AgentTalkSeconds         int64  `gorm:"column:agent_talk_seconds"`
-			AnsweredBillSeconds      int64  `gorm:"column:answered_bill_seconds"`
-			AnsweredAgentTalkSeconds int64  `gorm:"column:answered_agent_talk_seconds"`
+		if task.ClaimedBy != "" && row.ClaimedBy != task.ClaimedBy {
+			return fmt.Errorf("report bucket claim lost: owner %q", row.ClaimedBy)
 		}
-		if err := tx.Model(&model.CDRCall{}).
-			Select(`direction,
-				COUNT(*) AS total,
-				SUM(CASE WHEN answered_at IS NOT NULL THEN 1 ELSE 0 END) AS system_answered,
-				SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN 1 ELSE 0 END) AS answered,
-				COALESCE(SUM(bill_seconds), 0) AS bill_seconds,
-				COALESCE(SUM(agent_talk_seconds), 0) AS agent_talk_seconds,
-				COALESCE(SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN bill_seconds ELSE 0 END), 0) AS answered_bill_seconds,
-				COALESCE(SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN agent_talk_seconds ELSE 0 END), 0) AS answered_agent_talk_seconds`).
-			Where("domain = ? AND started_at >= ? AND started_at < ?", domain, bucketStart, bucketEnd).
-			Group("direction").
-			Scan(&callRows).Error; err != nil {
-			return fmt.Errorf("aggregate call rollup: %w", err)
+		if err := rebuildReportBucketTx(tx, kind, domain, bucketStart, now); err != nil {
+			return err
 		}
-		for _, row := range callRows {
-			item := model.ReportCallRollup{
-				Domain:                   domain,
-				BucketStart:              bucketStart,
-				Direction:                row.Direction,
-				Total:                    row.Total,
-				SystemAnswered:           row.SystemAnswered,
-				Answered:                 row.Answered,
-				Unanswered:               row.Total - row.Answered,
-				BillSeconds:              row.BillSeconds,
-				AgentTalkSeconds:         row.AgentTalkSeconds,
-				AnsweredBillSeconds:      row.AnsweredBillSeconds,
-				AnsweredAgentTalkSeconds: row.AnsweredAgentTalkSeconds,
-				UpdatedAt:                now,
-			}
-			if err := tx.Create(&item).Error; err != nil {
-				return fmt.Errorf("insert call rollup: %w", err)
-			}
+		if err := tx.Model(&model.ReportBucket{}).
+			Where("kind = ? AND domain = ? AND bucket_start = ?", kind, domain, bucketStart).
+			Updates(map[string]any{
+				"built_revision":  row.Revision,
+				"status":          reportBucketReady,
+				"attempt_count":   0,
+				"next_attempt_at": nil,
+				"claimed_by":      "",
+				"claimed_at":      nil,
+				"built_at":        now,
+				"last_error":      "",
+				"updated_at":      now,
+			}).Error; err != nil {
+			return fmt.Errorf("mark report bucket ready: %w", err)
 		}
-
-		if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
-			Delete(&model.ReportQueueRollup{}).Error; err != nil {
-			return fmt.Errorf("clear queue rollup: %w", err)
-		}
-		var queueRows []struct {
-			QueueName              string `gorm:"column:queue_name"`
-			Result                 string `gorm:"column:result"`
-			Count                  int64  `gorm:"column:bucket_count"`
-			Finished               int64  `gorm:"column:finished"`
-			WaitSumSeconds         int64  `gorm:"column:wait_sum_seconds"`
-			WaitCount              int64  `gorm:"column:wait_count"`
-			AnsweredWaitSumSeconds int64  `gorm:"column:answered_wait_sum_seconds"`
-			AnsweredCount          int64  `gorm:"column:answered_count"`
-			AnsweredWithinTarget   int64  `gorm:"column:answered_within_target"`
-			MaxWaitSeconds         int64  `gorm:"column:max_wait_seconds"`
-		}
-		if err := tx.Model(&model.CDRQueueAttempt{}).
-			Select(`queue_name, result,
-				COUNT(*) AS bucket_count,
-				SUM(CASE WHEN finished THEN 1 ELSE 0 END) AS finished,
-				COALESCE(SUM(CASE WHEN finished THEN wait_seconds ELSE 0 END), 0) AS wait_sum_seconds,
-				SUM(CASE WHEN finished THEN 1 ELSE 0 END) AS wait_count,
-				COALESCE(SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' THEN wait_seconds ELSE 0 END), 0) AS answered_wait_sum_seconds,
-				SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' THEN 1 ELSE 0 END) AS answered_count,
-				SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' AND service_level_target_seconds > 0 AND wait_seconds <= service_level_target_seconds THEN 1 ELSE 0 END) AS answered_within_target,
-				COALESCE(MAX(CASE WHEN finished THEN wait_seconds ELSE 0 END), 0) AS max_wait_seconds`).
-			Where("domain = ? AND enqueued_at >= ? AND enqueued_at < ?", domain, bucketStart, bucketEnd).
-			Group("queue_name, result").
-			Scan(&queueRows).Error; err != nil {
-			return fmt.Errorf("aggregate queue rollup: %w", err)
-		}
-		for _, row := range queueRows {
-			item := model.ReportQueueRollup{
-				Domain:                 domain,
-				BucketStart:            bucketStart,
-				QueueName:              row.QueueName,
-				Result:                 row.Result,
-				Count:                  row.Count,
-				Finished:               row.Finished,
-				WaitSumSeconds:         row.WaitSumSeconds,
-				WaitCount:              row.WaitCount,
-				AnsweredWaitSumSeconds: row.AnsweredWaitSumSeconds,
-				AnsweredCount:          row.AnsweredCount,
-				AnsweredWithinTarget:   row.AnsweredWithinTarget,
-				MaxWaitSeconds:         row.MaxWaitSeconds,
-				UpdatedAt:              now,
-			}
-			if err := tx.Create(&item).Error; err != nil {
-				return fmt.Errorf("insert queue rollup: %w", err)
-			}
-		}
-
-		if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
-			Delete(&model.ReportAgentStateRollup{}).Error; err != nil {
-			return fmt.Errorf("clear agent state rollup: %w", err)
-		}
-		var intervals []model.AgentStateInterval
-		if err := tx.Where("domain = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)",
-			domain, bucketEnd, bucketStart).Find(&intervals).Error; err != nil {
-			return fmt.Errorf("load agent intervals for rollup: %w", err)
-		}
-		type stateAgg struct {
-			userID      uint64
-			state       string
-			pauseReason string
-			millis      int64
-		}
-		stateTotals := make(map[stateAgg]int64)
-		for _, item := range intervals {
-			start := item.StartedAt
-			if start.Before(bucketStart) {
-				start = bucketStart
-			}
-			end := now
-			if item.EndedAt != nil && !item.EndedAt.IsZero() {
-				end = *item.EndedAt
-			}
-			if end.After(bucketEnd) {
-				end = bucketEnd
-			}
-			if !end.After(start) {
-				continue
-			}
-			key := stateAgg{userID: item.UserID, state: item.State, pauseReason: item.PauseReason}
-			stateTotals[key] += end.Sub(start).Milliseconds()
-		}
-		for key, millis := range stateTotals {
-			if millis <= 0 {
-				continue
-			}
-			item := model.ReportAgentStateRollup{
-				Domain:         domain,
-				BucketStart:    bucketStart,
-				UserID:         key.userID,
-				State:          key.state,
-				PauseReason:    key.pauseReason,
-				DurationMillis: millis,
-				UpdatedAt:      now,
-			}
-			if err := tx.Create(&item).Error; err != nil {
-				return fmt.Errorf("insert agent state rollup: %w", err)
-			}
-		}
-
-		if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
-			Delete(&model.ReportAgentActivityRollup{}).Error; err != nil {
-			return fmt.Errorf("clear agent activity rollup: %w", err)
-		}
-		var activityRows []struct {
-			UserID        uint64 `gorm:"column:user_id"`
-			Offered       int64  `gorm:"column:offered"`
-			Answered      int64  `gorm:"column:answered"`
-			AnsweredCalls int64  `gorm:"column:answered_calls"`
-			TalkSeconds   int64  `gorm:"column:talk_seconds"`
-		}
-		if err := tx.Model(&model.CDRLeg{}).
-			Select(`user_id,
-				COUNT(*) AS offered,
-				SUM(CASE WHEN answered_at IS NOT NULL THEN 1 ELSE 0 END) AS answered,
-				COUNT(DISTINCT CASE WHEN answered_at IS NOT NULL THEN call_id ELSE NULL END) AS answered_calls,
-				COALESCE(SUM(CASE WHEN answered_at IS NOT NULL THEN bill_seconds ELSE 0 END), 0) AS talk_seconds`).
-			Where("domain = ? AND leg_role = ? AND user_id > 0 AND (queue_attempt_id IS NOT NULL OR queue_name <> '') AND started_at >= ? AND started_at < ?",
-				domain, "agent", bucketStart, bucketEnd).
-			Group("user_id").
-			Scan(&activityRows).Error; err != nil {
-			return fmt.Errorf("aggregate agent activity rollup: %w", err)
-		}
-		for _, row := range activityRows {
-			item := model.ReportAgentActivityRollup{
-				Domain:        domain,
-				BucketStart:   bucketStart,
-				UserID:        row.UserID,
-				Offered:       row.Offered,
-				Answered:      row.Answered,
-				AnsweredCalls: row.AnsweredCalls,
-				TalkSeconds:   row.TalkSeconds,
-				UpdatedAt:     now,
-			}
-			if err := tx.Create(&item).Error; err != nil {
-				return fmt.Errorf("insert agent activity rollup: %w", err)
-			}
-		}
-		return nil
+		return advanceReportWatermarkTx(tx, kind, domain, closedBoundary, now)
 	})
 }
+
+func (r *ReportRepository) FailRollupBucket(
+	ctx context.Context,
+	task reports.BucketTask,
+	failure string,
+	now time.Time,
+) error {
+	kind := reportKindFromStore(task.Kind)
+	domain := normalizeFlowDomain(task.Domain)
+	bucketStart := timebase.StartOfHour(task.BucketStart)
+	now = timebase.In(now)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row model.ReportBucket
+		if err := tx.Where("kind = ? AND domain = ? AND bucket_start = ?", kind, domain, bucketStart).
+			First(&row).Error; err != nil {
+			return err
+		}
+		delay := time.Second
+		for i := 0; i < row.AttemptCount+1 && delay < 5*time.Minute; i++ {
+			delay *= 2
+		}
+		if delay > 5*time.Minute {
+			delay = 5 * time.Minute
+		}
+		next := now.Add(delay)
+		if len(failure) > 512 {
+			failure = failure[:512]
+		}
+		query := tx.Model(&model.ReportBucket{}).
+			Where("kind = ? AND domain = ? AND bucket_start = ?", kind, domain, bucketStart)
+		if task.ClaimedBy != "" {
+			query = query.Where("claimed_by = ?", task.ClaimedBy)
+		}
+		return query.Updates(map[string]any{
+			"status":          reportBucketFailed,
+			"attempt_count":   row.AttemptCount + 1,
+			"next_attempt_at": next,
+			"claimed_by":      "",
+			"claimed_at":      nil,
+			"last_error":      failure,
+			"updated_at":      now,
+		}).Error
+	})
+}
+
+func advanceReportWatermarkTx(
+	tx *gorm.DB,
+	kind, domain string,
+	closedBoundary, now time.Time,
+) error {
+	var wm model.ReportWatermark
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("kind = ? AND domain = ?", kind, domain).First(&wm).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	newStart := wm.StartAt
+	// Extend the published start backwards only through contiguous ready
+	// historical buckets. This lets recent reports work while backfill runs.
+	for steps := 0; steps < 10000; steps++ {
+		var prev model.ReportBucket
+		err := tx.Where("kind = ? AND domain = ? AND bucket_start < ?", kind, domain, newStart).
+			Order("bucket_start DESC").
+			Limit(1).
+			Find(&prev).Error
+		if err != nil {
+			return err
+		}
+		if prev.BucketStart.IsZero() || prev.Status != reportBucketReady || prev.BuiltRevision != prev.Revision {
+			break
+		}
+		newStart = timebase.In(prev.BucketStart)
+	}
+	newUntil := wm.DataUntil
+	if newUntil.Before(newStart) {
+		newUntil = newStart
+	}
+	if newUntil.Before(closedBoundary) {
+		var bad model.ReportBucket
+		err := tx.Where("kind = ? AND domain = ? AND bucket_start >= ? AND bucket_start < ?",
+			kind, domain, newUntil, closedBoundary).
+			Where("status <> ? OR built_revision <> revision", reportBucketReady).
+			Order("bucket_start ASC").
+			Limit(1).
+			Find(&bad).Error
+		if err != nil {
+			return err
+		}
+		if bad.BucketStart.IsZero() {
+			newUntil = closedBoundary
+		} else {
+			newUntil = timebase.In(bad.BucketStart)
+		}
+	}
+	updates := map[string]any{"updated_at": now}
+	changed := false
+	if !newStart.Equal(wm.StartAt) {
+		updates["start_at"] = newStart
+		changed = true
+	}
+	if !newUntil.Equal(wm.DataUntil) {
+		updates["data_until"] = newUntil
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return tx.Model(&model.ReportWatermark{}).
+		Where("kind = ? AND domain = ?", kind, domain).
+		Updates(updates).Error
+}
+
+// --- rollup rebuild / aggregation ---
+
+func rebuildReportBucketTx(tx *gorm.DB, kind, domain string, bucketStart, now time.Time) error {
+	switch kind {
+	case model.ReportKindCalls:
+		return rebuildCallRollupTx(tx, domain, bucketStart, now)
+	case model.ReportKindQueues:
+		return rebuildQueueRollupTx(tx, domain, bucketStart, now)
+	case model.ReportKindAgentState:
+		return rebuildAgentStateRollupTx(tx, domain, bucketStart, now)
+	case model.ReportKindAgentActivity:
+		return rebuildAgentActivityRollupTx(tx, domain, bucketStart, now)
+	default:
+		return fmt.Errorf("unknown report kind %q", kind)
+	}
+}
+
+func rebuildCallRollupTx(tx *gorm.DB, domain string, bucketStart, now time.Time) error {
+	bucketEnd := timebase.NextHour(bucketStart)
+	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
+		Delete(&model.ReportCallRollup{}).Error; err != nil {
+		return fmt.Errorf("clear call rollup: %w", err)
+	}
+	var rows []struct {
+		Direction                string `gorm:"column:direction"`
+		Total                    int64  `gorm:"column:total"`
+		SystemAnswered           int64  `gorm:"column:system_answered"`
+		Answered                 int64  `gorm:"column:answered"`
+		BillSeconds              int64  `gorm:"column:bill_seconds"`
+		AgentTalkSeconds         int64  `gorm:"column:agent_talk_seconds"`
+		AnsweredBillSeconds      int64  `gorm:"column:answered_bill_seconds"`
+		AnsweredAgentTalkSeconds int64  `gorm:"column:answered_agent_talk_seconds"`
+	}
+	if err := tx.Model(&model.CDRCall{}).
+		Select(`direction,
+			COUNT(*) AS total,
+			SUM(CASE WHEN answered_at IS NOT NULL THEN 1 ELSE 0 END) AS system_answered,
+			SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN 1 ELSE 0 END) AS answered,
+			COALESCE(SUM(bill_seconds), 0) AS bill_seconds,
+			COALESCE(SUM(agent_talk_seconds), 0) AS agent_talk_seconds,
+			COALESCE(SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN bill_seconds ELSE 0 END), 0) AS answered_bill_seconds,
+			COALESCE(SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN agent_talk_seconds ELSE 0 END), 0) AS answered_agent_talk_seconds`).
+		Where("domain = ? AND started_at >= ? AND started_at < ? AND finalized_at IS NOT NULL",
+			domain, bucketStart, bucketEnd).
+		Group("direction").
+		Scan(&rows).Error; err != nil {
+		return fmt.Errorf("aggregate call rollup: %w", err)
+	}
+	for _, row := range rows {
+		item := model.ReportCallRollup{
+			Domain:                   domain,
+			BucketStart:              bucketStart,
+			Direction:                row.Direction,
+			Total:                    row.Total,
+			SystemAnswered:           row.SystemAnswered,
+			Answered:                 row.Answered,
+			Unanswered:               row.Total - row.Answered,
+			BillSeconds:              row.BillSeconds,
+			AgentTalkSeconds:         row.AgentTalkSeconds,
+			AnsweredBillSeconds:      row.AnsweredBillSeconds,
+			AnsweredAgentTalkSeconds: row.AnsweredAgentTalkSeconds,
+			UpdatedAt:                now,
+		}
+		if err := tx.Create(&item).Error; err != nil {
+			return fmt.Errorf("insert call rollup: %w", err)
+		}
+	}
+	return nil
+}
+
+func rebuildQueueRollupTx(tx *gorm.DB, domain string, bucketStart, now time.Time) error {
+	bucketEnd := timebase.NextHour(bucketStart)
+	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
+		Delete(&model.ReportQueueRollup{}).Error; err != nil {
+		return fmt.Errorf("clear queue rollup: %w", err)
+	}
+	var rows []struct {
+		QueueName              string `gorm:"column:queue_name"`
+		Result                 string `gorm:"column:result"`
+		Count                  int64  `gorm:"column:bucket_count"`
+		Finished               int64  `gorm:"column:finished"`
+		WaitSumSeconds         int64  `gorm:"column:wait_sum_seconds"`
+		WaitCount              int64  `gorm:"column:wait_count"`
+		AnsweredWaitSumSeconds int64  `gorm:"column:answered_wait_sum_seconds"`
+		AnsweredCount          int64  `gorm:"column:answered_count"`
+		AnsweredWithinTarget   int64  `gorm:"column:answered_within_target"`
+		MaxWaitSeconds         int64  `gorm:"column:max_wait_seconds"`
+	}
+	if err := tx.Model(&model.CDRQueueAttempt{}).
+		Select(`queue_name, result,
+			COUNT(*) AS bucket_count,
+			COUNT(*) AS finished,
+			COALESCE(SUM(wait_seconds), 0) AS wait_sum_seconds,
+			COUNT(*) AS wait_count,
+			COALESCE(SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' THEN wait_seconds ELSE 0 END), 0) AS answered_wait_sum_seconds,
+			SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' THEN 1 ELSE 0 END) AS answered_count,
+			SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' AND service_level_target_seconds > 0 AND wait_seconds <= service_level_target_seconds THEN 1 ELSE 0 END) AS answered_within_target,
+			COALESCE(MAX(wait_seconds), 0) AS max_wait_seconds`).
+		Where("domain = ? AND enqueued_at >= ? AND enqueued_at < ? AND finished = ?",
+			domain, bucketStart, bucketEnd, true).
+		Group("queue_name, result").
+		Scan(&rows).Error; err != nil {
+		return fmt.Errorf("aggregate queue rollup: %w", err)
+	}
+	for _, row := range rows {
+		item := model.ReportQueueRollup{
+			Domain:                 domain,
+			BucketStart:            bucketStart,
+			QueueName:              row.QueueName,
+			Result:                 row.Result,
+			Count:                  row.Count,
+			Finished:               row.Finished,
+			WaitSumSeconds:         row.WaitSumSeconds,
+			WaitCount:              row.WaitCount,
+			AnsweredWaitSumSeconds: row.AnsweredWaitSumSeconds,
+			AnsweredCount:          row.AnsweredCount,
+			AnsweredWithinTarget:   row.AnsweredWithinTarget,
+			MaxWaitSeconds:         row.MaxWaitSeconds,
+			UpdatedAt:              now,
+		}
+		if err := tx.Create(&item).Error; err != nil {
+			return fmt.Errorf("insert queue rollup: %w", err)
+		}
+	}
+	return nil
+}
+
+func rebuildAgentStateRollupTx(tx *gorm.DB, domain string, bucketStart, now time.Time) error {
+	bucketEnd := timebase.NextHour(bucketStart)
+	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
+		Delete(&model.ReportAgentStateRollup{}).Error; err != nil {
+		return fmt.Errorf("clear agent state rollup: %w", err)
+	}
+	var intervals []model.AgentStateInterval
+	if err := tx.Where("domain = ? AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)",
+		domain, bucketEnd, bucketStart).Find(&intervals).Error; err != nil {
+		return fmt.Errorf("load agent intervals for rollup: %w", err)
+	}
+	type stateAgg struct {
+		userID      uint64
+		state       string
+		pauseReason string
+	}
+	totals := make(map[stateAgg]int64)
+	for _, item := range intervals {
+		start := item.StartedAt
+		if start.Before(bucketStart) {
+			start = bucketStart
+		}
+		end := bucketEnd
+		if item.EndedAt != nil && !item.EndedAt.IsZero() {
+			end = *item.EndedAt
+		}
+		if end.After(bucketEnd) {
+			end = bucketEnd
+		}
+		if !end.After(start) {
+			continue
+		}
+		key := stateAgg{userID: item.UserID, state: item.State, pauseReason: item.PauseReason}
+		totals[key] += end.Sub(start).Milliseconds()
+	}
+	for key, millis := range totals {
+		if millis <= 0 {
+			continue
+		}
+		item := model.ReportAgentStateRollup{
+			Domain:         domain,
+			BucketStart:    bucketStart,
+			UserID:         key.userID,
+			State:          key.state,
+			PauseReason:    key.pauseReason,
+			DurationMillis: millis,
+			UpdatedAt:      now,
+		}
+		if err := tx.Create(&item).Error; err != nil {
+			return fmt.Errorf("insert agent state rollup: %w", err)
+		}
+	}
+	return nil
+}
+
+func rebuildAgentActivityRollupTx(tx *gorm.DB, domain string, bucketStart, now time.Time) error {
+	bucketEnd := timebase.NextHour(bucketStart)
+	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
+		Delete(&model.ReportAgentActivityRollup{}).Error; err != nil {
+		return fmt.Errorf("clear agent activity rollup: %w", err)
+	}
+	var activityRows []struct {
+		UserID      uint64 `gorm:"column:user_id"`
+		Offered     int64  `gorm:"column:offered"`
+		Answered    int64  `gorm:"column:answered"`
+		TalkSeconds int64  `gorm:"column:talk_seconds"`
+	}
+	if err := tx.Table("cdr_legs AS l").
+		Joins("JOIN cdr_calls AS c ON c.node = l.node AND c.call_id = l.call_id").
+		Select(`l.user_id,
+			COUNT(*) AS offered,
+			SUM(CASE WHEN l.answered_at IS NOT NULL THEN 1 ELSE 0 END) AS answered,
+			COALESCE(SUM(CASE WHEN l.answered_at IS NOT NULL THEN l.bill_seconds ELSE 0 END), 0) AS talk_seconds`).
+		Where(`l.domain = ? AND l.leg_role = ? AND l.user_id > 0
+			AND (l.queue_attempt_id IS NOT NULL OR l.queue_name <> '')
+			AND c.finalized_at IS NOT NULL
+			AND l.started_at >= ? AND l.started_at < ?`,
+			domain, "agent", bucketStart, bucketEnd).
+		Group("l.user_id").
+		Scan(&activityRows).Error; err != nil {
+		return fmt.Errorf("aggregate agent activity rollup: %w", err)
+	}
+	answeredCalls := make(map[uint64]int64)
+	var answerRows []struct {
+		UserID        uint64 `gorm:"column:user_id"`
+		AnsweredCalls int64  `gorm:"column:answered_calls"`
+	}
+	if err := tx.Model(&model.ReportAnsweredCall{}).
+		Select("user_id, COUNT(*) AS answered_calls").
+		Where("domain = ? AND bucket_start = ?", domain, bucketStart).
+		Group("user_id").
+		Scan(&answerRows).Error; err != nil {
+		return fmt.Errorf("aggregate answered call attribution: %w", err)
+	}
+	for _, row := range answerRows {
+		answeredCalls[row.UserID] = row.AnsweredCalls
+	}
+	byUser := make(map[uint64]model.ReportAgentActivityRollup)
+	for _, row := range activityRows {
+		byUser[row.UserID] = model.ReportAgentActivityRollup{
+			Domain:        domain,
+			BucketStart:   bucketStart,
+			UserID:        row.UserID,
+			Offered:       row.Offered,
+			Answered:      row.Answered,
+			AnsweredCalls: answeredCalls[row.UserID],
+			TalkSeconds:   row.TalkSeconds,
+			UpdatedAt:     now,
+		}
+		delete(answeredCalls, row.UserID)
+	}
+	for userID, count := range answeredCalls {
+		if count <= 0 {
+			continue
+		}
+		byUser[userID] = model.ReportAgentActivityRollup{
+			Domain:        domain,
+			BucketStart:   bucketStart,
+			UserID:        userID,
+			AnsweredCalls: count,
+			UpdatedAt:     now,
+		}
+	}
+	users := make([]uint64, 0, len(byUser))
+	for userID := range byUser {
+		users = append(users, userID)
+	}
+	sort.Slice(users, func(i, j int) bool { return users[i] < users[j] })
+	for _, userID := range users {
+		item := byUser[userID]
+		if err := tx.Create(&item).Error; err != nil {
+			return fmt.Errorf("insert agent activity rollup: %w", err)
+		}
+	}
+	return nil
+}
+
+// --- report query helpers ---
 
 func (r *ReportRepository) ForEachCallRollup(
 	ctx context.Context,
@@ -356,13 +781,8 @@ func (r *ReportRepository) ForEachCallRollup(
 		return nil
 	}
 	from, to = timebase.In(from), timebase.In(to)
-	domain = normalizeFlowDomain(domain)
-	if !alignedRollupWindow(from, to) {
-		return r.fallbackCallRollups(ctx, domain, from, to, direction, fn)
-	}
-	from = timebase.StartOfHour(from)
 	query := r.db.WithContext(ctx).Model(&model.ReportCallRollup{}).
-		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", domain, from, to)
+		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", normalizeFlowDomain(domain), from, to)
 	if direction != "" {
 		query = query.Where("direction = ?", direction)
 	}
@@ -370,47 +790,18 @@ func (r *ReportRepository) ForEachCallRollup(
 	if err := query.Order("bucket_start, direction").Find(&rows).Error; err != nil {
 		return fmt.Errorf("query call rollups: %w", err)
 	}
-	covered, err := r.rollupCoverage(ctx, &model.ReportCallRollup{}, domain, from, to)
-	if err != nil {
-		return fmt.Errorf("query call rollup coverage: %w", err)
-	}
-	byBucket := make(map[time.Time][]model.ReportCallRollup)
 	for _, row := range rows {
-		bucket := timebase.StartOfHour(row.BucketStart)
-		byBucket[bucket] = append(byBucket[bucket], row)
-	}
-	emit := func(bucket time.Time) error {
-		for _, row := range byBucket[bucket] {
-			item := reports.CallRollupRow{
-				BucketStart:              bucket,
-				Direction:                row.Direction,
-				Total:                    row.Total,
-				SystemAnswered:           row.SystemAnswered,
-				Answered:                 row.Answered,
-				AnsweredBillSeconds:      row.AnsweredBillSeconds,
-				AnsweredAgentTalkSeconds: row.AnsweredAgentTalkSeconds,
-				BillSeconds:              row.BillSeconds,
-				AgentTalkSeconds:         row.AgentTalkSeconds,
-			}
-			if err := fn(item); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for start := from; start.Before(to); {
-		if covered[start] {
-			if err := emit(start); err != nil {
-				return err
-			}
-			start = start.Add(time.Hour)
-			continue
-		}
-		runStart := start
-		for start.Before(to) && !covered[start] {
-			start = start.Add(time.Hour)
-		}
-		if err := r.fallbackCallRollups(ctx, domain, runStart, start, direction, fn); err != nil {
+		if err := fn(reports.CallRollupRow{
+			BucketStart:              timebase.In(row.BucketStart),
+			Direction:                row.Direction,
+			Total:                    row.Total,
+			SystemAnswered:           row.SystemAnswered,
+			Answered:                 row.Answered,
+			BillSeconds:              row.BillSeconds,
+			AgentTalkSeconds:         row.AgentTalkSeconds,
+			AnsweredBillSeconds:      row.AnsweredBillSeconds,
+			AnsweredAgentTalkSeconds: row.AnsweredAgentTalkSeconds,
+		}); err != nil {
 			return err
 		}
 	}
@@ -428,13 +819,8 @@ func (r *ReportRepository) ForEachQueueRollup(
 		return nil
 	}
 	from, to = timebase.In(from), timebase.In(to)
-	domain = normalizeFlowDomain(domain)
-	if !alignedRollupWindow(from, to) {
-		return r.fallbackQueueRollups(ctx, domain, from, to, queueName, fn)
-	}
-	from = timebase.StartOfHour(from)
 	query := r.db.WithContext(ctx).Model(&model.ReportQueueRollup{}).
-		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", domain, from, to)
+		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", normalizeFlowDomain(domain), from, to)
 	if queueName != "" {
 		query = query.Where("queue_name = ?", queueName)
 	}
@@ -442,49 +828,20 @@ func (r *ReportRepository) ForEachQueueRollup(
 	if err := query.Order("bucket_start, queue_name, result").Find(&rows).Error; err != nil {
 		return fmt.Errorf("query queue rollups: %w", err)
 	}
-	covered, err := r.rollupCoverage(ctx, &model.ReportQueueRollup{}, domain, from, to)
-	if err != nil {
-		return fmt.Errorf("query queue rollup coverage: %w", err)
-	}
-	byBucket := make(map[time.Time][]model.ReportQueueRollup)
 	for _, row := range rows {
-		bucket := timebase.StartOfHour(row.BucketStart)
-		byBucket[bucket] = append(byBucket[bucket], row)
-	}
-	emit := func(bucket time.Time) error {
-		for _, row := range byBucket[bucket] {
-			item := reports.QueueRollupRow{
-				BucketStart:            bucket,
-				QueueName:              row.QueueName,
-				Result:                 row.Result,
-				Count:                  row.Count,
-				Finished:               row.Finished,
-				WaitSumSeconds:         row.WaitSumSeconds,
-				WaitCount:              row.WaitCount,
-				AnsweredWaitSumSeconds: row.AnsweredWaitSumSeconds,
-				AnsweredCount:          row.AnsweredCount,
-				AnsweredWithinTarget:   row.AnsweredWithinTarget,
-				MaxWaitSeconds:         row.MaxWaitSeconds,
-			}
-			if err := fn(item); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for start := from; start.Before(to); {
-		if covered[start] {
-			if err := emit(start); err != nil {
-				return err
-			}
-			start = start.Add(time.Hour)
-			continue
-		}
-		runStart := start
-		for start.Before(to) && !covered[start] {
-			start = start.Add(time.Hour)
-		}
-		if err := r.fallbackQueueRollups(ctx, domain, runStart, start, queueName, fn); err != nil {
+		if err := fn(reports.QueueRollupRow{
+			BucketStart:            timebase.In(row.BucketStart),
+			QueueName:              row.QueueName,
+			Result:                 row.Result,
+			Count:                  row.Count,
+			Finished:               row.Finished,
+			WaitSumSeconds:         row.WaitSumSeconds,
+			WaitCount:              row.WaitCount,
+			AnsweredWaitSumSeconds: row.AnsweredWaitSumSeconds,
+			AnsweredCount:          row.AnsweredCount,
+			AnsweredWithinTarget:   row.AnsweredWithinTarget,
+			MaxWaitSeconds:         row.MaxWaitSeconds,
+		}); err != nil {
 			return err
 		}
 	}
@@ -502,13 +859,8 @@ func (r *ReportRepository) ForEachAgentStateRollup(
 		return nil
 	}
 	from, to = timebase.In(from), timebase.In(to)
-	domain = normalizeFlowDomain(domain)
-	if !alignedRollupWindow(from, to) {
-		return r.fallbackAgentStateRollups(ctx, domain, userID, from, to, fn)
-	}
-	from = timebase.StartOfHour(from)
 	query := r.db.WithContext(ctx).Model(&model.ReportAgentStateRollup{}).
-		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", domain, from, to)
+		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", normalizeFlowDomain(domain), from, to)
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
@@ -516,43 +868,14 @@ func (r *ReportRepository) ForEachAgentStateRollup(
 	if err := query.Order("bucket_start, user_id, state, pause_reason").Find(&rows).Error; err != nil {
 		return fmt.Errorf("query agent state rollups: %w", err)
 	}
-	covered, err := r.rollupCoverage(ctx, &model.ReportAgentStateRollup{}, domain, from, to)
-	if err != nil {
-		return fmt.Errorf("query agent state rollup coverage: %w", err)
-	}
-	byBucket := make(map[time.Time][]model.ReportAgentStateRollup)
 	for _, row := range rows {
-		bucket := timebase.StartOfHour(row.BucketStart)
-		byBucket[bucket] = append(byBucket[bucket], row)
-	}
-	emit := func(bucket time.Time) error {
-		for _, row := range byBucket[bucket] {
-			item := reports.AgentStateRollupRow{
-				BucketStart:    bucket,
-				UserID:         row.UserID,
-				State:          row.State,
-				PauseReason:    row.PauseReason,
-				DurationMillis: row.DurationMillis,
-			}
-			if err := fn(item); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for start := from; start.Before(to); {
-		if covered[start] {
-			if err := emit(start); err != nil {
-				return err
-			}
-			start = start.Add(time.Hour)
-			continue
-		}
-		runStart := start
-		for start.Before(to) && !covered[start] {
-			start = start.Add(time.Hour)
-		}
-		if err := r.fallbackAgentStateRollups(ctx, domain, userID, runStart, start, fn); err != nil {
+		if err := fn(reports.AgentStateRollupRow{
+			BucketStart:    timebase.In(row.BucketStart),
+			UserID:         row.UserID,
+			State:          row.State,
+			PauseReason:    row.PauseReason,
+			DurationMillis: row.DurationMillis,
+		}); err != nil {
 			return err
 		}
 	}
@@ -570,13 +893,8 @@ func (r *ReportRepository) ForEachAgentActivityRollup(
 		return nil
 	}
 	from, to = timebase.In(from), timebase.In(to)
-	domain = normalizeFlowDomain(domain)
-	if !alignedRollupWindow(from, to) {
-		return r.fallbackAgentActivityRollups(ctx, domain, userID, from, to, fn)
-	}
-	from = timebase.StartOfHour(from)
 	query := r.db.WithContext(ctx).Model(&model.ReportAgentActivityRollup{}).
-		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", domain, from, to)
+		Where("domain = ? AND bucket_start >= ? AND bucket_start < ?", normalizeFlowDomain(domain), from, to)
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
@@ -584,263 +902,14 @@ func (r *ReportRepository) ForEachAgentActivityRollup(
 	if err := query.Order("bucket_start, user_id").Find(&rows).Error; err != nil {
 		return fmt.Errorf("query agent activity rollups: %w", err)
 	}
-	covered, err := r.rollupCoverage(ctx, &model.ReportAgentActivityRollup{}, domain, from, to)
-	if err != nil {
-		return fmt.Errorf("query agent activity rollup coverage: %w", err)
-	}
-	byBucket := make(map[time.Time][]model.ReportAgentActivityRollup)
 	for _, row := range rows {
-		bucket := timebase.StartOfHour(row.BucketStart)
-		byBucket[bucket] = append(byBucket[bucket], row)
-	}
-	emit := func(bucket time.Time) error {
-		for _, row := range byBucket[bucket] {
-			item := reports.AgentActivityRollupRow{
-				BucketStart:   bucket,
-				UserID:        row.UserID,
-				Offered:       row.Offered,
-				Answered:      row.Answered,
-				AnsweredCalls: row.AnsweredCalls,
-				TalkSeconds:   row.TalkSeconds,
-			}
-			if err := fn(item); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for start := from; start.Before(to); {
-		if covered[start] {
-			if err := emit(start); err != nil {
-				return err
-			}
-			start = start.Add(time.Hour)
-			continue
-		}
-		runStart := start
-		for start.Before(to) && !covered[start] {
-			start = start.Add(time.Hour)
-		}
-		if err := r.fallbackAgentActivityRollups(ctx, domain, userID, runStart, start, fn); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// CountAnsweredCalls returns exact distinct-call counts per agent for a
-// multi-bucket range, avoiding cross-bucket distinct-count overcount.
-func (r *ReportRepository) CountAnsweredCalls(
-	ctx context.Context,
-	domain string,
-	from, to time.Time,
-	userID uint64,
-) (map[uint64]int64, error) {
-	type row struct {
-		UserID        uint64 `gorm:"column:user_id"`
-		AnsweredCalls int64  `gorm:"column:answered_calls"`
-	}
-	query := r.db.WithContext(ctx).Table("cdr_legs").
-		Select("user_id, COUNT(DISTINCT call_id) AS answered_calls").
-		Where("domain = ? AND leg_role = ? AND user_id > 0 AND answered_at IS NOT NULL AND (queue_attempt_id IS NOT NULL OR queue_name <> '') AND started_at >= ? AND started_at < ?",
-			normalizeFlowDomain(domain), "agent", timebase.In(from), timebase.In(to))
-	if userID > 0 {
-		query = query.Where("user_id = ?", userID)
-	}
-	var rows []row
-	if err := query.Group("user_id").Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("count answered calls: %w", err)
-	}
-	result := make(map[uint64]int64, len(rows))
-	for _, item := range rows {
-		result[item.UserID] = item.AnsweredCalls
-	}
-	return result, nil
-}
-
-// The following fallbacks aggregate raw facts by bucket when no rollup rows
-// exist yet, for example immediately after schema creation or during tests
-// that do not start the background rollup worker.
-func (r *ReportRepository) fallbackCallRollups(
-	ctx context.Context,
-	domain string,
-	from, to time.Time,
-	direction string,
-	fn func(reports.CallRollupRow) error,
-) error {
-	type agg struct {
-		row reports.CallRollupRow
-	}
-	byBucket := make(map[time.Time]*agg)
-	order := make([]time.Time, 0)
-	if err := r.ForEachCallRow(ctx, domain, from, to, func(row reports.CallRow) error {
-		if direction != "" && row.Direction != direction {
-			return nil
-		}
-		bucket := timebase.StartOfHour(row.StartedAt)
-		item := byBucket[bucket]
-		if item == nil {
-			item = &agg{row: reports.CallRollupRow{BucketStart: bucket, Direction: direction}}
-			byBucket[bucket] = item
-			order = append(order, bucket)
-		}
-		item.row.Total++
-		if !row.AnsweredAt.IsZero() {
-			item.row.SystemAnswered++
-		}
-		item.row.BillSeconds += row.BillSeconds
-		item.row.AgentTalkSeconds += row.AgentTalkSeconds
-		if !row.FirstAgentAnsweredAt.IsZero() {
-			item.row.Answered++
-			item.row.AnsweredBillSeconds += row.BillSeconds
-			item.row.AnsweredAgentTalkSeconds += row.AgentTalkSeconds
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	sort.Slice(order, func(i, j int) bool { return order[i].Before(order[j]) })
-	for _, bucket := range order {
-		if err := fn(byBucket[bucket].row); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *ReportRepository) fallbackQueueRollups(
-	ctx context.Context,
-	domain string,
-	from, to time.Time,
-	queueName string,
-	fn func(reports.QueueRollupRow) error,
-) error {
-	type key struct {
-		bucket time.Time
-		queue  string
-		result string
-	}
-	byKey := make(map[key]*reports.QueueRollupRow)
-	order := make([]key, 0)
-	if err := r.ForEachQueueAttemptRow(ctx, domain, from, to, queueName, func(row reports.QueueAttemptRow) error {
-		bucket := timebase.StartOfHour(row.EnqueuedAt)
-		result := strings.ToLower(strings.TrimSpace(row.Result))
-		k := key{bucket: bucket, queue: row.QueueName, result: result}
-		item := byKey[k]
-		if item == nil {
-			item = &reports.QueueRollupRow{BucketStart: bucket, QueueName: row.QueueName, Result: result}
-			byKey[k] = item
-			order = append(order, k)
-		}
-		item.Count++
-		if row.Finished {
-			item.Finished++
-			item.WaitSumSeconds += row.WaitSeconds
-			item.WaitCount++
-			if row.WaitSeconds > item.MaxWaitSeconds {
-				item.MaxWaitSeconds = row.WaitSeconds
-			}
-		}
-		if result == "answered" {
-			item.AnsweredCount++
-			item.AnsweredWaitSumSeconds += row.WaitSeconds
-			if row.ServiceLevelTargetSeconds > 0 && row.WaitSeconds <= row.ServiceLevelTargetSeconds {
-				item.AnsweredWithinTarget++
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	sort.Slice(order, func(i, j int) bool {
-		if order[i].bucket.Equal(order[j].bucket) {
-			if order[i].queue == order[j].queue {
-				return order[i].result < order[j].result
-			}
-			return order[i].queue < order[j].queue
-		}
-		return order[i].bucket.Before(order[j].bucket)
-	})
-	for _, k := range order {
-		if err := fn(*byKey[k]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *ReportRepository) fallbackAgentStateRollups(
-	ctx context.Context,
-	domain string,
-	userID uint64,
-	from, to time.Time,
-	fn func(reports.AgentStateRollupRow) error,
-) error {
-	type key struct {
-		bucket time.Time
-		userID uint64
-		state  string
-		reason string
-	}
-	now := timebase.Now()
-	totals := make(map[key]int64)
-	order := make([]key, 0)
-	if err := r.ForEachAgentInterval(ctx, domain, userID, from, to, func(item reports.StateInterval) error {
-		start := item.StartedAt
-		if start.Before(from) {
-			start = from
-		}
-		end := item.EndedAt
-		if end.IsZero() {
-			end = now
-		}
-		if end.After(to) {
-			end = to
-		}
-		if !end.After(start) {
-			return nil
-		}
-		for bucket := timebase.StartOfHour(start); !bucket.After(end); bucket = bucket.Add(time.Hour) {
-			s, e := start, end
-			if s.Before(bucket) {
-				s = bucket
-			}
-			bucketEnd := bucket.Add(time.Hour)
-			if e.After(bucketEnd) {
-				e = bucketEnd
-			}
-			if !e.After(s) {
-				continue
-			}
-			k := key{bucket: bucket, userID: item.UserID, state: item.State, reason: item.PauseReason}
-			if _, ok := totals[k]; !ok {
-				order = append(order, k)
-			}
-			totals[k] += e.Sub(s).Milliseconds()
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	sort.Slice(order, func(i, j int) bool {
-		if order[i].bucket.Equal(order[j].bucket) {
-			if order[i].userID == order[j].userID {
-				if order[i].state == order[j].state {
-					return order[i].reason < order[j].reason
-				}
-				return order[i].state < order[j].state
-			}
-			return order[i].userID < order[j].userID
-		}
-		return order[i].bucket.Before(order[j].bucket)
-	})
-	for _, k := range order {
-		if err := fn(reports.AgentStateRollupRow{
-			BucketStart:    k.bucket,
-			UserID:         k.userID,
-			State:          k.state,
-			PauseReason:    k.reason,
-			DurationMillis: totals[k],
+		if err := fn(reports.AgentActivityRollupRow{
+			BucketStart:   timebase.In(row.BucketStart),
+			UserID:        row.UserID,
+			Offered:       row.Offered,
+			Answered:      row.Answered,
+			AnsweredCalls: row.AnsweredCalls,
+			TalkSeconds:   row.TalkSeconds,
 		}); err != nil {
 			return err
 		}
@@ -848,59 +917,163 @@ func (r *ReportRepository) fallbackAgentStateRollups(
 	return nil
 }
 
-func (r *ReportRepository) fallbackAgentActivityRollups(
+func (r *ReportRepository) ReportWindow(
 	ctx context.Context,
-	domain string,
-	userID uint64,
+	kind, domain string,
+	now time.Time,
+) (reports.ReportWindow, error) {
+	kind = reportKindFromStore(kind)
+	domain = normalizeFlowDomain(domain)
+	closed := timebase.StartOfHour(now)
+	var wm model.ReportWatermark
+	err := r.db.WithContext(ctx).
+		Where("kind = ? AND domain = ?", kind, domain).
+		First(&wm).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return reports.ReportWindow{StartAt: closed, DataUntil: closed, Initialized: false}, nil
+	}
+	if err != nil {
+		return reports.ReportWindow{}, fmt.Errorf("load report watermark: %w", err)
+	}
+	start := timebase.In(wm.StartAt)
+	until := timebase.In(wm.DataUntil)
+	if until.Before(start) {
+		until = start
+	}
+	if until.After(closed) {
+		until = closed
+	}
+	var backlog int64
+	if err := r.db.WithContext(ctx).Model(&model.ReportBucket{}).
+		Where("kind = ? AND domain = ? AND bucket_start < ?", kind, domain, start).
+		Where("status <> ? OR built_revision <> revision", reportBucketReady).
+		Limit(1).
+		Count(&backlog).Error; err != nil {
+		return reports.ReportWindow{}, fmt.Errorf("check report backfill backlog: %w", err)
+	}
+	return reports.ReportWindow{
+		StartAt:     start,
+		DataUntil:   until,
+		Initialized: true,
+		Backfilling: backlog > 0,
+	}, nil
+}
+
+// RollupBucketStates returns the current readiness/version rows for a closed
+// range, enabling the report service to verify a read did not race with a
+// dirty write or rebuild.
+func (r *ReportRepository) RollupBucketStates(
+	ctx context.Context,
+	kind, domain string,
 	from, to time.Time,
-	fn func(reports.AgentActivityRollupRow) error,
-) error {
-	type key struct {
-		bucket time.Time
-		userID uint64
+) ([]reports.RollupBucketState, error) {
+	kind = reportKindFromStore(kind)
+	domain = normalizeFlowDomain(domain)
+	from = timebase.StartOfHour(from)
+	to = timebase.StartOfHour(to)
+	if !from.Before(to) {
+		return nil, nil
 	}
-	byKey := make(map[key]*reports.AgentActivityRollupRow)
-	calls := make(map[key]map[string]struct{})
-	order := make([]key, 0)
-	if err := r.ForEachAgentLegRow(ctx, domain, from, to, userID, func(leg reports.AgentLegRow) error {
-		if leg.QueueAttemptID == "" && leg.QueueName == "" {
-			return nil
-		}
-		bucket := timebase.StartOfHour(leg.StartedAt)
-		k := key{bucket: bucket, userID: leg.UserID}
-		item := byKey[k]
-		if item == nil {
-			item = &reports.AgentActivityRollupRow{BucketStart: bucket, UserID: leg.UserID}
-			byKey[k] = item
-			order = append(order, k)
-		}
-		item.Offered++
-		if !leg.AnsweredAt.IsZero() {
-			item.Answered++
-			item.TalkSeconds += leg.BillSeconds
-			if calls[k] == nil {
-				calls[k] = make(map[string]struct{})
-			}
-			if leg.CallID != "" {
-				calls[k][leg.CallID] = struct{}{}
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
+	var rows []model.ReportBucket
+	if err := r.db.WithContext(ctx).
+		Select("bucket_start", "status", "revision", "built_revision").
+		Where("kind = ? AND domain = ? AND bucket_start >= ? AND bucket_start < ?", kind, domain, from, to).
+		Order("bucket_start ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("load report bucket states: %w", err)
 	}
-	for k := range calls {
-		byKey[k].AnsweredCalls = int64(len(calls[k]))
+	result := make([]reports.RollupBucketState, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, reports.RollupBucketState{
+			BucketStart:   timebase.In(row.BucketStart),
+			Status:        row.Status,
+			Revision:      row.Revision,
+			BuiltRevision: row.BuiltRevision,
+		})
 	}
-	sort.Slice(order, func(i, j int) bool {
-		if order[i].bucket.Equal(order[j].bucket) {
-			return order[i].userID < order[j].userID
+	return result, nil
+}
+
+func (r *ReportRepository) PendingBuckets(
+	ctx context.Context,
+	kind, domain string,
+	from, to time.Time,
+) ([]time.Time, error) {
+	kind = reportKindFromStore(kind)
+	domain = normalizeFlowDomain(domain)
+	from = timebase.StartOfHour(from)
+	to = timebase.StartOfHour(to)
+	if !from.Before(to) {
+		return nil, nil
+	}
+	var rows []model.ReportBucket
+	if err := r.db.WithContext(ctx).
+		Select("bucket_start", "status", "revision", "built_revision").
+		Where("kind = ? AND domain = ? AND bucket_start >= ? AND bucket_start < ?", kind, domain, from, to).
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("load report bucket readiness: %w", err)
+	}
+	byBucket := make(map[time.Time]model.ReportBucket, len(rows))
+	for _, row := range rows {
+		byBucket[timebase.StartOfHour(row.BucketStart)] = row
+	}
+	pending := make([]time.Time, 0)
+	for cursor := from; cursor.Before(to); cursor = timebase.NextHour(cursor) {
+		row, ok := byBucket[cursor]
+		if !ok || row.Status != reportBucketReady || row.BuiltRevision != row.Revision {
+			pending = append(pending, cursor)
 		}
-		return order[i].bucket.Before(order[j].bucket)
-	})
-	for _, k := range order {
-		if err := fn(*byKey[k]); err != nil {
-			return err
+	}
+	return pending, nil
+}
+
+// purgeReportKindBeforeTx removes rollup rows and bucket metadata strictly
+// before cutoffBucket and advances the kind's watermarks so reports stop
+// advertising deleted history.
+func purgeReportKindBeforeTx(tx *gorm.DB, kind string, cutoffBucket, now time.Time) error {
+	cutoffBucket = timebase.StartOfHour(cutoffBucket)
+	var rollups []any
+	switch kind {
+	case model.ReportKindCalls:
+		rollups = []any{&model.ReportCallRollup{}}
+	case model.ReportKindQueues:
+		rollups = []any{&model.ReportQueueRollup{}}
+	case model.ReportKindAgentState:
+		rollups = []any{&model.ReportAgentStateRollup{}}
+	case model.ReportKindAgentActivity:
+		rollups = []any{&model.ReportAgentActivityRollup{}}
+	default:
+		return fmt.Errorf("unknown report kind %q", kind)
+	}
+	for _, rollup := range rollups {
+		if err := tx.Where("bucket_start < ?", cutoffBucket).Delete(rollup).Error; err != nil {
+			return fmt.Errorf("purge report rollups %s: %w", kind, err)
+		}
+	}
+	if err := tx.Where("kind = ? AND bucket_start < ?", kind, cutoffBucket).
+		Delete(&model.ReportBucket{}).Error; err != nil {
+		return fmt.Errorf("purge report buckets %s: %w", kind, err)
+	}
+	var watermarks []model.ReportWatermark
+	if err := tx.Where("kind = ? AND (start_at < ? OR data_until < ? OR ensured_until < ?)",
+		kind, cutoffBucket, cutoffBucket, cutoffBucket).Find(&watermarks).Error; err != nil {
+		return fmt.Errorf("load report watermarks %s: %w", kind, err)
+	}
+	for _, wm := range watermarks {
+		updates := map[string]any{"updated_at": now}
+		if wm.StartAt.Before(cutoffBucket) {
+			updates["start_at"] = cutoffBucket
+		}
+		if wm.DataUntil.Before(cutoffBucket) {
+			updates["data_until"] = cutoffBucket
+		}
+		if wm.EnsuredUntil.Before(cutoffBucket) {
+			updates["ensured_until"] = cutoffBucket
+		}
+		if err := tx.Model(&model.ReportWatermark{}).
+			Where("kind = ? AND domain = ?", kind, wm.Domain).
+			Updates(updates).Error; err != nil {
+			return fmt.Errorf("advance report watermark %s/%s: %w", kind, wm.Domain, err)
 		}
 	}
 	return nil

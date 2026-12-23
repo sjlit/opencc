@@ -330,7 +330,7 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 - 事件无持久化与回放；断线期间丢失的事件在重连后通过 snapshot 恢复状态，
   但不会补发 `call.*` 事件流；
 - 坐席状态历史由运行时状态变更事件驱动（`agent_state_intervals`），不再按秒采样；
-- 报表查询使用按系统时区小时桶预聚合的 rollup 表，当前未完成小时回退原始事实；
+- 报表查询只读取按系统时区小时桶预聚合的 rollup 表，当前未完成小时不进入报表；响应带 `data_until`/`truncated`，历史桶重算中返回 `409 REPORT_RECOMPUTING`；
   时间线仍查询单用户原始区间（上限 7 天）；
 - 控制台日期选择、报表分桶与时间展示使用服务端系统时区（不是浏览器时区），
   服务端不再接受 `tz` 参数。

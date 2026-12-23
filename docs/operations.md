@@ -141,9 +141,11 @@ curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allo
   `make release` 或发布包；
 - **录音显示“缺失/不可用”**：确认 `recording.enabled=true`、`recording.root` 在运行用户
   下可读、文件未被保留清理或外部移动；审计中可查下载/播放记录；
-- **报表为空**：确认查询时间范围、服务器系统时区（`date`/`TZ`）与 rollup 任务状态；
-  报表时区固定为服务器系统时区，API 不再接受 `tz`。启动时会回算最近 24 小时，更早的
-  缺失桶需通过 rollup 重建任务补齐；
+- **报表为空 / 数据截至时间较早**：报表只包含已结束整点小时并受 `data_until` 限制，
+  当前小时不进入报表；确认查询时间范围、服务器系统时区（`date`/`TZ`）及响应
+  `data_until`。若返回 `409 REPORT_RECOMPUTING`，表示迟到 final 事实正在重算对应
+  历史桶，或历史回填尚未覆盖请求的旧时间范围，稍后重试即可；历史回填按
+  最新小时向旧小时推进，期间可先查询最近已发布窗口；报表时区固定为服务器系统时区，API 不接受 `tz`；
 - **配置保存后提示生效中**：写请求已成功提交，`/system/config/status` 返回
   `pending=true` 表示路由、队列或 gateway 仍在后台收敛；不要重复提交，在系统状态页
   观察 `pending`、`last_error` 和各 `*_applied_generation` 恢复。

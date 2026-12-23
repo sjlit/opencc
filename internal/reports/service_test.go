@@ -115,10 +115,15 @@ func TestCallsReport(t *testing.T) {
 	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(3 * time.Hour)
-	store := &fakeQueryStore{calls: []CallRow{
-		{StartedAt: from.Add(10 * time.Minute), Direction: "inbound", AnsweredAt: from.Add(11 * time.Minute), FirstAgentAnsweredAt: from.Add(12 * time.Minute), BillSeconds: 30, AgentTalkSeconds: 20},
-		{StartedAt: from.Add(90 * time.Minute), Direction: "inbound"},
-		{StartedAt: from.Add(2 * time.Hour), Direction: "outbound", AnsweredAt: from.Add(2*time.Hour + time.Second), FirstAgentAnsweredAt: from.Add(2*time.Hour + 2*time.Second), BillSeconds: 10, AgentTalkSeconds: 5},
+	b0 := from
+	b1 := from.Add(time.Hour)
+	b2 := from.Add(2 * time.Hour)
+	store := &fakeRollupStore{calls: []CallRollupRow{
+		{BucketStart: b0, Direction: "inbound", Total: 1, SystemAnswered: 1, Answered: 1,
+			BillSeconds: 30, AgentTalkSeconds: 20, AnsweredBillSeconds: 30, AnsweredAgentTalkSeconds: 20},
+		{BucketStart: b1, Direction: "inbound", Total: 1},
+		{BucketStart: b2, Direction: "outbound", Total: 1, SystemAnswered: 1, Answered: 1,
+			BillSeconds: 10, AgentTalkSeconds: 5, AnsweredBillSeconds: 10, AnsweredAgentTalkSeconds: 5},
 	}}
 	svc := NewService(store)
 	report, err := svc.Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour"})
@@ -160,12 +165,19 @@ func TestQueueReport(t *testing.T) {
 	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(2 * time.Hour)
-	store := &fakeQueryStore{attempts: []QueueAttemptRow{
-		{QueueName: "sales", EnqueuedAt: from.Add(5 * time.Minute), WaitSeconds: 10, ServiceLevelTargetSeconds: 20, Result: "answered", Finished: true},
-		{QueueName: "sales", EnqueuedAt: from.Add(15 * time.Minute), WaitSeconds: 40, ServiceLevelTargetSeconds: 20, Result: "abandoned", Finished: true},
-		{QueueName: "sales", EnqueuedAt: from.Add(25 * time.Minute), WaitSeconds: 5, ServiceLevelTargetSeconds: 20, Result: "", Finished: false},
-		{QueueName: "support", EnqueuedAt: from.Add(65 * time.Minute), WaitSeconds: 60, ServiceLevelTargetSeconds: 30, Result: "timeout", Finished: true},
-		{QueueName: "support", EnqueuedAt: from.Add(70 * time.Minute), WaitSeconds: 25, ServiceLevelTargetSeconds: 30, Result: "answered", Finished: true},
+	b0 := from
+	b1 := from.Add(time.Hour)
+	store := &fakeRollupStore{attempts: []QueueRollupRow{
+		{BucketStart: b0, QueueName: "sales", Result: "answered", Count: 1, Finished: 1,
+			WaitSumSeconds: 10, WaitCount: 1, AnsweredWaitSumSeconds: 10, AnsweredCount: 1,
+			AnsweredWithinTarget: 1, MaxWaitSeconds: 10},
+		{BucketStart: b0, QueueName: "sales", Result: "abandoned", Count: 1, Finished: 1,
+			WaitSumSeconds: 40, WaitCount: 1, MaxWaitSeconds: 40},
+		{BucketStart: b1, QueueName: "support", Result: "timeout", Count: 1, Finished: 1,
+			WaitSumSeconds: 60, WaitCount: 1, MaxWaitSeconds: 60},
+		{BucketStart: b1, QueueName: "support", Result: "answered", Count: 1, Finished: 1,
+			WaitSumSeconds: 25, WaitCount: 1, AnsweredWaitSumSeconds: 25, AnsweredCount: 1,
+			AnsweredWithinTarget: 1, MaxWaitSeconds: 25},
 	}}
 	svc := NewService(store)
 	report, err := svc.Queues(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour"})
@@ -173,10 +185,10 @@ func TestQueueReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := report.Summary
-	if sum.Offered != 5 || sum.Finished != 4 || sum.Unfinished != 1 || sum.Answered != 2 || sum.Abandoned != 1 || sum.Timeout != 1 {
+	if sum.Offered != 4 || sum.Finished != 4 || sum.Unfinished != 0 || sum.Answered != 2 || sum.Abandoned != 1 || sum.Timeout != 1 {
 		t.Fatalf("unexpected queue summary: %+v", sum)
 	}
-	if sum.AnsweredWithinTarget != 2 || !almostEqual(sum.ServiceLevelPct, 100) || !almostEqual(sum.AnswerRatePct, 40) || !almostEqual(sum.AbandonmentRatePct, 20) {
+	if sum.AnsweredWithinTarget != 2 || !almostEqual(sum.ServiceLevelPct, 100) || !almostEqual(sum.AnswerRatePct, 50) || !almostEqual(sum.AbandonmentRatePct, 25) {
 		t.Fatalf("unexpected queue rates: %+v", sum)
 	}
 	if !almostEqual(sum.AvgWaitSeconds, 33.75) || !almostEqual(sum.AvgAnsweredWaitSeconds, 17.5) || sum.MaxWaitSeconds != 60 {
@@ -186,7 +198,7 @@ func TestQueueReport(t *testing.T) {
 		t.Fatalf("unexpected queue rows: %+v", report.Queues)
 	}
 	sales := report.Queues[0]
-	if sales.Offered != 3 || sales.Answered != 1 || sales.Abandoned != 1 || sales.Unfinished != 1 ||
+	if sales.Offered != 2 || sales.Answered != 1 || sales.Abandoned != 1 || sales.Unfinished != 0 ||
 		!almostEqual(sales.AvgWaitSeconds, 25) || !almostEqual(sales.ServiceLevelPct, 100) {
 		t.Fatalf("unexpected sales row: %+v", sales)
 	}
@@ -195,10 +207,9 @@ func TestQueueReport(t *testing.T) {
 		!almostEqual(support.AvgWaitSeconds, 42.5) {
 		t.Fatalf("unexpected support row: %+v", support)
 	}
-	if len(report.Series) != 2 || report.Series[0].Offered != 3 || report.Series[1].Offered != 2 {
+	if len(report.Series) != 2 || report.Series[0].Offered != 2 || report.Series[1].Offered != 2 {
 		t.Fatalf("unexpected queue series: %+v", report.Series)
 	}
-
 	filtered, err := svc.Queues(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", QueueName: "support"})
 	if err != nil {
 		t.Fatal(err)
@@ -214,25 +225,34 @@ func TestAgentReportAndTimeline(t *testing.T) {
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(time.Hour)
 	now := to
-	store := &fakeQueryStore{
-		users: []UserRow{
-			{UserID: 1, Username: "alice", DisplayName: "Alice", Enabled: true},
-			{UserID: 2, Username: "bob", DisplayName: "Bob", Enabled: true},
-			{UserID: 3, Username: "carol", DisplayName: "Carol", Enabled: true},
+	bucket := from
+	store := &fakeRollupStore{
+		fakeQueryStore: fakeQueryStore{
+			users: []UserRow{
+				{UserID: 1, Username: "alice", DisplayName: "Alice", Enabled: true},
+				{UserID: 2, Username: "bob", DisplayName: "Bob", Enabled: true},
+				{UserID: 3, Username: "carol", DisplayName: "Carol", Enabled: true},
+			},
+			intervals: []StateInterval{
+				{ID: 1, Domain: "example.com", UserID: 1, State: StateIdle, StartedAt: from, EndedAt: from.Add(10 * time.Minute), DurationSeconds: 600},
+				{ID: 2, Domain: "example.com", UserID: 1, State: StateTalking, CallID: "c1", StartedAt: from.Add(10 * time.Minute), EndedAt: from.Add(20 * time.Minute), DurationSeconds: 600},
+				{ID: 3, Domain: "example.com", UserID: 1, State: StateWrapUp, StartedAt: from.Add(20 * time.Minute), EndedAt: from.Add(30 * time.Minute), DurationSeconds: 600},
+				{ID: 4, Domain: "example.com", UserID: 1, State: StatePaused, PauseReason: "break", StartedAt: from.Add(30 * time.Minute), EndedAt: from.Add(40 * time.Minute), DurationSeconds: 600},
+				{ID: 5, Domain: "example.com", UserID: 1, State: StateUnavailable, StartedAt: from.Add(40 * time.Minute), EndedAt: from.Add(50 * time.Minute), DurationSeconds: 600},
+				{ID: 6, Domain: "example.com", UserID: 1, State: StateIdle, StartedAt: from.Add(50 * time.Minute), EndedAt: time.Time{}, LastSeenAt: to},
+				{ID: 7, Domain: "example.com", UserID: 2, State: StatePaused, PauseReason: "lunch", StartedAt: from, EndedAt: to, DurationSeconds: 3600},
+			},
 		},
-		intervals: []StateInterval{
-			{ID: 1, Domain: "example.com", UserID: 1, State: StateIdle, StartedAt: from, EndedAt: from.Add(10 * time.Minute), DurationSeconds: 600},
-			{ID: 2, Domain: "example.com", UserID: 1, State: StateTalking, CallID: "c1", StartedAt: from.Add(10 * time.Minute), EndedAt: from.Add(20 * time.Minute), DurationSeconds: 600},
-			{ID: 3, Domain: "example.com", UserID: 1, State: StateWrapUp, StartedAt: from.Add(20 * time.Minute), EndedAt: from.Add(30 * time.Minute), DurationSeconds: 600},
-			{ID: 4, Domain: "example.com", UserID: 1, State: StatePaused, PauseReason: "break", StartedAt: from.Add(30 * time.Minute), EndedAt: from.Add(40 * time.Minute), DurationSeconds: 600},
-			{ID: 5, Domain: "example.com", UserID: 1, State: StateUnavailable, StartedAt: from.Add(40 * time.Minute), EndedAt: from.Add(50 * time.Minute), DurationSeconds: 600},
-			{ID: 6, Domain: "example.com", UserID: 1, State: StateIdle, StartedAt: from.Add(50 * time.Minute), EndedAt: time.Time{}, LastSeenAt: to},
-			{ID: 7, Domain: "example.com", UserID: 2, State: StatePaused, PauseReason: "lunch", StartedAt: from, EndedAt: to, DurationSeconds: 3600},
+		states: []AgentStateRollupRow{
+			{BucketStart: bucket, UserID: 1, State: StateIdle, DurationMillis: 1_200_000},
+			{BucketStart: bucket, UserID: 1, State: StateTalking, DurationMillis: 600_000},
+			{BucketStart: bucket, UserID: 1, State: StateWrapUp, DurationMillis: 600_000},
+			{BucketStart: bucket, UserID: 1, State: StatePaused, PauseReason: "break", DurationMillis: 600_000},
+			{BucketStart: bucket, UserID: 1, State: StateUnavailable, DurationMillis: 600_000},
+			{BucketStart: bucket, UserID: 2, State: StatePaused, PauseReason: "lunch", DurationMillis: 3_600_000},
 		},
-		legs: []AgentLegRow{
-			{UserID: 1, CallID: "c1", DeviceNumber: "1001", QueueAttemptID: "att-1", QueueName: "sales", StartedAt: from.Add(10 * time.Minute), AnsweredAt: from.Add(10 * time.Minute), BillSeconds: 300},
-			{UserID: 1, CallID: "c2", DeviceNumber: "1001", QueueAttemptID: "att-2", QueueName: "sales", StartedAt: from.Add(25 * time.Minute), AnsweredAt: time.Time{}, BillSeconds: 0},
-			{UserID: 1, CallID: "c3", DeviceNumber: "1001", StartedAt: from.Add(26 * time.Minute), AnsweredAt: from.Add(26 * time.Minute), BillSeconds: 99},
+		activity: []AgentActivityRollupRow{
+			{BucketStart: bucket, UserID: 1, Offered: 2, Answered: 1, AnsweredCalls: 1, TalkSeconds: 300},
 		},
 	}
 	svc := NewService(store)
@@ -270,7 +290,6 @@ func TestAgentReportAndTimeline(t *testing.T) {
 		sum.PauseReasons["break"] != 600 || sum.PauseReasons["lunch"] != 3600 {
 		t.Fatalf("unexpected agent summary: %+v", sum)
 	}
-
 	filtered, err := svc.Agents(context.Background(), Query{Domain: "example.com", From: from, To: to, UserID: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +297,6 @@ func TestAgentReportAndTimeline(t *testing.T) {
 	if len(filtered.Agents) != 1 || filtered.Agents[0].UserID != 2 {
 		t.Fatalf("user filter failed: %+v", filtered.Agents)
 	}
-
 	timeline, err := svc.Timeline(context.Background(), "example.com", 1, from, to, loc)
 	if err != nil {
 		t.Fatal(err)
@@ -297,10 +315,11 @@ func TestCallReportAnsweredAveragesExcludeUnansweredBill(t *testing.T) {
 	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(time.Hour)
-	store := &fakeQueryStore{calls: []CallRow{
-		{StartedAt: from.Add(time.Minute), AnsweredAt: from.Add(2 * time.Minute), FirstAgentAnsweredAt: from.Add(20 * time.Second), BillSeconds: 40, AgentTalkSeconds: 30},
-		{StartedAt: from.Add(3 * time.Minute), AnsweredAt: from.Add(4 * time.Minute), BillSeconds: 100, AgentTalkSeconds: 80},
-	}}
+	store := &fakeRollupStore{calls: []CallRollupRow{{
+		BucketStart: from, Direction: "inbound", Total: 2, SystemAnswered: 2, Answered: 1,
+		BillSeconds: 140, AgentTalkSeconds: 110,
+		AnsweredBillSeconds: 40, AnsweredAgentTalkSeconds: 30,
+	}}}
 	report, err := NewService(store).Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour"})
 	if err != nil {
 		t.Fatal(err)

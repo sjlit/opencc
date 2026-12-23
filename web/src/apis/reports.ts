@@ -42,6 +42,8 @@ export interface CallBucket extends Omit<CallSummary, 'avg_bill_seconds' | 'avg_
 export interface CallReport {
   from: string
   to: string
+  data_until?: string
+  truncated?: boolean
   interval: string
   timezone: string
   summary: CallSummary
@@ -82,6 +84,8 @@ export interface QueueBucket extends QueueStats {
 export interface QueueReport {
   from: string
   to: string
+  data_until?: string
+  truncated?: boolean
   interval: string
   timezone: string
   summary: QueueStats
@@ -112,6 +116,8 @@ export interface AgentRow {
 export interface AgentReport {
   from: string
   to: string
+  data_until?: string
+  truncated?: boolean
   timezone: string
   agents: AgentRow[]
   summary: AgentRow

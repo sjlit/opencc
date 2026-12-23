@@ -8,6 +8,7 @@ import dayjs from 'dayjs'
 import { ElMessage } from 'element-plus'
 import { Download, Refresh, View } from '@element-plus/icons-vue'
 
+import { ApiError } from '@/apis/request'
 import { listAgents } from '@/apis/agents'
 import { listQueueOptions } from '@/apis/options'
 import {
@@ -66,6 +67,11 @@ const agents = ref<AgentState[]>([])
 const loading = ref(false)
 const exporting = ref(false)
 const errorMessage = ref('')
+const reportDataUntil = computed(() => {
+  if (activeTab.value === 'calls') return callReport.value?.data_until ?? ''
+  if (activeTab.value === 'queues') return queueReport.value?.data_until ?? ''
+  return agentReport.value?.data_until ?? ''
+})
 
 const callReport = ref<CallReport | null>(null)
 const queueReport = ref<QueueReport | null>(null)
@@ -231,7 +237,9 @@ async function loadActiveTab(): Promise<void> {
       })
     }
   } catch (error) {
-    errorMessage.value = describeError(error, '加载报表失败')
+    errorMessage.value = error instanceof ApiError && error.code === 'REPORT_RECOMPUTING'
+      ? '报表历史数据正在重算，请稍后刷新'
+      : describeError(error, '加载报表失败')
   } finally {
     loading.value = false
   }
@@ -387,7 +395,8 @@ function handleSearch(): void {
         <el-button type="primary" @click="handleSearch">查询</el-button>
       </div>
       <div class="hint muted">
-        统计按选择的结束时间（不含）归属；时区 {{ systemTimezone }}（服务器系统时区）。坐席状态时长来自状态变更事件，SLA 口径为“已应答且等待不超过目标秒数 / 已应答”。
+        报表仅统计已结束的整点小时，未结束的当前小时不进入报表；时区 {{ systemTimezone }}（服务器系统时区）。SLA 口径为“已应答且等待不超过目标秒数 / 已应答”。
+        <template v-if="reportDataUntil"> 数据截至 {{ formatDateTime(reportDataUntil) }}。</template>
       </div>
     </el-card>
 

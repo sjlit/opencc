@@ -41,6 +41,9 @@ var autoMigrateModels = []any{
 	&model.ReportQueueRollup{},
 	&model.ReportAgentStateRollup{},
 	&model.ReportAgentActivityRollup{},
+	&model.ReportBucket{},
+	&model.ReportWatermark{},
+	&model.ReportAnsweredCall{},
 }
 
 // Migrate creates or updates the schema from the models. It is a no-op when

@@ -358,10 +358,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Builder:  reportRepo,
 		Domains:  eventDomains,
 		Logger:   logger,
-		Interval: 30 * time.Second,
-		Lookback: 24 * time.Hour,
+		Interval: time.Minute,
 	})
-	rollupWorker.Warmup(ctx)
 	retentionMgr := retention.New(retention.Options{
 		Logger:                logger,
 		CDRStore:              cdrStore,

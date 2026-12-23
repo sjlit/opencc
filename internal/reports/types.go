@@ -200,12 +200,14 @@ type CallBucket struct {
 
 // CallReport is the calls report response.
 type CallReport struct {
-	From     string       `json:"from"`
-	To       string       `json:"to"`
-	Interval string       `json:"interval"`
-	Timezone string       `json:"timezone"`
-	Summary  CallSummary  `json:"summary"`
-	Series   []CallBucket `json:"series"`
+	From      string       `json:"from"`
+	To        string       `json:"to"`
+	DataUntil string       `json:"data_until,omitempty"`
+	Truncated bool         `json:"truncated,omitempty"`
+	Interval  string       `json:"interval"`
+	Timezone  string       `json:"timezone"`
+	Summary   CallSummary  `json:"summary"`
+	Series    []CallBucket `json:"series"`
 }
 
 // QueueStats holds queue attempt aggregates.
@@ -250,13 +252,15 @@ type QueueBucket struct {
 
 // QueueReport is the queue report response.
 type QueueReport struct {
-	From     string        `json:"from"`
-	To       string        `json:"to"`
-	Interval string        `json:"interval"`
-	Timezone string        `json:"timezone"`
-	Summary  QueueStats    `json:"summary"`
-	Queues   []QueueRow    `json:"queues"`
-	Series   []QueueBucket `json:"series"`
+	From      string        `json:"from"`
+	To        string        `json:"to"`
+	DataUntil string        `json:"data_until,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+	Interval  string        `json:"interval"`
+	Timezone  string        `json:"timezone"`
+	Summary   QueueStats    `json:"summary"`
+	Queues    []QueueRow    `json:"queues"`
+	Series    []QueueBucket `json:"series"`
 }
 
 // AgentStateDurations is the per-agent state duration breakdown.
@@ -287,11 +291,13 @@ type AgentRow struct {
 
 // AgentReport is the agent report response.
 type AgentReport struct {
-	From     string     `json:"from"`
-	To       string     `json:"to"`
-	Timezone string     `json:"timezone"`
-	Agents   []AgentRow `json:"agents"`
-	Summary  AgentRow   `json:"summary"`
+	From      string     `json:"from"`
+	To        string     `json:"to"`
+	DataUntil string     `json:"data_until,omitempty"`
+	Truncated bool       `json:"truncated,omitempty"`
+	Timezone  string     `json:"timezone"`
+	Agents    []AgentRow `json:"agents"`
+	Summary   AgentRow   `json:"summary"`
 }
 
 // TimelineInterval is one agent interval shown in a drill-down timeline.

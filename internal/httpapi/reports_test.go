@@ -237,3 +237,23 @@ func TestRetentionStatusAPI(t *testing.T) {
 		t.Fatalf("supervisor retention status=%d", rec.Code)
 	}
 }
+
+func TestReportsRecomputingReturnsConflict(t *testing.T) {
+	svc := &fakeReportService{
+		err: &reports.RecomputingError{
+			Kind:       reports.RollupKindCalls,
+			Domain:     testDomain,
+			Buckets:    []time.Time{time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)},
+			RetryAfter: 3 * time.Second,
+		},
+	}
+	server := newReportsTestServer(svc)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, reportRequest(http.MethodGet,
+		"/api/v1/reports/calls?from=2026-12-21T00:00:00Z&to=2026-12-21T01:00:00Z"))
+	if rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), "REPORT_RECOMPUTING") ||
+		rec.Header().Get("Retry-After") != "3" {
+		t.Fatalf("recomputing response: status=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
+	}
+}

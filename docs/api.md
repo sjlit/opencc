@@ -1634,32 +1634,21 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&limit=&offset=
 
 口径：
 
-- 话务报表：已完成小时桶来自 `report_call_rollups`，当前小时及缺失桶回退原始
-  `cdr_calls`；按 `started_at` 归属系统时区时段；`answered` 表示首次坐席应答
-  （`first_agent_answered_at` 非空），`system_answered` 表示 `answered_at` 非空；`total_bill_seconds/total_agent_talk_seconds` 统计全部通话，
-  `answered_bill_seconds/answered_agent_talk_seconds` 只统计首次坐席应答的通话；
-  平均时长 = 对应 answered 累计值 / `answered`（Summary 与分桶口径一致）；
-- 队列报表：已完成小时桶来自 `report_queue_rollups`，按 `enqueued_at` 归属；`offered` 为
-  入队尝试总数，`unfinished` 为尚未结束的尝试；`service_level_pct =
-  answered_within_target / answered`（`wait_seconds <= service_level_target_seconds`）；
-  `answer_rate_pct = answered / offered`，`abandonment_rate_pct = abandoned / offered`；
-  `avg_wait_seconds` 仅统计已结束尝试，`avg_answered_wait_seconds` 分母为 `answered`，
-  `max_wait_seconds` 取已结束尝试最大等待秒数；未知结果归入 `other` 并保留 `by_result`；
-- 坐席报表：状态时长由运行时状态变更事件生成 `agent_state_intervals`（无 1 秒采样），
-  已完成小时桶来自 `report_agent_state_rollups` / `report_agent_activity_rollups`；
-  查询按 `[from,to)` 裁剪，未结束区间截到 `min(now,to)`；`logged_in_seconds` 为全部
-  非 `logged_out` 状态之和；`occupancy_pct = (ringing + talking + wrap_up) /
-  logged_in`；暂停按 `pause_reason` 汇总；话务量来自 `cdr_legs` 中 `leg_role=agent`
-  且带队列信息的 leg（按 `started_at` 归属），`offered` 为这些 leg 数，
-  `answered` 为 `answered_at` 非空，`talk_seconds` 为这些已应答 leg 的
-  `bill_seconds` 之和；
+- 报表只统计**已结束的整点小时**，是结算口径而不是实时口径：当前未结束小时永远不进入报表，未 final 的 CDR、未 finished 的 queue attempt 不计入；未关闭的坐席区间按已完成桶的桶结束时间截断计费；查询窗口会向外规整到完整小时（`from` 向上取整、`to` 向下取整），并裁剪到该 kind 的 `data_until`；
+- 响应新增 `data_until`（数据已发布到的整点右边界）和 `truncated`（请求窗口被 `from`/`to` 裁剪，包括超出 `data_until` 或历史回填尚未覆盖的起点）；此时响应中的 `from/to` 是实际生效窗口；CSV 响应带 `X-Report-Data-Until` 头；
+- 新部署的 watermark 从当前整点边界开始发布；历史桶由后台从最新小时向更旧小时回填，尚未覆盖的旧时间范围查询返回 `409 REPORT_RECOMPUTING`，部分已覆盖时裁剪 `from` 并标记 `truncated=true`；
+- 所有聚合只读预聚合 rollup，不再回退原始大表；`report_buckets` 按 `(kind, domain, bucket_start)` 记录 revision；事实写入事务内递增 revision 并标 dirty，worker 重建后写 `built_revision` 并推进连续 `data_until`；
+- 如果查询范围内某个历史小时因迟到 final 正在重算，接口返回 `409 REPORT_RECOMPUTING`（带 `Retry-After`），不返回旧 rollup；客户端稍后重试；CSV 在输出响应头前也会做 readiness 检查；
+- 话务报表：`report_call_rollups` 只聚合 `cdr_calls.finalized_at IS NOT NULL`；按 `started_at` 归属系统时区小时；`answered` 表示首次坐席应答（`first_agent_answered_at` 非空），`system_answered` 表示 `answered_at` 非空；`total_bill_seconds/total_agent_talk_seconds` 统计全部 final 通话，`answered_bill_seconds/answered_agent_talk_seconds` 只统计首次坐席应答的通话；平均时长 = 对应 answered 累计值 / `answered`；
+- 队列报表：`report_queue_rollups` 只聚合 `cdr_queue_attempts.finished = true`，按 `enqueued_at` 归属；`offered` 为已完成尝试数，`unfinished` 恒为 0；`service_level_pct = answered_within_target / answered`（`wait_seconds <= service_level_target_seconds`）；`answer_rate_pct = answered / offered`，`abandonment_rate_pct = abandoned / offered`；`avg_wait_seconds` 统计已结束尝试，`avg_answered_wait_seconds` 分母为 `answered`，`max_wait_seconds` 取已结束尝试最大等待秒数；未知结果归入 `other` 并保留 `by_result`；
+- 坐席报表：状态时长由运行时状态变更事件生成 `agent_state_intervals`（无 1 秒采样），`report_agent_state_rollups` 对已完成桶使用桶结束时间截断 open interval；`report_agent_activity_rollups` 只聚合所属 Call 已 final 的 agent leg（按 `started_at` 归属），`offered` 为这些 leg 数，`answered` 为 `answered_at` 非空，`talk_seconds` 为这些已应答 leg 的 `bill_seconds` 之和；`answered_calls` 由 `report_answered_calls` 按 `(domain,user,call_id)` 归因到首个应答 leg 所在小时，跨桶求和不会重复计数；`logged_in_seconds` 为全部非 `logged_out` 状态之和；`occupancy_pct = (ringing + talking + wrap_up) / logged_in`；暂停按 `pause_reason` 汇总；坐席报表同时依赖 `agent_state` 与 `agent_activity` 两个 kind 的 `data_until`，取更早者并在任一 kind 有待重算桶时返回 409；
 - 时间线接口返回单用户区间分页列表（`data` 包含 `user_id/from/to/items/total/limit/offset/window`），最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
   `started_at` 截断到 `from`，`ended_at`/`duration_seconds` 截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
   用户不存在或不属于当前 domain 返回 `404 USER_NOT_FOUND`；
 - 单次报表查询超时 30 秒，超时返回 `504 REPORT_TIMEOUT`；服务端最多同时执行
-  4 个报表查询，排队超时返回 `503 REPORT_BUSY`；原始行按批流式读取、CSV 流式
+  4 个报表查询，排队超时返回 `503 REPORT_BUSY`；报表聚合行数受小时桶约束，CSV 流式
   写出；服务不可用返回 `503 REPORT_UNAVAILABLE`，参数错误返回 `400 INVALID_ARGUMENT`，
-  时间窗超限返回 `400 TIME_RANGE_TOO_LARGE`。
+  时间窗超限返回 `400 TIME_RANGE_TOO_LARGE`，历史桶重算中返回 `409 REPORT_RECOMPUTING`。
 
 ## 数据保留与清理
 

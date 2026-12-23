@@ -2,7 +2,6 @@ package reports
 
 import (
 	"context"
-	"sort"
 	"testing"
 	"time"
 
@@ -10,38 +9,77 @@ import (
 )
 
 type fakeRollupBuilder struct {
-	dirty   []DirtyBucket
-	rebuilt []string
+	ensured    []string
+	tasks      []BucketTask
+	claimed    bool
+	rebuilt    []string
+	failed     []string
+	rebuildErr error
 }
 
-func (f *fakeRollupBuilder) DirtyRollupBuckets(context.Context, time.Time) ([]DirtyBucket, error) {
-	return f.dirty, nil
-}
-
-func (f *fakeRollupBuilder) RebuildRollupBucket(_ context.Context, domain string, bucket time.Time) error {
-	f.rebuilt = append(f.rebuilt, domain+"@"+timebase.Format(bucket))
+func (f *fakeRollupBuilder) EnsureReportBuckets(_ context.Context, domains []string, _ time.Time) error {
+	f.ensured = append([]string(nil), domains...)
 	return nil
 }
 
-func TestRollupWorkerRebuildsDirtyAndCurrentBuckets(t *testing.T) {
+func (f *fakeRollupBuilder) ClaimRollupBuckets(_ context.Context, _ string, _ time.Time, _ int) ([]BucketTask, error) {
+	if f.claimed {
+		return nil, nil
+	}
+	f.claimed = true
+	return append([]BucketTask(nil), f.tasks...), nil
+}
+
+func (f *fakeRollupBuilder) RebuildRollupBucket(_ context.Context, task BucketTask, _ time.Time) error {
+	if f.rebuildErr != nil {
+		return f.rebuildErr
+	}
+	f.rebuilt = append(f.rebuilt, task.Kind+"|"+task.Domain+"@"+timebase.Format(task.BucketStart))
+	return nil
+}
+
+func (f *fakeRollupBuilder) FailRollupBucket(_ context.Context, task BucketTask, failure string, _ time.Time) error {
+	f.failed = append(f.failed, task.Kind+"|"+task.Domain+"@"+timebase.Format(task.BucketStart)+":"+failure)
+	return nil
+}
+
+func TestRollupWorkerOnlyRebuildsClaimedClosedBuckets(t *testing.T) {
 	orig := time.Local
 	loc := time.FixedZone("CST", 8*3600)
 	time.Local = loc
 	t.Cleanup(func() { time.Local = orig })
 
-	current := timebase.StartOfHour(timebase.Now())
-	dirtyBucket := current.Add(-48 * time.Hour)
-	builder := &fakeRollupBuilder{dirty: []DirtyBucket{{Domain: "a.example.com", BucketStart: dirtyBucket}}}
+	bucket := timebase.StartOfHour(timebase.Now()).Add(-48 * time.Hour)
+	builder := &fakeRollupBuilder{tasks: []BucketTask{{Kind: RollupKindCalls, Domain: "a.example.com", BucketStart: bucket}}}
 	worker := NewRollupWorker(RollupWorkerOptions{
 		Builder: builder,
 		Domains: []string{"a.example.com"},
 	})
 	worker.Warmup(context.Background())
-	sort.Strings(builder.rebuilt)
-	wantDirty := "a.example.com@" + timebase.Format(dirtyBucket)
-	wantCurrent := "a.example.com@" + timebase.Format(current)
-	if len(builder.rebuilt) != 2 || builder.rebuilt[0] != wantDirty || builder.rebuilt[1] != wantCurrent {
-		t.Fatalf("rebuilt = %v, want [%s %s]", builder.rebuilt, wantDirty, wantCurrent)
+	want := "calls|a.example.com@" + timebase.Format(bucket)
+	if len(builder.rebuilt) != 1 || builder.rebuilt[0] != want {
+		t.Fatalf("rebuilt = %v, want [%s]", builder.rebuilt, want)
+	}
+	if len(builder.ensured) != 1 || builder.ensured[0] != "a.example.com" {
+		t.Fatalf("ensured = %v", builder.ensured)
+	}
+}
+
+func TestRollupWorkerRecordsRebuildFailure(t *testing.T) {
+	orig := time.Local
+	loc := time.FixedZone("CST", 8*3600)
+	time.Local = loc
+	t.Cleanup(func() { time.Local = orig })
+
+	bucket := timebase.StartOfHour(timebase.Now()).Add(-2 * time.Hour)
+	builder := &fakeRollupBuilder{
+		tasks:      []BucketTask{{Kind: RollupKindQueues, Domain: "a.example.com", BucketStart: bucket}},
+		rebuildErr: context.DeadlineExceeded,
+	}
+	worker := NewRollupWorker(RollupWorkerOptions{Builder: builder, Domains: []string{"a.example.com"}})
+	worker.Warmup(context.Background())
+	if len(builder.failed) != 1 || len(builder.rebuilt) != 0 {
+		t.Fatalf("failed=%v rebuilt=%v", builder.failed, builder.rebuilt)
 	}
 }
 
@@ -212,20 +250,17 @@ func (s *boundaryQueryStore) ForEachAgentActivityRollup(context.Context, string,
 	return nil
 }
 
-func TestReportsSplitPartialBoundaryHoursFromRollups(t *testing.T) {
+func TestReportsAlignToCompletedWholeHours(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 30, 0, 0, loc)
 	to := time.Date(2026, 12, 21, 3, 30, 0, 0, loc)
 	now := time.Date(2026, 12, 21, 5, 0, 0, 0, loc)
 	store := &boundaryQueryStore{
-		calls: []CallRow{
-			{StartedAt: time.Date(2026, 12, 21, 0, 45, 0, 0, loc), Direction: "inbound"},
-			{StartedAt: time.Date(2026, 12, 21, 3, 15, 0, 0, loc), Direction: "inbound"},
-		},
 		rollups: []CallRollupRow{
 			{BucketStart: time.Date(2026, 12, 21, 1, 0, 0, 0, loc), Direction: "inbound", Total: 1},
 			{BucketStart: time.Date(2026, 12, 21, 2, 0, 0, 0, loc), Direction: "inbound", Total: 1},
+			{BucketStart: time.Date(2026, 12, 21, 3, 0, 0, 0, loc), Direction: "inbound", Total: 99},
 		},
 	}
 	svc := NewService(store)
@@ -236,17 +271,19 @@ func TestReportsSplitPartialBoundaryHoursFromRollups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Summary.Total != 4 {
-		t.Fatalf("summary total = %d, want 4: %+v", report.Summary.Total, report.Summary)
+	if report.Summary.Total != 2 {
+		t.Fatalf("summary total = %d, want 2: %+v", report.Summary.Total, report.Summary)
 	}
-	if len(store.rawRanges) != 2 ||
-		!store.rawRanges[0][0].Equal(from) || !store.rawRanges[0][1].Equal(time.Date(2026, 12, 21, 1, 0, 0, 0, loc)) ||
-		!store.rawRanges[1][0].Equal(time.Date(2026, 12, 21, 3, 0, 0, 0, loc)) || !store.rawRanges[1][1].Equal(to) {
-		t.Fatalf("raw ranges = %+v", store.rawRanges)
+	if len(store.rawRanges) != 0 {
+		t.Fatalf("report must not scan raw rows: %+v", store.rawRanges)
 	}
 	if len(store.rollupRange) != 1 ||
 		!store.rollupRange[0][0].Equal(time.Date(2026, 12, 21, 1, 0, 0, 0, loc)) ||
 		!store.rollupRange[0][1].Equal(time.Date(2026, 12, 21, 3, 0, 0, 0, loc)) {
 		t.Fatalf("rollup ranges = %+v", store.rollupRange)
+	}
+	if report.From != time.Date(2026, 12, 21, 1, 0, 0, 0, loc).Format(time.RFC3339) ||
+		report.To != time.Date(2026, 12, 21, 3, 0, 0, 0, loc).Format(time.RFC3339) {
+		t.Fatalf("effective window = %s..%s", report.From, report.To)
 	}
 }

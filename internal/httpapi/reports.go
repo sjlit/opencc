@@ -121,6 +121,9 @@ func (s *Server) handleReportCalls(w http.ResponseWriter, r *http.Request) {
 		s.writeReportError(w, r, err)
 		return
 	}
+	if result.DataUntil != "" {
+		w.Header().Set("X-Report-Data-Until", result.DataUntil)
+	}
 	if reportCSVRequested(r) {
 		cw := s.startReportCSV(w, "calls", time.Unix(from.Unix(), 0).In(loc))
 		_ = cw.Write([]string{"bucket", "total", "answered", "unanswered", "system_answered", "total_bill_seconds", "total_agent_talk_seconds", "answered_bill_seconds", "answered_agent_talk_seconds", "avg_bill_seconds", "avg_agent_talk_seconds"})
@@ -184,6 +187,9 @@ func (s *Server) handleReportQueues(w http.ResponseWriter, r *http.Request) {
 		s.writeReportError(w, r, err)
 		return
 	}
+	if result.DataUntil != "" {
+		w.Header().Set("X-Report-Data-Until", result.DataUntil)
+	}
 	if reportCSVRequested(r) {
 		cw := s.startReportCSV(w, "queues", from.In(loc))
 		_ = cw.Write(queueCSVHeader("queue_name"))
@@ -234,6 +240,9 @@ func (s *Server) handleReportAgents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeReportError(w, r, err)
 		return
+	}
+	if result.DataUntil != "" {
+		w.Header().Set("X-Report-Data-Until", result.DataUntil)
 	}
 	if reportCSVRequested(r) {
 		cw := s.startReportCSV(w, "agents", from.In(loc))
@@ -323,6 +332,16 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) writeReportError(w http.ResponseWriter, r *http.Request, err error) {
+	var recomputing *reports.RecomputingError
+	if errors.As(err, &recomputing) || errors.Is(err, reports.ErrReportRecomputing) {
+		retry := recomputing.RetryAfter
+		if retry <= 0 {
+			retry = 2 * time.Second
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(int((retry+time.Second-1)/time.Second)))
+		writeError(w, http.StatusConflict, "REPORT_RECOMPUTING", "report data is being recomputed; retry shortly", requestID(r.Context()))
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		writeError(w, http.StatusGatewayTimeout, "REPORT_TIMEOUT", "report query timed out", requestID(r.Context()))
 		return

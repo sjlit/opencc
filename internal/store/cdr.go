@@ -147,7 +147,7 @@ func (r *CDRRepository) UpsertCalls(ctx context.Context, records []cdr.Record) e
 				return fmt.Errorf("upsert cdr legs: %w", err)
 			}
 		}
-		return nil
+		return markCDRRecordsDirtyTx(tx, records)
 	})
 }
 
@@ -203,7 +203,7 @@ func (r *CDRRepository) UpsertQueueAttempts(ctx context.Context, records []cdr.Q
 				return fmt.Errorf("upsert cdr queue attempts: %w", err)
 			}
 		}
-		return nil
+		return markQueueAttemptsDirtyTx(tx, rows)
 	})
 }
 

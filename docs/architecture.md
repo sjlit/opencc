@@ -679,9 +679,13 @@ Manager
   `http.ServeContent` 流（Range/下载）和审计，路径限制在 `recording.root` 内；
 - 报表：`source.AgentStateProjector` 在运行时状态变更和到期定时器触发时产出状态
   变化，`reports.StateRecorder` 消费这些变化写入 `agent_state_intervals` 并关闭遗留
-  open 行（不再按秒采样 Runtime 列表）；`internal/reports` 的 RollupWorker 按系统
-  时区小时桶预聚合话务/队列/坐席报表到 `report_*_rollups`，当前小时与缺失桶回退
-  原始事实；时间桶和 API 输出统一使用系统时区（非 UTC），支持 CSV 导出；
+  open 行（不再按秒采样 Runtime 列表）；报表定义为已结束整点小时的结算口径，
+  当前小时不预构建；`report_buckets` 按 `(kind,domain,bucket)` 维护 revision/built_revision，
+  CDR/queue attempt/agent interval 的写事务在 final/状态边界同步标 dirty，
+  RollupWorker 以租约领取 closed bucket 重建 `report_*_rollups` 并推进连续
+  `data_until`；报表查询只读 rollup，按 `data_until` 裁剪，历史桶重算中返回 409，
+  不再扫描原始事实表或回退 raw；坐席 `answered_calls` 通过 `report_answered_calls`
+  归因避免跨桶重复；时间桶和 API 输出统一使用系统时区（非 UTC），支持 CSV 导出；
 - 保留策略：`internal/retention.Manager` 为 CDR 表、录音文件+元数据、坐席历史
   提供按批清理任务，retention 为 0 时禁用；CDR 以 `(node, call_id)` 为一个事务
   整体删除 flows、queue_attempts、legs 和 call；状态通过

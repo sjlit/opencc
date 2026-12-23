@@ -6,141 +6,329 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
-func TestRollupRebuildFallbackAndAnsweredTarget(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func cleanupReportTest(t *testing.T, st *Store, ctx context.Context, domain, node string) {
+	t.Helper()
+	for _, table := range []string{
+		"report_agent_activity_rollups", "report_agent_state_rollups",
+		"report_queue_rollups", "report_call_rollups",
+		"report_buckets", "report_watermarks", "report_answered_calls",
+	} {
+		testExec(t, st, ctx, "DELETE FROM "+table+" WHERE domain = ?", domain)
+	}
+	cleanupCDRTest(t, st, node)
+	_ = st.GORM().WithContext(ctx).Where("domain = ?", domain).Delete(&model.AgentStateInterval{}).Error
+	testExec(t, st, ctx, "DELETE FROM domains WHERE name = ?", domain)
+}
+
+func TestReportBucketsRebuildAndDirtyLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
-	domain := fmt.Sprintf("r%d.example.com", time.Now().UnixNano()%1_000_000_000)
+	domain := fmt.Sprintf("rb%d.example.com", time.Now().UnixNano()%1_000_000_000)
 	ensureTestDomain(t, st, domain)
 	node := "rn-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
-		for _, table := range []string{"report_agent_activity_rollups", "report_agent_state_rollups", "report_queue_rollups", "report_call_rollups"} {
-			testExec(t, st, cleanupCtx, "DELETE FROM "+table+" WHERE domain = ?", domain)
-		}
-		cleanupCDRTest(t, st, node)
-		_ = st.GORM().WithContext(cleanupCtx).Where("domain = ?", domain).Delete(&model.AgentStateInterval{}).Error
-		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
+		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})
 
-	loc := time.Local
-	bucket1 := time.Date(2026, 12, 21, 10, 0, 0, 0, loc)
-	bucket2 := bucket1.Add(time.Hour)
-	insertCall := func(callID string, started time.Time, answered bool) {
-		row := model.CDRCall{
-			Node: node, CallID: callID, Domain: domain, Direction: "inbound",
-			Caller: "1000", Callee: "2000", State: "ended",
-			StartedAt: started, CreatedAt: started, UpdatedAt: started,
-		}
-		if answered {
-			at := started.Add(time.Second)
-			row.AnsweredAt = &at
-			row.FirstAgentAnsweredAt = &at
-		}
-		if err := st.GORM().WithContext(ctx).Create(&row).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	insertCall("c1", bucket1.Add(10*time.Minute), true)
-	insertCall("c2", bucket2.Add(20*time.Minute), false)
+	now := timebase.Now()
+	closed := timebase.StartOfHour(now)
+	bucket1 := timebase.StartOfHour(closed.Add(-3 * time.Hour))
+	bucket2 := timebase.NextHour(bucket1)
+	answerAt := bucket1.Add(2 * time.Second)
+	hangupAt := bucket1.Add(2 * time.Minute)
 
-	finishedAt := bucket1.Add(2 * time.Minute)
-	attempts := []model.CDRQueueAttempt{
-		{
-			ID: "a1", Domain: domain, Node: node, CallID: "c1", QueueName: "sales",
-			EnqueuedAt: bucket1.Add(time.Minute), DequeuedAt: &finishedAt, WaitSeconds: 5,
-			MaxWaitSeconds: 30, ServiceLevelTargetSeconds: 0, Result: "answered", Finished: true,
-			CreatedAt: bucket1, UpdatedAt: bucket1,
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+		Call: cdr.CallRecord{
+			Node: node, CallID: "c1", Domain: domain, Direction: "inbound",
+			Caller: "1000", Callee: "2000", State: "ended", EndReason: "normal",
+			StartedAt: bucket1.Add(10 * time.Second), AnsweredAt: answerAt,
+			FirstAgentAnsweredAt: answerAt, HangupAt: hangupAt,
+			BillSeconds: 120, AgentTalkSeconds: 100,
 		},
-		{
-			ID: "a2", Domain: domain, Node: node, CallID: "c2", QueueName: "sales",
-			EnqueuedAt: bucket1.Add(2 * time.Minute), DequeuedAt: &finishedAt, WaitSeconds: 5,
-			MaxWaitSeconds: 30, ServiceLevelTargetSeconds: 10, Result: "answered", Finished: true,
-			CreatedAt: bucket1, UpdatedAt: bucket1,
-		},
+		Legs: []cdr.LegRecord{{
+			Node: node, CallID: "c1", LegID: "l1", Domain: domain,
+			DeviceNumber: "1001", UserID: 7, LegRole: "agent", Direction: "outbound",
+			State: "ended", QueueName: "sales", StartedAt: bucket1.Add(time.Minute),
+			AnsweredAt: answerAt, HangupAt: hangupAt, BillSeconds: 60,
+		}},
+		Final: true,
+	}}); err != nil {
+		t.Fatal(err)
 	}
-	if err := st.GORM().WithContext(ctx).Create(&attempts).Error; err != nil {
+	if err := st.CDR().UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{{
+		ID: "a1", Domain: domain, Node: node, CallID: "c1", QueueName: "sales",
+		EnqueuedAt: bucket1.Add(time.Minute), DequeuedAt: hangupAt, WaitSeconds: 5,
+		MaxWaitSeconds: 30, ServiceLevelTargetSeconds: 10, Result: "answered",
+		AnsweredLegID: "l1", AnsweredDeviceNumber: "1001", AnsweredUserID: 7,
+		Finished: true,
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	stateEnd := bucket1.Add(15 * time.Minute)
-	interval := model.AgentStateInterval{
-		Domain: domain, UserID: 7, DeviceNumber: "1001", State: "idle",
-		StartedAt: bucket1.Add(5 * time.Minute), EndedAt: &stateEnd, LastSeenAt: &stateEnd,
-		DurationSeconds: 600, EndReason: "transition", UpdatedAt: bucket1,
-	}
-	if err := st.GORM().WithContext(ctx).Create(&interval).Error; err != nil {
-		t.Fatal(err)
-	}
-	legAnswered := bucket1.Add(2 * time.Second)
-	leg := model.CDRLeg{
-		Node: node, CallID: "c1", LegID: "l1", Domain: domain, DeviceNumber: "1001",
-		UserID: 7, LegRole: "agent", Direction: "outbound", State: "ended",
-		QueueName: "sales", StartedAt: bucket1.Add(time.Minute), AnsweredAt: &legAnswered,
-		BillSeconds: 60, HangupCause: "NORMAL_CLEARING", CreatedAt: bucket1, UpdatedAt: bucket1,
-	}
-	if err := st.GORM().WithContext(ctx).Create(&leg).Error; err != nil {
+	if _, err := st.Reports().CreateInterval(ctx, reports.StateInterval{
+		Domain: domain, UserID: 7, DeviceNumber: "1001", State: reports.StateIdle,
+		StartedAt: bucket1.Add(5 * time.Minute), EndedAt: stateEnd,
+		LastSeenAt: stateEnd, DurationSeconds: 600, EndReason: "transition",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
 	repo := st.Reports()
-	if err := repo.RebuildRollupBucket(ctx, domain, bucket1); err != nil {
+	if err := repo.EnsureReportBuckets(ctx, []string{domain}, now); err != nil {
 		t.Fatal(err)
 	}
-	var queueRows []model.ReportQueueRollup
-	if err := st.GORM().WithContext(ctx).Where("domain = ?", domain).Find(&queueRows).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(queueRows) != 1 || queueRows[0].AnsweredCount != 2 || queueRows[0].AnsweredWithinTarget != 1 {
-		t.Fatalf("unexpected queue rollup: %+v", queueRows)
+	worker := "test-worker"
+	processed := 0
+	for {
+		tasks, err := repo.ClaimRollupBuckets(ctx, worker, now, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) == 0 {
+			break
+		}
+		for _, task := range tasks {
+			if err := repo.RebuildRollupBucket(ctx, task, closed); err != nil {
+				t.Fatalf("rebuild %+v: %v", task, err)
+			}
+			processed++
+		}
+		if processed > 500 {
+			t.Fatal("too many report buckets claimed")
+		}
 	}
 
-	// bucket2 has raw calls but no rollup row. The range [bucket1, bucket3)
-	// must combine bucket1's rollup with a raw fallback for bucket2.
-	var callTotal int64
-	if err := repo.ForEachCallRollup(ctx, domain, bucket1, bucket2.Add(time.Hour), "", func(row reports.CallRollupRow) error {
+	window, err := repo.ReportWindow(ctx, reports.RollupKindCalls, domain, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !window.DataUntil.Equal(closed) {
+		t.Fatalf("calls data_until = %s, want %s", timebase.Format(window.DataUntil), timebase.Format(closed))
+	}
+	if !window.StartAt.Equal(bucket1) {
+		t.Fatalf("calls start_at = %s, want backfilled %s", timebase.Format(window.StartAt), timebase.Format(bucket1))
+	}
+	if pending, err := repo.PendingBuckets(ctx, reports.RollupKindCalls, domain, bucket1, bucket2.Add(time.Hour)); err != nil || len(pending) != 0 {
+		t.Fatalf("pending = %v, err=%v", pending, err)
+	}
+
+	var callTotal, queueAnswered, answeredCalls int64
+	var stateMillis int64
+	if err := repo.ForEachCallRollup(ctx, domain, bucket1, bucket2, "", func(row reports.CallRollupRow) error {
 		callTotal += row.Total
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if callTotal != 2 {
-		t.Fatalf("call total = %d, want 2 (rollup + missing bucket fallback)", callTotal)
+	if err := repo.ForEachQueueRollup(ctx, domain, bucket1, bucket2, "", func(row reports.QueueRollupRow) error {
+		queueAnswered += row.AnsweredCount
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	var stateMillis int64
 	if err := repo.ForEachAgentStateRollup(ctx, domain, 7, bucket1, bucket2, func(row reports.AgentStateRollupRow) error {
 		stateMillis += row.DurationMillis
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if stateMillis != 10*60*1000 {
-		t.Fatalf("agent state millis = %d, want 600000", stateMillis)
-	}
-	var activity reports.AgentActivityRollupRow
 	if err := repo.ForEachAgentActivityRollup(ctx, domain, 7, bucket1, bucket2, func(row reports.AgentActivityRollupRow) error {
-		activity = row
+		answeredCalls += row.AnsweredCalls
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if activity.Offered != 1 || activity.Answered != 1 || activity.AnsweredCalls != 1 || activity.TalkSeconds != 60 {
-		t.Fatalf("unexpected activity rollup: %+v", activity)
+	if callTotal != 1 || queueAnswered != 1 || answeredCalls != 1 || stateMillis != 10*60*1000 {
+		t.Fatalf("rollups call=%d queue=%d answeredCalls=%d stateMillis=%d", callTotal, queueAnswered, answeredCalls, stateMillis)
 	}
 
-	// A non-hour-aligned range must bypass rollups entirely and read raw facts.
-	var rawTotal int64
-	if err := repo.ForEachCallRollup(ctx, domain, bucket1.Add(5*time.Minute), bucket2.Add(30*time.Minute), "", func(row reports.CallRollupRow) error {
-		rawTotal += row.Total
+	// A late final snapshot for the same closed bucket must mark it dirty and
+	// the pending-bucket query must report it until rebuilt.
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+		Call: cdr.CallRecord{
+			Node: node, CallID: "c2", Domain: domain, Direction: "outbound",
+			Caller: "2000", Callee: "3000", State: "ended",
+			StartedAt: bucket1.Add(30 * time.Second), HangupAt: bucket1.Add(time.Minute),
+		},
+		Final: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := repo.PendingBuckets(ctx, reports.RollupKindCalls, domain, bucket1, bucket2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || !pending[0].Equal(bucket1) {
+		t.Fatalf("pending after late final = %v, want [%s]", pending, timebase.Format(bucket1))
+	}
+	tasks, err := repo.ClaimRollupBuckets(ctx, worker, timebase.Now(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) == 0 {
+		t.Fatal("dirty bucket was not claimed")
+	}
+	for _, task := range tasks {
+		if err := repo.RebuildRollupBucket(ctx, task, closed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, _ = repo.PendingBuckets(ctx, reports.RollupKindCalls, domain, bucket1, bucket2)
+	if len(pending) != 0 {
+		t.Fatalf("pending after rebuild = %v", pending)
+	}
+}
+
+func TestReportBucketRollupExcludesOpenFacts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	domain := fmt.Sprintf("ro%d.example.com", time.Now().UnixNano()%1_000_000_000)
+	ensureTestDomain(t, st, domain)
+	node := "ro-" + domain
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		cleanupReportTest(t, st, cleanupCtx, domain, node)
+	})
+
+	now := timebase.Now()
+	closed := timebase.StartOfHour(now)
+	bucket := timebase.StartOfHour(closed.Add(-2 * time.Hour))
+	// Non-final CDR snapshot should not be counted by report rollups and must
+	// not mark a bucket dirty.
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+		Call: cdr.CallRecord{
+			Node: node, CallID: "open", Domain: domain, Direction: "inbound",
+			State: "answered", StartedAt: bucket.Add(time.Minute),
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	repo := st.Reports()
+	if err := repo.EnsureReportBuckets(ctx, []string{domain}, now); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		tasks, err := repo.ClaimRollupBuckets(ctx, "w", now, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) == 0 {
+			break
+		}
+		for _, task := range tasks {
+			if err := repo.RebuildRollupBucket(ctx, task, closed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var total int64
+	if err := repo.ForEachCallRollup(ctx, domain, bucket, timebase.NextHour(bucket), "", func(row reports.CallRollupRow) error {
+		total += row.Total
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if rawTotal != 2 {
-		t.Fatalf("raw fallback total = %d, want 2", rawTotal)
+	if total != 0 {
+		t.Fatalf("non-final CDR counted in rollup: %d", total)
+	}
+}
+
+func TestReportRetentionPurgesOldBucketsAndKeepsWatermarksConsistent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	domain := fmt.Sprintf("rr%d.example.com", time.Now().UnixNano()%1_000_000_000)
+	ensureTestDomain(t, st, domain)
+	node := "rr-" + domain
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		cleanupReportTest(t, st, cleanupCtx, domain, node)
+	})
+	now := timebase.Now()
+	closed := timebase.StartOfHour(now)
+	oldBucket := timebase.StartOfHour(closed.Add(-6 * time.Hour))
+	cutoff := oldBucket.Add(90 * time.Minute)
+	cutoffBucket := timebase.StartOfHour(cutoff)
+
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+		Call: cdr.CallRecord{
+			Node: node, CallID: "old-1", Domain: domain, Direction: "inbound",
+			State: "ended", StartedAt: oldBucket.Add(70 * time.Minute),
+			HangupAt: oldBucket.Add(80 * time.Minute), FirstAgentAnsweredAt: oldBucket.Add(71 * time.Minute),
+			AnsweredAt: oldBucket.Add(71 * time.Minute),
+		},
+		Legs: []cdr.LegRecord{{
+			Node: node, CallID: "old-1", LegID: "old-leg", Domain: domain,
+			UserID: 7, LegRole: "agent", QueueName: "sales",
+			StartedAt: oldBucket.Add(70 * time.Minute), AnsweredAt: oldBucket.Add(71 * time.Minute),
+			BillSeconds: 10, State: "ended",
+		}},
+		Final: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CDR().UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{{
+		ID: "old-attempt", Domain: domain, Node: node, CallID: "old-1", QueueName: "sales",
+		EnqueuedAt: oldBucket.Add(70 * time.Minute), DequeuedAt: oldBucket.Add(71 * time.Minute),
+		WaitSeconds: 1, Result: "answered", Finished: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	repo := st.Reports()
+	if err := repo.EnsureReportBuckets(ctx, []string{domain}, now); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		tasks, err := repo.ClaimRollupBuckets(ctx, "w", now, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) == 0 {
+			break
+		}
+		for _, task := range tasks {
+			if err := repo.RebuildRollupBucket(ctx, task, closed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := st.CDR().PurgeCDRBefore(ctx, cutoff, 10, node); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := repo.ReportWindow(ctx, reports.RollupKindCalls, domain, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.StartAt.Before(cutoffBucket) {
+		t.Fatalf("calls start_at = %s, want >= %s", timebase.Format(calls.StartAt), timebase.Format(cutoffBucket))
+	}
+	// The cutoff hour crossing bucket must be dirty, not silently left ready
+	// with deleted facts.
+	pending, err := repo.PendingBuckets(ctx, reports.RollupKindCalls, domain, cutoffBucket, timebase.NextHour(cutoffBucket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || !pending[0].Equal(cutoffBucket) {
+		t.Fatalf("crossing bucket pending = %v, want [%s]", pending, timebase.Format(cutoffBucket))
+	}
+	var attributions int64
+	if err := st.GORM().WithContext(ctx).Model(&model.ReportAnsweredCall{}).
+		Where("domain = ? AND call_id = ?", domain, "old-1").Count(&attributions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if attributions != 0 {
+		t.Fatalf("answered call attribution left = %d", attributions)
 	}
 }

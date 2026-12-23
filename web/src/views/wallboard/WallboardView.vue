@@ -171,6 +171,9 @@ watch(
   },
 )
 
+const summaryDataUntil = computed(() => {
+  return callSummary.value?.data_until || queueSummary.value?.data_until || ''
+})
 const todaySummary = computed(() => {
   const queue = queueSummary.value?.summary
   const calls = callSummary.value?.summary
@@ -304,14 +307,14 @@ onBeforeUnmount(() => {
         >
           <span class="wb-ring__value num">{{ todaySummary.sla != null ? `${todaySummary.sla}%` : '-' }}</span>
         </div>
-        <span class="wb-hero__label">今日 SLA</span>
+        <span class="wb-hero__label">今日 SLA<template v-if="summaryDataUntil">（截至 {{ formatDateTime(summaryDataUntil) }}）</template></span>
       </div>
     </section>
 
     <section class="wb-kpis">
-      <div class="wb-kpi"><span>今日人工应答</span><strong class="num">{{ todaySummary.answered ?? '-' }}</strong></div>
-      <div class="wb-kpi"><span>今日队列进入</span><strong class="num">{{ todaySummary.offered ?? '-' }}</strong></div>
-      <div class="wb-kpi"><span>今日放弃率</span><strong class="num">{{ todaySummary.abandon != null ? `${todaySummary.abandon}%` : '-' }}</strong></div>
+      <div class="wb-kpi"><span>今日人工应答<template v-if="summaryDataUntil">（截至 {{ formatDateTime(summaryDataUntil) }}）</template></span><strong class="num">{{ todaySummary.answered ?? '-' }}</strong></div>
+      <div class="wb-kpi"><span>今日队列进入<template v-if="summaryDataUntil">（截至 {{ formatDateTime(summaryDataUntil) }}）</template></span><strong class="num">{{ todaySummary.offered ?? '-' }}</strong></div>
+      <div class="wb-kpi"><span>今日放弃率<template v-if="summaryDataUntil">（截至 {{ formatDateTime(summaryDataUntil) }}）</template></span><strong class="num">{{ todaySummary.abandon != null ? `${todaySummary.abandon}%` : '-' }}</strong></div>
       <div class="wb-kpi">
         <span>坐席构成</span>
         <strong class="wb-kpi__text num">暂停 {{ summary.paused }} · 话后 {{ summary.wrapUp }} · 占用 {{ summary.busy }}</strong>
