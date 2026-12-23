@@ -54,7 +54,6 @@ func TestP316CDRWrite(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
 		for _, statement := range []string{
-			"DELETE FROM cdr_flows WHERE node = ?",
 			"DELETE FROM cdr_legs WHERE node = ?",
 			"DELETE FROM cdr_calls WHERE node = ?",
 		} {

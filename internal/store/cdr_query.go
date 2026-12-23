@@ -135,6 +135,7 @@ type CDRFlow struct {
 	FlowID      string
 	FlowVersion int
 	FlowNodeID  string
+	Seq         int
 	Title       string
 	Runnable    string
 	Arguments   string
@@ -142,7 +143,6 @@ type CDRFlow struct {
 	Error       string
 	StartedAt   time.Time
 	EndedAt     time.Time
-	CreatedAt   time.Time
 }
 
 type CDRCallDetail struct {
@@ -478,14 +478,14 @@ func (r *CDRRepository) listQueueAttempts(
 }
 
 func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callID string) ([]CDRFlow, error) {
-	query := r.db.WithContext(ctx).Model(&model.CDRFlow{}).
+	query := r.db.WithContext(ctx).Model(&model.FlowRunStep{}).
 		Where("domain = ? AND call_id = ?", domain, callID)
 	if node != "" {
 		query = query.Where("node = ?", node)
 	}
-	var rows []model.CDRFlow
-	if err := query.Order("started_at, id").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list cdr flows %s: %w", callID, err)
+	var rows []model.FlowRunStep
+	if err := query.Order("started_at, seq, id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list flow steps %s: %w", callID, err)
 	}
 	flows := make([]CDRFlow, 0, len(rows))
 	for _, row := range rows {
@@ -494,15 +494,15 @@ func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callID stri
 			RunID:       row.RunID,
 			FlowID:      row.FlowID,
 			FlowVersion: row.FlowVersion,
-			FlowNodeID:  row.FlowNodeID,
+			FlowNodeID:  row.NodeID,
+			Seq:         row.Seq,
 			Title:       row.Title,
 			Runnable:    row.Runnable,
 			Arguments:   row.Arguments,
 			Result:      row.Result,
 			Error:       row.Error,
 			StartedAt:   row.StartedAt,
-			EndedAt:     derefTime(row.EndedAt),
-			CreatedAt:   row.CreatedAt,
+			EndedAt:     row.EndedAt,
 		})
 	}
 	return flows, nil

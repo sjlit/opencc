@@ -423,7 +423,7 @@ func (r *CDRRepository) PurgeCDRBefore(ctx context.Context, cutoff time.Time, ba
 	var deleted int64
 	err := r.transaction(ctx, func(tx *gorm.DB) error {
 		for _, k := range keys {
-			for _, target := range []any{&model.CDRFlow{}, &model.CDRQueueAttempt{}, &model.CDRLeg{}} {
+			for _, target := range []any{&model.CDRQueueAttempt{}, &model.CDRLeg{}} {
 				if err := tx.Where("node = ? AND call_id = ?", k.Node, k.CallID).Delete(target).Error; err != nil {
 					return fmt.Errorf("purge cdr child rows for %s: %w", k.CallID, err)
 				}

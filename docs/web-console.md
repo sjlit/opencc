@@ -27,7 +27,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   - `/cdr/:node/:callId` 通话记录详情：主单、leg、排队尝试、流程执行；
   - `/cdr/queue-attempts` 排队记录：默认最近 24 小时，节点/队列/结果/接听分机筛选与分页；
   - `/flow-runs` 流程记录：默认最近 7 天，列表与运行统计共用时间窗；
-  - `/flow-runs/:runId` 流程记录详情：状态、变量、节点执行步骤；
+  - `/flow-runs/:runId` 流程记录详情：状态、节点执行步骤（不展示流程变量）；
 - 配置中心（仅 admin）：
   - `/config/users` 用户管理：CRUD、角色、绑定分机、ACD/启用状态、改密；
   - `/config/devices` 分机管理：CRUD、SIP 密码（编辑留空保留）、注册状态；

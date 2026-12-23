@@ -69,7 +69,6 @@ export const QUEUE_RESULTS: Record<string, StatusDef> = {
 
 export const FLOW_RUN_STATES: Record<string, StatusDef> = {
   running: { label: '运行中', tone: 'warning' },
-  waiting: { label: '等待中', tone: 'warning' },
   handed_off: { label: '已转交', tone: 'primary' },
   completed: { label: '已完成', tone: 'success' },
   fallback_failed: { label: 'fallback 失败', tone: 'danger' },

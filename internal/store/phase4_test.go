@@ -225,15 +225,6 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	if err := st.GORM().WithContext(ctx).Create(&attempt).Error; err != nil {
 		t.Fatal(err)
 	}
-	flow := model.CDRFlow{
-		Domain: domain, Node: node, CallID: "call-1", FlowNodeID: "n1", Title: "t",
-		Runnable: "playback", Arguments: "{}", Result: "@success",
-		StartedAt: base, EndedAt: timePtr(base.Add(time.Second)), CreatedAt: time.Now(),
-	}
-	// cdr_flows has a unique nullable exec_id index; leave nil safely.
-	if err := st.GORM().WithContext(ctx).Create(&flow).Error; err != nil {
-		t.Fatal(err)
-	}
 
 	var callRows []reports.CallRow
 	if err := repo.ForEachCallRow(ctx, domain, base, base.Add(100*time.Second), func(row reports.CallRow) error {
@@ -269,7 +260,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	if err != nil || purged < 1 {
 		t.Fatalf("purged = %d err=%v", purged, err)
 	}
-	for _, table := range []string{"cdr_legs", "cdr_queue_attempts", "cdr_flows"} {
+	for _, table := range []string{"cdr_legs", "cdr_queue_attempts"} {
 		var left int64
 		if err := st.GORM().WithContext(ctx).Table(table).Where("node = ?", node).Count(&left).Error; err != nil || left != 0 {
 			t.Fatalf("%s rows left = %d err=%v", table, left, err)

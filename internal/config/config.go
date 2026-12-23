@@ -236,8 +236,9 @@ type CDRWriter struct {
 	WriteTimeout      Duration `yaml:"write_timeout"`
 	MaxPendingRecords int      `yaml:"max_pending_records"`
 	MaxFlushRecords   int      `yaml:"max_flush_records"`
-	// SpoolDir stores final CDR and queue-attempt facts until the database
-	// commit succeeds. Empty disables disk spooling.
+	// SpoolDir stores final CDR, queue-attempt, flow-run summary and
+	// flow-step facts until the database commit succeeds. Empty disables
+	// disk spooling.
 	SpoolDir string `yaml:"spool_dir"`
 }
 

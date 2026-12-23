@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/ivr"
 )
 
@@ -23,12 +24,8 @@ func TestFlowRunRepository(t *testing.T) {
 		LegID:       "leg-" + uuid.NewString(),
 		FlowID:      "support",
 		FlowVersion: 2,
-		Status:      ivr.RunWaiting,
+		Status:      ivr.RunRunning,
 		CurrentNode: "menu",
-		WaitKind:    "queue_wait",
-		WaitData:    `{"queue_name":"support"}`,
-		Variables:   map[string]string{"account": "42"},
-		Frames:      []ivr.FlowRunFrame{{FlowID: "child", FlowVersion: 1, ReturnNode: "sub", Variables: map[string]string{"x": "1"}}},
 		StartedAt:   now,
 		UpdatedAt:   now,
 	}
@@ -46,24 +43,27 @@ func TestFlowRunRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Status != ivr.RunWaiting || loaded.WaitKind != "queue_wait" ||
-		loaded.Variables["account"] != "42" || loaded.FlowVersion != 2 ||
-		len(loaded.Frames) != 1 || loaded.Frames[0].FlowID != "child" {
+	if loaded.Status != ivr.RunRunning || loaded.CurrentNode != "menu" || loaded.FlowVersion != 2 {
 		t.Fatalf("loaded run = %+v", loaded)
 	}
-	step := &ivr.FlowRunStep{
-		ID:        uuid.NewString(),
-		RunID:     run.ID,
-		Seq:       1,
-		NodeID:    "menu",
-		Title:     "menu",
-		Runnable:  "input",
-		Arguments: `{"sound":"spec/menu.wav"}`,
-		Result:    "1",
-		StartedAt: now,
-		EndedAt:   now.Add(time.Second),
-	}
-	if err := repo.AppendStep(ctx, step); err != nil {
+	stepID := uuid.NewString()
+	if err := st.CDR().InsertFlow(ctx, cdr.FlowRecord{
+		Domain:      run.Domain,
+		Node:        run.Node,
+		CallID:      run.CallID,
+		RunID:       run.ID,
+		ExecID:      stepID,
+		Seq:         1,
+		FlowID:      run.FlowID,
+		FlowVersion: run.FlowVersion,
+		FlowNodeID:  "menu",
+		Title:       "menu",
+		Runnable:    "input",
+		Arguments:   `{"sound":"spec/menu.wav"}`,
+		Result:      "1",
+		StartedAt:   now,
+		EndedAt:     now.Add(time.Second),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	steps, err := repo.ListSteps(ctx, run.ID)
@@ -74,22 +74,17 @@ func TestFlowRunRepository(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
 		t.Fatalf("runs = %+v, err=%v", runs, err)
 	}
-	active, err := repo.LoadActiveRun(ctx, run.Node, run.CallID)
-	if err != nil || active.ID != run.ID {
-		t.Fatalf("active = %+v, err=%v", active, err)
-	}
 	ended := now.Add(2 * time.Second)
 	run.Status = ivr.RunHandedOff
 	run.EndReason = "handoff"
 	run.DurationMs = 2000
 	run.EndedAt = &ended
 	run.UpdatedAt = ended
-	run.Variables = map[string]string{"account": "43", "result": "1"}
 	if err := repo.UpdateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err = repo.GetRun(ctx, run.ID)
-	if err != nil || loaded.Status != ivr.RunHandedOff || loaded.EndReason != "handoff" || loaded.Variables["result"] != "1" {
+	if err != nil || loaded.Status != ivr.RunHandedOff || loaded.EndReason != "handoff" {
 		t.Fatalf("updated run = %+v, err=%v", loaded, err)
 	}
 	if err := repo.MarkInterrupted(ctx); err != nil {
@@ -106,8 +101,6 @@ func TestFlowRunRepository(t *testing.T) {
 	purgeRun.CallID = "purge-call"
 	purgeRun.EndedAt = &ended
 	purgeRun.EndReason = "completed"
-	purgeRun.Variables = map[string]string{}
-	purgeRun.Frames = nil
 	if err := repo.CreateRun(ctx, &purgeRun); err != nil {
 		t.Fatal(err)
 	}

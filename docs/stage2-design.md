@@ -102,8 +102,8 @@ park
 - Flow 节点定义使用 JSON，存数据库 `flows`，按 `flow_id + version` 加载并缓存；
 - 播放/DTMF 结果通过 ESL 事件回到 FlowActor；发布时 `Lint` 要求失败节点有
   error 边或 flow 级 fallback，运行时未匹配结果进入 fallback；
-- 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `cdr_flows`，包含
-  `flow_id/flow_version`；
+- 每个节点的执行结果由 `cdr.FlowWriter` 异步写入 `flow_run_steps`（带磁盘 spool），
+  包含 `flow_id/flow_version` 和 run 内 `seq`；
 - `transfer` 节点支持 `ConnectManager` 分机目标（originate+bridge）和
   `uuid_transfer` dialplan 模式；device 模式的目标无应答回退仍属于阶段 B。
 
@@ -135,7 +135,7 @@ park
 - 基础链路已实现：`CallSink` → `cdr.Writer` → `store.CDRRepository`；
 - Call 每次发布快照都会非阻塞投递，writer 按 `{node, call_uuid}` 合并；
 - `cdr_calls` 记录 owner domain，`cdr_legs` 记录每个 leg 的 domain；
-- `cdr_flows` 记录 `domain + fs_node + flow_id/flow_version`；
+- `flow_run_steps` 记录 `domain + node + call_id + flow_id/flow_version`；
 - 进行中的通话在开始/状态更新阶段就会落库，进程重启后保留已写入部分；
 - 失败记录保留在内存中退避重试，不阻塞 Call 关闭；
 - 进程退出时按“停止事件接入 → 关闭 Call Actor → 刷 CDR → 关闭 DB”的顺序收尾；

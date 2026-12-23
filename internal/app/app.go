@@ -326,6 +326,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ivr.WithActiveFlowResolver(configController),
 		ivr.WithFlowSink(flowWriter),
 		ivr.WithFlowRunStore(st.FlowRuns()),
+		ivr.WithFlowRunSpoolDir(cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flow-runs")),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
 		ivr.WithConnectService(connect),
 		ivr.WithQueueService(acdMgr),

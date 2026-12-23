@@ -105,14 +105,6 @@ func validExportedValue(value string) bool {
 	return true
 }
 
-// SetWait records that the current node is waiting for an external event.
-func (r *Run) SetWait(kind string, data any, timeout time.Duration) {
-	r.actor.SetWait(r.node.ID, kind, data, timeout)
-}
-
-// ClearWait clears the wait marker once the awaited operation settles.
-func (r *Run) ClearWait() { r.actor.ClearWait() }
-
 // WaitCallEvent drains call events until match returns true, the caller hangs
 // up, the flow stops, or timeout elapses.
 func (r *Run) WaitCallEvent(match func(CallEvent) bool, timeout time.Duration) error {

@@ -1,9 +1,6 @@
 package ivr
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 // subflowArgs calls another flow as a reusable subroutine.
 type subflowArgs struct {
@@ -68,8 +65,8 @@ func (a *subflowArgs) References() []string {
 
 func executeSubflow(_ context.Context, run *Run, args *subflowArgs) (Step, error) {
 	a := run.actor
-	if len(a.frames) >= maxSubflowDepth {
-		run.Warn("subflow depth limit reached", "subflow", args.FlowID, "depth", len(a.frames))
+	if a.subflowDepth >= maxSubflowDepth {
+		run.Warn("subflow depth limit reached", "subflow", args.FlowID, "depth", a.subflowDepth)
 		return Step{Result: ResultError}, nil
 	}
 	version := args.Version
@@ -108,25 +105,14 @@ func executeSubflow(_ context.Context, run *Run, args *subflowArgs) (Step, error
 	}
 
 	parentFlow := a.flow
-	// The parent flow's current node is the subflow node; the child frame
-	// starts at the child's own start node.
-	a.setCurrentNode(run.NodeID())
-	a.frames = append(a.frames, FlowRunFrame{
-		FlowID:      child.ID,
-		FlowVersion: child.Version,
-		ReturnNode:  run.NodeID(),
-		CurrentNode: child.Start().ID,
-		Variables:   childScope.FlowVars(),
-		StartedAt:   time.Now(),
-	})
+	a.subflowDepth++
 	a.flow = child
 	a.scope = childScope
 	defer func() {
-		a.frames = a.frames[:len(a.frames)-1]
+		a.subflowDepth--
 		a.flow = parentFlow
 		a.scope = parentScope
 	}()
-	a.checkpoint(child.Start().ID, RunRunning, "")
 
 	step, err := a.runSubflowChild(child)
 	if err != nil {

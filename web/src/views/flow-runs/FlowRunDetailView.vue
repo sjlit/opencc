@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
 
@@ -15,12 +15,6 @@ const router = useRouter()
 const loading = ref(false)
 const errorMessage = ref('')
 const detail = ref<FlowRunDetail | null>(null)
-
-const variablesText = computed(() => {
-  const vars = detail.value?.run.variables
-  if (!vars || Object.keys(vars).length === 0) return ''
-  return JSON.stringify(vars, null, 2)
-})
 
 async function load(): Promise<void> {
   loading.value = true
@@ -115,10 +109,6 @@ onMounted(() => {
           <el-descriptions-item label="更新时间">{{ formatDateTime(detail.run.updated_at) }}</el-descriptions-item>
           <el-descriptions-item label="结束时间">{{ formatDateTime(detail.run.ended_at) }}</el-descriptions-item>
         </el-descriptions>
-        <div v-if="variablesText" class="variables">
-          <div class="variables-title">变量</div>
-          <pre class="code-block">{{ variablesText }}</pre>
-        </div>
       </el-card>
 
       <el-card shadow="never">

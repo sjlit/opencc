@@ -22,7 +22,6 @@ func cleanupCDRTest(t *testing.T, st *Store, node string) {
 	defer cancel()
 	for _, statement := range []string{
 		"DELETE FROM cdr_queue_attempts WHERE node = ?",
-		"DELETE FROM cdr_flows WHERE node = ?",
 		"DELETE FROM cdr_legs WHERE node = ?",
 		"DELETE FROM cdr_calls WHERE node = ?",
 	} {
@@ -410,43 +409,17 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestCDRFlowEmptyExecIDIsNullable(t *testing.T) {
+func TestCDRFlowRequiresExecID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
-	node := cdrTestNode(t)
-	domain := "cdr-test.example.com"
-	t.Cleanup(func() { cleanupCDRTest(t, st, node) })
-
-	if err := repo.UpsertCall(ctx, cdr.CallRecord{
-		Node:      node,
-		CallID:    "call-legacy",
-		Domain:    domain,
-		State:     "ended",
-		StartedAt: time.Unix(1700000000, 0),
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Older writers do not know exec_id. They must not collide with each
-	// other through the unique key during a rolling upgrade.
-	for _, nodeID := range []string{"legacy-1", "legacy-2"} {
-		if err := repo.InsertFlow(ctx, cdr.FlowRecord{
-			Domain:     domain,
-			Node:       node,
-			CallID:     "call-legacy",
-			FlowNodeID: nodeID,
-			StartedAt:  time.Unix(1700000000, 0),
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	detail, err := repo.GetCall(ctx, domain, node, "call-legacy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(detail.Flows) != 2 {
-		t.Fatalf("flows = %d, want 2", len(detail.Flows))
+	err := repo.InsertFlow(ctx, cdr.FlowRecord{
+		Domain: "cdr-test.example.com", Node: cdrTestNode(t), CallID: "call-missing-id",
+		FlowNodeID: "n1", StartedAt: time.Unix(1700000000, 0), EndedAt: time.Unix(1700000001, 0),
+	})
+	if err == nil {
+		t.Fatal("InsertFlow accepted a record without exec_id")
 	}
 }
 

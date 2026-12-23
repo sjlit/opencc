@@ -3,6 +3,7 @@ package ivr
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -237,8 +238,8 @@ func TestInputRoutesTheDigitsAndTheFailures(t *testing.T) {
 	cases := []struct {
 		name, readResult, digits, cause, results string
 	}{
-		{"a key with an edge", "success", "1", "USER_BUSY", "menu:1 pressed:@hangup"},
-		{"a value without an edge", "success", "4821", "NO_ANSWER", "menu:4821 other:@hangup"},
+		{"a key with an edge", "success", "1", "USER_BUSY", "menu:input pressed:@hangup"},
+		{"a value without an edge", "success", "4821", "NO_ANSWER", "menu:input other:@hangup"},
 		// read_result is "failure" when no digits were collected in time.
 		{"no input", "failure", "", "CALL_REJECTED", "menu:@timeout silent:@hangup"},
 		// read_result stays "success" when the regexp fails; the variable is unset.
@@ -359,7 +360,7 @@ func TestInputRetriesInvalidValueAndPlaysInvalidSound(t *testing.T) {
 	h.awaitAppCount(app, 2)
 	h.inputDone("success", "1")
 	h.awaitAPI(hangupCommand("USER_BUSY"))
-	assertResults(t, h, "menu:1 one:@hangup")
+	assertResults(t, h, "menu:input one:@hangup")
 }
 
 func TestCallerHangupEndsTheFlowWithoutAHangupCommand(t *testing.T) {
@@ -683,7 +684,7 @@ func TestTransferDeviceArmsParkAfterBridgeWhenFlowWaits(t *testing.T) {
 			return false
 		}
 		for _, run := range runs {
-			if run.Status == RunWaiting && run.WaitKind == "bridge_end" {
+			if run.Status == RunRunning && run.CurrentNode == "wait" {
 				return true
 			}
 		}
@@ -783,9 +784,51 @@ func TestTemplatesReadFlowVariablesAndCallAttributes(t *testing.T) {
 	h.inputDone("success", "4821")
 	h.awaitApp("playback spec/hello_4821_" + testCaller + ".wav")
 	h.playbackDone()
-	assertResults(t, h, "menu:4821 greet:@success play:@success hand:@success")
+	assertResults(t, h, "menu:input greet:@success play:@success hand:@success")
 	if !slices.Contains(h.apiCommands(), "uuid_transfer "+testLeg+" 4821 XML default") {
 		t.Fatalf("transfer did not use the stored value: %q", h.apiCommands())
+	}
+}
+
+func TestInputDigitsAreNotPersistedInFlowSteps(t *testing.T) {
+	h := newFlowHarness(t)
+	flow := mustCompile(t, `{
+	 "id":"t","name":"t","version":1,"start":"menu",
+	 "variables":[{"name":"code","type":"string","default":""}],
+	 "nodes":[
+	  {"id":"menu","runnable":"input",
+	   "arguments":{"sound":"spec/menu.wav","store_variable":"code","min":4,"max":4},
+	   "transitions":[{"result":"@success","next":"bye"},{"result":"@timeout","next":"bye"},
+	    {"result":"@invalid","next":"bye"},{"result":"@error","next":"bye"}]},
+	  {"id":"bye","runnable":"hangup"}]}`)
+	h.call(flow)
+	h.awaitApp(`play_and_get_digits 4 4 1 5000 # spec/menu.wav silence_stream://250 code ^[0-9*#]+$ 5000`)
+	h.inputDone("success", "4821")
+	assertResults(t, h, "menu:input bye:@hangup")
+	var run FlowRun
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		if err != nil || len(runs) != 1 || runs[0].Status != RunCompleted {
+			return false
+		}
+		run = runs[0]
+		return true
+	})
+	if strings.Contains(run.CurrentNode, "4821") || strings.Contains(run.EndReason, "4821") {
+		t.Fatalf("run leaked input digits: %+v", run)
+	}
+	steps := h.flowSteps()
+	if len(steps) != 2 || steps[0].Result != "input" {
+		t.Fatalf("steps = %+v", steps)
+	}
+	for _, record := range steps {
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "4821") {
+			t.Fatalf("flow step leaked input digits: %s", data)
+		}
 	}
 }
 
@@ -803,7 +846,7 @@ func TestInputExpandsItsInvalidSoundTemplate(t *testing.T) {
 	  {"id":"bye","runnable":"hangup"}]}`))
 	h.awaitApp(`play_and_get_digits 1 1 1 5000 # spec/menu.wav spec/wrong.wav result ^[0-9*#]+$ 5000`)
 	h.inputDone("success", "1")
-	assertResults(t, h, "set:@success menu:1 bye:@hangup")
+	assertResults(t, h, "set:@success menu:input bye:@hangup")
 }
 
 func TestInputRejectsAValueItsOwnRuleRejects(t *testing.T) {
@@ -861,19 +904,19 @@ func TestConditionOperators(t *testing.T) {
 	cases := []struct {
 		operator, digits, results string
 	}{
-		{`"equals":1`, "1", "menu:1 test:@true yes:@hangup"},
-		{`"equals":2`, "1", "menu:1 test:@false no:@success end:@hangup"},
-		{`"not_equals":9`, "1", "menu:1 test:@true yes:@hangup"},
-		{`"in":[7,8,9]`, "8", "menu:8 test:@true yes:@hangup"},
-		{`"in":[7,8,9]`, "5", "menu:5 test:@false no:@success end:@hangup"},
-		{`"matches":"^1[0-9]{2}$"`, "123", "menu:123 test:@true yes:@hangup"},
-		{`"matches":"^1[0-9]{2}$"`, "12", "menu:12 test:@false no:@success end:@hangup"},
+		{`"equals":1`, "1", "menu:input test:@true yes:@hangup"},
+		{`"equals":2`, "1", "menu:input test:@false no:@success end:@hangup"},
+		{`"not_equals":9`, "1", "menu:input test:@true yes:@hangup"},
+		{`"in":[7,8,9]`, "8", "menu:input test:@true yes:@hangup"},
+		{`"in":[7,8,9]`, "5", "menu:input test:@false no:@success end:@hangup"},
+		{`"matches":"^1[0-9]{2}$"`, "123", "menu:input test:@true yes:@hangup"},
+		{`"matches":"^1[0-9]{2}$"`, "12", "menu:input test:@false no:@success end:@hangup"},
 		// later is only set after the condition, so it reads as empty here.
-		{`"variable":"later","empty":true`, "1", "menu:1 test:@true yes:@hangup"},
-		{`"variable":"later","empty":false`, "1", "menu:1 test:@false no:@success end:@hangup"},
-		{`"variable":"call.caller_number","equals":"` + testCaller + `"`, "1", "menu:1 test:@true yes:@hangup"},
-		{`"variable":"call.caller_number","equals":"1001"`, "1", "menu:1 test:@false no:@success end:@hangup"},
-		{`"variable":"call.destination","empty":true`, "1", "menu:1 test:@true yes:@hangup"},
+		{`"variable":"later","empty":true`, "1", "menu:input test:@true yes:@hangup"},
+		{`"variable":"later","empty":false`, "1", "menu:input test:@false no:@success end:@hangup"},
+		{`"variable":"call.caller_number","equals":"` + testCaller + `"`, "1", "menu:input test:@true yes:@hangup"},
+		{`"variable":"call.caller_number","equals":"1001"`, "1", "menu:input test:@false no:@success end:@hangup"},
+		{`"variable":"call.destination","empty":true`, "1", "menu:input test:@true yes:@hangup"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.operator+" "+tc.digits, func(t *testing.T) {
@@ -1051,7 +1094,7 @@ func TestQueueConnectedCanContinueAfterBridgeEnds(t *testing.T) {
 			return false
 		}
 		for _, run := range runs {
-			if run.Status == RunWaiting && run.WaitKind == "bridge_end" {
+			if run.Status == RunRunning && run.CurrentNode == "wait" {
 				return true
 			}
 		}
@@ -1077,20 +1120,19 @@ func TestFlowRunRecordsHandoffAndSteps(t *testing.T) {
 	h.queue.finish(nil)
 	assertResults(t, h, "q:@success")
 	var run *FlowRun
-	var steps []FlowRunStep
 	waitFor(t, 3*time.Second, func() bool {
 		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
 		if err != nil || len(runs) != 1 || runs[0].Status != RunHandedOff {
 			return false
 		}
 		run = &runs[0]
-		steps, err = h.flow.runStore.ListSteps(context.Background(), run.ID)
-		return err == nil && len(steps) == 1
+		return true
 	})
 	if run.FlowID != "t" || run.FlowVersion != 1 {
 		t.Fatalf("run = %+v", run)
 	}
-	if steps[0].NodeID != "q" || steps[0].Result != ResultSuccess {
+	steps := h.flowSteps()
+	if len(steps) != 1 || steps[0].FlowNodeID != "q" || steps[0].Result != ResultSuccess || steps[0].RunID != run.ID {
 		t.Fatalf("steps = %+v", steps)
 	}
 }
@@ -1281,9 +1323,6 @@ func TestSubflowIsolatesScopeAndMapsOutputs(t *testing.T) {
 	if run.FlowID != "parent" {
 		t.Fatalf("run = %+v", run)
 	}
-	if len(run.Frames) != 0 {
-		t.Fatalf("frames were not cleared: %+v", run.Frames)
-	}
 }
 
 func TestRecursiveSubflowSharesStepBudget(t *testing.T) {
@@ -1296,16 +1335,16 @@ func TestRecursiveSubflowSharesStepBudget(t *testing.T) {
 	h.call(flow)
 	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
 	var run FlowRun
-	var steps []FlowRunStep
 	waitFor(t, 3*time.Second, func() bool {
 		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
 		if err != nil || len(runs) != 1 || runs[0].Status != RunMaxSteps {
 			return false
 		}
 		run = runs[0]
-		steps, err = h.flow.runStore.ListSteps(context.Background(), run.ID)
-		return err == nil
+		return true
 	})
+	_ = run
+	steps := h.flowSteps()
 	if len(steps) > maxFlowSteps+maxSubflowDepth+4 {
 		t.Fatalf("steps = %d", len(steps))
 	}
@@ -1328,16 +1367,16 @@ func TestSubflowFallbackDoesNotResetStepBudget(t *testing.T) {
 	h.call(parent)
 	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
 	var run FlowRun
-	var steps []FlowRunStep
 	waitFor(t, 5*time.Second, func() bool {
 		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
 		if err != nil || len(runs) != 1 || runs[0].Status != RunMaxSteps {
 			return false
 		}
 		run = runs[0]
-		steps, err = h.flow.runStore.ListSteps(context.Background(), run.ID)
-		return err == nil
+		return true
 	})
+	_ = run
+	steps := h.flowSteps()
 	if limit := 2*maxFlowSteps + maxSubflowDepth + 8; len(steps) > limit {
 		t.Fatalf("steps = %d, want at most %d", len(steps), limit)
 	}
@@ -1401,7 +1440,7 @@ func TestWaitBridgeEndArmsParkAfterBridgeForExistingBridge(t *testing.T) {
 			return false
 		}
 		for _, run := range runs {
-			if run.Status == RunWaiting && run.WaitKind == "bridge_end" {
+			if run.Status == RunRunning && run.CurrentNode == "wait" {
 				return true
 			}
 		}
@@ -1567,14 +1606,13 @@ func TestSubflowRunFramesTrackCurrentNode(t *testing.T) {
 			return false
 		}
 		run := runs[0]
-		return run.CurrentNode == "sub" && len(run.Frames) == 1 &&
-			run.Frames[0].CurrentNode == "ask" && run.Frames[0].ReturnNode == "sub"
+		return run.CurrentNode == "sub" && run.Status == RunRunning
 	})
 	h.inputDone("success", "1")
-	assertResults(t, h, "ask:1 ret:@success sub:@success bye:@hangup")
+	assertResults(t, h, "ask:input ret:@success sub:@success bye:@hangup")
 	waitFor(t, 3*time.Second, func() bool {
 		runs, err := h.flow.runStore.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
-		return err == nil && len(runs) == 1 && runs[0].Status == RunCompleted && len(runs[0].Frames) == 0
+		return err == nil && len(runs) == 1 && runs[0].Status == RunCompleted
 	})
 }
 
@@ -1602,9 +1640,7 @@ func TestSubflowWaitKeepsRootCurrentNode(t *testing.T) {
 			return false
 		}
 		run := runs[0]
-		return run.Status == RunWaiting && run.CurrentNode == "sub" &&
-			run.WaitKind == "queue_wait" && len(run.Frames) == 1 &&
-			run.Frames[0].CurrentNode == "q"
+		return run.Status == RunRunning && run.CurrentNode == "sub"
 	})
 	h.queue.finish(nil)
 	h.awaitAPI(hangupCommand("NORMAL_CLEARING"))
@@ -1624,7 +1660,7 @@ func TestWaitBridgeEndHangupSkipsDisarm(t *testing.T) {
 		if err != nil || len(runs) != 1 {
 			return false
 		}
-		return runs[0].Status == RunWaiting && runs[0].WaitKind == "bridge_end"
+		return runs[0].Status == RunRunning && runs[0].CurrentNode == "wait"
 	})
 	h.hangUp("NORMAL_CLEARING")
 	waitFor(t, 3*time.Second, func() bool {

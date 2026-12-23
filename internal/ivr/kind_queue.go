@@ -119,11 +119,9 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 		// more than MaxQueueWait; the watchdog only backs that up.
 		wait = acd.MaxQueueWait
 	}
-	run.SetWait("queue_wait", map[string]string{"queue_name": name}, wait+queueWaitMargin)
 	completion, digit, err := awaitQueue(run, done, wait+queueWaitMargin, args.DTMF)
 	if err != nil {
 		cancelQueue(handle, cancelReason(run, err))
-		run.ClearWait()
 		// A hung-up caller has no leg left to clear; the variable dies with
 		// the channel.
 		if errors.Is(err, ErrHungUp) {
@@ -137,7 +135,6 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 	}
 	if digit != "" {
 		cancelQueue(handle, acd.CancelByFlow)
-		run.ClearWait()
 		if err := run.Scope().SetTyped(args.DTMFVariable, digit); err != nil {
 			run.Warn("queue dtmf variable type check failed", "variable", args.DTMFVariable, "error", err)
 			return Step{Result: ResultError}, nil
@@ -145,7 +142,6 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 		run.Info("queue exited by dtmf", "queue_name", name, "digit", digit)
 		return Step{Result: ResultDigit}, nil
 	}
-	run.ClearWait()
 	switch {
 	case completion == nil:
 		// Keep the marker armed: wait_bridge_end will clear it after the

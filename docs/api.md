@@ -620,7 +620,7 @@ POST /api/v1/flows
   固定使用已加载版本，缓存按不可变具体版本索引，无需手工失效；
 - 每个配置 domain 在启动时初始化自己的 `default` flow v1；不存在跨 domain 回退；
 - 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回；
-- `flow-runs` 返回流程运行实例和节点执行记录，按 `call_id/flow_id/status` 过滤并支持 `limit/offset` 分页，时间窗遵循统一约定（`flow_runs` 策略，按 `started_at` 过滤，响应附带 `window`），按 token 所属 domain 隔离；
+- `flow-runs` 返回流程运行摘要和节点执行记录，按 `call_id/flow_id/status` 过滤并支持 `limit/offset` 分页，时间窗遵循统一约定（`flow_runs` 策略，按 `started_at` 过滤，响应附带 `window`），按 token 所属 domain 隔离；FlowRun 只是观测/审计记录，不包含流程变量、子流程调用栈或等待状态，也不支持恢复/重放执行；
 - `flow-runs/stats` 按 flow/version/status 聚合运行次数、平均/最大耗时，`from`/
   `to` 使用 RFC3339；
 - 已结束的运行记录默认保留 7 天，由 `cdr.flow_run_retention` /
@@ -1665,7 +1665,7 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&limit=&offset=
 
 ```yaml
 cdr:
-  call_retention: 0s          # cdr_calls/cdr_legs/cdr_queue_attempts/cdr_flow
+  call_retention: 0s          # cdr_calls/cdr_legs/cdr_queue_attempts
   call_purge_interval: 1h
   purge_batch_size: 1000
 recording:
@@ -1677,11 +1677,11 @@ reports:
 ```
 
 所有 retention 为 `0s` 时关闭对应清理，默认不删除任何数据。清理按批执行，
-CDR 以一个 `(node, call_id)` 为单位在事务内整体删除 flows、queue_attempts、legs 和 call；
+CDR 以一个 `(node, call_id)` 为单位在事务内整体删除 queue_attempts、legs 和 call；
 录音只在 `completed/failed/interrupted/missing` 且超过
 保留期时删除文件并标记 `purged`（`recording` 状态永不清理，删除文件失败会保留
-行等待下次重试）；坐席历史只删除已结束区间。`flow_runs` 仍使用
-`cdr.flow_run_retention`。
+行等待下次重试）；坐席历史只删除已结束区间。`flow_runs` / `flow_run_steps` 使用
+`cdr.flow_run_retention` 独立清理。
 
 ```http
 GET /api/v1/system/retention/status   # admin

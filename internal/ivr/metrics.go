@@ -62,7 +62,7 @@ var fixedResults = map[string]bool{
 }
 
 // resultLabel bounds the metric label cardinality. A value the caller chose
-// must not become a Prometheus series; it is still stored in cdr_flows.result.
+// must not become a Prometheus series; persisted flow_run_steps.result uses it.
 func resultLabel(result string) string {
 	result = strings.TrimSpace(result)
 	switch {

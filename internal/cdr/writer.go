@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
@@ -44,7 +45,7 @@ type WriterOptions struct {
 type Writer struct {
 	repo   Repository
 	logger *slog.Logger
-	spool  *diskSpool
+	spool  *spool.Disk
 
 	queue      chan Record
 	finalQueue chan Record
@@ -138,7 +139,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 		maxPending:    opts.MaxPendingRecords,
 		maxFlush:      opts.MaxFlushRecords,
 	}
-	w.spool = newDiskSpool(opts.SpoolDir, logger)
+	w.spool = spool.New(opts.SpoolDir, logger)
 	w.enqueuedMetric = metrics.Counter("cdr_enqueued_total", nil)
 	w.writtenMetric = metrics.Counter("cdr_written_total", nil)
 	w.droppedMetric = metrics.Counter("cdr_dropped_total", nil)
@@ -161,7 +162,7 @@ func (w *Writer) Enqueue(record Record) {
 		// Persist a replayable copy before accepting the final record. The
 		// spool file is removed only after the database upsert succeeds.
 		if w.spool != nil {
-			if err := w.spool.put(recordKey(record), record); err != nil {
+			if err := w.spool.Put(recordKey(record), record); err != nil {
 				w.logger.Error("write cdr spool failed",
 					"node", record.Call.Node, "call_id", record.Call.CallID, "error", err)
 			}
@@ -206,7 +207,7 @@ func (w *Writer) run() {
 
 	pending := make(map[string]Record)
 	if w.spool != nil {
-		for _, raw := range w.spool.load() {
+		for _, raw := range w.spool.Load() {
 			var record Record
 			if err := json.Unmarshal(raw, &record); err != nil {
 				w.logger.Warn("decode cdr spool record failed", "error", err)
@@ -410,7 +411,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 			for i, key := range keys {
 				delete(pending, key)
 				if records[i].Final {
-					w.spool.remove(key)
+					w.spool.Remove(key)
 				}
 			}
 			return nil
@@ -434,7 +435,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 		w.writtenMetric.Add(1)
 		delete(pending, key)
 		if record.Final {
-			w.spool.remove(key)
+			w.spool.Remove(key)
 		}
 	}
 	return firstErr

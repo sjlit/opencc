@@ -10,9 +10,8 @@ import (
 
 type flakyRunStore struct {
 	*memoryRunStore
-	mutex     sync.Mutex
-	failRuns  int
-	failSteps int
+	mutex    sync.Mutex
+	failRuns int
 }
 
 func (s *flakyRunStore) UpdateRun(ctx context.Context, run *FlowRun) error {
@@ -26,19 +25,8 @@ func (s *flakyRunStore) UpdateRun(ctx context.Context, run *FlowRun) error {
 	return s.memoryRunStore.UpdateRun(ctx, run)
 }
 
-func (s *flakyRunStore) AppendStep(ctx context.Context, step *FlowRunStep) error {
-	s.mutex.Lock()
-	if s.failSteps > 0 {
-		s.failSteps--
-		s.mutex.Unlock()
-		return errors.New("database down")
-	}
-	s.mutex.Unlock()
-	return s.memoryRunStore.AppendStep(ctx, step)
-}
-
 func TestFlowRunWritesAreRetriedAfterStoreFailure(t *testing.T) {
-	store := &flakyRunStore{memoryRunStore: newMemoryRunStore(), failRuns: 1, failSteps: 1}
+	store := &flakyRunStore{memoryRunStore: newMemoryRunStore(), failRuns: 1}
 	h := newFlowHarness(t, WithFlowRunStore(store))
 	flow := mustCompile(t, playbackFlow)
 	h.call(flow)
@@ -53,9 +41,11 @@ func TestFlowRunWritesAreRetriedAfterStoreFailure(t *testing.T) {
 		if err != nil || len(runs) != 1 || runs[0].Status != RunCompleted {
 			return false
 		}
-		steps, err := store.ListSteps(context.Background(), runs[0].ID)
-		return err == nil && len(steps) == 3
+		return true
 	})
+	if steps := h.flowSteps(); len(steps) != 3 {
+		t.Fatalf("flow steps = %d, want 3", len(steps))
+	}
 }
 
 type blockingRunStore struct {
@@ -66,11 +56,6 @@ type blockingRunStore struct {
 func (s *blockingRunStore) UpdateRun(ctx context.Context, run *FlowRun) error {
 	<-s.gate
 	return s.memoryRunStore.UpdateRun(ctx, run)
-}
-
-func (s *blockingRunStore) AppendStep(ctx context.Context, step *FlowRunStep) error {
-	<-s.gate
-	return s.memoryRunStore.AppendStep(ctx, step)
 }
 
 func TestSlowRunStoreDoesNotBlockTheActor(t *testing.T) {
@@ -92,9 +77,11 @@ func TestSlowRunStoreDoesNotBlockTheActor(t *testing.T) {
 		if err != nil || len(runs) != 1 || runs[0].Status != RunCompleted {
 			return false
 		}
-		steps, err := store.ListSteps(context.Background(), runs[0].ID)
-		return err == nil && len(steps) == 3
+		return true
 	})
+	if steps := h.flowSteps(); len(steps) != 3 {
+		t.Fatalf("flow steps = %d, want 3", len(steps))
+	}
 }
 
 type countingFailStore struct {
@@ -152,4 +139,28 @@ func TestRunWriterBackoffIgnoresEnqueueWake(t *testing.T) {
 	if err != nil || len(runs) != 2 {
 		t.Fatalf("runs after close = %+v, err=%v", runs, err)
 	}
+}
+
+func TestRunWriterReplaysTerminalSummaryFromSpool(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	terminal := &FlowRun{
+		ID: "run-spool", Domain: testDomain, Node: "fs1", CallID: testCallID,
+		FlowID: "t", FlowVersion: 1, Status: RunHandedOff, CurrentNode: "q",
+		EndReason: "handoff", StartedAt: now, UpdatedAt: now, EndedAt: &now,
+	}
+	failing := &countingFailStore{memoryRunStore: newMemoryRunStore(), fail: true}
+	first := newRunWriter(failing, testManagerLogger(), dir)
+	first.enqueueRun(terminal)
+	waitFor(t, 3*time.Second, func() bool { return failing.attemptCount() >= 1 })
+	first.close(50 * time.Millisecond)
+
+	working := &countingFailStore{memoryRunStore: newMemoryRunStore()}
+	second := newRunWriter(working, testManagerLogger(), dir)
+	second.start()
+	defer second.close(time.Second)
+	waitFor(t, 3*time.Second, func() bool {
+		runs, err := working.ListRuns(context.Background(), FlowRunFilter{CallID: testCallID})
+		return err == nil && len(runs) == 1 && runs[0].Status == RunHandedOff && runs[0].EndReason == "handoff"
+	})
 }

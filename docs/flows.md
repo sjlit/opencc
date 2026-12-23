@@ -19,10 +19,14 @@ flow_releases (
 生效，`publish` 移动 active 指针，`rollback` 就是把指针移回旧 revision。
 开发库可以直接清空重建，不保留旧 schema 兼容逻辑。
 
-每次流程执行创建一个 `flow_runs` 实例，channel 上带 `cc_flow_run_id`；
-节点执行追加到 `flow_run_steps`。运行中的通话固定使用启动时解析出的具体版本。
-run 快照和步骤由后台异步写入器批量/重试写入，数据库变慢或不可用不会阻塞
-Actor 处理通话事件。
+每次流程执行创建一条 `flow_runs` 摘要，channel 上带 `cc_flow_run_id`；
+节点执行追加到 `flow_run_steps`（节点执行事实的唯一来源，CDR 详情也读它）。
+运行中的通话固定使用启动时解析出的具体版本。FlowRun 只用于观测/审计，不保存
+流程变量、子流程调用栈或等待状态，不参与流程恢复；进程重启后按 clean-slate
+策略中断通话并把遗留 run 标为 `interrupted`。
+
+run 摘要和节点步骤均由后台异步写入器重试写入；终态 run 摘要和节点步骤会先落
+磁盘 spool，数据库恢复或下次启动后幂等重放，因此不会阻塞 Actor 处理通话事件。
 
 `store.Migrate` 只负责创建/更新 schema；应用启动时会为配置中的每个 domain
 分别写入自己的 `default/default` v1 active release（含配置的 `default_domain`、
@@ -554,8 +558,8 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
   `SUBFLOW_INPUT_UNKNOWN` 警告；
 - 嵌套深度上限 16（深度检查在加载子流程之前）；父流程和子流程共享一次运行
   100 个节点的步数上限，进入子流程或 fallback 都不会重置计数（因 max_steps
-  进入 fallback 时整次运行最多额外获得一次同等预算）；`flow_runs.frames`
-  记录调用栈（用于观测，进程重启仍按 `interrupted` 处理）；
+  进入 fallback 时整次运行最多额外获得一次同等预算）；子流程调用栈只在
+  Actor 内存中，用于执行期深度/作用域管理，不持久化、不参与恢复；
 - 子流程 `version: 0` 在一次通话内固定为首次解析出的具体版本，不会中途跟随
   active 变化；
 - 子流程内失败的 fallback/no_route 返回 `@error` 给调用方；
@@ -602,21 +606,22 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 
 ## 运行模型
 
-- 每个运行实例创建一个 `flow_runs` 行并在 channel 上设置
-  `cc_flow_run_id`；节点执行写入 `flow_run_steps`。Actor 在节点边界、进入等待
-  和结束时更新内存状态并交给异步持久化 writer checkpoint
-  `status/current_node/variables/wait_kind/deadline_at`；同一 run 的快照会合并，
-  写入失败按退避重试，不阻塞 Actor；
-- 顶层 `flow_runs.current_node` 始终表示根流程当前节点；子流程调用栈写入
-  `frames`，每帧带自己的 `current_node`、`return_node` 和变量快照；
+- 每个运行实例创建一个 `flow_runs` 摘要行并在 channel 上设置 `cc_flow_run_id`；
+  节点执行写入 `flow_run_steps`。Actor 在节点边界更新内存中的当前节点并异步
+  持久化 `flow_runs` 摘要（status/current_node/结束原因/耗时），同一 run 的摘要
+  会合并；步骤事实独立追加，写入失败按退避重试，不阻塞 Actor；
+- `flow_runs` 只保留运行摘要：不保存流程变量、`wait_*`/截止时间、子流程帧或
+  可恢复检查点；`current_node` 只表示根流程当前节点。运行时子流程调用栈仅存在
+  Actor 内存中；
 - 每个 Call 一个 Actor，从 `telephony.Manager` 的 `CallEventSink` 接收事件；
-- `CHANNEL_PARK` + `cc_flow_id` 启动。带 `cc_flow_run_id` 或同一通话最新 run
-  已经是终态（例如 `handed_off`/`completed`）时不会重启；不同 flow marker 是
-  新的流程调用；
+- `CHANNEL_PARK` + `cc_flow_id` 启动新 run。Manager 在调用生命周期内记录最近
+  一个终态 flow binding 和 flow version；同一通话在 handoff 后重复 park 相同
+  binding 不会重启，不同 flow/version marker 会启动新的 run。该去重只在内存，
+  不查历史 run，也不作为重启恢复依据；
 - 节点通过 `Session` 端口执行播放、收号、挂断和等待事件；每次执行应用前
   `uuid_setvar <leg> cc_flow_exec <token>`，只接受带当前 token 的完成事件；
-- `queue`/`transfer` 等待时记录 `wait_kind=queue_wait/connect_wait` 和截止时间；
-  `wait_bridge_end` 记录 `wait_kind=bridge_end` 并监听 `CHANNEL_UNBRIDGE`；
+- `queue`/`transfer`/`wait_bridge_end` 等待状态只存在 Actor 执行流程中，不写
+  `flow_runs`；`wait_bridge_end` 监听 `CHANNEL_UNBRIDGE` 并在进入时查询当前桥接；
 - 主叫挂断立即结束流程，不再发送挂断命令；即使挂断事件在收件箱满时被
   挤掉，也一样立即结束；
 - Actor 收件箱（1024）满时丢弃事件并计数 `ivr_flow_events_dropped_total`。
@@ -640,7 +645,6 @@ ivr_flow_events_dropped_total{domain}
 ivr_flow_hangup_failed_total{domain}
 ivr_flow_contract_violation_total{domain,flow_id,node_id,runnable}
 ivr_flow_run_store_errors_total{stage}
-ivr_flow_run_steps_dropped_total
 ivr_flow_run_pending_writes
 ```
 
@@ -649,40 +653,34 @@ ivr_flow_run_pending_writes
   `fallback_failed`、`max_steps`；
 - `ivr_flow_fallback_total.reason`：`no_route`、`max_steps`；
 - `ivr_flow_node_total.result`：`@` 开头的结果保留原值；主叫输入的值归一为
-  `input`，避免按键放大 Prometheus 基数，原始值仍写 `cdr_flows.result`；
-- `ivr_flow_run_steps_dropped_total`：数据库不可用导致待写步骤超过 4096
-  上限时丢弃的步骤数；
+  `input`，避免按键放大 Prometheus 基数；`flow_run_steps.result` 只对 `input`
+  节点的动态值归一为 `input`，`switch` 的固定 case 值仍保留用于审计；收号内容、
+  流程变量和导出值都不进入持久化观测记录；
 - 耗时是累计毫秒 counter，平均耗时用 `rate(sum)/rate(count)` 计算。
 
-## cdr_flows
+## flow_run_steps
 
-每个节点执行写一行：
+每个节点执行写一行，是流程执行和 CDR 详情共用的唯一节点事实表：
 
 ```text
-domain, node, call_id, run_id, exec_id, flow_id, flow_version, flow_node_id, title,
-runnable, arguments, result, error, started_at, ended_at
+id, run_id, domain, node, call_id, seq, flow_id, flow_version,
+node_id, title, runnable, arguments, result, error, started_at, ended_at
 ```
 
-- `arguments` 是节点配置快照，不是运行时变量；
-- `flow_id` / `flow_version` 用于按流程聚合；`run_id` 可关联
-  `/api/v1/flow-runs/{run_id}`；
-- 由 `cdr.FlowWriter` 异步批量写入，不阻塞 Actor；队列满时记录告警并丢弃。
+- `id` 是节点执行 `exec_id`（主键，Writer 重试幂等）；`seq` 是 run 内单调序号；
+- `arguments` 是节点配置快照，不是运行时变量值；`input` 节点的动态 `result`
+  统一写 `input`，不落库收号结果；`switch` 等节点的固定配置 case 值正常保留；
+- `domain` / `call_id` / `node` 索引供 CDR 详情按通话查询；`run_id` / `seq` 索引
+  供 `/api/v1/flow-runs/{run_id}` 查询步骤；
+- 由 `cdr.FlowWriter` 异步写入并启用磁盘 spool，失败记录跨重启重放；不再写
+  `cdr_flows` 表（旧的重复事实表已移除）。
 
-开发库由 `auto_migrate` 创建列和索引。生产库 `auto_migrate=false` 时需要执行
-以下 DDL（升级旧库时需在删除 `flows.enabled` 前为现有流程补 `flow_releases`，
-或按当前开发约定清空重建）：
+## 表结构
+
+开发库由 `auto_migrate` 创建列和索引。生产库 `auto_migrate=false` 时需要按以下
+DDL 建表（开发期允许直接清空重建）：
 
 ```sql
-CREATE TABLE flow_releases (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  domain VARCHAR(64) NOT NULL,
-  flow_id VARCHAR(64) NOT NULL,
-  active_version BIGINT NOT NULL,
-  revision BIGINT UNSIGNED NOT NULL,
-  updated_at DATETIME(3) NOT NULL,
-  UNIQUE KEY uk_flow_releases_domain_flow (domain, flow_id)
-);
-
 CREATE TABLE flow_runs (
   id VARCHAR(36) NOT NULL PRIMARY KEY,
   domain VARCHAR(64) NOT NULL,
@@ -693,16 +691,11 @@ CREATE TABLE flow_runs (
   flow_version BIGINT NOT NULL,
   status VARCHAR(32) NOT NULL,
   current_node VARCHAR(64) NOT NULL,
-  wait_kind VARCHAR(32) NOT NULL DEFAULT '',
-  wait_data TEXT NOT NULL,
-  deadline_at DATETIME(3) NULL,
-  variables TEXT NOT NULL,
-  frames TEXT NULL,
   end_reason VARCHAR(64) NOT NULL DEFAULT '',
   duration_ms BIGINT NOT NULL DEFAULT 0,
-  started_at DATETIME(3) NOT NULL,
-  updated_at DATETIME(3) NOT NULL,
-  ended_at DATETIME(3) NULL,
+  started_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  ended_at DATETIME(6) NULL,
   KEY idx_flow_runs_domain_started (domain, started_at),
   KEY idx_flow_runs_call (node, call_id),
   KEY idx_flow_runs_domain_flow (domain, flow_id),
@@ -713,38 +706,33 @@ CREATE TABLE flow_runs (
 CREATE TABLE flow_run_steps (
   id VARCHAR(36) NOT NULL PRIMARY KEY,
   run_id VARCHAR(36) NOT NULL,
+  domain VARCHAR(64) NOT NULL DEFAULT '',
+  node VARCHAR(64) NOT NULL DEFAULT '',
+  call_id VARCHAR(64) NOT NULL DEFAULT '',
   seq INT NOT NULL,
+  flow_id VARCHAR(64) NOT NULL DEFAULT '',
+  flow_version BIGINT NOT NULL DEFAULT 0,
   node_id VARCHAR(64) NOT NULL,
   title VARCHAR(128) NOT NULL,
   runnable VARCHAR(64) NOT NULL,
   arguments TEXT NOT NULL,
   result VARCHAR(128) NOT NULL,
   error VARCHAR(512) NOT NULL,
-  started_at DATETIME(3) NOT NULL,
-  ended_at DATETIME(3) NOT NULL,
-  KEY idx_flow_run_steps_run_seq (run_id, seq)
+  started_at DATETIME(6) NOT NULL,
+  ended_at DATETIME(6) NOT NULL,
+  KEY idx_flow_run_steps_run_seq (run_id, seq),
+  KEY idx_flow_run_steps_domain_call (domain, call_id, started_at),
+  KEY idx_flow_run_steps_node_call (node, call_id, started_at)
 );
-
--- 仅旧库存在 flows.enabled 时执行；全新库不需要。
-ALTER TABLE flows DROP COLUMN enabled;
-
-ALTER TABLE cdr_flows
-  ADD COLUMN run_id VARCHAR(36) NOT NULL DEFAULT '' AFTER call_id,
-  ADD COLUMN flow_id VARCHAR(64) NOT NULL DEFAULT '' AFTER exec_id,
-  ADD COLUMN flow_version BIGINT NOT NULL DEFAULT 0 AFTER flow_id;
-
-CREATE INDEX idx_cdr_flows_run_id
-  ON cdr_flows (run_id);
-CREATE INDEX idx_cdr_flows_domain_flow_started
-  ON cdr_flows (domain, flow_id, started_at);
 ```
 
 ## 当前限制
 
 - 已有 `expression`、`switch`、`subflow` 和 `return` 节点；队列等待期间支持
   按 DTMF 退出并走 `@digit` 分支；留言、多级队内菜单尚未实现；
-- flow-runs/flow_run_steps 已持久化，提供查询和聚合接口，并按
-  `cdr.flow_run_retention` 定期清理；进程重启仍会把遗留活跃 run 标记为
+- flow-runs/flow_run_steps 是观测/审计记录，提供查询和聚合接口，并按
+  `cdr.flow_run_retention` 定期清理；FlowRun 不保存流程变量/等待状态/子流程
+  调用栈，也不支持恢复或重放执行；进程重启会把遗留活跃 run 标记为
   `interrupted`，不在重启后接管活跃通话媒体（当前部署边界如此）；
 - 没有 `schedule`、`http`、`voicemail` 等运营节点；
 - 流程变量可通过 `exports` 导出到 queue 坐席 leg、device transfer 目标 leg 和

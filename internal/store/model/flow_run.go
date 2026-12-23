@@ -2,7 +2,8 @@ package model
 
 import "time"
 
-// FlowRun is one persisted flow execution instance.
+// FlowRun is the persisted summary of one flow execution. It is an
+// observability record: runtime execution state lives in the Flow Actor.
 type FlowRun struct {
 	ID          string     `gorm:"column:id;primaryKey;size:36"`
 	Domain      string     `gorm:"column:domain;size:64;not null;index:idx_flow_runs_domain_started,priority:1"`
@@ -13,16 +14,11 @@ type FlowRun struct {
 	FlowVersion int        `gorm:"column:flow_version;not null"`
 	Status      string     `gorm:"column:status;size:32;not null;index:idx_flow_runs_status"`
 	CurrentNode string     `gorm:"column:current_node;size:64;not null"`
-	WaitKind    string     `gorm:"column:wait_kind;size:32;not null;default:''"`
-	WaitData    string     `gorm:"column:wait_data;type:text;not null"`
-	DeadlineAt  *time.Time `gorm:"column:deadline_at"`
-	Variables   string     `gorm:"column:variables;type:text;not null"`
-	Frames      string     `gorm:"column:frames;type:text"`
 	EndReason   string     `gorm:"column:end_reason;size:64;not null;default:''"`
 	DurationMs  int64      `gorm:"column:duration_ms;not null;default:0"`
-	StartedAt   time.Time  `gorm:"column:started_at;not null;index:idx_flow_runs_domain_started,priority:2"`
-	UpdatedAt   time.Time  `gorm:"column:updated_at;not null"`
-	EndedAt     *time.Time `gorm:"column:ended_at;index:idx_flow_runs_ended_at"`
+	StartedAt   time.Time  `gorm:"column:started_at;precision:6;not null;index:idx_flow_runs_domain_started,priority:2"`
+	UpdatedAt   time.Time  `gorm:"column:updated_at;precision:6;not null"`
+	EndedAt     *time.Time `gorm:"column:ended_at;precision:6;index:idx_flow_runs_ended_at"`
 }
 
 func (FlowRun) TableName() string { return "flow_runs" }

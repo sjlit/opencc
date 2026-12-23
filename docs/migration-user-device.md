@@ -30,10 +30,6 @@ The schema change is intentionally breaking; there is no compatibility layer.
 | `cdr_legs.device` | `cdr_legs.device_number` |
 | `cdr_legs.role` | `cdr_legs.leg_role` |
 | `cdr_legs.queue` | `cdr_legs.queue_name` |
-| `cdr_flows.fs_node` | `cdr_flows.node` |
-| `cdr_flows.node_id` | `cdr_flows.flow_node_id` |
-| `cdr_flows.name` | `cdr_flows.title` |
-| `cdr_flows.type` | `cdr_flows.runnable` |
 | `cdr_queue_attempts.call_uuid` | `cdr_queue_attempts.call_id` |
 | `cdr_queue_attempts.queue` | `cdr_queue_attempts.queue_name` |
 | `cdr_queue_attempts.final` | `cdr_queue_attempts.finished` |
@@ -81,7 +77,7 @@ the database empty; the next start recreates tables and seeds the default flow.
 
 ```sql
 SET FOREIGN_KEY_CHECKS=0;
-DROP TABLE IF EXISTS audit_logs, auth_sessions, cdr_calls, cdr_flows,
+DROP TABLE IF EXISTS audit_logs, auth_sessions, cdr_calls,
   cdr_legs, cdr_queue_attempts, devices, flows, inbound_routes,
   outbound_routes, queue_members, queues, trunks, users;
 SET FOREIGN_KEY_CHECKS=1;

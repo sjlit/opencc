@@ -1,4 +1,8 @@
-package cdr
+// Package spool stores final facts as one small JSON file per record key. A
+// file is created before the record is accepted by an in-memory writer and
+// removed only after the database commit succeeds, so a database outage or
+// process crash can be replayed idempotently on the next start.
+package spool
 
 import (
 	"crypto/sha256"
@@ -10,16 +14,12 @@ import (
 	"strings"
 )
 
-// diskSpool stores final facts as one small JSON file per record key. A file
-// is created before the record is accepted by the in-memory writer and removed
-// only after the database commit succeeds, so a database outage or process
-// crash can be replayed idempotently on the next start.
-type diskSpool struct {
+type Disk struct {
 	dir    string
 	logger *slog.Logger
 }
 
-func newDiskSpool(dir string, logger *slog.Logger) *diskSpool {
+func New(dir string, logger *slog.Logger) *Disk {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return nil
@@ -28,18 +28,18 @@ func newDiskSpool(dir string, logger *slog.Logger) *diskSpool {
 		logger = slog.Default()
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		logger.Error("create cdr spool directory failed", "dir", dir, "error", err)
+		logger.Error("create spool directory failed", "dir", dir, "error", err)
 		return nil
 	}
-	return &diskSpool{dir: dir, logger: logger}
+	return &Disk{dir: dir, logger: logger}
 }
 
-func (s *diskSpool) path(key string) string {
+func (s *Disk) path(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(s.dir, hex.EncodeToString(sum[:])+".json")
 }
 
-func (s *diskSpool) put(key string, value any) error {
+func (s *Disk) Put(key string, value any) error {
 	if s == nil {
 		return nil
 	}
@@ -75,23 +75,23 @@ func (s *diskSpool) put(key string, value any) error {
 	return nil
 }
 
-func (s *diskSpool) remove(key string) {
+func (s *Disk) Remove(key string) {
 	if s == nil {
 		return
 	}
 	if err := os.Remove(s.path(key)); err != nil && !os.IsNotExist(err) && s.logger != nil {
-		s.logger.Warn("remove cdr spool file failed", "key", key, "error", err)
+		s.logger.Warn("remove spool file failed", "key", key, "error", err)
 	}
 }
 
-func (s *diskSpool) load() [][]byte {
+func (s *Disk) Load() [][]byte {
 	if s == nil {
 		return nil
 	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if s.logger != nil {
-			s.logger.Warn("read cdr spool directory failed", "dir", s.dir, "error", err)
+			s.logger.Warn("read spool directory failed", "dir", s.dir, "error", err)
 		}
 		return nil
 	}
@@ -103,7 +103,7 @@ func (s *diskSpool) load() [][]byte {
 		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
 		if err != nil {
 			if s.logger != nil {
-				s.logger.Warn("read cdr spool file failed", "file", entry.Name(), "error", err)
+				s.logger.Warn("read spool file failed", "file", entry.Name(), "error", err)
 			}
 			continue
 		}

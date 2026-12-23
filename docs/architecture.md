@@ -469,10 +469,11 @@ FreeSWITCH 上已有的通话。当前只支持维护窗口重启，详见
 
 `cdr_calls` / `cdr_legs` 的唯一键包含 `node`，并且记录 owner domain 和
 leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在一起。
-`cdr_flows` 记录 `domain`、`fs_node`、`flow_id`、`flow_version` 和每次节点执行的
-`exec_id`；唯一键 `{fs_node, exec_id}` 保证 Writer 重试不会重复插入，同一节点
-在流程中循环执行仍会保留多条记录。进行中的通话在开始/状态更新阶段就会落库，
-进程重启后至少保留已写入的部分。
+流程节点执行事实统一记录在 `flow_run_steps`（`domain`、`node`、`call_id`、
+`run_id`、`flow_id`、`flow_version`、`exec_id`、`seq`）；唯一键 `exec_id` 保证
+Writer 重试不会重复插入，同一节点在流程中循环执行仍会保留多条记录。CDR 详情的
+`flows` 直接读取该表，不再维护独立的 `cdr_flows` 副本。进行中的通话在开始/状态
+更新阶段就会落库，进程重启后至少保留已写入的部分。
 
 `cdr_queue_attempts` 记录每次排队：ACD 在入队时生成 `queue_attempt_id`，
 通过 `cc_queue_attempt_id` 注入 agent leg；同一 attempt 内 A 未接、B 接听
@@ -574,17 +575,20 @@ Manager
   version；`/fs/xml` 在 `ConfigSnapshot` 中把 route/active 解析成具体版本，
   `ivr.Manager` 按不可变具体版本缓存，无需手工失效；启动 seed 写入
   每个配置 domain 自己的 `default` v1；
-- 每次运行和节点执行分别写入 `flow_runs` / `flow_run_steps`，并可通过
-  `/api/v1/flow-runs` 查询；进程重启会把遗留活跃 run 标为 `interrupted`；
+- 每次运行写入 `flow_runs` 摘要、每个节点执行写入 `flow_run_steps` 事实，并可
+  通过 `/api/v1/flow-runs` 查询；FlowRun 只是观测/审计记录，不保存变量、子流程
+  调用栈或等待数据，也不用于恢复执行；进程重启会把遗留活跃 run 标为
+  `interrupted`；
 - 节点为 playback/input/condition/expression/switch/assignment/sleep/queue/
   transfer/wait_bridge_end/subflow/return/hangup，均在 FreeSWITCH 1.10.10 上
   用真实 SIP 或 loopback 通话验证过；
 - 流程、默认 flow 和 flow release 严格按 domain 隔离；每个已配置 domain 启动时
   都会 seed 自己的 `default/default` v1，不做跨 domain 回退；
 - `POST /flows/{id}/validate` 是发布前 dry-run，支持 flow 级 fallback；
-- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、
-  fs_node、flow_id/version；节点执行计数、耗时和 fallback 次数通过
-  `/metrics` 暴露。
+- 每个节点结果通过 `cdr.FlowWriter` 异步写入 `flow_run_steps`（带磁盘 spool
+  重放），记录 domain、node、flow_id/version 和执行序号；输入类节点的动态结果
+  统一归一为 `input`，不把收号内容写入持久化记录；节点执行计数、耗时和
+  fallback 次数通过 `/metrics` 暴露。
 
 定义格式、结果路由、编译规则和各节点的行为见 `docs/flows.md`。
 

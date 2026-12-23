@@ -15,7 +15,6 @@ type RunStatus string
 
 const (
 	RunRunning        RunStatus = "running"
-	RunWaiting        RunStatus = "waiting"
 	RunHandedOff      RunStatus = "handed_off"
 	RunCompleted      RunStatus = "completed"
 	RunFallbackFailed RunStatus = "fallback_failed"
@@ -35,58 +34,24 @@ func (s RunStatus) IsTerminal() bool {
 	}
 }
 
-// FlowRunFrame is one active subflow call frame. It is stored for
-// observability and future resumption; the live call stack is owned by the
-// actor.
-type FlowRunFrame struct {
-	FlowID      string            `json:"flow_id"`
-	FlowVersion int               `json:"flow_version"`
-	ReturnNode  string            `json:"return_node"`
-	CurrentNode string            `json:"current_node,omitempty"`
-	Variables   map[string]string `json:"variables,omitempty"`
-	StartedAt   time.Time         `json:"started_at,omitempty"`
-}
-
-// FlowRun is the durable record of one call's flow execution. The live actor
-// owns the execution; the record is checkpointed at node boundaries, waits and
-// completion.
+// FlowRun is the persisted observability summary of one flow execution. The
+// live actor owns execution state; this record never carries resumable
+// runtime state or variables.
 type FlowRun struct {
-	ID          string            `json:"id"`
-	Domain      string            `json:"domain"`
-	Node        string            `json:"node"`
-	CallID      string            `json:"call_id"`
-	LegID       string            `json:"leg_id"`
-	FlowID      string            `json:"flow_id"`
-	FlowVersion int               `json:"flow_version"`
-	Status      RunStatus         `json:"status"`
-	CurrentNode string            `json:"current_node"`
-	WaitKind    string            `json:"wait_kind,omitempty"`
-	WaitData    string            `json:"wait_data,omitempty"`
-	DeadlineAt  *time.Time        `json:"deadline_at,omitempty"`
-	Variables   map[string]string `json:"variables,omitempty"`
-	Frames      []FlowRunFrame    `json:"frames,omitempty"`
-	EndReason   string            `json:"end_reason,omitempty"`
-	DurationMs  int64             `json:"duration_ms,omitempty"`
-	StartedAt   time.Time         `json:"started_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
-	EndedAt     *time.Time        `json:"ended_at,omitempty"`
-}
-
-func cloneFrames(frames []FlowRunFrame) []FlowRunFrame {
-	if len(frames) == 0 {
-		return nil
-	}
-	result := make([]FlowRunFrame, len(frames))
-	for i, frame := range frames {
-		result[i] = frame
-		if frame.Variables != nil {
-			result[i].Variables = make(map[string]string, len(frame.Variables))
-			for key, value := range frame.Variables {
-				result[i].Variables[key] = value
-			}
-		}
-	}
-	return result
+	ID          string     `json:"id"`
+	Domain      string     `json:"domain"`
+	Node        string     `json:"node"`
+	CallID      string     `json:"call_id"`
+	LegID       string     `json:"leg_id"`
+	FlowID      string     `json:"flow_id"`
+	FlowVersion int        `json:"flow_version"`
+	Status      RunStatus  `json:"status"`
+	CurrentNode string     `json:"current_node"`
+	EndReason   string     `json:"end_reason,omitempty"`
+	DurationMs  int64      `json:"duration_ms,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
 }
 
 // FlowRunStep is one node execution within a run.
@@ -136,14 +101,13 @@ type FlowRunFilter struct {
 	Offset int
 }
 
-// FlowRunStore persists flow runs and their node attempts.
+// FlowRunStore persists flow run summaries. Node execution facts are written
+// through cdr.FlowSink into flow_run_steps.
 type FlowRunStore interface {
 	CreateRun(ctx context.Context, run *FlowRun) error
 	UpdateRun(ctx context.Context, run *FlowRun) error
 	GetRun(ctx context.Context, id string) (*FlowRun, error)
-	LoadActiveRun(ctx context.Context, node, callID string) (*FlowRun, error)
 	ListRuns(ctx context.Context, filter FlowRunFilter) ([]FlowRun, error)
-	AppendStep(ctx context.Context, step *FlowRunStep) error
 	ListSteps(ctx context.Context, runID string) ([]FlowRunStep, error)
 	MarkInterrupted(ctx context.Context) error
 }
@@ -153,11 +117,10 @@ type FlowRunStore interface {
 type memoryRunStore struct {
 	mutex sync.Mutex
 	runs  map[string]*FlowRun
-	steps map[string][]FlowRunStep
 }
 
 func newMemoryRunStore() *memoryRunStore {
-	return &memoryRunStore{runs: make(map[string]*FlowRun), steps: make(map[string][]FlowRunStep)}
+	return &memoryRunStore{runs: make(map[string]*FlowRun)}
 }
 
 func cloneRun(run *FlowRun) *FlowRun {
@@ -165,28 +128,6 @@ func cloneRun(run *FlowRun) *FlowRun {
 		return nil
 	}
 	copied := *run
-	if run.Variables != nil {
-		copied.Variables = make(map[string]string, len(run.Variables))
-		for key, value := range run.Variables {
-			copied.Variables[key] = value
-		}
-	}
-	if run.Frames != nil {
-		copied.Frames = make([]FlowRunFrame, len(run.Frames))
-		for i, frame := range run.Frames {
-			copied.Frames[i] = frame
-			if frame.Variables != nil {
-				copied.Frames[i].Variables = make(map[string]string, len(frame.Variables))
-				for key, value := range frame.Variables {
-					copied.Frames[i].Variables[key] = value
-				}
-			}
-		}
-	}
-	if run.DeadlineAt != nil {
-		deadline := *run.DeadlineAt
-		copied.DeadlineAt = &deadline
-	}
 	if run.EndedAt != nil {
 		ended := *run.EndedAt
 		copied.EndedAt = &ended
@@ -231,24 +172,6 @@ func (s *memoryRunStore) GetRun(_ context.Context, id string) (*FlowRun, error) 
 	return cloneRun(run), nil
 }
 
-func (s *memoryRunStore) LoadActiveRun(_ context.Context, node, callID string) (*FlowRun, error) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	var latest *FlowRun
-	for _, run := range s.runs {
-		if run.Node != node || run.CallID != callID {
-			continue
-		}
-		if latest == nil || run.StartedAt.After(latest.StartedAt) {
-			latest = run
-		}
-	}
-	if latest == nil {
-		return nil, ErrRunNotFound
-	}
-	return cloneRun(latest), nil
-}
-
 func (s *memoryRunStore) ListRuns(_ context.Context, filter FlowRunFilter) ([]FlowRun, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
@@ -280,22 +203,8 @@ func (s *memoryRunStore) ListRuns(_ context.Context, filter FlowRunFilter) ([]Fl
 	return result, nil
 }
 
-func (s *memoryRunStore) AppendStep(_ context.Context, step *FlowRunStep) error {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	for _, existing := range s.steps[step.RunID] {
-		if existing.ID == step.ID {
-			return nil
-		}
-	}
-	s.steps[step.RunID] = append(s.steps[step.RunID], *step)
-	return nil
-}
-
-func (s *memoryRunStore) ListSteps(_ context.Context, runID string) ([]FlowRunStep, error) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	return append([]FlowRunStep(nil), s.steps[runID]...), nil
+func (s *memoryRunStore) ListSteps(_ context.Context, _ string) ([]FlowRunStep, error) {
+	return nil, nil
 }
 
 func (s *memoryRunStore) MarkInterrupted(_ context.Context) error {
@@ -303,7 +212,7 @@ func (s *memoryRunStore) MarkInterrupted(_ context.Context) error {
 	defer s.mutex.Unlock()
 	now := time.Now()
 	for _, run := range s.runs {
-		if run.Status == RunRunning || run.Status == RunWaiting {
+		if run.Status == RunRunning {
 			run.Status = RunInterrupted
 			run.EndReason = "process_restart"
 			run.UpdatedAt = now

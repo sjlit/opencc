@@ -35,7 +35,6 @@ var autoMigrateModels = []any{
 	&model.CDRCall{},
 	&model.CDRLeg{},
 	&model.CDRQueueAttempt{},
-	&model.CDRFlow{},
 	&model.Recording{},
 	&model.AgentStateInterval{},
 	&model.ReportCallRollup{},

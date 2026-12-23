@@ -2,20 +2,18 @@ package ivr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
 	runPersistTerminalTimeout = 2 * time.Second
-	// maxPendingRunSteps bounds the observability backlog while the database
-	// is unavailable. Runs coalesce per run ID; steps cannot, so cap them
-	// instead of growing memory without bound.
-	maxPendingRunSteps = 4096
 )
 
 var (
@@ -23,38 +21,39 @@ var (
 	runRetryMaxBackoff     = 5 * time.Second
 )
 
-// runWriter owns asynchronous persistence of flow run checkpoints and node
-// steps. Actors only update their in-memory state and enqueue snapshots, so a
-// slow or unavailable database never stalls call handling. Snapshots for one
+// runWriter owns asynchronous persistence of flow run summaries. Runtime and
+// node-step facts live in the Actor / cdr flow-step writer; snapshots for one
 // run are coalesced, and failed writes are retried with backoff.
 type runWriter struct {
 	store  FlowRunStore
 	logger *slog.Logger
+	spool  *spool.Disk
 
-	mutex     sync.Mutex
-	runs      map[string]*FlowRun
-	steps     map[string]*FlowRunStep
-	stepOrder []string
-	started   bool
-	closed    bool
-	wake      chan struct{}
-	stop      chan struct{}
-	done      chan struct{}
+	mutex   sync.Mutex
+	runs    map[string]*FlowRun
+	started bool
+	closed  bool
+	wake    chan struct{}
+	stop    chan struct{}
+	done    chan struct{}
 }
 
-func newRunWriter(store FlowRunStore, logger *slog.Logger) *runWriter {
+func newRunWriter(store FlowRunStore, logger *slog.Logger, spoolDir ...string) *runWriter {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &runWriter{
+	w := &runWriter{
 		store:  store,
 		logger: logger,
 		runs:   make(map[string]*FlowRun),
-		steps:  make(map[string]*FlowRunStep),
 		wake:   make(chan struct{}, 1),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 	}
+	if len(spoolDir) > 0 {
+		w.spool = spool.New(spoolDir[0], logger)
+	}
+	return w
 }
 
 func (r *runWriter) enqueueRun(run *FlowRun) {
@@ -62,48 +61,17 @@ func (r *runWriter) enqueueRun(run *FlowRun) {
 		return
 	}
 	copied := cloneRun(run)
+	if copied.Status.IsTerminal() {
+		if err := r.spool.Put("run:"+copied.ID, copied); err != nil {
+			r.logger.Error("flow run summary spool failed", "run_id", copied.ID, "error", err)
+		}
+	}
 	r.mutex.Lock()
 	if r.closed {
 		r.mutex.Unlock()
 		return
 	}
 	r.runs[copied.ID] = copied
-	r.startLocked()
-	r.updatePendingLocked()
-	r.mutex.Unlock()
-	r.signal()
-}
-
-func (r *runWriter) lookup(runID string) *FlowRun {
-	if r == nil || runID == "" {
-		return nil
-	}
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	return cloneRun(r.runs[runID])
-}
-
-func (r *runWriter) enqueueStep(step *FlowRunStep) {
-	if r == nil || step == nil {
-		return
-	}
-	copied := *step
-	r.mutex.Lock()
-	if r.closed {
-		r.mutex.Unlock()
-		return
-	}
-	if _, exists := r.steps[copied.ID]; exists {
-		r.mutex.Unlock()
-		return
-	}
-	if len(r.steps) >= maxPendingRunSteps {
-		r.mutex.Unlock()
-		metrics.Counter("ivr_flow_run_steps_dropped_total", nil).Add(1)
-		return
-	}
-	r.steps[copied.ID] = &copied
-	r.stepOrder = append(r.stepOrder, copied.ID)
 	r.startLocked()
 	r.updatePendingLocked()
 	r.mutex.Unlock()
@@ -118,6 +86,18 @@ func (r *runWriter) startLocked() {
 	go r.run()
 }
 
+func (r *runWriter) start() {
+	if r == nil {
+		return
+	}
+	r.mutex.Lock()
+	if !r.closed {
+		r.startLocked()
+		r.updatePendingLocked()
+	}
+	r.mutex.Unlock()
+}
+
 func (r *runWriter) signal() {
 	select {
 	case r.wake <- struct{}{}:
@@ -126,11 +106,33 @@ func (r *runWriter) signal() {
 }
 
 func (r *runWriter) updatePendingLocked() {
-	metrics.Gauge("ivr_flow_run_pending_writes", nil).Store(int64(len(r.runs) + len(r.steps)))
+	metrics.Gauge("ivr_flow_run_pending_writes", nil).Store(int64(len(r.runs)))
 }
 
 func (r *runWriter) run() {
 	defer close(r.done)
+	if raw := r.spool.Load(); len(raw) > 0 {
+		loaded := make(map[string]*FlowRun, len(raw))
+		for _, data := range raw {
+			var run FlowRun
+			if err := json.Unmarshal(data, &run); err != nil || run.ID == "" {
+				r.logger.Warn("decode flow run spool record failed", "error", err)
+				continue
+			}
+			loaded[run.ID] = cloneRun(&run)
+		}
+		if len(loaded) > 0 {
+			r.mutex.Lock()
+			for id, run := range loaded {
+				if _, exists := r.runs[id]; !exists {
+					r.runs[id] = run
+				}
+			}
+			r.updatePendingLocked()
+			r.mutex.Unlock()
+			r.signal()
+		}
+	}
 	backoff := runRetryInitialBackoff
 	for {
 		select {
@@ -142,7 +144,7 @@ func (r *runWriter) run() {
 		for {
 			ok := r.flushOnce(time.Time{})
 			r.mutex.Lock()
-			empty := len(r.runs) == 0 && len(r.steps) == 0
+			empty := len(r.runs) == 0
 			r.mutex.Unlock()
 			if empty {
 				break
@@ -150,7 +152,7 @@ func (r *runWriter) run() {
 			if !ok {
 				// Do not let a wake from new enqueues bypass the backoff: a
 				// failing database would otherwise be retried continuously
-				// while calls keep producing checkpoints and steps.
+				// while calls keep producing snapshots.
 				timer := time.NewTimer(backoff)
 				select {
 				case <-r.stop:
@@ -175,7 +177,7 @@ func (r *runWriter) flushOnClose(timeout time.Duration) {
 	for {
 		r.flushOnce(deadline)
 		r.mutex.Lock()
-		empty := len(r.runs) == 0 && len(r.steps) == 0
+		empty := len(r.runs) == 0
 		r.mutex.Unlock()
 		if empty || !time.Now().Before(deadline) {
 			if !empty {
@@ -207,53 +209,18 @@ func runRetryContext(deadline time.Time) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), timeout)
 }
 
-// flushOnce tries each pending item once and reports whether all succeeded.
-// When deadline is non-zero every store call is bounded by the time left.
+// flushOnce tries each pending run summary once and reports whether all
+// succeeded. When deadline is non-zero every store call is bounded by the
+// time left.
 func (r *runWriter) flushOnce(deadline time.Time) bool {
 	r.mutex.Lock()
 	runs := make(map[string]*FlowRun, len(r.runs))
 	for id, run := range r.runs {
 		runs[id] = cloneRun(run)
 	}
-	if len(r.stepOrder) > len(r.steps)*2+64 {
-		live := make([]string, 0, len(r.steps))
-		for _, id := range r.stepOrder {
-			if r.steps[id] != nil {
-				live = append(live, id)
-			}
-		}
-		r.stepOrder = live
-	}
-	steps := make([]*FlowRunStep, 0, len(r.steps))
-	for _, id := range r.stepOrder {
-		if step := r.steps[id]; step != nil {
-			copied := *step
-			steps = append(steps, &copied)
-		}
-	}
 	r.mutex.Unlock()
 
 	ok := true
-	// Persist steps first so a terminal run snapshot never reaches storage
-	// before the steps that belong to it.
-	for _, step := range steps {
-		if !deadline.IsZero() && !time.Now().Before(deadline) {
-			return false
-		}
-		ctx, cancel := runRetryContext(deadline)
-		err := r.store.AppendStep(ctx, step)
-		cancel()
-		if err != nil {
-			ok = false
-			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "step"}).Add(1)
-			r.logger.Warn("persist flow run step failed", "run_id", step.RunID, "node", step.NodeID, "error", err)
-			continue
-		}
-		r.mutex.Lock()
-		delete(r.steps, step.ID)
-		r.updatePendingLocked()
-		r.mutex.Unlock()
-	}
 	for id, run := range runs {
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return false
@@ -266,6 +233,9 @@ func (r *runWriter) flushOnce(deadline time.Time) bool {
 			metrics.Counter("ivr_flow_run_store_errors_total", map[string]string{"stage": "run"}).Add(1)
 			r.logger.Warn("persist flow run failed", "run_id", id, "error", err)
 			continue
+		}
+		if run.Status.IsTerminal() {
+			r.spool.Remove("run:" + id)
 		}
 		r.mutex.Lock()
 		if pending := r.runs[id]; pending != nil && sameRunState(pending, run) {
@@ -298,7 +268,6 @@ func writeRunSnapshot(ctx context.Context, store FlowRunStore, run *FlowRun) err
 	return err
 }
 
-// close flushes pending records for at most timeout, then stops the worker.
 func (r *runWriter) close(timeout time.Duration) {
 	if r == nil {
 		return

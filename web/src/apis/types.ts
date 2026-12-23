@@ -1133,15 +1133,6 @@ export interface CDRQueueAttemptListResponse {
 // Flow runs
 // ---------------------------------------------------------------------------
 
-export interface FlowRunFrame {
-  flow_id?: string
-  flow_version?: number
-  return_node?: string
-  current_node?: string
-  variables?: Record<string, string>
-  started_at?: string
-}
-
 export interface FlowRun {
   id: string
   domain: string
@@ -1152,11 +1143,6 @@ export interface FlowRun {
   flow_version: number
   status: string
   current_node: string
-  wait_kind?: string
-  wait_data?: string
-  deadline_at?: string
-  variables?: Record<string, string>
-  frames?: FlowRunFrame[]
   end_reason?: string
   duration_ms?: number
   started_at: string

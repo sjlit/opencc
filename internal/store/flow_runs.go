@@ -2,19 +2,18 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-// FlowRunRepository persists flow execution instances and node attempts.
+// FlowRunRepository persists flow run summaries; node execution facts live in
+// flow_run_steps and are written through CDRRepository.InsertFlow.
 type FlowRunRepository struct {
 	db *gorm.DB
 }
@@ -34,34 +33,16 @@ func flowRunFromModel(row model.FlowRun) *ivr.FlowRun {
 		FlowVersion: row.FlowVersion,
 		Status:      ivr.RunStatus(row.Status),
 		CurrentNode: row.CurrentNode,
-		WaitKind:    row.WaitKind,
-		WaitData:    row.WaitData,
-		DeadlineAt:  row.DeadlineAt,
-		Variables:   make(map[string]string),
 		EndReason:   row.EndReason,
 		DurationMs:  row.DurationMs,
 		StartedAt:   row.StartedAt,
 		UpdatedAt:   row.UpdatedAt,
 		EndedAt:     row.EndedAt,
 	}
-	if row.Variables != "" {
-		_ = json.Unmarshal([]byte(row.Variables), &run.Variables)
-	}
-	if row.Frames != "" {
-		_ = json.Unmarshal([]byte(row.Frames), &run.Frames)
-	}
 	return run
 }
 
-func flowRunModel(run *ivr.FlowRun) (model.FlowRun, error) {
-	variables, err := json.Marshal(run.Variables)
-	if err != nil {
-		return model.FlowRun{}, fmt.Errorf("encode flow run variables: %w", err)
-	}
-	frames, err := json.Marshal(run.Frames)
-	if err != nil {
-		return model.FlowRun{}, fmt.Errorf("encode flow run frames: %w", err)
-	}
+func flowRunModel(run *ivr.FlowRun) model.FlowRun {
 	return model.FlowRun{
 		ID:          run.ID,
 		Domain:      run.Domain,
@@ -72,24 +53,16 @@ func flowRunModel(run *ivr.FlowRun) (model.FlowRun, error) {
 		FlowVersion: run.FlowVersion,
 		Status:      string(run.Status),
 		CurrentNode: run.CurrentNode,
-		WaitKind:    run.WaitKind,
-		WaitData:    run.WaitData,
-		DeadlineAt:  run.DeadlineAt,
-		Variables:   string(variables),
-		Frames:      string(frames),
 		EndReason:   run.EndReason,
 		DurationMs:  run.DurationMs,
 		StartedAt:   run.StartedAt,
 		UpdatedAt:   run.UpdatedAt,
 		EndedAt:     run.EndedAt,
-	}, nil
+	}
 }
 
 func (r *FlowRunRepository) CreateRun(ctx context.Context, run *ivr.FlowRun) error {
-	row, err := flowRunModel(run)
-	if err != nil {
-		return err
-	}
+	row := flowRunModel(run)
 	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		return fmt.Errorf("create flow run %s: %w", run.ID, err)
 	}
@@ -97,26 +70,25 @@ func (r *FlowRunRepository) CreateRun(ctx context.Context, run *ivr.FlowRun) err
 }
 
 func (r *FlowRunRepository) UpdateRun(ctx context.Context, run *ivr.FlowRun) error {
-	row, err := flowRunModel(run)
-	if err != nil {
-		return err
-	}
+	row := flowRunModel(run)
 	terminal := []string{
 		string(ivr.RunHandedOff), string(ivr.RunCompleted), string(ivr.RunFallbackFailed),
 		string(ivr.RunNoRoute), string(ivr.RunMaxSteps), string(ivr.RunCanceled),
 		string(ivr.RunInterrupted),
 	}
-	result := r.db.WithContext(ctx).Model(&model.FlowRun{}).
-		Where("id = ? AND updated_at <= ?", run.ID, row.UpdatedAt).
-		Where("status NOT IN ?", terminal).
+	query := r.db.WithContext(ctx).Model(&model.FlowRun{}).Where("id = ?", run.ID)
+	if run.Status != ivr.RunInterrupted && run.Status.IsTerminal() {
+		// A terminal summary replayed from the spool may supersede the
+		// interrupted marker written during process startup.
+		query = query.Where("((updated_at <= ? AND status NOT IN ?) OR status = ?)",
+			row.UpdatedAt, terminal, string(ivr.RunInterrupted))
+	} else {
+		query = query.Where("updated_at <= ? AND status NOT IN ?", row.UpdatedAt, terminal)
+	}
+	result := query.
 		Updates(map[string]any{
 			"status":       row.Status,
 			"current_node": row.CurrentNode,
-			"wait_kind":    row.WaitKind,
-			"wait_data":    row.WaitData,
-			"deadline_at":  row.DeadlineAt,
-			"variables":    row.Variables,
-			"frames":       row.Frames,
 			"end_reason":   run.EndReason,
 			"duration_ms":  run.DurationMs,
 			"updated_at":   row.UpdatedAt,
@@ -146,21 +118,6 @@ func (r *FlowRunRepository) GetRun(ctx context.Context, id string) (*ivr.FlowRun
 			return nil, ivr.ErrRunNotFound
 		}
 		return nil, fmt.Errorf("get flow run %s: %w", id, err)
-	}
-	return flowRunFromModel(row), nil
-}
-
-func (r *FlowRunRepository) LoadActiveRun(ctx context.Context, node, callID string) (*ivr.FlowRun, error) {
-	var row model.FlowRun
-	err := r.db.WithContext(ctx).
-		Where("node = ? AND call_id = ?", node, callID).
-		Order("started_at DESC").
-		First(&row).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ivr.ErrRunNotFound
-		}
-		return nil, fmt.Errorf("load flow run %s/%s: %w", node, callID, err)
 	}
 	return flowRunFromModel(row), nil
 }
@@ -221,26 +178,6 @@ func (r *FlowRunRepository) ListRunsPage(ctx context.Context, filter ivr.FlowRun
 	return result, total, nil
 }
 
-func (r *FlowRunRepository) AppendStep(ctx context.Context, step *ivr.FlowRunStep) error {
-	row := model.FlowRunStep{
-		ID:        step.ID,
-		RunID:     step.RunID,
-		Seq:       step.Seq,
-		NodeID:    step.NodeID,
-		Title:     step.Title,
-		Runnable:  step.Runnable,
-		Arguments: step.Arguments,
-		Result:    step.Result,
-		Error:     step.Error,
-		StartedAt: step.StartedAt,
-		EndedAt:   step.EndedAt,
-	}
-	if err := r.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-		return fmt.Errorf("append flow run step %s/%d: %w", step.RunID, step.Seq, err)
-	}
-	return nil
-}
-
 func (r *FlowRunRepository) ListSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error) {
 	var rows []model.FlowRunStep
 	if err := r.db.WithContext(ctx).
@@ -271,7 +208,7 @@ func (r *FlowRunRepository) ListSteps(ctx context.Context, runID string) ([]ivr.
 func (r *FlowRunRepository) MarkInterrupted(ctx context.Context) error {
 	now := time.Now()
 	result := r.db.WithContext(ctx).Model(&model.FlowRun{}).
-		Where("status IN ?", []string{string(ivr.RunRunning), string(ivr.RunWaiting)}).
+		Where("status = ?", string(ivr.RunRunning)).
 		Updates(map[string]any{
 			"status":     string(ivr.RunInterrupted),
 			"end_reason": "process_restart",

@@ -2,7 +2,6 @@ package ivr
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -108,6 +107,14 @@ func WithFlowRunStore(store FlowRunStore) Option {
 	}
 }
 
+// WithFlowRunSpoolDir stores terminal run summaries until the database write
+// succeeds, so a crash during a database outage can replay the final outcome.
+func WithFlowRunSpoolDir(dir string) Option {
+	return func(m *Manager) {
+		m.runSpoolDir = dir
+	}
+}
+
 // Manager owns all per-call Flow Actors. It is wired into telephony.Manager as
 // a CallEventSink and starts a flow when a call with cc_flow_id parks.
 type Manager struct {
@@ -123,13 +130,15 @@ type Manager struct {
 	session        Session
 	defaultDomain  string
 
-	mutex    sync.Mutex
-	actors   map[telephony.CallKey]*Actor
-	starting map[telephony.CallKey]struct{}
-	closed   bool
+	mutex     sync.Mutex
+	actors    map[telephony.CallKey]*Actor
+	starting  map[telephony.CallKey]struct{}
+	completed map[telephony.CallKey]completedFlow
+	closed    bool
 
-	runStore  FlowRunStore
-	runWriter *runWriter
+	runStore    FlowRunStore
+	runSpoolDir string
+	runWriter   *runWriter
 
 	flowMutex     sync.Mutex
 	flows         *flowCache
@@ -140,6 +149,15 @@ type flowKey struct {
 	domain  string
 	id      string
 	version int
+}
+
+// completedFlow records the last flow binding that reached a terminal state
+// for a call. It is runtime-only and prevents a repeated CHANNEL_PARK after a
+// handoff from starting the same binding again.
+type completedFlow struct {
+	flowID      string
+	flowVersion int
+	runID       string
 }
 
 func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...Option) *Manager {
@@ -153,6 +171,7 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 		logger:        logger,
 		actors:        make(map[telephony.CallKey]*Actor),
 		starting:      make(map[telephony.CallKey]struct{}),
+		completed:     make(map[telephony.CallKey]completedFlow),
 		flowCacheSize: defaultFlowCacheSize,
 		runStore:      newMemoryRunStore(),
 		session:       eslSession{},
@@ -161,7 +180,8 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 		opt(m)
 	}
 	m.flows = newFlowCache(m.flowCacheSize)
-	m.runWriter = newRunWriter(m.runStore, m.logger)
+	m.runWriter = newRunWriter(m.runStore, m.logger, m.runSpoolDir)
+	m.runWriter.start()
 	if m.defaultDomain == "" {
 		m.defaultDomain = telephony.DefaultDomain
 	}
@@ -203,6 +223,7 @@ func (m *Manager) CallEvent(key telephony.CallKey, event *esl.Event) {
 func (m *Manager) CallClosed(key telephony.CallKey) {
 	m.mutex.Lock()
 	delete(m.starting, key)
+	delete(m.completed, key)
 	actor := m.actors[key]
 	delete(m.actors, key)
 	m.mutex.Unlock()
@@ -265,78 +286,40 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		return
 	}
 
-	// A channel carrying a run id belongs to an earlier execution on this
-	// process (or one persisted before a crash). Terminal runs must never
-	// restart when the call parks again after a handoff.
-	sameBinding := func(run *FlowRun) bool {
-		return run.FlowID == flow.ID && run.FlowVersion == flow.Version
+	// A repeated park after a handoff carries the same flow marker and run
+	// id. Suppress only the same binding for this live call; a new flow
+	// version or a different flow is a new invocation. This is runtime
+	// state only: clean-slate recovery never resumes a previous process.
+	m.mutex.Lock()
+	done, finished := m.completed[key]
+	if finished && done.flowID == flow.ID && done.flowVersion == flow.Version {
+		m.mutex.Unlock()
+		m.logger.Info("flow run already finished", "call_id", key.ID, "run_id", done.runID,
+			"flow_id", flow.ID, "version", flow.Version)
+		return
 	}
+	m.mutex.Unlock()
+
 	ioCtx, cancelIO := context.WithTimeout(m.ctx, 5*time.Second)
 	defer cancelIO()
-	runID := park.Get("variable_cc_flow_run_id")
-	var existing *FlowRun
-	if runID != "" {
-		loaded, loadErr := m.loadRunKnown(ioCtx, runID)
-		if loadErr == nil {
-			if loaded.Status.IsTerminal() {
-				// Only the same flow binding is already finished. A new flow
-				// marker (including a new version) on the same call is a new
-				// invocation and must get its own run, even though the
-				// channel still carries the previous run id.
-				if sameBinding(loaded) {
-					m.logger.Info("flow run already finished", "call_id", key.ID, "run_id", runID,
-						"status", loaded.Status)
-					return
-				}
-			} else if sameBinding(loaded) {
-				existing = loaded
-			}
-		} else if !errors.Is(loadErr, ErrRunNotFound) {
-			m.logger.Warn("load flow run failed", "call_id", key.ID, "run_id", runID, "error", loadErr)
-		}
+	now := time.Now()
+	run := &FlowRun{
+		ID:          uuid.NewString(),
+		Domain:      domain,
+		Node:        key.Node,
+		CallID:      key.ID,
+		LegID:       park.UniqueID(),
+		FlowID:      flow.ID,
+		FlowVersion: flow.Version,
+		Status:      RunRunning,
+		CurrentNode: flow.Start().ID,
+		StartedAt:   now,
+		UpdatedAt:   now,
 	}
-	if existing == nil {
-		// Fallback for a park that lost the channel variable (or a test
-		// harness that builds a fresh event): a terminal latest run for this
-		// call must still prevent replaying the same flow binding after a
-		// handoff.
-		if loaded, loadErr := m.runStore.LoadActiveRun(ioCtx, key.Node, key.ID); loadErr == nil {
-			if pending := m.runWriter.lookup(loaded.ID); pending != nil {
-				loaded = pending
-			}
-			if loaded.Status.IsTerminal() {
-				if sameBinding(loaded) {
-					m.logger.Info("flow run already finished", "call_id", key.ID, "run_id", loaded.ID,
-						"status", loaded.Status)
-					return
-				}
-			} else if sameBinding(loaded) {
-				existing = loaded
-			}
-		}
-	}
-	if existing == nil {
-		now := time.Now()
-		existing = &FlowRun{
-			ID:          uuid.NewString(),
-			Domain:      domain,
-			Node:        key.Node,
-			CallID:      key.ID,
-			LegID:       park.UniqueID(),
-			FlowID:      flow.ID,
-			FlowVersion: flow.Version,
-			Status:      RunRunning,
-			CurrentNode: flow.Start().ID,
-			Variables:   map[string]string{},
-			StartedAt:   now,
-			UpdatedAt:   now,
-		}
-		if err := m.runStore.CreateRun(ioCtx, existing); err != nil {
-			m.logger.Warn("create flow run failed", "call_id", key.ID, "run_id", existing.ID, "error", err)
-		}
-		if _, err := node.API(ioCtx, "uuid_setvar "+park.UniqueID()+" cc_flow_run_id "+existing.ID); err != nil {
-			m.logger.Warn("set flow run id failed", "call_id", key.ID, "run_id", existing.ID, "error", err)
-		}
+	// Observability persistence is asynchronous and never gates call flow.
+	m.runWriter.enqueueRun(cloneRun(run))
+	if _, err := node.API(ioCtx, "uuid_setvar "+park.UniqueID()+" cc_flow_run_id "+run.ID); err != nil {
+		m.logger.Warn("set flow run id failed", "call_id", key.ID, "run_id", run.ID, "error", err)
 	}
 
 	leg := flowLeg{
@@ -346,7 +329,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		binding: parkBinding(park),
 		client:  node,
 	}
-	actor := newActor(m, leg, flow, existing)
+	actor := newActor(m, leg, flow, run)
 	if _, ok := m.calls.Get(key); !ok {
 		actor.Stop()
 		return
@@ -368,17 +351,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 	m.mutex.Unlock()
 	actor.Start()
 	m.logger.Info("flow started", "call_id", key.ID, "domain", domain, "node", key.Node,
-		"leg_id", leg.legID, "flow_id", flow.ID, "version", flow.Version, "run_id", existing.ID)
-}
-
-// loadRunKnown returns the latest in-memory retry snapshot when one exists,
-// otherwise the durable row. A failed terminal persist is still pending in
-// memory and must win over the older running row in the store.
-func (m *Manager) loadRunKnown(ctx context.Context, runID string) (*FlowRun, error) {
-	if pending := m.runWriter.lookup(runID); pending != nil {
-		return pending, nil
-	}
-	return m.runStore.GetRun(ctx, runID)
+		"leg_id", leg.legID, "flow_id", flow.ID, "version", flow.Version, "run_id", run.ID)
 }
 
 // parkBinding identifies the flow a park event selects.
@@ -510,6 +483,14 @@ func (m *Manager) actorDone(key telephony.CallKey, actor *Actor) {
 	m.mutex.Unlock()
 }
 
+// markFlowFinished remembers the terminal flow binding for a live call so a
+// repeated park cannot restart it. CallClosed clears the entry.
+func (m *Manager) markFlowFinished(key telephony.CallKey, flowID string, version int, runID string) {
+	m.mutex.Lock()
+	m.completed[key] = completedFlow{flowID: flowID, flowVersion: version, runID: runID}
+	m.mutex.Unlock()
+}
+
 func (m *Manager) Close() {
 	m.mutex.Lock()
 	if m.closed {
@@ -525,6 +506,7 @@ func (m *Manager) Close() {
 	}
 	m.actors = make(map[telephony.CallKey]*Actor)
 	m.starting = make(map[telephony.CallKey]struct{})
+	m.completed = make(map[telephony.CallKey]completedFlow)
 	m.mutex.Unlock()
 	for _, actor := range actors {
 		actor.Stop()

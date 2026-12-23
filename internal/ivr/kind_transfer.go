@@ -137,11 +137,9 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		run.Warn("transfer connect failed", "target", target, "target_domain", domain, "error", err)
 		return Step{Result: ResultError}, nil
 	}
-	run.SetWait("connect_wait", map[string]string{"target": target, "target_domain": domain}, args.TimeoutS.Duration()+connectWaitMargin)
 	completion, err := await(run, done, args.TimeoutS.Duration()+connectWaitMargin)
 	if err != nil {
 		connect.CancelCall(run.Key())
-		run.ClearWait()
 		if errors.Is(err, ErrHungUp) {
 			clearPark = false
 		}
@@ -151,7 +149,6 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		}
 		return Step{}, err
 	}
-	run.ClearWait()
 	switch {
 	case completion == nil:
 		// Keep the marker armed: wait_bridge_end will clear it after the

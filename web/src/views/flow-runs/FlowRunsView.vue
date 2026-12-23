@@ -29,7 +29,6 @@ const { policy, policyLoading, policyError, ensurePolicy, retryPolicy } = useTim
 
 const statusOptions = [
   'running',
-  'waiting',
   'handed_off',
   'completed',
   'fallback_failed',

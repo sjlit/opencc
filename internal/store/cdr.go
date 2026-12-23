@@ -80,32 +80,37 @@ func (r *CDRRepository) transaction(ctx context.Context, fn func(*gorm.DB) error
 const cdrChunkSize = 500
 
 func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
-	row := model.CDRFlow{
+	if record.ExecID == "" {
+		return fmt.Errorf("insert flow run step: missing exec_id")
+	}
+	row := model.FlowRunStep{
+		ID:          record.ExecID,
+		RunID:       record.RunID,
 		Domain:      record.Domain,
 		Node:        record.Node,
 		CallID:      record.CallID,
-		RunID:       record.RunID,
-		ExecID:      nullableString(record.ExecID),
+		Seq:         record.Seq,
 		FlowID:      record.FlowID,
 		FlowVersion: record.FlowVersion,
-		FlowNodeID:  record.FlowNodeID,
+		NodeID:      record.FlowNodeID,
 		Title:       record.Title,
 		Runnable:    record.Runnable,
 		Arguments:   record.Arguments,
 		Result:      record.Result,
 		Error:       record.Error,
 		StartedAt:   timebase.In(record.StartedAt),
-		EndedAt:     timePtr(record.EndedAt),
+		EndedAt:     timebase.In(record.EndedAt),
 	}
 	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "node"}, {Name: "exec_id"}},
+		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"run_id", "flow_id", "flow_version", "flow_node_id", "title", "runnable", "arguments", "result", "error",
+			"run_id", "domain", "node", "call_id", "seq", "flow_id", "flow_version",
+			"node_id", "title", "runnable", "arguments", "result", "error",
 			"started_at", "ended_at",
 		}),
 	}).Create(&row).Error
 	if err != nil {
-		return fmt.Errorf("insert cdr flow %s/%s: %w", record.CallID, record.FlowNodeID, err)
+		return fmt.Errorf("insert flow run step %s/%s: %w", record.CallID, record.FlowNodeID, err)
 	}
 	return nil
 }

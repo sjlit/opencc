@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 type QueueAttemptWriter struct {
 	repo   QueueAttemptRepository
 	logger *slog.Logger
-	spool  *diskSpool
+	spool  *spool.Disk
 
 	queue      chan QueueAttemptRecord
 	finalQueue chan QueueAttemptRecord
@@ -108,7 +109,7 @@ func NewQueueAttemptWriter(
 		maxPending:      opts.MaxPendingRecords,
 		maxFlushRecords: opts.MaxFlushRecords,
 	}
-	w.spool = newDiskSpool(opts.SpoolDir, logger)
+	w.spool = spool.New(opts.SpoolDir, logger)
 	w.enqueuedMetric = metrics.Counter("cdr_queue_attempt_enqueued_total", nil)
 	w.writtenMetric = metrics.Counter("cdr_queue_attempt_written_total", nil)
 	w.droppedMetric = metrics.Counter("cdr_queue_attempt_dropped_total", nil)
@@ -130,7 +131,7 @@ func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
 	}
 	if record.Finished {
 		if w.spool != nil {
-			if err := w.spool.put(record.ID, record); err != nil {
+			if err := w.spool.Put(record.ID, record); err != nil {
 				w.logger.Error("write queue attempt spool failed", "attempt_id", record.ID, "error", err)
 			}
 		}
@@ -168,7 +169,7 @@ func (w *QueueAttemptWriter) run() {
 	defer close(w.done)
 	pending := make(map[string]QueueAttemptRecord)
 	if w.spool != nil {
-		for _, raw := range w.spool.load() {
+		for _, raw := range w.spool.Load() {
 			var record QueueAttemptRecord
 			if err := json.Unmarshal(raw, &record); err != nil {
 				w.logger.Warn("decode queue attempt spool record failed", "error", err)
@@ -327,7 +328,7 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 			w.writtenMetric.Add(1)
 			delete(pending, record.ID)
 			if record.Finished {
-				w.spool.remove(record.ID)
+				w.spool.Remove(record.ID)
 			}
 		}
 		return firstErr
@@ -337,7 +338,7 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 	for i, id := range ids {
 		delete(pending, id)
 		if records[i].Finished {
-			w.spool.remove(id)
+			w.spool.Remove(id)
 		}
 	}
 	return nil

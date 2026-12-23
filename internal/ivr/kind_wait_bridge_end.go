@@ -51,7 +51,6 @@ func executeWaitBridgeEnd(_ context.Context, run *Run, args *waitBridgeEndArgs) 
 			disarmParkAfterBridge(run)
 		}
 	}()
-	run.SetWait("bridge_end", map[string]string{"leg_id": leg}, timeout)
 	err := run.WaitCallEvent(func(event CallEvent) bool {
 		if event.Name != "CHANNEL_UNBRIDGE" {
 			return false
@@ -59,7 +58,6 @@ func executeWaitBridgeEnd(_ context.Context, run *Run, args *waitBridgeEndArgs) 
 		return event.Get("Bridge-A-Unique-ID") == leg ||
 			event.Get("Bridge-B-Unique-ID") == leg
 	}, timeout)
-	run.ClearWait()
 	switch {
 	case err == nil:
 		return Step{Result: ResultEnded}, nil

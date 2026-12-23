@@ -429,6 +429,10 @@ func (h *flowHarness) starting() bool {
 }
 
 // results lists the recorded node results as "node:result".
+func (h *flowHarness) flowSteps() []cdr.FlowRecord {
+	return h.sink.snapshot()
+}
+
 func (h *flowHarness) results() string {
 	records := h.sink.snapshot()
 	parts := make([]string, 0, len(records))

@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
+
+	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
@@ -26,6 +29,7 @@ type FlowRecord struct {
 	CallID      string
 	RunID       string
 	ExecID      string
+	Seq         int
 	FlowID      string
 	FlowVersion int
 	FlowNodeID  string
@@ -49,7 +53,7 @@ type FlowWriterOptions struct {
 type FlowWriter struct {
 	repo   FlowRepository
 	logger *slog.Logger
-	spool  *diskSpool
+	spool  *spool.Disk
 
 	mu       sync.Mutex
 	inbox    []FlowRecord
@@ -76,7 +80,7 @@ func NewFlowWriter(repo FlowRepository, logger *slog.Logger, options ...FlowWrit
 		attempts: make(map[string]int),
 	}
 	if len(options) > 0 {
-		w.spool = newDiskSpool(options[0].SpoolDir, logger)
+		w.spool = spool.New(options[0].SpoolDir, logger)
 	}
 	return w
 }
@@ -85,10 +89,13 @@ func (w *FlowWriter) Enqueue(record FlowRecord) {
 	if w == nil || w.closed.Load() {
 		return
 	}
+	if record.ExecID == "" {
+		record.ExecID = uuid.NewString()
+	}
 	// Flow node execution records are final facts; keep them in an unbounded
 	// in-memory inbox rather than dropping them when the write side is slow.
 	if w.spool != nil {
-		if err := w.spool.put(flowRecordKey(record), record); err != nil {
+		if err := w.spool.Put(flowRecordKey(record), record); err != nil {
 			w.logger.Error("write flow cdr spool failed", "call_id", record.CallID, "flow_node_id", record.FlowNodeID, "error", err)
 		}
 	}
@@ -112,7 +119,7 @@ func (w *FlowWriter) run() {
 	defer close(w.done)
 	pending := make([]FlowRecord, 0, 64)
 	if w.spool != nil {
-		for _, raw := range w.spool.load() {
+		for _, raw := range w.spool.Load() {
 			var record FlowRecord
 			if err := json.Unmarshal(raw, &record); err != nil {
 				w.logger.Warn("decode flow cdr spool record failed", "error", err)
@@ -181,7 +188,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 					"error", err,
 				)
 				delete(w.attempts, flowRecordKey(record))
-				w.spool.remove(flowRecordKey(record))
+				w.spool.Remove(flowRecordKey(record))
 				pending = pending[1:]
 				continue
 			}
@@ -207,7 +214,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 			return pending, false
 		}
 		delete(w.attempts, flowRecordKey(record))
-		w.spool.remove(flowRecordKey(record))
+		w.spool.Remove(flowRecordKey(record))
 		pending = pending[1:]
 	}
 	return pending, true

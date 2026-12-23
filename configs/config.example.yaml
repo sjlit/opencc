@@ -137,7 +137,7 @@ cdr:
   # finished flow_runs / flow_run_steps 保留时长；0 关闭清理。
   flow_run_retention: 168h
   flow_run_purge_interval: 1h
-  # CDR calls/legs/queue_attempts/flows 保留时长；0 关闭清理。
+  # CDR calls/legs/queue_attempts 保留时长；0 关闭清理。
   call_retention: 0s
   call_purge_interval: 1h
   purge_batch_size: 1000
@@ -151,6 +151,7 @@ cdr:
     max_pending_records: 50000
     # 单次 flush 最多写入的记录数。
     max_flush_records: 500
+    # 数据库故障期间落盘保留 final CDR/queue attempt/flow run 终态摘要和节点步骤。
     spool_dir: data/cdr-spool
 
 reports:

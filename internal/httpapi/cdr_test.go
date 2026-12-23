@@ -241,7 +241,6 @@ func TestCDRDetailAPI(t *testing.T) {
 			Runnable:    "start",
 			Arguments:   `{"seconds":5}`,
 			Result:      "success",
-			CreatedAt:   created,
 		}},
 	}}
 	s := newCDRTestServer(storeFake)

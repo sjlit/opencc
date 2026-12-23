@@ -3,7 +3,6 @@ package ivr
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -67,11 +66,10 @@ type Actor struct {
 	queue             QueueService
 	session           Session
 	scope             *Scope
-	rootScope         *Scope
+	subflowDepth      int
 	runID             string
 	runWriter         *runWriter
 	state             *FlowRun
-	frames            []FlowRunFrame
 	stepSeq           int
 	steps             int
 	stepLimit         int
@@ -110,11 +108,6 @@ func newActor(manager *Manager, leg flowLeg, flow *Flow, runs ...*FlowRun) *Acto
 			scope.Set(name, value)
 		}
 	}
-	if run != nil {
-		for name, value := range run.Variables {
-			scope.Set(name, value)
-		}
-	}
 	actor := &Actor{
 		manager:         manager,
 		key:             leg.key,
@@ -129,7 +122,6 @@ func newActor(manager *Manager, leg flowLeg, flow *Flow, runs ...*FlowRun) *Acto
 		queue:           manager.queue,
 		session:         manager.session,
 		scope:           scope,
-		rootScope:       scope,
 		runWriter:       manager.runWriter,
 		state:           run,
 		ctx:             ctx,
@@ -195,11 +187,6 @@ func (a *Actor) run() {
 		a.execute = executeNode
 	}
 	node := a.flow.Start()
-	if a.state != nil && a.state.CurrentNode != "" {
-		if resumed := a.flow.Node(a.state.CurrentNode); resumed != nil {
-			node = resumed
-		}
-	}
 	fallbackUsed := false
 	for node != nil {
 		if a.steps >= a.stepLimit {
@@ -341,7 +328,8 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 			return Step{Result: ResultError}, nil
 		}
 		node = next
-		a.checkpoint(node.ID, RunRunning, "")
+		// The root summary keeps the subflow node as current_node; internal
+		// child nodes are runtime-only and do not need summary checkpoints.
 		a.steps++
 	}
 	return Step{Result: ResultSuccess}, nil
@@ -394,44 +382,11 @@ func outcome(step Step, err error) string {
 	return ResultError
 }
 
-// SetWait marks the run as waiting for the current node and records what it
-// is waiting for. The actor still owns execution; this is for persistence,
-// observability and later resumption support.
-func (a *Actor) SetWait(nodeID, kind string, data any, timeout time.Duration) {
-	if a.state == nil {
-		return
-	}
-	payload := ""
-	if data != nil {
-		if encoded, err := json.Marshal(data); err == nil {
-			payload = string(encoded)
-		}
-	}
-	var deadline *time.Time
-	if timeout > 0 {
-		at := time.Now().Add(timeout)
-		deadline = &at
-	}
-	a.setCurrentNode(nodeID)
-	a.state.WaitKind = kind
-	a.state.WaitData = payload
-	a.state.DeadlineAt = deadline
-	a.persist(RunWaiting, "", false)
-}
-
-// ClearWait clears the wait marker after the awaited operation settles.
-func (a *Actor) ClearWait() {
-	if a.state == nil {
-		return
-	}
-	a.state.WaitKind = ""
-	a.state.WaitData = ""
-	a.state.DeadlineAt = nil
-	a.persist(RunRunning, "", false)
-}
-
 func (a *Actor) finish(result string) {
 	recordFlowCompletedMetric(a.call.Domain, a.flow, result)
+	if result == "handoff" && a.manager != nil {
+		a.manager.markFlowFinished(a.key, a.flow.ID, a.flow.Version, a.runID)
+	}
 	a.persist(runStatusFor(result), result, true)
 }
 
@@ -454,14 +409,11 @@ func runStatusFor(result string) RunStatus {
 	}
 }
 
-// setCurrentNode records the node running in the current flow. The top-level
-// run keeps the root flow's node; each subflow frame has its own node.
+// setCurrentNode records the node running in the root flow. A subflow's
+// internal nodes remain runtime-only details; the summary keeps the node in
+// the root flow that invoked the subflow.
 func (a *Actor) setCurrentNode(nodeID string) {
-	if a.state == nil {
-		return
-	}
-	if len(a.frames) > 0 {
-		a.frames[len(a.frames)-1].CurrentNode = nodeID
+	if a.state == nil || a.subflowDepth > 0 {
 		return
 	}
 	a.state.CurrentNode = nodeID
@@ -501,11 +453,6 @@ func (a *Actor) persist(status RunStatus, endReason string, terminal bool) {
 			a.state.DurationMs = duration
 		}
 	}
-	a.state.Variables = a.rootScope.FlowVars()
-	if len(a.frames) > 0 {
-		a.frames[len(a.frames)-1].Variables = a.scope.FlowVars()
-	}
-	a.state.Frames = cloneFrames(a.frames)
 	if a.runWriter == nil {
 		return
 	}
@@ -553,6 +500,14 @@ func (a *Actor) recordNode(node *Node, result, errText string, start time.Time) 
 	}
 	execID := uuid.NewString()
 	ended := time.Now()
+	a.stepSeq++
+	storedResult := result
+	if node.Runnable == "input" {
+		// Digit collection returns the caller-supplied value as the step
+		// result. Keep the raw value only in the live Scope for routing and
+		// persistence-safe exports; stored observability never sees it.
+		storedResult = resultLabel(result)
+	}
 	if a.sink != nil {
 		a.sink.Enqueue(cdr.FlowRecord{
 			Domain:      a.call.Domain,
@@ -560,32 +515,17 @@ func (a *Actor) recordNode(node *Node, result, errText string, start time.Time) 
 			CallID:      a.key.ID,
 			RunID:       a.runID,
 			ExecID:      execID,
+			Seq:         a.stepSeq,
 			FlowID:      a.flow.ID,
 			FlowVersion: a.flow.Version,
 			FlowNodeID:  node.ID,
 			Title:       node.Title,
 			Runnable:    node.Runnable,
 			Arguments:   arguments,
-			Result:      result,
+			Result:      storedResult,
 			Error:       errText,
 			StartedAt:   start,
 			EndedAt:     ended,
-		})
-	}
-	if a.runWriter != nil && a.runID != "" {
-		a.stepSeq++
-		a.runWriter.enqueueStep(&FlowRunStep{
-			ID:        execID,
-			RunID:     a.runID,
-			Seq:       a.stepSeq,
-			NodeID:    node.ID,
-			Title:     node.Title,
-			Runnable:  node.Runnable,
-			Arguments: arguments,
-			Result:    result,
-			Error:     errText,
-			StartedAt: start,
-			EndedAt:   ended,
 		})
 	}
 }
