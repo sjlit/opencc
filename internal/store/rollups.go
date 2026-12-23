@@ -95,8 +95,8 @@ func markReportBucketsDirty(tx *gorm.DB, marks map[reportDirtyKey]struct{}) erro
 			Kind:        key.kind,
 			Domain:      key.domain,
 			BucketStart: bucket,
-			Status:      reportBucketPending,
-			Revision:    0,
+			Status:      reportBucketDirty,
+			Revision:    1,
 			UpdatedAt:   now,
 		}).Error
 		if err != nil {

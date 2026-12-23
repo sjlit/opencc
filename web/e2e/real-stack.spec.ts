@@ -19,9 +19,10 @@ test.describe('真实环境浏览器冒烟', () => {
     await expect(page).toHaveURL(/\/console\/realtime$/, { timeout: 15_000 })
     await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByText('队列实时状态')).toBeVisible()
+    await expect(page.getByText('队列健康')).toBeVisible()
     await expect(page.getByText('实时连接已断开')).toHaveCount(0)
 
+    await page.getByRole('menuitem', { name: '记录与报表' }).click()
     await page.getByRole('menuitem', { name: '通话记录' }).click()
     await expect(page).toHaveURL(/\/console\/cdr$/)
     await expect(page.getByRole('heading', { name: '通话记录' })).toBeVisible()
@@ -30,6 +31,7 @@ test.describe('真实环境浏览器冒烟', () => {
     await expect(page).toHaveURL(/\/console\/reports$/)
     await expect(page.getByRole('heading', { name: '运营报表' })).toBeVisible()
 
+    await page.getByRole('menuitem', { name: '系统管理' }).click()
     await page.getByRole('menuitem', { name: '系统状态' }).click()
     await expect(page).toHaveURL(/\/console\/dashboard$/)
     await expect(page.getByRole('heading', { name: '系统状态' })).toBeVisible()

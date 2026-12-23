@@ -188,6 +188,58 @@ func TestReportBucketsRebuildAndDirtyLifecycle(t *testing.T) {
 	}
 }
 
+func TestReportDirtyMarkerStartsDirtyRevision(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	domain := fmt.Sprintf("rd%d.example.com", time.Now().UnixNano()%1_000_000_000)
+	ensureTestDomain(t, st, domain)
+	node := "rd-" + domain
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		cleanupReportTest(t, st, cleanupCtx, domain, node)
+	})
+
+	bucket := timebase.StartOfHour(timebase.Now())
+	upsert := func(callID string) {
+		t.Helper()
+		if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+			Call: cdr.CallRecord{
+				Node: node, CallID: callID, Domain: domain, Direction: "inbound",
+				State: "ended", StartedAt: bucket.Add(time.Minute),
+				HangupAt: bucket.Add(2 * time.Minute),
+			},
+			Final: true,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func() model.ReportBucket {
+		t.Helper()
+		var row model.ReportBucket
+		if err := st.GORM().WithContext(ctx).
+			Where("kind = ? AND domain = ? AND bucket_start = ?", model.ReportKindCalls, domain, bucket).
+			First(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+
+	upsert("rd-1")
+	row := load()
+	if row.Status != reportBucketDirty || row.Revision != 1 || row.BuiltRevision != 0 {
+		t.Fatalf("first fact marker = status:%s revision:%d built:%d, want dirty/1/0",
+			row.Status, row.Revision, row.BuiltRevision)
+	}
+	upsert("rd-2")
+	row = load()
+	if row.Status != reportBucketDirty || row.Revision != 2 || row.BuiltRevision != 0 {
+		t.Fatalf("second fact marker = status:%s revision:%d built:%d, want dirty/2/0",
+			row.Status, row.Revision, row.BuiltRevision)
+	}
+}
+
 func TestReportBucketRollupExcludesOpenFacts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
