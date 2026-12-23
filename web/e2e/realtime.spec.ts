@@ -29,16 +29,16 @@ test.describe('实时事件与运营总览', () => {
       )
 
     // 快照：1 个可用坐席、1 路等待、1 路活跃通话、1 个活跃监听。
-    const onlineCard = page.locator('.el-card', { hasText: '坐席在线' })
+    const onlineCard = page.locator('.kpi', { hasText: '坐席在线' })
     await expect(onlineCard.getByText('1 / 1')).toBeVisible()
-    const availableCard = page.locator('.el-card', { hasText: '可用坐席' })
-    await expect(availableCard.locator('.stat-card__value')).toHaveText('1')
-    const waitingCard = page.locator('.el-card', { hasText: '排队等待' })
-    await expect(waitingCard.locator('.stat-card__value')).toHaveText('1')
-    const activeCallCard = page.locator('.el-card', { hasText: '活跃通话' })
-    await expect(activeCallCard.locator('.stat-card__value')).toHaveText('1')
+    const availableCard = page.locator('.kpi', { hasText: '可用坐席' })
+    await expect(availableCard.locator('.kpi__value')).toHaveText('1')
+    const waitingCard = page.locator('.kpi', { hasText: '排队等待' })
+    await expect(waitingCard.locator('.kpi__value')).toHaveText('1')
+    const activeCallCard = page.locator('.kpi', { hasText: '活跃通话' })
+    await expect(activeCallCard.locator('.kpi__value')).toHaveText('1')
     await expect(page.getByText('13800000001')).toBeVisible()
-    await expect(page.getByText('共 1 路等待')).toBeVisible()
+    await expect(page.getByText('排队等待（1）')).toBeVisible()
 
     // 坐席状态增量：变为暂停。
     backend.pushDelta('agent', [
@@ -49,7 +49,7 @@ test.describe('实时事件与运营总览', () => {
         revision: 2,
       }),
     ])
-    await expect(availableCard.locator('.stat-card__value')).toHaveText('0')
+    await expect(availableCard.locator('.kpi__value')).toHaveText('0')
     await expect(availableCard.getByText('暂停 1')).toBeVisible()
 
     // 有 assignment 的坐席保持 acd_state=available，但不算可接单/可用。
@@ -65,19 +65,19 @@ test.describe('实时事件与运营总览', () => {
         revision: 3,
       }),
     ])
-    await expect(availableCard.locator('.stat-card__value')).toHaveText('0')
+    await expect(availableCard.locator('.kpi__value')).toHaveText('0')
     await expect(availableCard.getByText('占用 1')).toBeVisible()
 
     // 排队增量：新增一路等待，计数变 2。
     backend.pushDelta('waiting', [makeWaitingCall({ call_id: 'call-waiting-2', caller: '13800000002' })])
     await expect(page.getByText('13800000002')).toBeVisible()
-    await expect(page.getByText('共 2 路等待')).toBeVisible()
+    await expect(page.getByText('排队等待（2）')).toBeVisible()
 
     // 过期 revision 的增量（revision=1 <= 已应用 revision）必须被忽略。
     backend.pushDelta('waiting', [], ['call-waiting-2'], 1)
     await page.waitForTimeout(300)
     await expect(page.getByText('13800000002')).toBeVisible()
-    await expect(page.getByText('共 2 路等待')).toBeVisible()
+    await expect(page.getByText('排队等待（2）')).toBeVisible()
 
     // 实时 call.* 事件流。
     backend.pushEvent('call.assigned', {
@@ -123,9 +123,9 @@ test.describe('实时事件与运营总览', () => {
       .poll(() => backend.wsSubscriptions.filter((item) => item.id === 'agents-live').length)
       .toBeGreaterThanOrEqual(2)
 
-    const availableCard = page.locator('.el-card', { hasText: '可用坐席' })
+    const availableCard = page.locator('.kpi', { hasText: '可用坐席' })
     await expect(availableCard.getByText('暂停 1')).toBeVisible()
-    const onlineCard = page.locator('.el-card', { hasText: '坐席在线' })
+    const onlineCard = page.locator('.kpi', { hasText: '坐席在线' })
     await expect(onlineCard.getByText('2 / 2')).toBeVisible()
   })
 
@@ -186,10 +186,10 @@ test.describe('实时事件与运营总览', () => {
     await page.goto('/console/wallboard')
     await expect(page.getByRole('heading', { name: '监控大屏' })).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
-    const readyKpi = page.locator('.wb-kpi', { hasText: '空闲可接单' })
-    await expect(readyKpi.locator('strong')).toHaveText('1')
-    const busyKpi = page.locator('.wb-kpi', { hasText: '通话/占用' })
-    await expect(busyKpi.locator('strong')).toHaveText('1')
+    const readyHero = page.locator('.wb-hero', { hasText: '可用坐席' })
+    await expect(readyHero.locator('.wb-hero__value')).toHaveText('1')
+    const busyKpi = page.locator('.wb-kpi', { hasText: '坐席构成' })
+    await expect(busyKpi).toContainText('占用 1')
 
     backend.intercept = (req) => {
       if (req.method === 'POST' && req.path === '/events/tickets') {
@@ -210,7 +210,7 @@ test.describe('实时事件与运营总览', () => {
     ]
     await backend.dropConnections()
     await expect(page.getByText('客服小张')).toBeVisible({ timeout: 7_000 })
-    await expect(busyKpi.locator('strong')).toHaveText('0')
+    await expect(busyKpi).toContainText('占用 0')
   })
 
   test('通话列表使用 WS 活跃通话快照，监听页展示会话', async ({ page }) => {

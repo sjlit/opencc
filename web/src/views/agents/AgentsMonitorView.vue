@@ -3,13 +3,16 @@ defineOptions({ name: 'agents' })
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, View } from '@element-plus/icons-vue'
+import { CircleCheck, Clock, Connection, Refresh, User, View } from '@element-plus/icons-vue'
 
 import { listAgents, logoutAgent, resumeAgent } from '@/apis/agents'
 import { listDeviceOptions, listQueueOptions } from '@/apis/options'
 import type { AgentState, DeviceOptionItem, QueueOptionItem } from '@/apis/types'
+import AgentTile from '@/components/AgentTile.vue'
+import KpiCard from '@/components/KpiCard.vue'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
-import StatCard from '@/components/StatCard.vue'
+import { useMetricTrend } from '@/composables/useMetricTrend'
+import { toAgentTileData } from '@/utils/agentTileData'
 import TablePagination from '@/components/TablePagination.vue'
 import RowActionButton from '@/components/RowActionButton.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -103,6 +106,23 @@ const summary = computed(() => {
   }
   return { total: agents.value.length, online, available, paused, wrapUp }
 })
+
+const viewMode = ref<'table' | 'tiles'>('table')
+
+const trendPoints = useMetricTrend(
+  () => ({
+    waiting: 0,
+    activeCalls: agents.value.filter((agent) => agentIsBusy(agent)).length,
+    available: summary.value.available,
+  }),
+  now,
+)
+const availableSpark = computed(() => trendPoints.value.map((point) => point.available))
+const availableDelta = computed(() => {
+  const values = availableSpark.value
+  return values.length > 1 ? values[values.length - 1] - values[0] : undefined
+})
+const busyCount = computed(() => agents.value.filter((agent) => agentIsBusy(agent)).length)
 
 const filteredAgents = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -321,20 +341,47 @@ onBeforeUnmount(() => {
       class="section"
     />
 
-    <el-row :gutter="16" class="section">
-      <el-col :xs="12" :sm="6">
-        <StatCard label="全部坐席" :value="summary.total" />
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <StatCard label="已登录" :value="summary.online" />
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <StatCard label="可用" :value="summary.available" tone="available" />
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <StatCard label="暂停 / 话后" :value="`${summary.paused} / ${summary.wrapUp}`" />
-      </el-col>
-    </el-row>
+    <div class="kpi-grid section">
+      <KpiCard
+        label="全部坐席"
+        :value="summary.total"
+        unit="人"
+        tone="primary"
+        :metrics="[{ label: '未登录', value: summary.total - summary.online }]"
+      >
+        <template #icon><el-icon><User /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="已登录"
+        :value="summary.online"
+        unit="人"
+        tone="primary"
+        :metrics="[
+          { label: '暂停', value: summary.paused, tone: 'warning' },
+          { label: '话后', value: summary.wrapUp, tone: 'violet' },
+        ]"
+      >
+        <template #icon><el-icon><Connection /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="可用"
+        :value="summary.available"
+        unit="人"
+        tone="success"
+        :delta-value="availableDelta"
+        delta-good-when="up"
+        :metrics="[
+          { label: '暂停', value: summary.paused, tone: 'warning' },
+          { label: '话后', value: summary.wrapUp, tone: 'violet' },
+          { label: '占用', value: busyCount, tone: 'primary' },
+        ]"
+      >
+        <template #icon><el-icon><CircleCheck /></el-icon></template>
+      </KpiCard>
+      <KpiCard label="暂停 / 话后" :value="`${summary.paused} / ${summary.wrapUp}`" sub="暂停原因与话后冷却中人数" tone="warning">
+        <template #icon><el-icon><Clock /></el-icon></template>
+      </KpiCard>
+    </div>
 
     <el-card shadow="never">
       <div class="filters">
@@ -366,10 +413,26 @@ onBeforeUnmount(() => {
           <el-option label="未注册" value="unregistered" />
         </el-select></label>
         <el-button @click="resetFilters">重置</el-button>
+        <el-segmented
+          v-model="viewMode"
+          :options="[
+            { label: '列表', value: 'table' },
+            { label: '瓷砖', value: 'tiles' },
+          ]"
+          aria-label="坐席视图"
+        />
         <span class="muted filter-count">共 {{ filteredAgents.length }} 条</span>
       </div>
 
-      <el-table border :data="pagedAgents" v-loading="loading" empty-text="暂无坐席数据">
+      <div v-if="viewMode === 'tiles'" class="tile-grid" v-loading="loading">
+        <AgentTile
+          v-for="agent in pagedAgents"
+          :key="agent.user_id"
+          :agent="toAgentTileData(agent, now)"
+        />
+        <el-empty v-if="pagedAgents.length === 0" description="暂无坐席数据" :image-size="56" />
+      </div>
+      <el-table v-else border :data="pagedAgents" v-loading="loading" empty-text="暂无坐席数据">
         <el-table-column label="坐席" min-width="170" fixed="left">
           <template #default="{ row }">
             <div class="agent-name">{{ agentName(row) }}</div>
@@ -619,6 +682,18 @@ onBeforeUnmount(() => {
 
 .filter-count {
   margin-left: auto;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--oc-space-4);
+}
+
+.tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--oc-space-3);
 }
 
 .muted {

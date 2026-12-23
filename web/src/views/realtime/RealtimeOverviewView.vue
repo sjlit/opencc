@@ -2,7 +2,7 @@
 defineOptions({ name: 'realtime' })
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Refresh } from '@element-plus/icons-vue'
+import { Clock, Microphone, PhoneFilled, Refresh, User } from '@element-plus/icons-vue'
 
 import { listAgents } from '@/apis/agents'
 import { listCalls } from '@/apis/calls'
@@ -23,17 +23,27 @@ import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import type { CallEventEntry } from '@/realtime/reducers'
 import { useRealtimeStore } from '@/stores/realtime'
+import KpiCard, { type KpiMetric } from '@/components/KpiCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import StatCard from '@/components/StatCard.vue'
+import QueueHealthCard, { type QueueHealthData } from '@/components/QueueHealthCard.vue'
+import ReportChart from '@/components/ReportChart.vue'
+import StatusTag from '@/components/StatusTag.vue'
+import WaitProgress from '@/components/WaitProgress.vue'
+import { useMetricTrend } from '@/composables/useMetricTrend'
+import { useThemeStore } from '@/stores/theme'
+import { getChartPalette } from '@/utils/chartTheme'
+import { buildTrendOption } from '@/utils/metricTrendChart'
+import type { StatusTone } from '@/utils/status'
+import { getWaitTone } from '@/utils/waitTone'
 import { describeError } from '@/utils/errors'
 import {
-  formatDateTime,
   formatDuration,
   formatTime,
   secondsSince,
   secondsUntil,
 } from '@/utils/format'
 import {
+  agentIsBusy,
   agentIsReady,
   callEndReasonLabel,
   directionLabel,
@@ -43,6 +53,7 @@ import { mergeQueueStates } from '@/utils/queueStates'
 
 const router = useRouter()
 const realtime = useRealtimeStore()
+const theme = useThemeStore()
 const now = useNow(1000)
 
 const loading = ref(false)
@@ -134,12 +145,160 @@ const longestWaitingSeconds = computed(() => {
   return Math.max(0, ...Object.values(queueStates.value).map((s) => s.longest_wait_seconds))
 })
 
+const trendPoints = useMetricTrend(
+  () => ({
+    waiting: waitingCount.value,
+    activeCalls: activeCallTotal.value ?? 0,
+    available: summary.value.available,
+  }),
+  now,
+)
+const waitingSpark = computed(() => trendPoints.value.map((point) => point.waiting))
+const activeSpark = computed(() => trendPoints.value.map((point) => point.activeCalls))
+const availableSpark = computed(() => trendPoints.value.map((point) => point.available))
+
+function sparkDelta(values: number[]): number | undefined {
+  return values.length > 1 ? values[values.length - 1] - values[0] : undefined
+}
+const availableDelta = computed(() => sparkDelta(availableSpark.value))
+const waitingDelta = computed(() => sparkDelta(waitingSpark.value))
+const activeDelta = computed(() => sparkDelta(activeSpark.value))
+
+const waitingQueueMetrics = computed<KpiMetric[]>(() => {
+  const counts = new Map<string, number>()
+  for (const call of waitingCalls.value) {
+    counts.set(call.queue_name, (counts.get(call.queue_name) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .map(([name, count]) => ({ label: name, value: count, tone: 'warning' as const }))
+})
+
+const monitorModeMetrics = computed<KpiMetric[] | undefined>(() => {
+  if (!liveMonitorsActive.value) return undefined
+  const active = realtime.monitorList.filter((item) =>
+    ['starting', 'originating', 'active', 'ending'].includes(item.state),
+  )
+  const byMode = (mode: string) => active.filter((item) => item.mode === mode).length
+  return [
+    { label: '监听', value: byMode('listen'), tone: 'primary' },
+    { label: '耳语', value: byMode('whisper'), tone: 'warning' },
+    { label: '强插', value: byMode('barge'), tone: 'danger' },
+  ]
+})
+
+const waitingSorted = computed(() =>
+  [...waitingCalls.value].sort((a, b) => a.enqueued_at.localeCompare(b.enqueued_at)),
+)
+
+const alertText = computed(() => {
+  const dangerCall = waitingCalls.value.find(
+    (call) =>
+      getWaitTone(secondsSince(call.enqueued_at, now.value), call.max_wait_seconds) === 'danger',
+  )
+  return dangerCall
+    ? `${dangerCall.queue_name} 队列有电话等待已超过上限 80%（${dangerCall.caller || '-'}，已等待 ${formatDuration(secondsSince(dangerCall.enqueued_at, now.value))}），请关注可用坐席。`
+    : ''
+})
+
+const flashWaitingIds = ref<Record<string, boolean>>({})
+let prevWaitingIds: Set<string> | null = null
+watch(
+  () => waitingCalls.value.map((call) => call.call_id),
+  (ids) => {
+    const next = new Set(ids)
+    if (prevWaitingIds) {
+      for (const id of next) {
+        if (prevWaitingIds.has(id)) continue
+        flashWaitingIds.value = { ...flashWaitingIds.value, [id]: true }
+        window.setTimeout(() => {
+          flashWaitingIds.value = { ...flashWaitingIds.value, [id]: false }
+        }, 1400)
+      }
+    }
+    prevWaitingIds = next
+  },
+)
+
 const queueRows = computed(() =>
   queues.value.map((definition) => ({
     definition,
     state: queueStates.value[definition.name] ?? null,
   })),
 )
+
+const queueHealthRows = computed<QueueHealthData[]>(() =>
+  queueRows.value.map(({ definition, state }) => {
+    const queueWaiting = waitingCalls.value.filter((call) => call.queue_name === definition.name)
+    const enabledMembers = (definition.members ?? []).filter((member) => member.enabled).length
+    return {
+      name: definition.name,
+      strategyLabel: queueStrategyLabel(definition.strategy),
+      enabled: definition.enabled,
+      waiting: state?.waiting_calls ?? queueWaiting.length,
+      longestWaitSeconds:
+        state?.longest_wait_seconds ??
+        queueWaiting.reduce(
+          (max, call) => Math.max(max, secondsSince(call.enqueued_at, now.value)),
+          0,
+        ),
+      maxWaitSeconds: queueWaiting[0]?.max_wait_seconds ?? 0,
+      available: state?.agents.available ?? 0,
+      busy: state?.agents.busy ?? 0,
+      paused: state?.agents.paused ?? 0,
+      wrapUp: state?.agents.wrap_up ?? 0,
+      loggedOut: state?.agents.logged_out ?? 0,
+      notReady: state?.agents.not_ready ?? 0,
+      total: state?.agents.total ?? enabledMembers,
+      answered: state?.stats.answered ?? 0,
+      abandoned: state?.stats.abandoned ?? 0,
+      statsLabel: '运行时累计',
+    }
+  }),
+)
+
+const palette = computed(() => getChartPalette(theme.resolved))
+
+const donutOption = computed(() => {
+  const p = palette.value
+  const count = (fn: (agent: AgentState) => boolean) => agents.value.filter(fn).length
+  const loggedOut = count((a) => a.acd_state === 'logged_out')
+  const busy = count((a) => agentIsBusy(a))
+  const paused = count((a) => a.acd_state === 'paused' && !a.assignment)
+  const wrapUp = count((a) => a.acd_state === 'wrap_up' && !a.assignment)
+  const ready = count((a) => agentIsReady(a, now.value))
+  const other = Math.max(0, agents.value.length - loggedOut - busy - paused - wrapUp - ready)
+  const slice = (label: string, value: number, color: string) => ({
+    name: label,
+    value,
+    itemStyle: { color },
+  })
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}：{c} 人（{d}%）' },
+    legend: { bottom: 0, left: 'center' },
+    series: [
+      {
+        type: 'pie',
+        radius: ['56%', '78%'],
+        center: ['50%', '44%'],
+        avoidLabelOverlap: true,
+        label: { show: false },
+        emphasis: { label: { show: true, fontSize: 14, fontWeight: 600 } },
+        data: [
+          slice('可用', ready, p.success),
+          slice('占用', busy, p.primary),
+          slice('暂停', paused, p.warning),
+          slice('话后处理', wrapUp, p.violet),
+          slice('其他', other, p.muted),
+          slice('未登录', loggedOut, p.border),
+        ],
+      },
+    ],
+  }
+})
+
+const trendOption = computed(() => buildTrendOption(palette.value, trendPoints.value))
 
 const recentEvents = computed(() => realtime.callEvents.slice(0, 15))
 
@@ -149,18 +308,14 @@ const EVENT_LABELS: Record<string, string> = {
   'call.hungup': '坐席挂断',
 }
 
-const EVENT_TAG_TYPES: Record<string, 'warning' | 'primary' | 'info'> = {
-  'call.assigned': 'warning',
-  'call.answered': 'primary',
-  'call.hungup': 'info',
-}
-
 function eventLabel(type: string): string {
   return EVENT_LABELS[type] ?? type
 }
 
-function eventTagType(type: string): 'warning' | 'primary' | 'info' {
-  return EVENT_TAG_TYPES[type] ?? 'info'
+function eventTone(type: string): StatusTone {
+  if (type === 'call.assigned') return 'ringing'
+  if (type === 'call.answered') return 'success'
+  return 'info'
 }
 
 function eventSummary(entry: CallEventEntry): string {
@@ -407,253 +562,364 @@ onBeforeUnmount(() => {
       class="section"
     />
 
-    <el-row :gutter="16" class="section">
-      <el-col :xs="12" :sm="12" :lg="6" :xl="4">
-        <StatCard label="坐席在线" :value="`${summary.online} / ${summary.total}`" sub="已登录 / 全部坐席" />
-      </el-col>
-      <el-col :xs="12" :sm="12" :lg="6" :xl="4">
-        <StatCard label="可用坐席" :value="summary.available" :sub="`暂停 ${summary.paused} · 话后 ${summary.wrapUp} · 占用 ${summary.busy}`" />
-      </el-col>
-      <el-col :xs="12" :sm="12" :lg="6" :xl="5">
-        <StatCard label="排队等待" :value="waitingCount" :sub="`最长等待 ${formatDuration(longestWaitingSeconds)}`" />
-      </el-col>
-      <el-col :xs="12" :sm="12" :lg="6" :xl="5">
-        <StatCard label="活跃通话" :value="activeCallTotal ?? '-'" :sub="countsError ? '统计数据刷新失败，显示上次值' : '当前 Call Actor 快照数'" />
-      </el-col>
-      <el-col :xs="12" :sm="12" :lg="6" :xl="6">
-        <StatCard label="活跃监听" :value="activeMonitorCount ?? '-'" :sub="countsError ? '统计数据刷新失败，显示上次值' : '监听 / 耳语 / 强插会话'" />
-      </el-col>
-    </el-row>
+    <el-alert
+      v-if="alertText"
+      :title="alertText"
+      type="error"
+      show-icon
+      :closable="false"
+      class="section"
+    />
+
+    <div class="kpi-grid section">
+      <KpiCard
+        label="坐席在线"
+        :value="`${summary.online} / ${summary.total}`"
+        unit="已登录 / 全部"
+        tone="primary"
+        :bar-pct="summary.total > 0 ? (summary.online / summary.total) * 100 : 0"
+        :metrics="[{ label: '未登录', value: summary.total - summary.online }]"
+      >
+        <template #icon><el-icon><User /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="可用坐席"
+        :value="summary.available"
+        unit="人"
+        tone="success"
+        :delta-value="availableDelta"
+        delta-good-when="up"
+        :metrics="[
+          { label: '暂停', value: summary.paused, tone: 'warning' },
+          { label: '话后', value: summary.wrapUp, tone: 'violet' },
+          { label: '占用', value: summary.busy, tone: 'primary' },
+        ]"
+      >
+        <template #icon><el-icon><PhoneFilled /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="排队等待"
+        :value="waitingCount"
+        unit="路"
+        :tone="alertText ? 'danger' : 'warning'"
+        :alert="Boolean(alertText)"
+        :delta-value="waitingDelta"
+        delta-good-when="down"
+        :metrics="[
+          { label: '最长等待', value: formatDuration(longestWaitingSeconds) },
+          ...waitingQueueMetrics,
+        ]"
+      >
+        <template #icon><el-icon><Clock /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="活跃通话"
+        :value="activeCallTotal ?? '-'"
+        :sub="countsError ? '统计数据刷新失败，显示上次值' : '当前 Call Actor 快照数'"
+        tone="primary"
+        :delta-value="activeDelta"
+        delta-tone="neutral"
+        :spark="activeSpark"
+      >
+        <template #icon><el-icon><PhoneFilled /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="活跃监听"
+        :value="activeMonitorCount ?? '-'"
+        unit="个"
+        :sub="countsError ? '统计数据刷新失败，显示上次值' : undefined"
+        tone="violet"
+        :metrics="monitorModeMetrics"
+      >
+        <template #icon><el-icon><Microphone /></el-icon></template>
+      </KpiCard>
+    </div>
+
+    <div class="bento section">
+      <el-card shadow="never" class="bento__cell bento__cell--7">
+        <template #header>
+          <div class="card-header">
+            <span>队列健康</span>
+            <span class="muted">分段条 = 坐席状态构成 · 队列统计每 3 秒刷新</span>
+          </div>
+        </template>
+        <div v-if="queueHealthRows.length > 0" class="queue-grid">
+          <QueueHealthCard v-for="queue in queueHealthRows" :key="queue.name" :queue="queue" />
+        </div>
+        <el-empty v-else description="暂无队列" :image-size="56" />
+      </el-card>
+
+      <el-card shadow="never" class="bento__cell bento__cell--5">
+        <template #header>
+          <div class="card-header">
+            <span>坐席状态分布</span>
+            <span class="muted">共 {{ summary.total }} 人</span>
+          </div>
+        </template>
+        <ReportChart :option="donutOption" :height="224" />
+      </el-card>
+    </div>
+
+    <div class="bento section">
+      <el-card shadow="never" class="bento__cell bento__cell--7">
+        <template #header>
+          <div class="card-header">
+            <span>排队等待（{{ waitingSorted.length }}）</span>
+            <span class="muted">按等待时长降序 · 进度条为等待上限占比</span>
+          </div>
+        </template>
+        <TransitionGroup name="waiting-row" tag="div" class="waiting-list">
+          <div
+            v-for="(call, index) in waitingSorted"
+            :key="call.call_id"
+            class="waiting-row"
+            :class="{
+              'is-flash': flashWaitingIds[call.call_id],
+              clickable: Boolean(call.node),
+            }"
+            @click="openCall(call.node, call.call_id)"
+          >
+            <span class="waiting-row__pos num">#{{ index + 1 }}</span>
+            <div class="waiting-row__main">
+              <div class="waiting-row__caller">
+                {{ call.caller || '-' }} <span class="muted">→ {{ call.callee || '-' }}</span>
+                <el-tag size="small" type="warning" effect="plain">{{ call.queue_name }}</el-tag>
+                <span class="muted small">{{ directionLabel(call.direction) }}</span>
+              </div>
+              <WaitProgress
+                :elapsed-seconds="secondsSince(call.enqueued_at, now)"
+                :max-wait-seconds="call.max_wait_seconds"
+                show-exceeded-label
+                class="waiting-row__progress"
+              />
+            </div>
+            <div class="waiting-row__time">
+              <span class="num waiting-row__elapsed">
+                {{ formatDuration(secondsSince(call.enqueued_at, now)) }}
+              </span>
+              <span class="muted small">
+                <template v-if="call.max_wait_seconds > 0">
+                  上限 {{ formatDuration(call.max_wait_seconds) }} · 剩余
+                  {{ formatDuration(waitingRemaining(call)) }}
+                </template>
+                <template v-else>不限时</template>
+              </span>
+            </div>
+          </div>
+        </TransitionGroup>
+        <el-empty v-if="waitingSorted.length === 0" description="当前没有等待中的来电" :image-size="56" />
+      </el-card>
+
+      <el-card shadow="never" class="bento__cell bento__cell--5">
+        <template #header>
+          <div class="card-header">
+            <span>最近通话事件</span>
+            <span class="muted">call.* 实时推送</span>
+          </div>
+        </template>
+        <div class="timeline">
+          <TransitionGroup name="event-row" tag="div">
+            <div v-for="entry in recentEvents" :key="entry.id" class="timeline__item">
+              <span class="timeline__dot" :class="`tone-${eventTone(entry.type)}`" />
+              <div
+                class="timeline__body"
+                :class="{ clickable: Boolean(eventCallMeta(entry).node && eventCallMeta(entry).callId) }"
+                @click="openCall(eventCallMeta(entry).node, eventCallMeta(entry).callId)"
+              >
+                <div class="timeline__head">
+                  <StatusTag :tone="eventTone(entry.type)" :label="eventLabel(entry.type)" />
+                  <span class="muted small num">{{ formatTime(entry.ts) }}</span>
+                </div>
+                <div class="timeline__summary">{{ eventSummary(entry) }}</div>
+                <div class="muted small">
+                  {{ eventCallMeta(entry).caller || '-' }} → {{ eventCallMeta(entry).callee || '-' }}
+                  <template v-if="eventCallMeta(entry).node">
+                    · 节点 {{ eventCallMeta(entry).node }}
+                  </template>
+                </div>
+              </div>
+            </div>
+          </TransitionGroup>
+          <div v-if="recentEvents.length === 0" class="muted timeline__empty">
+            暂无通话事件。坐席分配、应答和挂断会实时出现在这里。
+          </div>
+        </div>
+      </el-card>
+    </div>
 
     <el-card shadow="never" class="section">
       <template #header>
         <div class="card-header">
-          <span>队列实时状态</span>
-          <span class="muted">每 3 秒刷新队列统计；等待电话实时推送，断线自动轮询</span>
+          <span>实时趋势（最近 60 秒）</span>
+          <span class="muted">前端每秒采样快照 · 刷新后重新积累</span>
         </div>
       </template>
-      <el-table border :data="queueRows" v-loading="loading" empty-text="暂无队列">
-        <el-table-column label="队列" min-width="170">
-          <template #default="{ row }">
-            <div class="ellipsis" :title="row.definition.name">{{ row.definition.name }}</div>
-            <div class="muted small">
-              {{ queueStrategyLabel(row.definition.strategy) }}
-              <el-tag v-if="!row.definition.enabled" size="small" type="info">已禁用</el-tag>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="等待人数" width="110">
-          <template #default="{ row }">
-            <span class="value-strong">{{ row.state?.waiting_calls ?? '-' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="最长等待" width="110">
-          <template #default="{ row }">
-            {{ row.state ? formatDuration(row.state.longest_wait_seconds) : '-' }}
-          </template>
-        </el-table-column>
-        <el-table-column label="坐席可用 / 总数" width="140">
-          <template #default="{ row }">
-            <template v-if="row.state">
-              {{ row.state.agents.available }} / {{ row.state.agents.total }}
-            </template>
-            <template v-else>-</template>
-          </template>
-        </el-table-column>
-        <el-table-column label="暂停 / 话后" width="120">
-          <template #default="{ row }">
-            <template v-if="row.state">
-              {{ row.state.agents.paused }} / {{ row.state.agents.wrap_up }}
-            </template>
-            <template v-else>-</template>
-          </template>
-        </el-table-column>
-        <el-table-column label="已分配" width="90">
-          <template #default="{ row }">{{ row.state?.assigned_agents ?? '-' }}</template>
-        </el-table-column>
-        <el-table-column label="累计（接听 / 放弃 / 超时 / 溢出）" min-width="230">
-          <template #default="{ row }">
-            <template v-if="row.state">
-              {{ row.state.stats.answered }} / {{ row.state.stats.abandoned }} /
-              {{ row.state.stats.timeout }} / {{ row.state.stats.overflow }}
-            </template>
-            <template v-else>-</template>
-          </template>
-        </el-table-column>
-      </el-table>
+      <ReportChart :option="trendOption" :height="230" />
     </el-card>
 
-    <el-row :gutter="16">
-      <el-col :xs="24" :lg="15">
-        <el-card shadow="never" class="section">
-          <template #header>
-            <div class="card-header">
-              <span>排队等待</span>
-              <span class="muted">共 {{ waitingCalls.length }} 路等待</span>
-            </div>
-          </template>
-          <el-table border :data="waitingCalls" empty-text="当前没有等待中的来电" max-height="360">
-            <el-table-column label="队列" min-width="130">
-              <template #default="{ row }">
-                <el-tag size="small" type="warning">{{ row.queue_name }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="主叫 / 被叫" min-width="160">
-              <template #default="{ row }">
-                <div>{{ row.caller || '-' }}</div>
-                <div class="muted small">→ {{ row.callee || '-' }} · {{ directionLabel(row.direction) }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="已等待" width="120">
-              <template #default="{ row }">
-                <span class="value-strong">{{ formatDuration(secondsSince(row.enqueued_at, now)) }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="最大等待" width="130">
-              <template #default="{ row }">
-                <template v-if="row.max_wait_seconds > 0">
-                  <div>{{ formatDuration(row.max_wait_seconds) }}</div>
-                  <div class="muted small">剩余 {{ formatDuration(waitingRemaining(row)) }}</div>
-                </template>
-                <span v-else class="muted">不限</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="入队时间" width="160">
-              <template #default="{ row }">{{ formatDateTime(row.enqueued_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
-              <template #default="{ row }">
-                <el-button
-                  link
-                  type="primary"
-                  :disabled="!row.node"
-                  @click="openCall(row.node, row.call_id)"
-                >
-                  通话
-                </el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="9">
-        <el-card shadow="never" class="section">
-          <template #header>
-            <div class="card-header">
-              <span>最近通话事件</span>
-              <span class="muted">call.* 实时推送</span>
-            </div>
-          </template>
-          <div v-if="recentEvents.length === 0" class="empty-events">
-            暂无通话事件。坐席分配、应答和挂断会实时出现在这里。
-          </div>
-          <div v-else class="event-list">
-            <div
-              v-for="entry in recentEvents"
-              :key="entry.id"
-              class="event-item"
-              :class="{ clickable: Boolean(eventCallMeta(entry).node && eventCallMeta(entry).callId) }"
-              @click="openCall(eventCallMeta(entry).node, eventCallMeta(entry).callId)"
-            >
-              <div class="event-head">
-                <el-tag size="small" :type="eventTagType(entry.type)">
-                  {{ eventLabel(entry.type) }}
-                </el-tag>
-                <span class="muted small">{{ formatTime(entry.ts) }}</span>
-              </div>
-              <div class="event-summary">{{ eventSummary(entry) }}</div>
-              <div class="muted small">
-                {{ eventCallMeta(entry).caller || '-' }} → {{ eventCallMeta(entry).callee || '-' }}
-                <template v-if="eventCallMeta(entry).node">
-                  · 节点 {{ eventCallMeta(entry).node }}
-                </template>
-              </div>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
   </div>
 </template>
 
 <style scoped>
 .section {
-  margin-bottom: 16px;
+  margin-bottom: var(--oc-space-4);
 }
-
-
-
-
-
+.muted {
+  color: var(--oc-text-3);
+  font-size: var(--oc-fs-xs);
+}
+.small {
+  font-size: var(--oc-fs-xs);
+}
 .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--oc-space-3);
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--oc-space-4);
+}
+.bento {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: var(--oc-space-4);
+  align-items: start;
+}
+.bento__cell--7 { grid-column: span 7; }
+.bento__cell--5 { grid-column: span 5; }
+@media (max-width: 1200px) {
+  .bento__cell--7, .bento__cell--5 { grid-column: 1 / -1; }
+}
+.queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--oc-space-3);
 }
 
-.muted {
-  color: var(--oc-text-3);
-  font-size: 12px;
-}
-
-.small {
-  font-size: 12px;
-}
-
-.value-strong {
-  font-weight: 600;
-}
-
-.ellipsis {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.empty-events {
-  padding: 24px 8px;
-  color: var(--oc-text-3);
-  text-align: center;
-  font-size: 13px;
-}
-
-.event-list {
+/* 等待列表 */
+.waiting-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  max-height: 360px;
+  gap: 8px;
+  max-height: 420px;
   overflow: auto;
+  padding-right: 2px;
 }
-
-.event-item {
+.waiting-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   padding: 10px 12px;
   border: 1px solid var(--oc-border);
-  border-radius: 6px;
+  border-radius: var(--oc-radius-md);
   background: var(--oc-surface-2);
+  transition: background-color 0.3s ease;
 }
-
-.event-item.clickable {
-  cursor: pointer;
+.waiting-row.clickable, .timeline__body.clickable { cursor: pointer; }
+.waiting-row.is-flash { background: var(--oc-warning-soft); }
+.waiting-row__pos {
+  width: 34px;
+  flex-shrink: 0;
+  font-weight: 650;
+  color: var(--oc-text-3);
+  text-align: center;
 }
-
-.event-item.clickable:hover {
-  border-color: var(--oc-border-strong);
-  background: var(--oc-primary-soft);
+.waiting-row__main { flex: 1; min-width: 0; }
+.waiting-row__caller {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 550;
+  color: var(--oc-text-1);
 }
+.waiting-row__progress { margin-top: 6px; max-width: 420px; }
+.waiting-row__time {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+.waiting-row__elapsed {
+  font-size: var(--oc-fs-lg);
+  font-weight: 650;
+  color: var(--oc-text-1);
+}
+.waiting-row-enter-active, .waiting-row-leave-active { transition: all 0.45s ease; }
+.waiting-row-enter-from { opacity: 0; transform: translateY(-8px); background: var(--oc-warning-soft); }
+.waiting-row-leave-to { opacity: 0; transform: translateX(16px); }
+.waiting-row-move { transition: transform 0.4s ease; }
 
-.event-head {
+/* 事件时间线 */
+.timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 420px;
+  overflow: auto;
+  padding-left: 6px;
+  padding-right: 2px;
+}
+.timeline::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 11px;
+  width: 2px;
+  background: var(--oc-border);
+}
+.timeline__item {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding-left: 2px;
+}
+.timeline__dot {
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  margin-top: 4px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--oc-surface);
+  background: var(--oc-text-3);
+}
+.tone-ringing { background: var(--oc-warning); }
+.tone-success { background: var(--oc-success); }
+.tone-info { background: var(--oc-text-3); }
+.timeline__body {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--oc-radius-md);
+  background: var(--oc-surface-2);
+  border: 1px solid var(--oc-border);
+}
+.timeline__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
-}
-
-.event-summary {
-  font-size: 13px;
-  color: var(--oc-text-1);
+  gap: 8px;
   margin-bottom: 4px;
+}
+.timeline__summary {
+  font-size: var(--oc-fs-sm);
+  color: var(--oc-text-1);
+  margin-bottom: 2px;
   word-break: break-all;
+}
+.timeline__empty { padding: 24px 8px; text-align: center; }
+.event-row-enter-active, .event-row-leave-active { transition: all 0.4s ease; }
+.event-row-enter-from { opacity: 0; transform: translateY(-8px); }
+.event-row-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .waiting-row-enter-active, .waiting-row-leave-active,
+  .event-row-enter-active, .event-row-leave-active,
+  .waiting-row-move { transition: none; }
 }
 </style>

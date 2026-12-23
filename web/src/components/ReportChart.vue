@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
-import { BarChart, LineChart } from 'echarts/charts'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
 import {
   GridComponent,
   LegendComponent,
@@ -12,7 +12,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import { useThemeStore } from '@/stores/theme'
 import { chartThemeOption } from '@/utils/chartTheme'
 
-echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
+echarts.use([BarChart, LineChart, PieChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 echarts.registerTheme('opencc-light', chartThemeOption('light'))
 echarts.registerTheme('opencc-dark', chartThemeOption('dark'))
 
@@ -22,8 +22,10 @@ const props = withDefaults(
   defineProps<{
     option: Record<string, unknown>
     height?: number
+    /** 覆盖全局主题（如恒深色的大屏）；缺省跟随 stores/theme。 */
+    chartTheme?: 'light' | 'dark'
   }>(),
-  { height: 280 },
+  { height: 280, chartTheme: undefined },
 )
 
 const container = ref<HTMLDivElement | null>(null)
@@ -43,7 +45,7 @@ function initChart(): void {
   const el = container.value
   if (!el) return
   chart?.dispose()
-  chart = echarts.init(el, theme.resolved === 'dark' ? 'opencc-dark' : 'opencc-light')
+  chart = echarts.init(el, (props.chartTheme ?? theme.resolved) === 'dark' ? 'opencc-dark' : 'opencc-light')
   render()
 }
 
@@ -70,7 +72,7 @@ watch(
 )
 
 watch(
-  () => theme.resolved,
+  () => [theme.resolved, props.chartTheme] as const,
   () => initChart(),
 )
 

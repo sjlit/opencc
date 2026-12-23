@@ -2,7 +2,7 @@
 defineOptions({ name: 'queues' })
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Refresh } from '@element-plus/icons-vue'
+import { ChatLineRound, Clock, List, PhoneFilled, Refresh } from '@element-plus/icons-vue'
 
 import { listQueueOptions } from '@/apis/options'
 import { getQueueState, listWaitingCalls } from '@/apis/queues'
@@ -11,7 +11,11 @@ import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
+import KpiCard from '@/components/KpiCard.vue'
+import QueueHealthCard, { type QueueHealthData } from '@/components/QueueHealthCard.vue'
 import TablePagination from '@/components/TablePagination.vue'
+import WaitProgress from '@/components/WaitProgress.vue'
+import { useMetricTrend } from '@/composables/useMetricTrend'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration, secondsSince, secondsUntil } from '@/utils/format'
 import { mergeQueueStates } from '@/utils/queueStates'
@@ -50,9 +54,13 @@ const queueRows = computed(() =>
 
 const liveWaiting = computed(() => realtime.waitingInitialized && realtime.connected)
 
+const allWaitingCalls = computed(() =>
+  liveWaiting.value ? realtime.waitingList : restWaiting.value,
+)
+
 const waitingCalls = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  const source = liveWaiting.value ? realtime.waitingList : restWaiting.value
+  const source = allWaitingCalls.value
   return source.filter((call) => {
     if (selectedQueue.value !== 'all' && call.queue_name !== selectedQueue.value) return false
     if (!kw) return true
@@ -61,7 +69,7 @@ const waitingCalls = computed(() => {
       .join(' ')
       .toLowerCase()
     return haystack.includes(kw)
-  })
+  }).sort((a, b) => a.enqueued_at.localeCompare(b.enqueued_at))
 })
 
 const waitingPage = ref(1)
@@ -84,6 +92,65 @@ function setWaitingPageSize(size: number): void {
   waitingPage.value = 1
 }
 
+const queueHealthRows = computed<QueueHealthData[]>(() =>
+  queueRows.value.map(({ definition, state }) => {
+    const queueWaiting = allWaitingCalls.value.filter((call) => call.queue_name === definition.name)
+    const enabledMembers = (definition.members ?? []).filter((member) => member.enabled).length
+    return {
+      name: definition.name,
+      strategyLabel: queueStrategyLabel(definition.strategy),
+      enabled: definition.enabled,
+      waiting: state?.waiting_calls ?? queueWaiting.length,
+      longestWaitSeconds:
+        state?.longest_wait_seconds ??
+        queueWaiting.reduce((max, call) => Math.max(max, waitingElapsed(call)), 0),
+      maxWaitSeconds: queueWaiting[0]?.max_wait_seconds ?? 0,
+      available: state?.agents.available ?? 0,
+      busy: state?.agents.busy ?? 0,
+      paused: state?.agents.paused ?? 0,
+      wrapUp: state?.agents.wrap_up ?? 0,
+      loggedOut: state?.agents.logged_out ?? 0,
+      notReady: state?.agents.not_ready ?? 0,
+      total: state?.agents.total ?? enabledMembers,
+      answered: state?.stats.answered ?? 0,
+      abandoned: state?.stats.abandoned ?? 0,
+      statsLabel: '运行时累计',
+    }
+  }),
+)
+
+const longestWaitingAll = computed(() =>
+  allWaitingCalls.value.reduce((max, call) => Math.max(max, waitingElapsed(call)), 0),
+)
+const availableAgentsTotal = computed(() =>
+  Object.values(queueStates.value).reduce((sum, item) => sum + item.agents.available, 0),
+)
+const trendPoints = useMetricTrend(
+  () => ({
+    waiting: allWaitingCalls.value.length,
+    activeCalls: Object.values(queueStates.value).reduce((sum, item) => sum + item.assigned_agents, 0),
+    available: availableAgentsTotal.value,
+  }),
+  now,
+)
+const waitingSpark = computed(() => trendPoints.value.map((point) => point.waiting))
+const waitingDelta = computed(() => {
+  const values = waitingSpark.value
+  return values.length > 1 ? values[values.length - 1] - values[0] : undefined
+})
+const longestQueueName = computed(() => {
+  let best: string | undefined
+  let bestElapsed = -1
+  for (const call of allWaitingCalls.value) {
+    const elapsed = waitingElapsed(call)
+    if (elapsed > bestElapsed) {
+      bestElapsed = elapsed
+      best = call.queue_name
+    }
+  }
+  return best
+})
+
 const totalWaiting = computed(() => {
   if (liveWaiting.value || restWaitingLoaded.value) {
     const source = liveWaiting.value ? realtime.waitingList : restWaiting.value
@@ -103,11 +170,6 @@ function waitingRemaining(call: QueueWaitingCall): number {
   const deadline = Date.parse(call.enqueued_at) + call.max_wait_seconds * 1000
   if (!Number.isFinite(deadline)) return 0
   return secondsUntil(new Date(deadline).toISOString(), now.value)
-}
-
-function waitingProgress(call: QueueWaitingCall): number {
-  if (!call.max_wait_seconds || call.max_wait_seconds <= 0) return 0
-  return Math.min(100, Math.round((waitingElapsed(call) / call.max_wait_seconds) * 100))
 }
 
 function openCall(node?: string, callId?: string): void {
@@ -227,6 +289,46 @@ onBeforeUnmount(() => {
       class="section"
     />
 
+    <div class="kpi-grid section">
+      <KpiCard
+        label="队列总数"
+        :value="queues.length"
+        unit="个"
+        tone="primary"
+        :metrics="[{ label: '已禁用', value: queues.filter((q) => !q.enabled).length }]"
+      >
+        <template #icon><el-icon><List /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="等待总人数"
+        :value="allWaitingCalls.length"
+        unit="人"
+        tone="warning"
+        :delta-value="waitingDelta"
+        delta-good-when="down"
+        :metrics="[{ label: '最长等待', value: formatDuration(longestWaitingAll) }]"
+      >
+        <template #icon><el-icon><ChatLineRound /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="最长等待"
+        :value="formatDuration(longestWaitingAll)"
+        tone="warning"
+        :metrics="[{ label: '队列', value: longestQueueName ?? '-' }]"
+      >
+        <template #icon><el-icon><Clock /></el-icon></template>
+      </KpiCard>
+      <KpiCard
+        label="可用坐席合计"
+        :value="availableAgentsTotal"
+        unit="人"
+        tone="success"
+        sub="各队列 state 汇总（坐席可属多队列）"
+      >
+        <template #icon><el-icon><PhoneFilled /></el-icon></template>
+      </KpiCard>
+    </div>
+
     <el-card shadow="never" class="section">
       <div class="filters">
         <label class="filter-field"><span class="filter-field__label">队列</span><el-select v-model="selectedQueue" class="filter-select" placeholder="选择队列">
@@ -246,59 +348,18 @@ onBeforeUnmount(() => {
         /></label>
       </div>
 
-      <el-empty v-if="queueRows.length === 0" description="暂无队列定义" :image-size="72" />
+      <el-empty v-if="queueHealthRows.length === 0" description="暂无队列定义" :image-size="72" />
       <el-row v-else :gutter="14">
         <el-col
-          v-for="row in queueRows"
-          :key="row.definition.name"
+          v-for="queue in queueHealthRows"
+          :key="queue.name"
           :xs="24"
           :sm="12"
           :lg="8"
           :xl="6"
           class="queue-col"
         >
-          <div class="queue-card">
-            <div class="queue-card-head">
-              <div class="queue-title-row">
-                <span class="queue-name" :title="row.definition.name">{{ row.definition.name }}</span>
-                <el-tag v-if="!row.definition.enabled" size="small" type="info">已禁用</el-tag>
-              </div>
-              <span class="muted small">{{ queueStrategyLabel(row.definition.strategy) }}</span>
-            </div>
-
-            <template v-if="row.state">
-              <div class="queue-main">
-                <div>
-                  <div class="muted small">等待人数</div>
-                  <div class="queue-number">{{ row.state.waiting_calls }}</div>
-                </div>
-                <div>
-                  <div class="muted small">最长等待</div>
-                  <div class="queue-number queue-number--small">
-                    {{ formatDuration(row.state.longest_wait_seconds) }}
-                  </div>
-                </div>
-                <div>
-                  <div class="muted small">已分配</div>
-                  <div class="queue-number">{{ row.state.assigned_agents }}</div>
-                </div>
-              </div>
-              <div class="queue-agents">
-                <el-tag size="small" type="success">可用 {{ row.state.agents.available }}</el-tag>
-                <el-tag size="small" type="warning">暂停 {{ row.state.agents.paused }}</el-tag>
-                <el-tag size="small" type="primary">话后 {{ row.state.agents.wrap_up }}</el-tag>
-                <el-tag size="small" type="info">占用 {{ row.state.agents.busy }}</el-tag>
-                <el-tag size="small" type="info">未登录 {{ row.state.agents.logged_out }}</el-tag>
-                <el-tag size="small" type="info">总数 {{ row.state.agents.total }}</el-tag>
-              </div>
-              <div class="queue-stats muted small">
-                入队 {{ row.state.stats.enqueued }} · 接听 {{ row.state.stats.answered }} · 放弃
-                {{ row.state.stats.abandoned }} · 超时 {{ row.state.stats.timeout }} · 溢出
-                {{ row.state.stats.overflow }}
-              </div>
-            </template>
-            <div v-else class="muted queue-no-state">暂无实时统计</div>
-          </div>
+          <QueueHealthCard :queue="queue" />
         </el-col>
       </el-row>
     </el-card>
@@ -338,14 +399,14 @@ onBeforeUnmount(() => {
             <div class="value-strong">{{ formatDuration(waitingElapsed(row)) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="最大等待" min-width="190">
+        <el-table-column label="最大等待" min-width="230">
           <template #default="{ row }">
             <template v-if="row.max_wait_seconds > 0">
-              <el-progress
-                :percentage="waitingProgress(row)"
-                :status="waitingRemaining(row) === 0 ? 'exception' : undefined"
-                :stroke-width="8"
-              />
+              <WaitProgress
+                    :elapsed-seconds="waitingElapsed(row)"
+                    :max-wait-seconds="row.max_wait_seconds"
+                    show-exceeded-label
+                  />
               <div class="muted small">
                 上限 {{ formatDuration(row.max_wait_seconds) }} · 剩余
                 {{ formatDuration(waitingRemaining(row)) }}
@@ -390,67 +451,10 @@ onBeforeUnmount(() => {
   margin-bottom: 14px;
 }
 
-.queue-card {
-  height: 100%;
-  padding: 14px;
-  border: 1px solid var(--oc-border);
-  border-radius: 6px;
-  background: var(--oc-surface-2);
-  box-sizing: border-box;
-}
-
-.queue-card-head {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 12px;
-}
-
-.queue-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.queue-name {
-  font-weight: 600;
-  color: var(--oc-text-1);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.queue-main {
-  display: flex;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-
-.queue-number {
-  font-size: 24px;
-  font-weight: 600;
-  margin-top: 2px;
-}
-
-.queue-number--small {
-  font-size: 16px;
-  padding-top: 6px;
-}
-
-.queue-agents {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
-}
-
-.queue-stats {
-  margin-top: 10px;
-  line-height: 1.5;
-}
-
-.queue-no-state {
-  padding: 12px 0;
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--oc-space-4);
 }
 
 .muted {

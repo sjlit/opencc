@@ -160,6 +160,13 @@ const router = createRouter({
           component: () => import('@/views/dashboard/DashboardView.vue'),
           meta: { title: '系统状态', keepAlive: true },
         },
+        {
+          // 监控视觉改造 Demo（mock 数据，不进菜单，确认效果后再推广到正式页面）。
+          path: 'demo/monitor-preview',
+          name: 'monitor-demo',
+          component: () => import('@/views/demo/MonitorDemoView.vue'),
+          meta: { title: '监控改造Demo', roles: ['admin', 'supervisor'] },
+        },
       ],
     },
     {
