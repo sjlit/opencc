@@ -84,6 +84,14 @@ pjsua/SIPp 环境执行并记录结果。
 | 6.4 | 报表导出 CSV | 下载文件名正确、UTF-8 BOM、表头+TOTAL 行、公式型文本被中和；401 时自动刷新重试一次 | |
 | 6.5 | 坐席状态时间线 | 抽屉展示区间；查询范围超过 7 天时自动截取并提示 | |
 | 6.6 | 监控大屏 `/wallboard` | 全屏展示等待/通话/坐席/今日累计；`?queues=sales,support` 过滤生效；只读无副作用 | |
+| 6.7 | 当前未结束小时不进入报表（真实呼叫后立即查询） | 真实通话落入当前小时时，报表仍只显示已关闭整点；响应 `data_until` 为上一整点、`truncated=true`，当前小时数据不出现；CSV 带 `X-Report-Data-Until` | |
+| 6.8 | 真实呼叫写入报表桶（测试库确认） | 真实呼叫结束并 final 后，`report_buckets` 中 `calls/queues/agent_state/agent_activity` 均为 `dirty`、`revision>=1`、`built_revision=0`；`report_answered_calls` 有归因 | |
+| 6.9 | 已关闭小时重建与历史回填 | 测试库中把事实模拟到已关闭小时并清空报表状态后重启：Worker 从最新小时向旧小时重建，`start_at` 向旧方向推进，`data_until` 为最新关闭整点；查询返回对应话务/队列/坐席聚合及 CSV | |
+| 6.10 | 桶 dirty / 重算中 409 | 令某已关闭小时桶变为 `dirty`（或迟到 final 写入）后查询覆盖该小时的报表：返回 `409 REPORT_RECOMPUTING`、`Retry-After`；不覆盖该小时的窗口仍返回 200；Worker 重建后恢复 200 且数据更新 | |
+| 6.11 | Retention 清理与跨 cutoff 桶 | 测试库临时配置短 retention 与短清理间隔，确认过期 CDR/legs/queue attempts/agent intervals/answered 归因及旧 rollup/bucket 被清理；cutoff 所在小时桶被标 dirty，重建后报表不再包含已清理数据；`/system/retention/status` 正常 | |
+| 6.12 | 报表页面重算提示与恢复 | 浏览器打开 `/console/reports`；发生 409 时显示“报表历史数据正在重算，请稍后刷新”，刷新/重试成功后提示消失并显示数据与“数据截至”；三个 Tab 切换不串数据 | |
+
+> 6.7–6.12 中的时间戳平移、清空报表状态和短 retention 只允许在一次性测试库执行，禁止直接用于共享开发库或生产库；生产发布前按相同步骤在隔离测试环境验证。确定性逻辑已由 Go 集成测试和 Playwright E2E 覆盖。
 
 ## 7. 配置管理（admin）
 

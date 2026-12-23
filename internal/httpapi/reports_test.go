@@ -71,17 +71,20 @@ func reportRequest(method, target string) *http.Request {
 func TestReportsHTTPValidationAndJSON(t *testing.T) {
 	svc := &fakeReportService{
 		calls: reports.CallReport{
-			From: "2026-12-21T00:00:00Z", To: "2026-12-21T01:00:00Z", Interval: "hour", Timezone: "UTC",
+			From: "2026-12-21T00:00:00Z", To: "2026-12-21T01:00:00Z",
+			DataUntil: "2026-12-21T01:00:00Z", Truncated: true, Interval: "hour", Timezone: "UTC",
 			Summary: reports.CallSummary{Total: 2, Answered: 1},
 			Series:  []reports.CallBucket{{Bucket: "2026-12-21T00:00:00Z", Total: 2, Answered: 1}},
 		},
 		queues: reports.QueueReport{
-			Summary: reports.QueueStats{Offered: 3, Answered: 2, ServiceLevelPct: 50},
-			Queues:  []reports.QueueRow{{QueueName: "sales", QueueStats: reports.QueueStats{Offered: 3, Answered: 2}}},
+			DataUntil: "2026-12-21T01:00:00Z",
+			Summary:   reports.QueueStats{Offered: 3, Answered: 2, ServiceLevelPct: 50},
+			Queues:    []reports.QueueRow{{QueueName: "sales", QueueStats: reports.QueueStats{Offered: 3, Answered: 2}}},
 		},
 		agents: reports.AgentReport{
-			Agents:  []reports.AgentRow{{UserID: 7, Username: "alice", OccupancyPct: 33.33}},
-			Summary: reports.AgentRow{LoggedInSeconds: 3600, OccupancyPct: 33.33},
+			DataUntil: "2026-12-21T01:00:00Z",
+			Agents:    []reports.AgentRow{{UserID: 7, Username: "alice", OccupancyPct: 33.33}},
+			Summary:   reports.AgentRow{LoggedInSeconds: 3600, OccupancyPct: 33.33},
 		},
 		timeline: reports.TimelineReport{UserID: 7, Intervals: []reports.TimelineInterval{{ID: 1, State: reports.StateIdle}}},
 	}
@@ -97,11 +100,14 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("calls report status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if got := rec.Header().Get("X-Report-Data-Until"); got != "2026-12-21T01:00:00Z" {
+		t.Fatalf("X-Report-Data-Until = %q", got)
+	}
 	if svc.last.Interval != "hour" || svc.last.Direction != "inbound" {
 		t.Fatalf("unexpected query passthrough: %+v", svc.last)
 	}
 	var body reports.CallReport
-	if err := decodeAPIData(t, rec, &body); err != nil || body.Summary.Total != 2 {
+	if err := decodeAPIData(t, rec, &body); err != nil || body.Summary.Total != 2 || !body.Truncated {
 		t.Fatalf("unexpected calls body: %s err=%v", rec.Body.String(), err)
 	}
 
@@ -122,6 +128,7 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 	server.Handler().ServeHTTP(rec, reportRequest(http.MethodGet, "/api/v1/reports/calls"+baseQuery+"&format=csv"))
 	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "\xEF\xBB\xBF") ||
 		!strings.Contains(rec.Header().Get("Content-Type"), "text/csv") ||
+		rec.Header().Get("X-Report-Data-Until") != "2026-12-21T01:00:00Z" ||
 		!strings.Contains(rec.Body.String(), "TOTAL") {
 		t.Fatalf("calls csv: %d headers=%v body=%q", rec.Code, rec.Header(), rec.Body.String())
 	}

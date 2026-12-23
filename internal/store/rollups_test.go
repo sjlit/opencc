@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,6 +238,172 @@ func TestReportDirtyMarkerStartsDirtyRevision(t *testing.T) {
 	if row.Status != reportBucketDirty || row.Revision != 2 || row.BuiltRevision != 0 {
 		t.Fatalf("second fact marker = status:%s revision:%d built:%d, want dirty/2/0",
 			row.Status, row.Revision, row.BuiltRevision)
+	}
+}
+
+func TestReportBucketClaimLeaseAndOwnerGuard(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	domain := fmt.Sprintf("rl%d.example.com", time.Now().UnixNano()%1_000_000_000)
+	ensureTestDomain(t, st, domain)
+	node := "rl-" + domain
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		cleanupReportTest(t, st, cleanupCtx, domain, node)
+	})
+
+	now := timebase.Now()
+	closed := timebase.StartOfHour(now)
+	bucket := closed.Add(-time.Hour)
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+		Call: cdr.CallRecord{
+			Node: node, CallID: "lease-1", Domain: domain, Direction: "inbound",
+			State: "ended", StartedAt: bucket.Add(time.Minute),
+			HangupAt: bucket.Add(2 * time.Minute),
+		},
+		Final: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	repo := st.Reports()
+	first, err := repo.ClaimRollupBuckets(ctx, "worker-1", now, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 1 || first[0].Kind != reports.RollupKindCalls ||
+		!first[0].BucketStart.Equal(bucket) || first[0].ClaimedBy != "worker-1" {
+		t.Fatalf("first claim = %+v", first)
+	}
+	second, err := repo.ClaimRollupBuckets(ctx, "worker-2", now, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 0 {
+		t.Fatalf("active lease was claimed twice: %+v", second)
+	}
+
+	leaseNow := now.Add(3 * time.Minute)
+	third, err := repo.ClaimRollupBuckets(ctx, "worker-2", leaseNow, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(third) != 1 || third[0].ClaimedBy != "worker-2" {
+		t.Fatalf("expired lease was not reclaimed: %+v", third)
+	}
+	if err := repo.RebuildRollupBucket(ctx, first[0], closed); err == nil ||
+		!strings.Contains(err.Error(), "claim lost") {
+		t.Fatalf("stale worker rebuild error = %v, want claim lost", err)
+	}
+	if err := repo.RebuildRollupBucket(ctx, third[0], closed); err != nil {
+		t.Fatal(err)
+	}
+	var row model.ReportBucket
+	if err := st.GORM().WithContext(ctx).
+		Where("kind = ? AND domain = ? AND bucket_start = ?", model.ReportKindCalls, domain, bucket).
+		First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != reportBucketReady || row.BuiltRevision != row.Revision || row.ClaimedBy != "" {
+		t.Fatalf("bucket after rebuild = status:%s revision:%d built:%d claimed_by:%q",
+			row.Status, row.Revision, row.BuiltRevision, row.ClaimedBy)
+	}
+}
+
+func TestReportAnsweredCallsCrossBucketDeduplication(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	domain := fmt.Sprintf("ra%d.example.com", time.Now().UnixNano()%1_000_000_000)
+	ensureTestDomain(t, st, domain)
+	node := "ra-" + domain
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		cleanupReportTest(t, st, cleanupCtx, domain, node)
+	})
+
+	now := timebase.Now()
+	closed := timebase.StartOfHour(now)
+	bucket1 := closed.Add(-3 * time.Hour)
+	bucket2 := timebase.NextHour(bucket1)
+	call := cdr.CallRecord{
+		Node: node, CallID: "ra-call", Domain: domain, Direction: "inbound",
+		Caller: "1000", Callee: "2000", State: "ended", EndReason: "normal",
+		StartedAt: bucket1.Add(30 * time.Second), AnsweredAt: bucket1.Add(time.Minute),
+		FirstAgentAnsweredAt: bucket1.Add(time.Minute), HangupAt: bucket2.Add(time.Minute),
+	}
+	legB := cdr.LegRecord{
+		Node: node, CallID: call.CallID, LegID: "leg-b", Domain: domain,
+		DeviceNumber: "1001", UserID: 7, LegRole: "agent", Direction: "outbound",
+		State: "ended", QueueName: "sales", StartedAt: bucket2.Add(time.Minute),
+		AnsweredAt: bucket2.Add(time.Minute + time.Second),
+		HangupAt:   bucket2.Add(2 * time.Minute), BillSeconds: 30,
+	}
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: []cdr.LegRecord{legB}, Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	loadAttribution := func() model.ReportAnsweredCall {
+		t.Helper()
+		var row model.ReportAnsweredCall
+		if err := st.GORM().WithContext(ctx).
+			Where("domain = ? AND user_id = ? AND call_id = ?", domain, 7, call.CallID).
+			First(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	if row := loadAttribution(); !row.BucketStart.Equal(bucket2) {
+		t.Fatalf("initial attribution bucket = %s, want %s",
+			timebase.Format(row.BucketStart), timebase.Format(bucket2))
+	}
+
+	legA := cdr.LegRecord{
+		Node: node, CallID: call.CallID, LegID: "leg-a", Domain: domain,
+		DeviceNumber: "1002", UserID: 7, LegRole: "agent", Direction: "outbound",
+		State: "ended", QueueName: "sales", StartedAt: bucket1.Add(2 * time.Minute),
+		AnsweredAt: bucket1.Add(2*time.Minute + time.Second),
+		HangupAt:   bucket1.Add(3 * time.Minute), BillSeconds: 20,
+	}
+	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: []cdr.LegRecord{legA}, Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if row := loadAttribution(); !row.BucketStart.Equal(bucket1) {
+		t.Fatalf("moved attribution bucket = %s, want %s",
+			timebase.Format(row.BucketStart), timebase.Format(bucket1))
+	}
+
+	repo := st.Reports()
+	if err := repo.EnsureReportBuckets(ctx, []string{domain}, now); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		tasks, err := repo.ClaimRollupBuckets(ctx, "worker", now, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) == 0 {
+			break
+		}
+		for _, task := range tasks {
+			if err := repo.RebuildRollupBucket(ctx, task, closed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	answeredByBucket := make(map[time.Time]int64)
+	if err := repo.ForEachAgentActivityRollup(ctx, domain, 7, bucket1, timebase.NextHour(bucket2), func(row reports.AgentActivityRollupRow) error {
+		answeredByBucket[timebase.StartOfHour(row.BucketStart)] += row.AnsweredCalls
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if answeredByBucket[bucket1] != 1 {
+		t.Fatalf("earlier bucket answered calls = %d, want 1 (%v)", answeredByBucket[bucket1], answeredByBucket)
+	}
+	if answeredByBucket[bucket2] != 0 {
+		t.Fatalf("later bucket answered calls = %d, want 0 (%v)", answeredByBucket[bucket2], answeredByBucket)
 	}
 }
 

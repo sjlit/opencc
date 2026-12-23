@@ -30,6 +30,9 @@ test.describe('真实环境浏览器冒烟', () => {
     await page.getByRole('menuitem', { name: '运营报表' }).click()
     await expect(page).toHaveURL(/\/console\/reports$/)
     await expect(page.getByRole('heading', { name: '运营报表' })).toBeVisible()
+    await expect(page.getByText(/报表仅统计已结束的整点小时/)).toBeVisible()
+    await expect(page.getByRole('tab', { name: '队列报表' })).toBeVisible()
+    await expect(page.getByText(/数据截至/)).toBeVisible()
 
     await page.getByRole('menuitem', { name: '系统管理' }).click()
     await page.getByRole('menuitem', { name: '系统状态' }).click()

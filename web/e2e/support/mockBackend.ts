@@ -25,6 +25,8 @@ export interface MockRequest {
 export interface MockReply {
   status: number
   body?: unknown
+  rawBody?: string
+  contentType?: string
   headers?: Record<string, string>
 }
 
@@ -324,13 +326,16 @@ export class MockBackend {
   private async fulfillReply(route: Route, reply: MockReply): Promise<void> {
     await route.fulfill({
       status: reply.status,
-      contentType: 'application/json',
-      body: JSON.stringify(reply.body ?? {}),
+      contentType: reply.contentType ?? 'application/json',
+      body: reply.rawBody !== undefined ? reply.rawBody : JSON.stringify(reply.body ?? {}),
       headers: reply.headers,
     })
   }
 
   private wrapReply(reply: MockReply): MockReply {
+    if (reply.rawBody !== undefined) {
+      return reply
+    }
     const body = reply.body as any
     if (body && typeof body === 'object' && 'code' in body && 'data' in body && 'request_id' in body) {
       return reply
