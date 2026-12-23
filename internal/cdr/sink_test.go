@@ -50,8 +50,8 @@ func TestFromCallInfo(t *testing.T) {
 	if record.Call.State != "ended" {
 		t.Fatalf("unexpected state %q", record.Call.State)
 	}
-	if record.Call.StartedEpoch != 1700000000 || record.Call.AnsweredEpoch != 1700000005 || record.Call.HangupEpoch != 1700000030 {
-		t.Fatalf("unexpected epochs: %+v", record.Call)
+	if !record.Call.StartedAt.Equal(start) || !record.Call.AnsweredAt.Equal(answered) || !record.Call.HangupAt.Equal(hangup) {
+		t.Fatalf("unexpected times: %+v", record.Call)
 	}
 	if record.Call.BillSeconds != 25 {
 		t.Fatalf("unexpected bill seconds %d", record.Call.BillSeconds)
@@ -160,11 +160,11 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 	}
 
 	record := FromCallInfo(info)
-	if record.Call.FirstAgentAnsweredEpoch != firstAnswer.Unix() {
-		t.Fatalf("first agent answer = %d, want %d", record.Call.FirstAgentAnsweredEpoch, firstAnswer.Unix())
+	if !record.Call.FirstAgentAnsweredAt.Equal(firstAnswer) {
+		t.Fatalf("first agent answer = %v, want %v", record.Call.FirstAgentAnsweredAt, firstAnswer)
 	}
-	if record.Call.LastAgentUserID != 2001 || record.Call.LastAgentUsername != "agent-b" || record.Call.LastQueueName != "vip" {
-		t.Fatalf("last agent/queue = %d/%q/%q", record.Call.LastAgentUserID, record.Call.LastAgentUsername, record.Call.LastQueueName)
+	if record.Call.LastAgentUserID != 2001 || record.Call.LastAgentUsername != "agent-b" {
+		t.Fatalf("last agent = %d/%q", record.Call.LastAgentUserID, record.Call.LastAgentUsername)
 	}
 	wantTalk := int64((firstHangup.Sub(firstBridge) + secondHangup.Sub(secondBridge)) / time.Second)
 	if record.Call.AgentTalkSeconds != wantTalk {
@@ -182,7 +182,7 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 	if record.Legs[1].QueueAttemptID != "attempt-1" || record.Legs[1].RecordingID != "rec-a" {
 		t.Fatalf("unexpected agent leg: %+v", record.Legs[1])
 	}
-	if record.Legs[1].BridgedEpoch != firstBridge.Unix() || record.Legs[1].BillSeconds != int64(firstHangup.Sub(firstAnswer)/time.Second) {
+	if !record.Legs[1].BridgedAt.Equal(firstBridge) || record.Legs[1].BillSeconds != int64(firstHangup.Sub(firstAnswer)/time.Second) {
 		t.Fatalf("unexpected agent timings: %+v", record.Legs[1])
 	}
 }

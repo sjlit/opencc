@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import dayjs from 'dayjs'
 import { Back, FullScreen } from '@element-plus/icons-vue'
 
 import AgentTile, { type AgentTileData } from '@/components/AgentTile.vue'
@@ -18,13 +17,15 @@ import { listAllCalls } from '@/apis/calls'
 import { listMonitors } from '@/apis/monitors'
 import { listWaitingCalls } from '@/apis/queues'
 import { getCallReport, getQueueReport } from '@/apis/reports'
+import { useQueryPolicyStore } from '@/stores/queryPolicy'
+import { resolvePreset } from '@/utils/timeRange'
 import type { CallReport, QueueReport } from '@/apis/reports'
 import type { AgentState, CallInfo, MonitorState, QueueWaitingCall } from '@/apis/types'
 import { useNow } from '@/composables/useNow'
 import { usePolling } from '@/composables/usePolling'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
 import { useRealtimeStore } from '@/stores/realtime'
-import { formatDuration, secondsSince } from '@/utils/format'
+import { formatDateTime, formatDuration, secondsSince } from '@/utils/format'
 import { agentIsBusy, agentIsReady, callStateLabel, callStateTone } from '@/utils/telephony'
 import { getWaitTone } from '@/utils/waitTone'
 
@@ -56,7 +57,7 @@ const restCalls = ref<CallInfo[]>([])
 const restMonitors = ref<MonitorState[]>([])
 const fallbackError = ref('')
 
-const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+const policyStore = useQueryPolicyStore()
 
 const liveAgentsActive = computed(() => realtime.agentsInitialized && realtime.connected)
 const liveWaitingActive = computed(() => realtime.waitingInitialized && realtime.connected)
@@ -182,9 +183,10 @@ const todaySummary = computed(() => {
 })
 
 async function loadSummary(): Promise<void> {
-  const from = dayjs().startOf('day')
-  const to = dayjs().add(1, 'second')
-  const base = { from: from.toISOString(), to: to.toISOString(), tz: browserTimezone }
+  if (!policyStore.timezone) {
+    await policyStore.load()
+  }
+  const base = resolvePreset('today')
   try {
     const [calls, queues] = await Promise.all([
       getCallReport({ ...base, interval: 'hour' }),
@@ -260,7 +262,7 @@ onBeforeUnmount(() => {
       <div class="wb-title">
         <span class="wb-dot" :class="{ connected: realtime.connected }" />
         <h1>监控大屏</h1>
-        <span class="wb-time">{{ dayjs(now).format('YYYY-MM-DD HH:mm:ss') }}</span>
+        <span class="wb-time">{{ formatDateTime(new Date(now).toISOString()) }}</span>
       </div>
       <div class="wb-actions">
         <span v-if="!realtime.connected" class="wb-disconnected">实时连接已断开，数据可能过期</span>

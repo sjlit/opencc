@@ -90,14 +90,14 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 	to := "2026-12-21T01:00:00Z"
 	baseQuery := "?from=" + from + "&to=" + to
 
-	// Valid calls query passes direction/interval/tz to the service.
+	// Valid calls query passes direction/interval to the service.
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, reportRequest(http.MethodGet,
-		"/api/v1/reports/calls"+baseQuery+"&interval=hour&direction=inbound&tz=UTC"))
+		"/api/v1/reports/calls"+baseQuery+"&interval=hour&direction=inbound&tz=Asia/Shanghai"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("calls report status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if svc.last.Interval != "hour" || svc.last.Direction != "inbound" || svc.last.Timezone.String() != "UTC" {
+	if svc.last.Interval != "hour" || svc.last.Direction != "inbound" {
 		t.Fatalf("unexpected query passthrough: %+v", svc.last)
 	}
 	var body reports.CallReport
@@ -150,7 +150,6 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 		"/api/v1/reports/calls" + baseQuery + "&interval=minute",
 		"/api/v1/reports/calls?from=2025-01-01T00:00:00Z&to=2026-12-21T00:00:00Z",
 		"/api/v1/reports/agents/7/intervals?from=2026-12-01T00:00:00Z&to=2026-12-21T00:00:00Z",
-		"/api/v1/reports/calls" + baseQuery + "&tz=Bad/Zone",
 		"/api/v1/reports/agents" + baseQuery + "&user_id=abc",
 		"/api/v1/reports/agents/abc/intervals" + baseQuery,
 	}

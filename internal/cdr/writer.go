@@ -2,6 +2,7 @@ package cdr
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ type WriterOptions struct {
 	WriteTimeout      time.Duration
 	MaxPendingRecords int
 	MaxFlushRecords   int
+	SpoolDir          string
 }
 
 // Writer batches call snapshots by call and retries failed writes. Enqueue is
@@ -42,6 +44,7 @@ type WriterOptions struct {
 type Writer struct {
 	repo   Repository
 	logger *slog.Logger
+	spool  *diskSpool
 
 	queue      chan Record
 	finalQueue chan Record
@@ -68,6 +71,9 @@ type Writer struct {
 	writeTimeout  time.Duration
 	maxPending    int
 	maxFlush      int
+	// finalized remembers recently closed call keys so a delayed non-final
+	// snapshot can never regress a final CDR after the final was flushed.
+	finalized map[string]time.Time
 }
 
 // WriterStats is a monotonically increasing snapshot used by metrics and load
@@ -132,6 +138,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 		maxPending:    opts.MaxPendingRecords,
 		maxFlush:      opts.MaxFlushRecords,
 	}
+	w.spool = newDiskSpool(opts.SpoolDir, logger)
 	w.enqueuedMetric = metrics.Counter("cdr_enqueued_total", nil)
 	w.writtenMetric = metrics.Counter("cdr_written_total", nil)
 	w.droppedMetric = metrics.Counter("cdr_dropped_total", nil)
@@ -151,12 +158,24 @@ func (w *Writer) Enqueue(record Record) {
 		return
 	}
 	if record.Final {
+		// Persist a replayable copy before accepting the final record. The
+		// spool file is removed only after the database upsert succeeds.
+		if w.spool != nil {
+			if err := w.spool.put(recordKey(record), record); err != nil {
+				w.logger.Error("write cdr spool failed",
+					"node", record.Call.Node, "call_id", record.Call.CallID, "error", err)
+			}
+		}
+		// Final records are never discarded. If the ingress buffer is full,
+		// apply backpressure instead of dropping one; closing calls may wait
+		// briefly while the writer drains.
 		select {
 		case w.finalQueue <- record:
 			w.enqueued.Add(1)
 			w.enqueuedMetric.Add(1)
 			return
-		default:
+		case <-w.stop:
+			return
 		}
 	}
 	select {
@@ -186,6 +205,17 @@ func (w *Writer) run() {
 	defer close(w.done)
 
 	pending := make(map[string]Record)
+	if w.spool != nil {
+		for _, raw := range w.spool.load() {
+			var record Record
+			if err := json.Unmarshal(raw, &record); err != nil {
+				w.logger.Warn("decode cdr spool record failed", "error", err)
+				continue
+			}
+			record.Final = true
+			w.storePending(pending, record)
+		}
+	}
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
@@ -220,6 +250,8 @@ func (w *Writer) run() {
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
 				flush(false)
+			} else if record.Final {
+				flush(false)
 			}
 		case record := <-w.queue:
 			w.storePending(pending, record)
@@ -245,11 +277,47 @@ func (w *Writer) run() {
 	}
 }
 
+func (w *Writer) isFinalized(key string, now time.Time) bool {
+	if w.finalized == nil {
+		w.finalized = make(map[string]time.Time)
+		return false
+	}
+	if _, ok := w.finalized[key]; ok {
+		return true
+	}
+	// Bound the tombstone map; delayed snapshots arrive within seconds.
+	if len(w.finalized) > 10000 {
+		for k, at := range w.finalized {
+			if now.Sub(at) > 5*time.Minute {
+				delete(w.finalized, k)
+			}
+		}
+		if len(w.finalized) > 10000 {
+			for k := range w.finalized {
+				delete(w.finalized, k)
+				break
+			}
+		}
+	}
+	return false
+}
+
+func (w *Writer) markFinalized(key string, now time.Time) {
+	if w.finalized == nil {
+		w.finalized = make(map[string]time.Time)
+	}
+	w.finalized[key] = now
+}
+
 // storePending merges a snapshot into the retry buffer. Final records are
 // preserved when the buffer is full; older non-final snapshots are evicted
 // first because the final snapshot supersedes them.
 func (w *Writer) storePending(pending map[string]Record, record Record) {
 	key := recordKey(record)
+	now := time.Now()
+	if !record.Final && w.isFinalized(key, now) {
+		return
+	}
 	existing, exists := pending[key]
 	if exists && existing.Final && !record.Final {
 		return
@@ -275,17 +343,20 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 			evicted = true
 			break
 		}
-		if !evicted {
+		if evicted {
 			w.dropped.Add(1)
 			w.droppedMetric.Add(1)
-			w.logger.Warn("cdr pending buffer full of final records, record dropped",
+		} else {
+			// Never drop a final record even when every buffered entry is
+			// already final; the buffer is allowed to grow temporarily.
+			w.logger.Warn("cdr pending buffer exceeds limit with final records",
 				"node", record.Call.Node, "call_id", record.Call.CallID, "pending", len(pending))
-			return
 		}
-		w.dropped.Add(1)
-		w.droppedMetric.Add(1)
 	}
 	pending[key] = record
+	if record.Final {
+		w.markFinalized(key, now)
+	}
 	w.pending.Store(int64(len(pending)))
 }
 
@@ -336,8 +407,11 @@ func (w *Writer) flush(pending map[string]Record) error {
 		if err := batch.UpsertCalls(ctx, records); err == nil {
 			w.written.Add(uint64(len(records)))
 			w.writtenMetric.Add(uint64(len(records)))
-			for _, key := range keys {
+			for i, key := range keys {
 				delete(pending, key)
+				if records[i].Final {
+					w.spool.remove(key)
+				}
 			}
 			return nil
 		}
@@ -359,6 +433,9 @@ func (w *Writer) flush(pending map[string]Record) error {
 		w.written.Add(1)
 		w.writtenMetric.Add(1)
 		delete(pending, key)
+		if record.Final {
+			w.spool.remove(key)
+		}
 	}
 	return firstErr
 }

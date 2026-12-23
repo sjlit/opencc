@@ -1478,13 +1478,13 @@ GET /api/v1/cdr/queue-attempts
 列表过滤：
 
 - `node`、`caller`、`callee`、`caller_device_number`、`last_agent_device_number`、`last_agent_user_id`、`state`、`end_reason`、`direction`：精确匹配；
-- `from`、`to`：遵循统一时间窗约定（`cdr_calls` 策略），按 `started_epoch` 半开区间 `[from,to)` 过滤；
+- `from`、`to`：遵循统一时间窗约定（`cdr_calls` 策略），按 `started_at` 半开区间 `[from,to)` 过滤；
 - 分页参数遵循统一约定：`limit` 默认 20，最大 200；`offset` 默认 0；响应 `data` 为 `{items,total,limit,offset,window}`。
 
 队列明细过滤：
 
 - `node`、`queue_name`、`result`、`device_number`、`user_id`：精确匹配；
-- `from`、`to`：遵循统一时间窗约定（`cdr_queue_attempts` 策略），按 `enqueued_epoch` 半开区间过滤；
+- `from`、`to`：遵循统一时间窗约定（`cdr_queue_attempts` 策略），按 `enqueued_at` 半开区间过滤；
 - 分页参数与 calls 列表一致，响应附带 `window`；
 - `result` 取值：`in_progress`、`answered`、`abandoned`、`timeout`、
   `overflow`、`canceled`、`unavailable`、`node_restart`、`error`、`interrupted`。
@@ -1620,39 +1620,41 @@ GET  /api/v1/recordings/{recording_id}/stream?ticket=...&download=1
 报表按 token domain 隔离，仅 `admin` / `supervisor` 可访问，时间窗遵循统一约定：
 主报表使用 `reports` 策略（默认当天 00:00 至当前时间，单次最大 366 天），状态时间线使用
 `report_timeline` 策略（最大 7 天）；`from`/`to` 为 RFC3339 或 unix 秒，区间半开 `[from,to)`。
-`tz` 为 IANA 时区名，省略时使用 `reports.timezone` 或服务器本地时区。`interval` 为 `hour`（默认）或 `day`。
-`format=csv` 返回 UTF-8 BOM CSV，并写审计。
+报表时区固定为服务器系统时区（OS timezone / `time.Local`），不接受 `tz` 参数，
+不把浏览器时区传给后端；所有接口时间、分桶边界和 CSV 均按系统时区输出并带系统偏移。
+`interval` 为 `hour`（默认）或 `day`。`format=csv` 返回 UTF-8 BOM CSV，并写审计。
+`GET /api/v1/query-policies` 返回 `timezone`、`utc_offset_seconds` 和 `server_now` 供控制台展示。
 
 ```http
-GET /api/v1/reports/calls?from=&to=&interval=hour|day&direction=&tz=
-GET /api/v1/reports/queues?from=&to=&interval=hour|day&queue_name=&tz=
-GET /api/v1/reports/agents?from=&to=&user_id=&tz=
-GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&tz=&limit=&offset=
+GET /api/v1/reports/calls?from=&to=&interval=hour|day&direction=
+GET /api/v1/reports/queues?from=&to=&interval=hour|day&queue_name=
+GET /api/v1/reports/agents?from=&to=&user_id=
+GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&limit=&offset=
 ```
 
 口径：
 
-- 话务报表：来源 `cdr_calls`，按 `started_epoch` 归属时段；`answered` 表示首次
-  坐席应答（`first_agent_answered_epoch > 0`），`system_answered` 表示
-  `answered_epoch > 0`；`total_bill_seconds/total_agent_talk_seconds` 统计全部通话，
+- 话务报表：已完成小时桶来自 `report_call_rollups`，当前小时及缺失桶回退原始
+  `cdr_calls`；按 `started_at` 归属系统时区时段；`answered` 表示首次坐席应答
+  （`first_agent_answered_at` 非空），`system_answered` 表示 `answered_at` 非空；`total_bill_seconds/total_agent_talk_seconds` 统计全部通话，
   `answered_bill_seconds/answered_agent_talk_seconds` 只统计首次坐席应答的通话；
   平均时长 = 对应 answered 累计值 / `answered`（Summary 与分桶口径一致）；
-- 队列报表：来源 `cdr_queue_attempts`，按 `enqueued_epoch` 归属；`offered` 为
+- 队列报表：已完成小时桶来自 `report_queue_rollups`，按 `enqueued_at` 归属；`offered` 为
   入队尝试总数，`unfinished` 为尚未结束的尝试；`service_level_pct =
   answered_within_target / answered`（`wait_seconds <= service_level_target_seconds`）；
   `answer_rate_pct = answered / offered`，`abandonment_rate_pct = abandoned / offered`；
   `avg_wait_seconds` 仅统计已结束尝试，`avg_answered_wait_seconds` 分母为 `answered`，
   `max_wait_seconds` 取已结束尝试最大等待秒数；未知结果归入 `other` 并保留 `by_result`；
-- 坐席报表：状态时长来自 `agent_state_intervals`（1 秒采样精度），查询时按
-  `[from,to)` 裁剪区间，未结束区间截到 `min(now,to)`；`logged_in_seconds` 为全部
+- 坐席报表：状态时长由运行时状态变更事件生成 `agent_state_intervals`（无 1 秒采样），
+  已完成小时桶来自 `report_agent_state_rollups` / `report_agent_activity_rollups`；
+  查询按 `[from,to)` 裁剪，未结束区间截到 `min(now,to)`；`logged_in_seconds` 为全部
   非 `logged_out` 状态之和；`occupancy_pct = (ringing + talking + wrap_up) /
   logged_in`；暂停按 `pause_reason` 汇总；话务量来自 `cdr_legs` 中 `leg_role=agent`
-  且带队列信息的 leg（按 `started_epoch` 归属），`offered` 为这些 leg 数，
-  `answered` 为 `answered_epoch>0`，`talk_seconds` 为这些已应答 leg 的
+  且带队列信息的 leg（按 `started_at` 归属），`offered` 为这些 leg 数，
+  `answered` 为 `answered_at` 非空，`talk_seconds` 为这些已应答 leg 的
   `bill_seconds` 之和；
 - 时间线接口返回单用户区间分页列表（`data` 包含 `user_id/from/to/items/total/limit/offset/window`），最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
-  `started_at`/`started_epoch` 截断到 `from`，`ended_at`/`ended_epoch`/`duration_seconds`
-  截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
+  `started_at` 截断到 `from`，`ended_at`/`duration_seconds` 截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
   用户不存在或不属于当前 domain 返回 `404 USER_NOT_FOUND`；
 - 单次报表查询超时 30 秒，超时返回 `504 REPORT_TIMEOUT`；服务端最多同时执行
   4 个报表查询，排队超时返回 `503 REPORT_BUSY`；原始行按批流式读取、CSV 流式
@@ -1672,11 +1674,11 @@ recording:
 reports:
   agent_state_retention: 0s
   agent_state_purge_interval: 1h
-  agent_state_sample_interval: 1s   # 100ms ~ 1h
 ```
 
-所有 retention 为 `0s` 时关闭对应清理，默认不删除任何数据。清理按批删除，
-CDR 先删子表再删主表；录音只在 `completed/failed/interrupted/missing` 且超过
+所有 retention 为 `0s` 时关闭对应清理，默认不删除任何数据。清理按批执行，
+CDR 以一个 `(node, call_id)` 为单位在事务内整体删除 flows、queue_attempts、legs 和 call；
+录音只在 `completed/failed/interrupted/missing` 且超过
 保留期时删除文件并标记 `purged`（`recording` 状态永不清理，删除文件失败会保留
 行等待下次重试）；坐席历史只删除已结束区间。`flow_runs` 仍使用
 `cdr.flow_run_retention`。

@@ -151,12 +151,10 @@ cdr:
     max_pending_records: 50000
     # 单次 flush 最多写入的记录数。
     max_flush_records: 500
+    spool_dir: data/cdr-spool
 
 reports:
-  # 报表按小时/天分桶使用的时区；留空使用服务器本地时区。
-  timezone: ""
+  # 报表时区固定使用服务器系统时区（不是 UTC，也不通过配置/请求参数覆盖）。
   # 坐席状态历史保留时长；0 关闭清理。
   agent_state_retention: 0s
   agent_state_purge_interval: 1h
-  # 运行时坐席状态采样间隔，决定状态时长的采样精度（默认 1s，范围 100ms~1h）。
-  agent_state_sample_interval: 1s

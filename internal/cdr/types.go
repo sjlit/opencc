@@ -1,30 +1,31 @@
 package cdr
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type CallRecord struct {
-	Node                    string
-	CallID                  string
-	Domain                  string
-	Direction               string
-	Caller                  string
-	Callee                  string
-	CallerDeviceNumber      string
-	LastAgentUserID         uint64
-	LastAgentUsername       string
-	LastAgentDeviceNumber   string
-	LastQueueName           string
-	State                   string
-	EndReason               string
-	StartedEpoch            int64
-	AnsweredEpoch           int64
-	FirstAgentAnsweredEpoch int64
-	HangupEpoch             int64
-	BillSeconds             int64
-	AgentTalkSeconds        int64
-	QueueWaitSeconds        int64
-	TransferCount           int
-	HangupCause             string
+	Node                  string
+	CallID                string
+	Domain                string
+	Direction             string
+	Caller                string
+	Callee                string
+	CallerDeviceNumber    string
+	LastAgentUserID       uint64
+	LastAgentUsername     string
+	LastAgentDeviceNumber string
+	State                 string
+	EndReason             string
+	StartedAt             time.Time
+	AnsweredAt            time.Time
+	FirstAgentAnsweredAt  time.Time
+	HangupAt              time.Time
+	BillSeconds           int64
+	AgentTalkSeconds      int64
+	TransferCount         int
+	HangupCause           string
 }
 
 type LegRecord struct {
@@ -43,10 +44,10 @@ type LegRecord struct {
 	QueueName      string
 	RecordingID    string
 	Primary        bool
-	StartedEpoch   int64
-	AnsweredEpoch  int64
-	BridgedEpoch   int64
-	HangupEpoch    int64
+	StartedAt      time.Time
+	AnsweredAt     time.Time
+	BridgedAt      time.Time
+	HangupAt       time.Time
 	BillSeconds    int64
 	HangupCause    string
 }
@@ -59,8 +60,8 @@ type QueueAttemptRecord struct {
 	Node                      string
 	CallID                    string
 	QueueName                 string
-	EnqueuedEpoch             int64
-	DequeuedEpoch             int64
+	EnqueuedAt                time.Time
+	DequeuedAt                time.Time
 	WaitSeconds               int64
 	MaxWaitSeconds            int64
 	ServiceLevelTargetSeconds int64

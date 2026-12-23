@@ -2,6 +2,7 @@ package cdr
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ const (
 type QueueAttemptWriter struct {
 	repo   QueueAttemptRepository
 	logger *slog.Logger
+	spool  *diskSpool
 
 	queue      chan QueueAttemptRecord
 	finalQueue chan QueueAttemptRecord
@@ -60,6 +62,7 @@ type QueueAttemptWriterOptions struct {
 	WriteTimeout      time.Duration
 	MaxPendingRecords int
 	MaxFlushRecords   int
+	SpoolDir          string
 }
 
 func NewQueueAttemptWriter(
@@ -105,6 +108,7 @@ func NewQueueAttemptWriter(
 		maxPending:      opts.MaxPendingRecords,
 		maxFlushRecords: opts.MaxFlushRecords,
 	}
+	w.spool = newDiskSpool(opts.SpoolDir, logger)
 	w.enqueuedMetric = metrics.Counter("cdr_queue_attempt_enqueued_total", nil)
 	w.writtenMetric = metrics.Counter("cdr_queue_attempt_written_total", nil)
 	w.droppedMetric = metrics.Counter("cdr_queue_attempt_dropped_total", nil)
@@ -125,12 +129,20 @@ func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
 		return
 	}
 	if record.Finished {
+		if w.spool != nil {
+			if err := w.spool.put(record.ID, record); err != nil {
+				w.logger.Error("write queue attempt spool failed", "attempt_id", record.ID, "error", err)
+			}
+		}
+		// Final queue attempts are never discarded. Apply backpressure to the
+		// ACD close path instead of losing the terminal result.
 		select {
 		case w.finalQueue <- record:
 			w.enqueued.Add(1)
 			w.enqueuedMetric.Add(1)
 			return
-		default:
+		case <-w.stop:
+			return
 		}
 	}
 	select {
@@ -155,6 +167,17 @@ func (w *QueueAttemptWriter) Start() {
 func (w *QueueAttemptWriter) run() {
 	defer close(w.done)
 	pending := make(map[string]QueueAttemptRecord)
+	if w.spool != nil {
+		for _, raw := range w.spool.load() {
+			var record QueueAttemptRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				w.logger.Warn("decode queue attempt spool record failed", "error", err)
+				continue
+			}
+			record.Finished = true
+			w.storePending(pending, record)
+		}
+	}
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
@@ -186,6 +209,8 @@ func (w *QueueAttemptWriter) run() {
 		case record := <-w.finalQueue:
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
+				flush(false)
+			} else if record.Finished {
 				flush(false)
 			}
 		case record := <-w.queue:
@@ -232,12 +257,12 @@ func (w *QueueAttemptWriter) storePending(
 			evicted = true
 			break
 		}
-		if !evicted {
+		if evicted {
 			w.dropped.Add(1)
 			w.droppedMetric.Add(1)
-			w.logger.Error("cdr queue attempt pending full of final records, record dropped",
-				"attempt_id", record.ID, "call_id", record.CallID)
-			return
+		} else {
+			w.logger.Warn("cdr queue attempt pending exceeds limit with final records",
+				"attempt_id", record.ID, "call_id", record.CallID, "pending", len(pending))
 		}
 	}
 	pending[record.ID] = record
@@ -301,13 +326,19 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 			w.written.Add(1)
 			w.writtenMetric.Add(1)
 			delete(pending, record.ID)
+			if record.Finished {
+				w.spool.remove(record.ID)
+			}
 		}
 		return firstErr
 	}
 	w.written.Add(uint64(len(records)))
 	w.writtenMetric.Add(uint64(len(records)))
-	for _, id := range ids {
+	for i, id := range ids {
 		delete(pending, id)
+		if records[i].Finished {
+			w.spool.remove(id)
+		}
 	}
 	return nil
 }

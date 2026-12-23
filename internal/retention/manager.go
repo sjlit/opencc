@@ -114,9 +114,8 @@ func New(opts Options) *Manager {
 			return 0, 0, nil
 		}
 		var rows int64
-		cutoffEpoch := cutoff.Unix()
 		for i := 0; i < 100; i++ {
-			deleted, err := opts.CDRStore.PurgeCDRBefore(ctx, cutoffEpoch, batch, "")
+			deleted, err := opts.CDRStore.PurgeCDRBefore(ctx, cutoff, batch, "")
 			if err != nil {
 				return rows, 0, err
 			}
@@ -187,9 +186,8 @@ func New(opts Options) *Manager {
 			return 0, 0, nil
 		}
 		var rows int64
-		cutoffEpoch := cutoff.Unix()
 		for i := 0; i < 100; i++ {
-			deleted, err := opts.AgentHistoryStore.DeleteClosedIntervalsBefore(ctx, cutoffEpoch, batch)
+			deleted, err := opts.AgentHistoryStore.DeleteClosedIntervalsBefore(ctx, cutoff, batch)
 			if err != nil {
 				return rows, 0, err
 			}

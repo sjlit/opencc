@@ -4,7 +4,6 @@ import { getAccessToken, refreshAccessToken } from './session'
 export interface ReportRangeQuery {
   from: string
   to: string
-  tz?: string
 }
 
 export interface CallReportQuery extends ReportRangeQuery {
@@ -36,7 +35,6 @@ export interface CallSummary {
 
 export interface CallBucket extends Omit<CallSummary, 'avg_bill_seconds' | 'avg_agent_talk_seconds'> {
   bucket: string
-  bucket_start_epoch: number
   avg_bill_seconds: number
   avg_agent_talk_seconds: number
 }
@@ -79,7 +77,6 @@ export interface QueueRow extends QueueStats {
 
 export interface QueueBucket extends QueueStats {
   bucket: string
-  bucket_start_epoch: number
 }
 
 export interface QueueReport {
@@ -127,9 +124,7 @@ export interface TimelineInterval {
   pause_reason?: string
   call_id?: string
   started_at: string
-  started_epoch: number
   ended_at?: string
-  ended_epoch?: number
   duration_seconds: number
   open?: boolean
   end_reason?: string
@@ -161,7 +156,6 @@ export function getCallReport(query: CallReportQuery): Promise<CallReport> {
     params: cleanParams({
       from: query.from,
       to: query.to,
-      tz: query.tz,
       interval: query.interval,
       direction: query.direction,
     }),
@@ -173,7 +167,6 @@ export function getQueueReport(query: QueueReportQuery): Promise<QueueReport> {
     params: cleanParams({
       from: query.from,
       to: query.to,
-      tz: query.tz,
       interval: query.interval,
       queue_name: query.queue_name,
     }),
@@ -185,7 +178,6 @@ export function getAgentReport(query: AgentReportQuery): Promise<AgentReport> {
     params: cleanParams({
       from: query.from,
       to: query.to,
-      tz: query.tz,
       user_id: query.user_id,
     }),
   })
@@ -209,7 +201,6 @@ export async function getAgentTimeline(
     params: cleanParams({
       from: query.from,
       to: query.to,
-      tz: query.tz,
       limit: query.limit,
       offset: query.offset,
     }),

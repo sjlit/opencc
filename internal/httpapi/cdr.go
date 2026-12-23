@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 var cdrCallUUIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]{1,64}$`)
@@ -117,7 +118,7 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	window, ok := s.parseTimeWindow(w, r, policyCDRCalls, time.Now())
+	window, ok := s.parseTimeWindow(w, r, policyCDRCalls, timebase.Now())
 	if !ok {
 		return
 	}
@@ -133,8 +134,8 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		State:                 strings.TrimSpace(r.URL.Query().Get("state")),
 		EndReason:             strings.TrimSpace(r.URL.Query().Get("end_reason")),
 		Direction:             strings.TrimSpace(r.URL.Query().Get("direction")),
-		From:                  window.From.Unix(),
-		To:                    epochUpperBound(window.To),
+		From:                  window.From,
+		To:                    window.To,
 		Limit:                 limit,
 		Offset:                offset,
 	})
@@ -165,7 +166,7 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	window, ok := s.parseTimeWindow(w, r, policyCDRQueueAttempts, time.Now())
+	window, ok := s.parseTimeWindow(w, r, policyCDRQueueAttempts, timebase.Now())
 	if !ok {
 		return
 	}
@@ -176,8 +177,8 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 		UserID:       parseQueryUint64(r.URL.Query().Get("user_id")),
 		DeviceNumber: strings.TrimSpace(r.URL.Query().Get("device_number")),
 		Result:       strings.TrimSpace(r.URL.Query().Get("result")),
-		From:         window.From.Unix(),
-		To:           epochUpperBound(window.To),
+		From:         window.From,
+		To:           window.To,
 		Limit:        limit,
 		Offset:       offset,
 	})
@@ -282,17 +283,17 @@ func cdrCallResponseFrom(call store.CDRCall) cdrCallResponse {
 		LastQueueName:         call.LastQueueName,
 		State:                 call.State,
 		EndReason:             call.EndReason,
-		StartAt:               cdrTime(call.StartedEpoch),
-		AnswerAt:              cdrTime(call.AnsweredEpoch),
-		FirstAgentAnswerAt:    cdrTime(call.FirstAgentAnsweredEpoch),
-		HangupAt:              cdrTime(call.HangupEpoch),
+		StartAt:               cdrTime(call.StartedAt),
+		AnswerAt:              cdrTime(call.AnsweredAt),
+		FirstAgentAnswerAt:    cdrTime(call.FirstAgentAnsweredAt),
+		HangupAt:              cdrTime(call.HangupAt),
 		BillSeconds:           call.BillSeconds,
 		AgentTalkSeconds:      call.AgentTalkSeconds,
 		QueueWaitSeconds:      call.QueueWaitSeconds,
 		TransferCount:         call.TransferCount,
 		HangupCause:           call.HangupCause,
-		CreatedAt:             call.CreatedAt,
-		UpdatedAt:             call.UpdatedAt,
+		CreatedAt:             timebase.In(call.CreatedAt),
+		UpdatedAt:             timebase.In(call.UpdatedAt),
 	}
 }
 
@@ -313,14 +314,14 @@ func cdrLegResponseFrom(leg store.CDRLeg) cdrLegResponse {
 		QueueName:      leg.QueueName,
 		RecordingID:    leg.RecordingID,
 		Primary:        leg.Primary,
-		StartAt:        cdrTime(leg.StartedEpoch),
-		AnswerAt:       cdrTime(leg.AnsweredEpoch),
-		BridgedAt:      cdrTime(leg.BridgedEpoch),
-		HangupAt:       cdrTime(leg.HangupEpoch),
+		StartAt:        cdrTime(leg.StartedAt),
+		AnswerAt:       cdrTime(leg.AnsweredAt),
+		BridgedAt:      cdrTime(leg.BridgedAt),
+		HangupAt:       cdrTime(leg.HangupAt),
 		BillSeconds:    leg.BillSeconds,
 		HangupCause:    leg.HangupCause,
-		CreatedAt:      leg.CreatedAt,
-		UpdatedAt:      leg.UpdatedAt,
+		CreatedAt:      timebase.In(leg.CreatedAt),
+		UpdatedAt:      timebase.In(leg.UpdatedAt),
 	}
 }
 
@@ -331,8 +332,8 @@ func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptR
 		Node:                      attempt.Node,
 		CallID:                    attempt.CallID,
 		QueueName:                 attempt.QueueName,
-		EnqueuedAt:                cdrTime(attempt.EnqueuedEpoch),
-		DequeuedAt:                cdrTime(attempt.DequeuedEpoch),
+		EnqueuedAt:                cdrTime(attempt.EnqueuedAt),
+		DequeuedAt:                cdrTime(attempt.DequeuedAt),
 		WaitSeconds:               attempt.WaitSeconds,
 		MaxWaitSeconds:            attempt.MaxWaitSeconds,
 		ServiceLevelTargetSeconds: attempt.ServiceLevelTargetSeconds,
@@ -341,8 +342,8 @@ func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptR
 		AnsweredDeviceNumber:      attempt.AnsweredDeviceNumber,
 		AnsweredUserID:            attempt.AnsweredUserID,
 		Finished:                  attempt.Finished,
-		CreatedAt:                 attempt.CreatedAt,
-		UpdatedAt:                 attempt.UpdatedAt,
+		CreatedAt:                 timebase.In(attempt.CreatedAt),
+		UpdatedAt:                 timebase.In(attempt.UpdatedAt),
 	}
 }
 
@@ -358,16 +359,13 @@ func cdrFlowResponseFrom(flow store.CDRFlow) cdrFlowResponse {
 		Arguments:   rawJSONOrString(flow.Arguments),
 		Result:      flow.Result,
 		Error:       flow.Error,
-		StartedAt:   cdrTime(flow.StartedEpoch),
-		EndedAt:     cdrTime(flow.EndedEpoch),
+		StartedAt:   cdrTime(flow.StartedAt),
+		EndedAt:     cdrTime(flow.EndedAt),
 	}
 }
 
-func cdrTime(epoch int64) string {
-	if epoch <= 0 {
-		return ""
-	}
-	return time.Unix(epoch, 0).Format(time.RFC3339)
+func cdrTime(at time.Time) string {
+	return timebase.Format(at)
 }
 
 func rawJSONOrString(raw string) any {

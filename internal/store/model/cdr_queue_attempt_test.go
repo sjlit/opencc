@@ -21,7 +21,7 @@ func TestCDRQueueAttemptSchemaHasTimeIndex(t *testing.T) {
 		for _, option := range index.Fields {
 			fields = append(fields, option.Field.Name)
 		}
-		if strings.Join(fields, ",") != "Domain,EnqueuedEpoch" {
+		if strings.Join(fields, ",") != "Domain,EnqueuedAt" {
 			t.Fatalf("unexpected index fields: %v", fields)
 		}
 		return

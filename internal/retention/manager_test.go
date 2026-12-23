@@ -15,7 +15,7 @@ type fakeCDR struct {
 	err     error
 }
 
-func (f *fakeCDR) PurgeCDRBefore(context.Context, int64, int, string) (int64, error) {
+func (f *fakeCDR) PurgeCDRBefore(context.Context, time.Time, int, string) (int64, error) {
 	if f.err != nil {
 		return 0, f.err
 	}
@@ -54,7 +54,7 @@ type fakeHistory struct {
 	err     error
 }
 
-func (f *fakeHistory) DeleteClosedIntervalsBefore(context.Context, int64, int) (int64, error) {
+func (f *fakeHistory) DeleteClosedIntervalsBefore(context.Context, time.Time, int) (int64, error) {
 	if f.err != nil {
 		return 0, f.err
 	}

@@ -185,8 +185,8 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 			if record.Call.BillSeconds != tc.wantBill {
 				t.Fatalf("bill_seconds = %d, want %d", record.Call.BillSeconds, tc.wantBill)
 			}
-			if record.Call.StartedEpoch != start.Unix() {
-				t.Fatalf("start_epoch = %d", record.Call.StartedEpoch)
+			if !record.Call.StartedAt.Equal(start) {
+				t.Fatalf("started_at = %v, want %v", record.Call.StartedAt, start)
 			}
 		})
 	}

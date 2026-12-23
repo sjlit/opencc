@@ -13,24 +13,15 @@ import (
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 const reportQueryTimeout = 30 * time.Second
 
+// reportLocation always returns the process system time zone. Reports never
+// accept a browser-supplied time zone override.
 func (s *Server) reportLocation(w http.ResponseWriter, r *http.Request) (*time.Location, bool) {
-	raw := strings.TrimSpace(r.URL.Query().Get("tz"))
-	if raw == "" && s.cfg != nil {
-		raw = strings.TrimSpace(s.cfg.Reports.Timezone)
-	}
-	if raw == "" {
-		return time.Local, true
-	}
-	loc, err := time.LoadLocation(raw)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "tz: "+err.Error(), requestID(r.Context()))
-		return nil, false
-	}
-	return loc, true
+	return timebase.Location(), true
 }
 
 func reportInterval(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -96,7 +87,7 @@ func (s *Server) handleReportCalls(w http.ResponseWriter, r *http.Request) {
 	if s.reportUnavailable(w, r) {
 		return
 	}
-	started := time.Now()
+	started := timebase.Now()
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
@@ -109,7 +100,7 @@ func (s *Server) handleReportCalls(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	window, ok := s.parseTimeWindow(w, r, policyReports, time.Now().In(loc))
+	window, ok := s.parseTimeWindow(w, r, policyReports, timebase.Now())
 	if !ok {
 		return
 	}
@@ -124,7 +115,6 @@ func (s *Server) handleReportCalls(w http.ResponseWriter, r *http.Request) {
 		From:      from,
 		To:        to,
 		Interval:  interval,
-		Timezone:  loc,
 		Direction: strings.ToLower(strings.TrimSpace(r.URL.Query().Get("direction"))),
 	})
 	if err != nil {
@@ -160,7 +150,7 @@ func (s *Server) handleReportQueues(w http.ResponseWriter, r *http.Request) {
 	if s.reportUnavailable(w, r) {
 		return
 	}
-	started := time.Now()
+	started := timebase.Now()
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
@@ -173,7 +163,7 @@ func (s *Server) handleReportQueues(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	window, ok := s.parseTimeWindow(w, r, policyReports, time.Now().In(loc))
+	window, ok := s.parseTimeWindow(w, r, policyReports, timebase.Now())
 	if !ok {
 		return
 	}
@@ -188,7 +178,6 @@ func (s *Server) handleReportQueues(w http.ResponseWriter, r *http.Request) {
 		From:      from,
 		To:        to,
 		Interval:  interval,
-		Timezone:  loc,
 		QueueName: strings.TrimSpace(r.URL.Query().Get("queue_name")),
 	})
 	if err != nil {
@@ -213,7 +202,7 @@ func (s *Server) handleReportAgents(w http.ResponseWriter, r *http.Request) {
 	if s.reportUnavailable(w, r) {
 		return
 	}
-	started := time.Now()
+	started := timebase.Now()
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
@@ -226,7 +215,7 @@ func (s *Server) handleReportAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	window, ok := s.parseTimeWindow(w, r, policyReports, time.Now().In(loc))
+	window, ok := s.parseTimeWindow(w, r, policyReports, timebase.Now())
 	if !ok {
 		return
 	}
@@ -237,11 +226,10 @@ func (s *Server) handleReportAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	result, err := s.reportService.Agents(reportCtx, reports.Query{
-		Domain:   domain,
-		From:     from,
-		To:       to,
-		Timezone: loc,
-		UserID:   userID,
+		Domain: domain,
+		From:   from,
+		To:     to,
+		UserID: userID,
 	})
 	if err != nil {
 		s.writeReportError(w, r, err)
@@ -298,7 +286,7 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	window, ok := s.parseTimeWindow(w, r, policyReportTimeline, time.Now().In(loc))
+	window, ok := s.parseTimeWindow(w, r, policyReportTimeline, timebase.Now())
 	if !ok {
 		return
 	}

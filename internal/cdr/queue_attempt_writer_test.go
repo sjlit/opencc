@@ -3,6 +3,7 @@ package cdr
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -171,4 +172,43 @@ func TestQueueAttemptWriterFallsBackToPerRecord(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("records were not written after batch fallback")
+}
+
+func TestQueueAttemptWriterReplaysFinalFromSpool(t *testing.T) {
+	dir := t.TempDir()
+	spoolDir := dir + "/spool"
+	first := NewQueueAttemptWriter(newFakeQueueAttemptRepo(), nil, QueueAttemptWriterOptions{SpoolDir: spoolDir})
+	record := QueueAttemptRecord{
+		ID: "attempt-1", CallID: "call-1", QueueName: "support",
+		EnqueuedAt: time.Unix(1700000000, 0), Result: "answered", Finished: true,
+	}
+	first.Enqueue(record)
+	entries, err := os.ReadDir(spoolDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("spool files = %d err=%v, want 1", len(entries), err)
+	}
+	repo := newFakeQueueAttemptRepo()
+	second := NewQueueAttemptWriter(repo, nil, QueueAttemptWriterOptions{
+		SpoolDir: spoolDir, FlushInterval: 5 * time.Millisecond,
+	})
+	second.Start()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got, ok := repo.get("attempt-1"); ok && got.Finished {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got, ok := repo.get("attempt-1"); !ok || !got.Finished {
+		t.Fatalf("spooled attempt not replayed: %+v", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := second.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = os.ReadDir(spoolDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("spool not cleared: %d err=%v", len(entries), err)
+	}
 }

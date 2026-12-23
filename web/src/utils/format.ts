@@ -1,17 +1,11 @@
-import dayjs from 'dayjs'
+import { formatInSystemTime } from './systemTime'
 
 export function formatDateTime(value?: string | null): string {
-  if (!value) return '-'
-  const parsed = dayjs(value)
-  if (!parsed.isValid() || parsed.year() <= 1) return '-'
-  return parsed.format('YYYY-MM-DD HH:mm:ss')
+  return formatInSystemTime(value, 'YYYY-MM-DD HH:mm:ss')
 }
 
 export function formatTime(value?: string | null): string {
-  if (!value) return '-'
-  const parsed = dayjs(value)
-  if (!parsed.isValid() || parsed.year() <= 1) return '-'
-  return parsed.format('HH:mm:ss')
+  return formatInSystemTime(value, 'HH:mm:ss')
 }
 
 /** Formats a duration in seconds as a compact Chinese/clock string. */
@@ -43,16 +37,16 @@ export function formatSecondsClock(totalSeconds?: number | null): string {
 /** Seconds elapsed since an RFC3339 timestamp, never negative. */
 export function secondsSince(value?: string | null, now = Date.now()): number {
   if (!value) return 0
-  const parsed = dayjs(value)
-  if (!parsed.isValid() || parsed.year() <= 1) return 0
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime()) || parsed.getFullYear() <= 1) return 0
   return Math.max(0, Math.floor((now - parsed.valueOf()) / 1000))
 }
 
 /** Remaining seconds before a deadline; 0 once the deadline has passed. */
 export function secondsUntil(value?: string | null, now = Date.now()): number {
   if (!value) return 0
-  const parsed = dayjs(value)
-  if (!parsed.isValid() || parsed.year() <= 1) return 0
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime()) || parsed.getFullYear() <= 1) return 0
   return Math.max(0, Math.ceil((parsed.valueOf() - now) / 1000))
 }
 

@@ -70,7 +70,7 @@ const stats = ref<FlowRunStats[]>([])
 
 function buildFilters(): FlowRunFilters | null {
   if (!policy.value || !timeRange.value) return null
-  const validation = validateWindow(policy.value, timeRange.value, new Date())
+  const validation = validateWindow(policy.value, timeRange.value)
   if (!validation.ok) {
     ElMessage.warning(validation.error)
     return null

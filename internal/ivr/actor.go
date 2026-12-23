@@ -555,21 +555,21 @@ func (a *Actor) recordNode(node *Node, result, errText string, start time.Time) 
 	ended := time.Now()
 	if a.sink != nil {
 		a.sink.Enqueue(cdr.FlowRecord{
-			Domain:       a.call.Domain,
-			Node:         a.key.Node,
-			CallID:       a.key.ID,
-			RunID:        a.runID,
-			ExecID:       execID,
-			FlowID:       a.flow.ID,
-			FlowVersion:  a.flow.Version,
-			FlowNodeID:   node.ID,
-			Title:        node.Title,
-			Runnable:     node.Runnable,
-			Arguments:    arguments,
-			Result:       result,
-			Error:        errText,
-			StartedEpoch: start.Unix(),
-			EndedEpoch:   ended.Unix(),
+			Domain:      a.call.Domain,
+			Node:        a.key.Node,
+			CallID:      a.key.ID,
+			RunID:       a.runID,
+			ExecID:      execID,
+			FlowID:      a.flow.ID,
+			FlowVersion: a.flow.Version,
+			FlowNodeID:  node.ID,
+			Title:       node.Title,
+			Runnable:    node.Runnable,
+			Arguments:   arguments,
+			Result:      result,
+			Error:       errText,
+			StartedAt:   start,
+			EndedAt:     ended,
 		})
 	}
 	if a.runWriter != nil && a.runID != "" {

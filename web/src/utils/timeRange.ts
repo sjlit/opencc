@@ -1,6 +1,7 @@
 import dayjs from 'dayjs'
 
 import type { QueryPolicy } from '@/apis/types'
+import { systemNowWall, wallDateToRFC3339 } from './systemTime'
 
 export type TimeRangePreset = 'today' | 'yesterday' | 'last24h' | 'last7d' | 'last30d'
 
@@ -31,9 +32,7 @@ export function isTimeRangePreset(value: string): value is TimeRangePreset {
 }
 
 export function toRFC3339(value: Date | string | number): string {
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return ''
-  return parsed.toISOString().replace(/\.\d{3}Z$/, 'Z')
+  return wallDateToRFC3339(value)
 }
 
 function presetDates(preset: TimeRangePreset, now: Date): [Date, Date] {
@@ -54,12 +53,12 @@ function presetDates(preset: TimeRangePreset, now: Date): [Date, Date] {
   }
 }
 
-export function resolvePreset(preset: TimeRangePreset, now: Date = new Date()): TimeWindowValue {
+export function resolvePreset(preset: TimeRangePreset, now: Date = systemNowWall()): TimeWindowValue {
   const [from, to] = presetDates(preset, now)
   return { from: toRFC3339(from), to: toRFC3339(to) }
 }
 
-export function resolveDefaultWindow(policy: QueryPolicy, now: Date = new Date()): TimeWindowValue {
+export function resolveDefaultWindow(policy: QueryPolicy, now: Date = systemNowWall()): TimeWindowValue {
   if (isTimeRangePreset(policy.default_preset)) {
     return resolvePreset(policy.default_preset, now)
   }
@@ -92,13 +91,13 @@ function presetFitsPolicy(policy: QueryPolicy, preset: TimeRangePreset, now: Dat
   return true
 }
 
-export function buildShortcuts(policy: QueryPolicy, now: Date = new Date()): TimeRangeShortcut[] {
+export function buildShortcuts(policy: QueryPolicy, now: Date = systemNowWall()): TimeRangeShortcut[] {
   return policy.presets
     .filter(isTimeRangePreset)
     .filter((preset) => presetFitsPolicy(policy, preset, now))
     .map((preset) => ({
       text: TIME_RANGE_PRESET_LABELS[preset],
-      value: () => presetDates(preset, new Date()),
+      value: () => presetDates(preset, systemNowWall()),
     }))
 }
 
@@ -138,7 +137,7 @@ export function validateWindow(
   return { ok: true }
 }
 
-export function disabledDate(policy: QueryPolicy, now: Date = new Date()) {
+export function disabledDate(policy: QueryPolicy, now: Date = systemNowWall()) {
   const today = dayjs(now).startOf('day')
   const minDay =
     policy.max_lookback_seconds > 0

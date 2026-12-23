@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { QueryPolicy } from '@/apis/types'
+import { setSystemTimezone } from './systemTime'
 import {
   buildShortcuts,
   disabledDate,
@@ -28,10 +29,15 @@ const auditPolicy: QueryPolicy = {
 }
 
 function isoSeconds(date: Date): string {
-  return date.toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const off = -date.getTimezoneOffset()
+  const sign = off >= 0 ? '+' : '-'
+  const abs = Math.abs(off)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
 }
 
 describe('timeRange', () => {
+  setSystemTimezone('Asia/Shanghai')
   const now = new Date(2026, 11, 21, 15, 30, 45, 123)
 
   it('resolves presets relative to local day and now', () => {

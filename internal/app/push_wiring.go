@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -75,4 +76,26 @@ func pushDomains(cfg *config.Config) []string {
 		add(defaultDomain)
 	}
 	return result
+}
+
+// stateSinkFanout forwards one versioned state batch to multiple consumers,
+// for example the push Hub and the report history recorder.
+type stateSinkFanout struct {
+	sinks []events.StateSink
+}
+
+func newStateSinkFanout(sinks ...events.StateSink) events.StateSink {
+	filtered := make([]events.StateSink, 0, len(sinks))
+	for _, sink := range sinks {
+		if sink != nil {
+			filtered = append(filtered, sink)
+		}
+	}
+	return stateSinkFanout{sinks: filtered}
+}
+
+func (f stateSinkFanout) ApplyState(domain, eventType string, changes []events.StateChange) {
+	for _, sink := range f.sinks {
+		sink.ApplyState(domain, eventType, changes)
+	}
 }

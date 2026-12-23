@@ -35,14 +35,12 @@ describe('phase 4 API modules', () => {
       to: '2026-12-21T01:00:00Z',
       interval: 'hour',
       direction: '',
-      tz: 'Asia/Shanghai',
     })
     expect(getMock).toHaveBeenLastCalledWith('/reports/calls', {
       params: {
         from: '2026-12-21T00:00:00Z',
         to: '2026-12-21T01:00:00Z',
         interval: 'hour',
-        tz: 'Asia/Shanghai',
       },
     })
 

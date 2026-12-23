@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 // timeWindowPolicy describes the server-enforced time range for a high-volume
@@ -93,8 +95,8 @@ type timeWindowResponse struct {
 
 func (w timeWindow) Response() timeWindowResponse {
 	return timeWindowResponse{
-		From: w.From.UTC().Format(time.RFC3339),
-		To:   w.To.UTC().Format(time.RFC3339),
+		From: timebase.Format(w.From),
+		To:   timebase.Format(w.To),
 	}
 }
 
@@ -120,13 +122,13 @@ func parseTimeParam(raw string) (time.Time, error) {
 		if value < 0 {
 			return time.Time{}, fmt.Errorf("unix time must not be negative")
 		}
-		return time.Unix(value, 0), nil
+		return timebase.In(time.Unix(value, 0)), nil
 	}
-	parsed, err := time.Parse(time.RFC3339, raw)
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("must be RFC3339 or unix seconds")
 	}
-	return parsed, nil
+	return timebase.In(parsed), nil
 }
 
 // parseTimeWindow resolves optional from/to parameters against a policy.
@@ -134,7 +136,7 @@ func parseTimeParam(raw string) (time.Time, error) {
 // window ending at now, future bounds are clamped to now, and the effective
 // window is returned so the caller can echo it in the response.
 func parseTimeWindow(r *http.Request, policy timeWindowPolicy, now time.Time) (timeWindow, *timeWindowError) {
-	now = now.Truncate(time.Second)
+	now = timebase.In(now)
 	rawFrom := strings.TrimSpace(r.URL.Query().Get("from"))
 	rawTo := strings.TrimSpace(r.URL.Query().Get("to"))
 
@@ -145,14 +147,6 @@ func parseTimeWindow(r *http.Request, policy timeWindowPolicy, now time.Time) (t
 	to, err := parseTimeParam(rawTo)
 	if err != nil {
 		return timeWindow{}, newTimeWindowError("INVALID_TIME_RANGE", "to: %s", err.Error())
-	}
-	// Normalize explicit bounds to whole seconds so the response window,
-	// SQL predicates and epoch-based CDR filters all agree.
-	if !from.IsZero() {
-		from = from.Truncate(time.Second)
-	}
-	if !to.IsZero() {
-		to = to.Truncate(time.Second)
 	}
 	if from.IsZero() && to.IsZero() {
 		to = now
@@ -189,19 +183,11 @@ func parseTimeWindow(r *http.Request, policy timeWindowPolicy, now time.Time) (t
 }
 
 func defaultWindowStart(policy timeWindowPolicy, end time.Time) time.Time {
+	end = timebase.In(end)
 	if policy.DefaultPreset == "today" {
-		return time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, end.Location())
+		return timebase.StartOfDay(end)
 	}
 	return end.Add(-policy.DefaultSpan)
-}
-
-// epochUpperBound converts a half-open upper bound to an epoch-second
-// exclusive bound without dropping records in the final partial second.
-func epochUpperBound(t time.Time) int64 {
-	if t.Nanosecond() > 0 {
-		return t.Unix() + 1
-	}
-	return t.Unix()
 }
 
 func (s *Server) parseTimeWindow(
@@ -246,5 +232,11 @@ func (s *Server) handleQueryPolicies(w http.ResponseWriter, r *http.Request) {
 			Presets:            append([]string(nil), policy.Presets...),
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"policies": policies})
+	info := timebase.Info()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"policies":           policies,
+		"timezone":           info.Name,
+		"utc_offset_seconds": info.OffsetSeconds,
+		"server_now":         info.Now,
+	})
 }

@@ -38,18 +38,18 @@ func BenchmarkCDRUpsertCalls(b *testing.B) {
 				callUUID := fmt.Sprintf("bench-%d", i)
 				records[i] = cdr.Record{
 					Call: cdr.CallRecord{
-						Node:         node,
-						CallID:       callUUID,
-						Domain:       "bench.example.com",
-						State:        "completed",
-						StartedEpoch: 1700000000,
+						Node:      node,
+						CallID:    callUUID,
+						Domain:    "bench.example.com",
+						State:     "completed",
+						StartedAt: time.Unix(1700000000, 0),
 					},
 					Legs: []cdr.LegRecord{{
-						Node:         node,
-						CallID:       callUUID,
-						LegID:        callUUID + "-leg",
-						State:        "ended",
-						StartedEpoch: 1700000000,
+						Node:      node,
+						CallID:    callUUID,
+						LegID:     callUUID + "-leg",
+						State:     "ended",
+						StartedAt: time.Unix(1700000000, 0),
 					}},
 				}
 			}

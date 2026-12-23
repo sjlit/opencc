@@ -141,8 +141,9 @@ curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allo
   `make release` 或发布包；
 - **录音显示“缺失/不可用”**：确认 `recording.enabled=true`、`recording.root` 在运行用户
   下可读、文件未被保留清理或外部移动；审计中可查下载/播放记录；
-- **报表为空**：坐席报表依赖 `reports.agent_state_sample_interval` 采集，阶段 4 之前
-  的时间段没有历史数据；确认查询时间范围和时区（页面按浏览器时区显示，API 支持 `tz`）；
+- **报表为空**：确认查询时间范围、服务器系统时区（`date`/`TZ`）与 rollup 任务状态；
+  报表时区固定为服务器系统时区，API 不再接受 `tz`。启动时会回算最近 24 小时，更早的
+  缺失桶需通过 rollup 重建任务补齐；
 - **配置保存后提示生效中**：写请求已成功提交，`/system/config/status` 返回
   `pending=true` 表示路由、队列或 gateway 仍在后台收敛；不要重复提交，在系统状态页
   观察 `pending`、`last_error` 和各 `*_applied_generation` 恢复。

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/timebase"
 	"github.com/sjlit/opencc/internal/version"
 	webassets "github.com/sjlit/opencc/web"
 )
@@ -40,8 +43,9 @@ type App struct {
 	monitors           *telephony.MonitorManager
 	recording          *telephony.RecordingManager
 	recordingMeta      *recordingMetaWriter
-	reportCollector    *reports.Collector
+	reportHistory      *reports.StateRecorder
 	reportService      *reports.Service
+	rollupWorker       *reports.RollupWorker
 	retention          *retention.Manager
 	acdMgr             acd.Manager
 	cdrWriter          *cdr.Writer
@@ -91,6 +95,15 @@ func configuredDomainNames(cfg *config.Config) []string {
 	return result
 }
 
+// cdrSpoolSubdir keeps an explicitly empty spool_dir disabled instead of
+// turning it into a relative directory in the process working directory.
+func cdrSpoolSubdir(base, kind string) string {
+	if strings.TrimSpace(base) == "" {
+		return ""
+	}
+	return filepath.Join(base, kind)
+}
+
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
 	st, err := store.OpenWithLogger(ctx, cfg.Database, logger)
 	if err != nil {
@@ -119,7 +132,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	} else if interrupted > 0 {
 		logger.Info("marked interrupted recordings", "count", interrupted)
 	}
-	if interrupted, err := st.CDR().MarkStartupInterrupted(ctx, time.Now().Unix()); err != nil {
+	if interrupted, err := st.CDR().MarkStartupInterrupted(ctx, timebase.Now()); err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("mark startup cdr interrupted: %w", err)
 	} else if interrupted > 0 {
@@ -179,6 +192,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		WriteTimeout:      cfg.CDR.Writer.WriteTimeout.Duration,
 		MaxPendingRecords: cfg.CDR.Writer.MaxPendingRecords,
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
+		SpoolDir:          cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "calls"),
 	})
 	queueAttemptWriter := cdr.NewQueueAttemptWriter(cdrStore, logger, cdr.QueueAttemptWriterOptions{
 		QueueSize:         cfg.CDR.Writer.QueueSize,
@@ -187,8 +201,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		WriteTimeout:      cfg.CDR.Writer.WriteTimeout.Duration,
 		MaxPendingRecords: cfg.CDR.Writer.MaxPendingRecords,
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
+		SpoolDir:          cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "queue-attempts"),
 	})
-	flowWriter := cdr.NewFlowWriter(cdrStore, logger)
+	flowWriter := cdr.NewFlowWriter(cdrStore, logger, cdr.FlowWriterOptions{SpoolDir: cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flows")})
 	pushHub := push.NewHub(push.HubOptions{
 		Logger: logger,
 		ValidateSession: func(ctx context.Context, sessionID string) bool {
@@ -336,14 +351,16 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 	eventDomains := pushDomains(cfg)
 	reportRepo := st.Reports()
-	reportCollector := reports.NewCollector(reports.CollectorOptions{
-		Domains:  eventDomains,
-		Views:    calls.Devices(),
-		Store:    reportRepo,
-		Logger:   logger,
-		Interval: cfg.Reports.AgentStateSampleInterval.Duration,
-	})
+	reportHistory := reports.NewStateRecorder(reportRepo, logger)
 	reportService := reports.NewService(reportRepo)
+	rollupWorker := reports.NewRollupWorker(reports.RollupWorkerOptions{
+		Builder:  reportRepo,
+		Domains:  eventDomains,
+		Logger:   logger,
+		Interval: 30 * time.Second,
+		Lookback: 24 * time.Hour,
+	})
+	rollupWorker.Warmup(ctx)
 	retentionMgr := retention.New(retention.Options{
 		Logger:                logger,
 		CDRStore:              cdrStore,
@@ -362,7 +379,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Domains: eventDomains,
 		Views:   calls.Devices(),
 		Users:   st.Users(),
-		Sink:    pushHub,
+		Sink:    newStateSinkFanout(pushHub, reportHistory),
 		Logger:  logger,
 	})
 	agentProjector.Init(ctx)
@@ -435,8 +452,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		monitors:           monitors,
 		recording:          recordingMgr,
 		recordingMeta:      recordingMetaWriter,
-		reportCollector:    reportCollector,
+		reportHistory:      reportHistory,
 		reportService:      reportService,
+		rollupWorker:       rollupWorker,
 		retention:          retentionMgr,
 		acdMgr:             acdMgr,
 		cdrWriter:          cdrWriter,
@@ -484,8 +502,11 @@ func (a *App) Run(ctx context.Context) error {
 	if a.recordingMeta != nil {
 		go a.recordingMeta.Run()
 	}
-	if a.reportCollector != nil {
-		a.runLoop(func() { a.reportCollector.Run(runCtx) })
+	if a.reportHistory != nil {
+		a.runLoop(func() { a.reportHistory.Run(runCtx) })
+	}
+	if a.rollupWorker != nil {
+		a.runLoop(func() { a.rollupWorker.Run(runCtx) })
 	}
 	if a.retention != nil {
 		a.runLoop(func() { a.retention.Run(runCtx) })

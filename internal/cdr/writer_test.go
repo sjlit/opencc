@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -365,5 +366,79 @@ func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
 	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}})
 	if !pending["fs1\x00c"].Final {
 		t.Fatal("final record was downgraded")
+	}
+}
+
+func TestWriterReplaysFinalRecordFromSpool(t *testing.T) {
+	dir := t.TempDir()
+	spoolDir := dir + "/spool"
+	first := NewWriter(newFakeRepository(), testLogger(), WriterOptions{SpoolDir: spoolDir})
+	record := testRecord("ended")
+	record.Final = true
+	record.Call.StartedAt = time.Unix(1700000000, 0)
+	first.Enqueue(record)
+
+	entries, err := os.ReadDir(spoolDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("spool files = %d err=%v, want 1", len(entries), err)
+	}
+
+	repo := newFakeRepository()
+	second := NewWriter(repo, testLogger(), WriterOptions{
+		SpoolDir:      spoolDir,
+		FlushInterval: 5 * time.Millisecond,
+	})
+	second.Start()
+	waitFor(t, 2*time.Second, func() bool {
+		got, ok := repo.get(recordKey(record))
+		return ok && got.Call.State == "ended"
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := second.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = os.ReadDir(spoolDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("spool not cleared after commit: %d err=%v", len(entries), err)
+	}
+}
+
+func TestWriterPendingCapNeverDropsFinalRecords(t *testing.T) {
+	w := NewWriter(newFakeRepository(), testLogger())
+	w.maxPending = 1
+	pending := make(map[string]Record)
+	a := Record{Call: CallRecord{Node: "fs1", CallID: "a"}, Final: true}
+	b := Record{Call: CallRecord{Node: "fs1", CallID: "b"}, Final: true}
+	w.storePending(pending, a)
+	w.storePending(pending, b)
+	if len(pending) != 2 {
+		t.Fatalf("pending = %d, want 2 final records retained", len(pending))
+	}
+}
+
+func TestWriterIgnoresLateNonFinalAfterFinalFlushed(t *testing.T) {
+	repo := newFakeRepository()
+	w := NewWriter(repo, testLogger())
+	w.flushInterval = 5 * time.Millisecond
+	w.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = w.Close(ctx)
+	}()
+	final := testRecord("ended")
+	final.Final = true
+	w.Enqueue(final)
+	key := recordKey(final)
+	waitFor(t, 2*time.Second, func() bool {
+		got, ok := repo.get(key)
+		return ok && got.Call.State == "ended"
+	})
+	w.Enqueue(testRecord("ringing"))
+	time.Sleep(40 * time.Millisecond)
+	got, ok := repo.get(key)
+	if !ok || got.Call.State != "ended" {
+		t.Fatalf("late snapshot regressed final CDR: %+v", got.Call)
 	}
 }

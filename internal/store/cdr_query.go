@@ -23,8 +23,8 @@ const (
 )
 
 // CDRCallFilter selects persisted calls for the query API. Domain is required
-// and always applied; the rest are optional exact matches. From/To are epoch
-// seconds forming a half-open range [From, To).
+// and always applied; the rest are optional exact matches. From/To form a
+// half-open time range [From, To).
 type CDRCallFilter struct {
 	Domain                string
 	Node                  string
@@ -36,37 +36,37 @@ type CDRCallFilter struct {
 	State                 string
 	EndReason             string
 	Direction             string
-	From                  int64
-	To                    int64
+	From                  time.Time
+	To                    time.Time
 	Limit                 int
 	Offset                int
 }
 
 type CDRCall struct {
-	Node                    string
-	CallID                  string
-	Domain                  string
-	Direction               string
-	Caller                  string
-	Callee                  string
-	CallerDeviceNumber      string
-	LastAgentUserID         uint64
-	LastAgentUsername       string
-	LastAgentDeviceNumber   string
-	LastQueueName           string
-	State                   string
-	EndReason               string
-	StartedEpoch            int64
-	AnsweredEpoch           int64
-	FirstAgentAnsweredEpoch int64
-	HangupEpoch             int64
-	BillSeconds             int64
-	AgentTalkSeconds        int64
-	QueueWaitSeconds        int64
-	TransferCount           int
-	HangupCause             string
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
+	Node                  string
+	CallID                string
+	Domain                string
+	Direction             string
+	Caller                string
+	Callee                string
+	CallerDeviceNumber    string
+	LastAgentUserID       uint64
+	LastAgentUsername     string
+	LastAgentDeviceNumber string
+	LastQueueName         string
+	State                 string
+	EndReason             string
+	StartedAt             time.Time
+	AnsweredAt            time.Time
+	FirstAgentAnsweredAt  time.Time
+	HangupAt              time.Time
+	BillSeconds           int64
+	AgentTalkSeconds      int64
+	QueueWaitSeconds      int64
+	TransferCount         int
+	HangupCause           string
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 type CDRLeg struct {
@@ -85,10 +85,10 @@ type CDRLeg struct {
 	QueueName      string
 	RecordingID    string
 	Primary        bool
-	StartedEpoch   int64
-	AnsweredEpoch  int64
-	BridgedEpoch   int64
-	HangupEpoch    int64
+	StartedAt      time.Time
+	AnsweredAt     time.Time
+	BridgedAt      time.Time
+	HangupAt       time.Time
 	BillSeconds    int64
 	HangupCause    string
 	CreatedAt      time.Time
@@ -103,8 +103,8 @@ type CDRQueueAttemptFilter struct {
 	UserID       uint64
 	DeviceNumber string
 	Result       string
-	From         int64
-	To           int64
+	From         time.Time
+	To           time.Time
 	Limit        int
 	Offset       int
 }
@@ -115,8 +115,8 @@ type CDRQueueAttempt struct {
 	Node                      string
 	CallID                    string
 	QueueName                 string
-	EnqueuedEpoch             int64
-	DequeuedEpoch             int64
+	EnqueuedAt                time.Time
+	DequeuedAt                time.Time
 	WaitSeconds               int64
 	MaxWaitSeconds            int64
 	ServiceLevelTargetSeconds int64
@@ -130,19 +130,19 @@ type CDRQueueAttempt struct {
 }
 
 type CDRFlow struct {
-	Node         string
-	RunID        string
-	FlowID       string
-	FlowVersion  int
-	FlowNodeID   string
-	Title        string
-	Runnable     string
-	Arguments    string
-	Result       string
-	Error        string
-	StartedEpoch int64
-	EndedEpoch   int64
-	CreatedAt    time.Time
+	Node        string
+	RunID       string
+	FlowID      string
+	FlowVersion int
+	FlowNodeID  string
+	Title       string
+	Runnable    string
+	Arguments   string
+	Result      string
+	Error       string
+	StartedAt   time.Time
+	EndedAt     time.Time
+	CreatedAt   time.Time
 }
 
 type CDRCallDetail struct {
@@ -170,7 +170,7 @@ func (r *CDRRepository) ListCalls(ctx context.Context, filter CDRCallFilter) ([]
 
 	var rows []model.CDRCall
 	if err := cdrCallQuery(r.db.WithContext(ctx), filter).
-		Order("started_epoch DESC, id DESC").
+		Order("started_at DESC, id DESC").
 		Limit(limit).
 		Offset(offset).
 		Find(&rows).Error; err != nil {
@@ -206,16 +206,16 @@ func (r *CDRRepository) populateQueueWaits(
 		ids = append(ids, call.CallID)
 	}
 	type row struct {
-		Node          string
-		CallID        string
-		QueueName     string
-		EnqueuedEpoch int64
-		WaitSeconds   int64
+		Node        string
+		CallID      string
+		QueueName   string
+		EnqueuedAt  time.Time
+		WaitSeconds int64
 	}
 	var rows []row
 	if err := r.db.WithContext(ctx).
 		Model(&model.CDRQueueAttempt{}).
-		Select("node, call_id, queue_name, enqueued_epoch, wait_seconds").
+		Select("node, call_id, queue_name, enqueued_at, wait_seconds").
 		Where("domain = ? AND finished = ? AND call_id IN ?",
 			normalizeFlowDomain(domain), true, ids).
 		Find(&rows).Error; err != nil {
@@ -223,12 +223,12 @@ func (r *CDRRepository) populateQueueWaits(
 	}
 	totals := make(map[string]int64, len(rows))
 	lastQueue := make(map[string]string, len(rows))
-	lastEpoch := make(map[string]int64, len(rows))
+	lastAt := make(map[string]time.Time, len(rows))
 	for _, item := range rows {
 		key := item.Node + "\x00" + item.CallID
 		totals[key] += item.WaitSeconds
-		if item.EnqueuedEpoch >= lastEpoch[key] {
-			lastEpoch[key] = item.EnqueuedEpoch
+		if !item.EnqueuedAt.Before(lastAt[key]) {
+			lastAt[key] = item.EnqueuedAt
 			lastQueue[key] = item.QueueName
 		}
 	}
@@ -272,11 +272,11 @@ func cdrCallQuery(db *gorm.DB, filter CDRCallFilter) *gorm.DB {
 	if value := strings.TrimSpace(filter.Direction); value != "" {
 		query = query.Where("direction = ?", value)
 	}
-	if filter.From > 0 {
-		query = query.Where("started_epoch >= ?", filter.From)
+	if !filter.From.IsZero() {
+		query = query.Where("started_at >= ?", filter.From)
 	}
-	if filter.To > 0 {
-		query = query.Where("started_epoch < ?", filter.To)
+	if !filter.To.IsZero() {
+		query = query.Where("started_at < ?", filter.To)
 	}
 	return query
 }
@@ -316,11 +316,11 @@ func (r *CDRRepository) GetCall(ctx context.Context, domain, node, callID string
 	}
 	var queueWait int64
 	var lastQueue string
-	var lastEnqueue int64
+	var lastEnqueue time.Time
 	for _, attempt := range detail.QueueAttempts {
 		queueWait += attempt.WaitSeconds
-		if attempt.EnqueuedEpoch >= lastEnqueue {
-			lastEnqueue = attempt.EnqueuedEpoch
+		if !attempt.EnqueuedAt.Before(lastEnqueue) {
+			lastEnqueue = attempt.EnqueuedAt
 			lastQueue = attempt.QueueName
 		}
 	}
@@ -354,7 +354,7 @@ func (r *CDRRepository) ListQueueAttempts(
 	offset := max(filter.Offset, 0)
 	var rows []model.CDRQueueAttempt
 	if err := cdrQueueAttemptQuery(base, filter).
-		Order("enqueued_epoch DESC, id DESC").
+		Order("enqueued_at DESC, id DESC").
 		Limit(limit).
 		Offset(offset).
 		Find(&rows).Error; err != nil {
@@ -385,11 +385,11 @@ func cdrQueueAttemptQuery(db *gorm.DB, filter CDRQueueAttemptFilter) *gorm.DB {
 	if value := strings.TrimSpace(filter.Result); value != "" {
 		query = query.Where("result = ?", value)
 	}
-	if filter.From > 0 {
-		query = query.Where("enqueued_epoch >= ?", filter.From)
+	if !filter.From.IsZero() {
+		query = query.Where("enqueued_at >= ?", filter.From)
 	}
-	if filter.To > 0 {
-		query = query.Where("enqueued_epoch < ?", filter.To)
+	if !filter.To.IsZero() {
+		query = query.Where("enqueued_at < ?", filter.To)
 	}
 	return query
 }
@@ -401,8 +401,8 @@ func cdrQueueAttemptFromModel(row model.CDRQueueAttempt) CDRQueueAttempt {
 		Node:                      row.Node,
 		CallID:                    row.CallID,
 		QueueName:                 row.QueueName,
-		EnqueuedEpoch:             row.EnqueuedEpoch,
-		DequeuedEpoch:             row.DequeuedEpoch,
+		EnqueuedAt:                row.EnqueuedAt,
+		DequeuedAt:                derefTime(row.DequeuedAt),
 		WaitSeconds:               row.WaitSeconds,
 		MaxWaitSeconds:            row.MaxWaitSeconds,
 		ServiceLevelTargetSeconds: row.ServiceLevelTargetSeconds,
@@ -423,7 +423,7 @@ func (r *CDRRepository) listLegs(ctx context.Context, domain, node, callID strin
 		query = query.Where("node = ?", node)
 	}
 	var rows []model.CDRLeg
-	if err := query.Order("started_epoch, id").Find(&rows).Error; err != nil {
+	if err := query.Order("started_at, id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list cdr legs %s: %w", callID, err)
 	}
 	legs := make([]CDRLeg, 0, len(rows))
@@ -444,10 +444,10 @@ func (r *CDRRepository) listLegs(ctx context.Context, domain, node, callID strin
 			QueueName:      row.QueueName,
 			RecordingID:    derefString(row.RecordingID),
 			Primary:        row.Primary,
-			StartedEpoch:   row.StartedEpoch,
-			AnsweredEpoch:  row.AnsweredEpoch,
-			BridgedEpoch:   row.BridgedEpoch,
-			HangupEpoch:    row.HangupEpoch,
+			StartedAt:      row.StartedAt,
+			AnsweredAt:     derefTime(row.AnsweredAt),
+			BridgedAt:      derefTime(row.BridgedAt),
+			HangupAt:       derefTime(row.HangupAt),
 			BillSeconds:    row.BillSeconds,
 			HangupCause:    row.HangupCause,
 			CreatedAt:      row.CreatedAt,
@@ -467,7 +467,7 @@ func (r *CDRRepository) listQueueAttempts(
 		query = query.Where("node = ?", node)
 	}
 	var rows []model.CDRQueueAttempt
-	if err := query.Order("enqueued_epoch, id").Find(&rows).Error; err != nil {
+	if err := query.Order("enqueued_at, id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list cdr queue attempts %s: %w", callID, err)
 	}
 	attempts := make([]CDRQueueAttempt, 0, len(rows))
@@ -484,25 +484,25 @@ func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callID stri
 		query = query.Where("node = ?", node)
 	}
 	var rows []model.CDRFlow
-	if err := query.Order("started_epoch, id").Find(&rows).Error; err != nil {
+	if err := query.Order("started_at, id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list cdr flows %s: %w", callID, err)
 	}
 	flows := make([]CDRFlow, 0, len(rows))
 	for _, row := range rows {
 		flows = append(flows, CDRFlow{
-			Node:         row.Node,
-			RunID:        row.RunID,
-			FlowID:       row.FlowID,
-			FlowVersion:  row.FlowVersion,
-			FlowNodeID:   row.FlowNodeID,
-			Title:        row.Title,
-			Runnable:     row.Runnable,
-			Arguments:    row.Arguments,
-			Result:       row.Result,
-			Error:        row.Error,
-			StartedEpoch: row.StartedEpoch,
-			EndedEpoch:   row.EndedEpoch,
-			CreatedAt:    row.CreatedAt,
+			Node:        row.Node,
+			RunID:       row.RunID,
+			FlowID:      row.FlowID,
+			FlowVersion: row.FlowVersion,
+			FlowNodeID:  row.FlowNodeID,
+			Title:       row.Title,
+			Runnable:    row.Runnable,
+			Arguments:   row.Arguments,
+			Result:      row.Result,
+			Error:       row.Error,
+			StartedAt:   row.StartedAt,
+			EndedAt:     derefTime(row.EndedAt),
+			CreatedAt:   row.CreatedAt,
 		})
 	}
 	return flows, nil
@@ -510,29 +510,27 @@ func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callID stri
 
 func cdrCallFromModel(row model.CDRCall) CDRCall {
 	return CDRCall{
-		Node:                    row.Node,
-		CallID:                  row.CallID,
-		Domain:                  row.Domain,
-		Direction:               row.Direction,
-		Caller:                  row.Caller,
-		Callee:                  row.Callee,
-		CallerDeviceNumber:      row.CallerDeviceNumber,
-		LastAgentUserID:         row.LastAgentUserID,
-		LastAgentUsername:       row.LastAgentUsername,
-		LastAgentDeviceNumber:   row.LastAgentDeviceNumber,
-		LastQueueName:           row.LastQueueName,
-		State:                   row.State,
-		EndReason:               row.EndReason,
-		StartedEpoch:            row.StartedEpoch,
-		AnsweredEpoch:           row.AnsweredEpoch,
-		FirstAgentAnsweredEpoch: row.FirstAgentAnsweredEpoch,
-		HangupEpoch:             row.HangupEpoch,
-		BillSeconds:             row.BillSeconds,
-		AgentTalkSeconds:        row.AgentTalkSeconds,
-		QueueWaitSeconds:        row.QueueWaitSeconds,
-		TransferCount:           row.TransferCount,
-		HangupCause:             row.HangupCause,
-		CreatedAt:               row.CreatedAt,
-		UpdatedAt:               row.UpdatedAt,
+		Node:                  row.Node,
+		CallID:                row.CallID,
+		Domain:                row.Domain,
+		Direction:             row.Direction,
+		Caller:                row.Caller,
+		Callee:                row.Callee,
+		CallerDeviceNumber:    row.CallerDeviceNumber,
+		LastAgentUserID:       row.LastAgentUserID,
+		LastAgentUsername:     row.LastAgentUsername,
+		LastAgentDeviceNumber: row.LastAgentDeviceNumber,
+		State:                 row.State,
+		EndReason:             row.EndReason,
+		StartedAt:             row.StartedAt,
+		AnsweredAt:            derefTime(row.AnsweredAt),
+		FirstAgentAnsweredAt:  derefTime(row.FirstAgentAnsweredAt),
+		HangupAt:              derefTime(row.HangupAt),
+		BillSeconds:           row.BillSeconds,
+		AgentTalkSeconds:      row.AgentTalkSeconds,
+		TransferCount:         row.TransferCount,
+		HangupCause:           row.HangupCause,
+		CreatedAt:             row.CreatedAt,
+		UpdatedAt:             row.UpdatedAt,
 	}
 }

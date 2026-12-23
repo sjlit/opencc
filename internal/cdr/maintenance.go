@@ -8,15 +8,15 @@ import (
 
 // StaleCall identifies an in-progress CDR row older than the janitor threshold.
 type StaleCall struct {
-	Node         string
-	CallID       string
-	StartedEpoch int64
+	Node      string
+	CallID    string
+	StartedAt time.Time
 }
 
 // MaintenanceRepository is the persistence surface used by the CDR janitor.
 type MaintenanceRepository interface {
-	ListStaleCalls(ctx context.Context, before int64, limit int) ([]StaleCall, error)
-	MarkCallInterrupted(ctx context.Context, node, callID string, at int64, cause string) (bool, error)
+	ListStaleCalls(ctx context.Context, before time.Time, limit int) ([]StaleCall, error)
+	MarkCallInterrupted(ctx context.Context, node, callID string, at time.Time, cause string) (bool, error)
 }
 
 // ChannelLister returns live channel UUIDs for a FreeSWITCH node. ok is false
@@ -29,7 +29,7 @@ type ChannelLister interface {
 // QueueAttemptMaintenanceRepository marks queue attempts that never received a
 // terminal update. It is optional so existing maintenance fakes keep working.
 type QueueAttemptMaintenanceRepository interface {
-	MarkStaleQueueAttempts(ctx context.Context, before, at int64) (int64, error)
+	MarkStaleQueueAttempts(ctx context.Context, before, at time.Time) (int64, error)
 }
 
 type JanitorOptions struct {
@@ -122,9 +122,9 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 		return result, nil
 	}
 	now := j.now()
-	before := now.Add(-j.staleAfter).Unix()
+	before := now.Add(-j.staleAfter)
 	if queueRepo, ok := j.repo.(QueueAttemptMaintenanceRepository); ok {
-		marked, err := queueRepo.MarkStaleQueueAttempts(ctx, before, now.Unix())
+		marked, err := queueRepo.MarkStaleQueueAttempts(ctx, before, now)
 		if err != nil {
 			j.logger.Warn("cdr queue attempt janitor failed", "error", err)
 		} else if marked > 0 {
@@ -156,7 +156,7 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 				result.Live++
 				continue
 			}
-			marked, markErr := j.repo.MarkCallInterrupted(ctx, node, call.CallID, now.Unix(), "stale_cleanup")
+			marked, markErr := j.repo.MarkCallInterrupted(ctx, node, call.CallID, now, "stale_cleanup")
 			if markErr != nil {
 				result.Errors++
 				j.logger.Warn("cdr janitor mark failed",

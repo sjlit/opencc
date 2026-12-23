@@ -660,7 +660,7 @@ ivr_flow_run_pending_writes
 
 ```text
 domain, node, call_id, run_id, exec_id, flow_id, flow_version, flow_node_id, title,
-runnable, arguments, result, error, started_epoch, ended_epoch
+runnable, arguments, result, error, started_at, ended_at
 ```
 
 - `arguments` 是节点配置快照，不是运行时变量；
@@ -736,7 +736,7 @@ ALTER TABLE cdr_flows
 CREATE INDEX idx_cdr_flows_run_id
   ON cdr_flows (run_id);
 CREATE INDEX idx_cdr_flows_domain_flow_started
-  ON cdr_flows (domain, flow_id, started_epoch);
+  ON cdr_flows (domain, flow_id, started_at);
 ```
 
 ## 当前限制

@@ -481,8 +481,8 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 详情查询也会按 attempt 重新计算，避免 summary 与明细不一致。
 
 `cdr_legs` 增加 `role`、`trunk`、`gateway`、`queue_attempt_id`、`queue`、
-`recording_id`、`bridged_epoch` 和按 leg 的 `bill_seconds`。`answer_epoch` 仍是系统/运营商
-应答时间；`first_agent_answer_epoch` 才是首次坐席应答。`agent_talk_seconds`
+`recording_id`、`bridged_at` 和按 leg 的 `bill_seconds`。`answered_at` 仍是系统/运营商
+应答时间；`first_agent_answered_at` 才是首次坐席应答。`agent_talk_seconds`
 按 agent leg 的 `bridged_at` 到挂断累计，`transfer_count` 是已接听 agent leg
 数减一，主单同时冗余 `last_agent/last_queue`。
 
@@ -505,8 +505,8 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
 `interrupted` / `stale_cleanup`，不删除记录。超过阈值的未 final
 `cdr_queue_attempts` 会标记为 `interrupted`，避免重启后留下永久进行中。
 
-`store.Open` 在 MySQL 下会把 session `time_zone` 对齐到 Go 的本地时区，避免
-`CURRENT_TIMESTAMP`/`DATETIME` 与 DSN `loc=Local` 不一致导致 API 时间偏差。
+`store.Open` 在 MySQL 下强制 `loc=Local` 与 `parseTime=true`，不固定 session 偏移；
+所有业务时间使用操作系统系统时区（`internal/timebase`），不使用 UTC 作为默认业务时区。
 
 ## FreeSWITCH 入口
 
@@ -673,14 +673,14 @@ Manager
   app 内的 `recordingMetaWriter` 有界队列异步写入 `recordings` 表（失败重试、
   重启时把遗留 `recording` 标记 `interrupted`）；HTTP 层提供元数据、短期票据、
   `http.ServeContent` 流（Range/下载）和审计，路径限制在 `recording.root` 内；
-- 报表：`internal/reports` 的 `Collector` 以采样间隔读取 Runtime `Agents`
-  并归类（logged_out/idle/unavailable/paused/ringing/talking/wrap_up），区间写入
-  `agent_state_intervals` 并在启动时关闭遗留 open 行；`Service` 从 CDR 与状态
-  区间实时聚合话务/队列/坐席报表，时间桶按请求时区在 Go 内切分，支持 CSV 导出；
-  采集器为独立 goroutine，写失败只记日志/指标，不阻塞呼叫路径；关闭旧区间失败时
-  保留内存句柄并标记 `closing` 下轮重试，避免同时创建新的 open 行造成重复计时；
+- 报表：`source.AgentStateProjector` 在运行时状态变更和到期定时器触发时产出状态
+  变化，`reports.StateRecorder` 消费这些变化写入 `agent_state_intervals` 并关闭遗留
+  open 行（不再按秒采样 Runtime 列表）；`internal/reports` 的 RollupWorker 按系统
+  时区小时桶预聚合话务/队列/坐席报表到 `report_*_rollups`，当前小时与缺失桶回退
+  原始事实；时间桶和 API 输出统一使用系统时区（非 UTC），支持 CSV 导出；
 - 保留策略：`internal/retention.Manager` 为 CDR 表、录音文件+元数据、坐席历史
-  提供按批清理任务，retention 为 0 时禁用；状态通过
+  提供按批清理任务，retention 为 0 时禁用；CDR 以 `(node, call_id)` 为一个事务
+  整体删除 flows、queue_attempts、legs 和 call；状态通过
   `GET /api/v1/system/retention/status` 暴露，指标为 `retention_*`；录音清理会解析
   真实路径并校验必须位于 recording.root 内；
 - 实时：`source.CallStateProjector` 从 `CallSink` 直接发布 `call.state.changed`

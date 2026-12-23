@@ -37,5 +37,5 @@ the only names used in the public API and database.
 - `call_id` and `leg_id` replace `call_uuid` and `leg_uuid`.
 - `revision` is the optimistic-lock field for users, devices, queues, trunks and
   routes. Flow definitions keep `version`.
-- API timestamps use `*_at`; database event timestamps use `*_epoch`; durations
+- API/database event timestamps use `*_at` in the operating system time zone; durations
   use `*_seconds`; counts use `*_count` or a documented statistic name.

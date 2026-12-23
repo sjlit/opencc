@@ -26,6 +26,9 @@ export interface QueryPolicy {
 
 export interface QueryPoliciesResponse {
   policies: Record<string, QueryPolicy>
+  timezone?: string
+  utc_offset_seconds?: number
+  server_now?: string
 }
 
 export interface PageResult<T> {

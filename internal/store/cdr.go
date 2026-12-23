@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"sort"
-	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 type CDRRepository struct {
@@ -81,27 +81,27 @@ const cdrChunkSize = 500
 
 func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
 	row := model.CDRFlow{
-		Domain:       record.Domain,
-		Node:         record.Node,
-		CallID:       record.CallID,
-		RunID:        record.RunID,
-		ExecID:       nullableString(record.ExecID),
-		FlowID:       record.FlowID,
-		FlowVersion:  record.FlowVersion,
-		FlowNodeID:   record.FlowNodeID,
-		Title:        record.Title,
-		Runnable:     record.Runnable,
-		Arguments:    record.Arguments,
-		Result:       record.Result,
-		Error:        record.Error,
-		StartedEpoch: record.StartedEpoch,
-		EndedEpoch:   record.EndedEpoch,
+		Domain:      record.Domain,
+		Node:        record.Node,
+		CallID:      record.CallID,
+		RunID:       record.RunID,
+		ExecID:      nullableString(record.ExecID),
+		FlowID:      record.FlowID,
+		FlowVersion: record.FlowVersion,
+		FlowNodeID:  record.FlowNodeID,
+		Title:       record.Title,
+		Runnable:    record.Runnable,
+		Arguments:   record.Arguments,
+		Result:      record.Result,
+		Error:       record.Error,
+		StartedAt:   timebase.In(record.StartedAt),
+		EndedAt:     timePtr(record.EndedAt),
 	}
 	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "node"}, {Name: "exec_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"run_id", "flow_id", "flow_version", "flow_node_id", "title", "runnable", "arguments", "result", "error",
-			"started_epoch", "ended_epoch",
+			"started_at", "ended_at",
 		}),
 	}).Create(&row).Error
 	if err != nil {
@@ -187,14 +187,6 @@ func (r *CDRRepository) UpsertQueueAttempts(ctx context.Context, records []cdr.Q
 		return nil
 	}
 	rows := dedupeQueueAttempts(records)
-	calls := make(map[string]cdr.QueueAttemptRecord, len(rows))
-	keys := make([]string, 0, len(records))
-	for _, record := range records {
-		calls[record.Node+"\x00"+record.CallID] = record
-		keys = append(keys, record.Node+"\x00"+record.CallID)
-	}
-	unlock := r.locks.lock(keys)
-	defer unlock()
 	return r.transaction(ctx, func(tx *gorm.DB) error {
 		rows, err := dropFinalQueueAttemptOverwrites(tx, rows)
 		if err != nil {
@@ -204,11 +196,6 @@ func (r *CDRRepository) UpsertQueueAttempts(ctx context.Context, records []cdr.Q
 			if err := tx.Clauses(queueAttemptUpsertClause()).
 				CreateInBatches(rows, cdrChunkSize).Error; err != nil {
 				return fmt.Errorf("upsert cdr queue attempts: %w", err)
-			}
-		}
-		for _, record := range calls {
-			if err := updateCallQueueWait(tx, record.Node, record.CallID); err != nil {
-				return err
 			}
 		}
 		return nil
@@ -253,46 +240,15 @@ func dropFinalQueueAttemptOverwrites(
 	return filtered, nil
 }
 
-// updateCallQueueWait keeps the call summary column consistent with the
-// authoritative queue attempt rows. It is idempotent and can run after every
-// attempt update.
-func updateCallQueueWait(tx *gorm.DB, node, callID string) error {
-	base := tx.Model(&model.CDRQueueAttempt{}).
-		Where("node = ? AND call_id = ? AND finished = ?", node, callID, true)
-	var total int64
-	if err := base.Session(&gorm.Session{}).
-		Select("COALESCE(SUM(wait_seconds), 0)").
-		Scan(&total).Error; err != nil {
-		return fmt.Errorf("sum cdr queue wait %s: %w", callID, err)
-	}
-	updates := map[string]any{"queue_wait_seconds": total}
-	var lastQueue string
-	if err := base.Session(&gorm.Session{}).
-		Order("enqueued_epoch DESC, id DESC").
-		Limit(1).
-		Pluck("queue_name", &lastQueue).Error; err != nil {
-		return fmt.Errorf("last cdr queue %s: %w", callID, err)
-	}
-	if strings.TrimSpace(lastQueue) != "" {
-		updates["last_queue_name"] = lastQueue
-	}
-	if err := tx.Model(&model.CDRCall{}).
-		Where("node = ? AND call_id = ?", node, callID).
-		Updates(updates).Error; err != nil {
-		return fmt.Errorf("update cdr call queue summary %s: %w", callID, err)
-	}
-	return nil
-}
-
 func queueAttemptUpsertClause() clause.OnConflict {
 	return clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"domain", "node", "call_id", "queue_name", "enqueued_epoch",
-			"dequeued_epoch", "wait_seconds", "max_wait_seconds",
+			"domain", "node", "call_id", "queue_name", "enqueued_at",
+			"dequeued_at", "wait_seconds", "max_wait_seconds",
 			"service_level_target_seconds", "result", "answered_leg_id",
 			"answered_device_number", "answered_user_id", "finished",
-			"updated_at",
+			"finalized_at", "updated_at",
 		}),
 	}
 }
@@ -308,8 +264,8 @@ func callUpsertClause() clause.OnConflict {
 		DoUpdates: clause.AssignmentColumns([]string{
 			"domain", "direction", "caller", "callee", "caller_device_number",
 			"last_agent_user_id", "last_agent_username", "last_agent_device_number",
-			"state", "end_reason", "started_epoch", "answered_epoch",
-			"first_agent_answered_epoch", "hangup_epoch", "bill_seconds",
+			"state", "end_reason", "started_at", "answered_at",
+			"first_agent_answered_at", "hangup_at", "finalized_at", "bill_seconds",
 			"agent_talk_seconds", "transfer_count",
 			"hangup_cause", "updated_at",
 		}),
@@ -323,7 +279,7 @@ func legUpsertClause() clause.OnConflict {
 			"call_id", "domain", "device_number", "user_id", "leg_role",
 			"trunk_name", "gateway_name", "direction", "state",
 			"queue_attempt_id", "queue_name", "primary",
-			"started_epoch", "answered_epoch", "bridged_epoch", "hangup_epoch",
+			"started_at", "answered_at", "bridged_at", "hangup_at",
 			"bill_seconds", "hangup_cause", "updated_at",
 		}),
 	}
@@ -336,28 +292,30 @@ func dedupeCalls(records []cdr.Record) []model.CDRCall {
 		call := record.Call
 		key := call.Node + "\x00" + call.CallID
 		row := model.CDRCall{
-			Node:                    call.Node,
-			CallID:                  call.CallID,
-			Domain:                  call.Domain,
-			Direction:               call.Direction,
-			Caller:                  call.Caller,
-			Callee:                  call.Callee,
-			CallerDeviceNumber:      call.CallerDeviceNumber,
-			LastAgentUserID:         call.LastAgentUserID,
-			LastAgentUsername:       call.LastAgentUsername,
-			LastAgentDeviceNumber:   call.LastAgentDeviceNumber,
-			LastQueueName:           call.LastQueueName,
-			State:                   call.State,
-			EndReason:               call.EndReason,
-			StartedEpoch:            call.StartedEpoch,
-			AnsweredEpoch:           call.AnsweredEpoch,
-			FirstAgentAnsweredEpoch: call.FirstAgentAnsweredEpoch,
-			HangupEpoch:             call.HangupEpoch,
-			BillSeconds:             call.BillSeconds,
-			AgentTalkSeconds:        call.AgentTalkSeconds,
-			QueueWaitSeconds:        call.QueueWaitSeconds,
-			TransferCount:           call.TransferCount,
-			HangupCause:             call.HangupCause,
+			Node:                  call.Node,
+			CallID:                call.CallID,
+			Domain:                call.Domain,
+			Direction:             call.Direction,
+			Caller:                call.Caller,
+			Callee:                call.Callee,
+			CallerDeviceNumber:    call.CallerDeviceNumber,
+			LastAgentUserID:       call.LastAgentUserID,
+			LastAgentUsername:     call.LastAgentUsername,
+			LastAgentDeviceNumber: call.LastAgentDeviceNumber,
+			State:                 call.State,
+			EndReason:             call.EndReason,
+			StartedAt:             timebase.In(call.StartedAt),
+			AnsweredAt:            timePtr(call.AnsweredAt),
+			FirstAgentAnsweredAt:  timePtr(call.FirstAgentAnsweredAt),
+			HangupAt:              timePtr(call.HangupAt),
+			BillSeconds:           call.BillSeconds,
+			AgentTalkSeconds:      call.AgentTalkSeconds,
+			TransferCount:         call.TransferCount,
+			HangupCause:           call.HangupCause,
+		}
+		if record.Final || call.State == "ended" {
+			now := timebase.Now()
+			row.FinalizedAt = &now
 		}
 		if pos, ok := index[key]; ok {
 			result[pos] = row
@@ -379,8 +337,8 @@ func dedupeQueueAttempts(records []cdr.QueueAttemptRecord) []model.CDRQueueAttem
 			Node:                      record.Node,
 			CallID:                    record.CallID,
 			QueueName:                 record.QueueName,
-			EnqueuedEpoch:             record.EnqueuedEpoch,
-			DequeuedEpoch:             record.DequeuedEpoch,
+			EnqueuedAt:                timebase.In(record.EnqueuedAt),
+			DequeuedAt:                timePtr(record.DequeuedAt),
 			WaitSeconds:               record.WaitSeconds,
 			MaxWaitSeconds:            record.MaxWaitSeconds,
 			ServiceLevelTargetSeconds: record.ServiceLevelTargetSeconds,
@@ -389,6 +347,10 @@ func dedupeQueueAttempts(records []cdr.QueueAttemptRecord) []model.CDRQueueAttem
 			AnsweredDeviceNumber:      record.AnsweredDeviceNumber,
 			AnsweredUserID:            record.AnsweredUserID,
 			Finished:                  record.Finished,
+		}
+		if record.Finished {
+			now := timebase.Now()
+			row.FinalizedAt = &now
 		}
 		if pos, ok := index[record.ID]; ok {
 			existing := result[pos]
@@ -426,10 +388,10 @@ func dedupeLegs(records []cdr.Record) []model.CDRLeg {
 				QueueName:      leg.QueueName,
 				RecordingID:    nullableString(leg.RecordingID),
 				Primary:        leg.Primary,
-				StartedEpoch:   leg.StartedEpoch,
-				AnsweredEpoch:  leg.AnsweredEpoch,
-				BridgedEpoch:   leg.BridgedEpoch,
-				HangupEpoch:    leg.HangupEpoch,
+				StartedAt:      timebase.In(leg.StartedAt),
+				AnsweredAt:     timePtr(leg.AnsweredAt),
+				BridgedAt:      timePtr(leg.BridgedAt),
+				HangupAt:       timePtr(leg.HangupAt),
 				BillSeconds:    leg.BillSeconds,
 				HangupCause:    leg.HangupCause,
 			}

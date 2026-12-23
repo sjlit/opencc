@@ -13,6 +13,7 @@ import { ArrowLeft, ArrowRight, Check, Close, Expand, Fold, Lock, Monitor, Moon,
 
 import ConfigReloadBanner from '@/components/ConfigReloadBanner.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useQueryPolicyStore } from '@/stores/queryPolicy'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useThemeStore } from '@/stores/theme'
 import { cachedNamesForTabs, useVisitedTabsStore, type VisitedTab } from '@/stores/visitedTabs'
@@ -26,6 +27,7 @@ const auth = useAuthStore()
 const realtime = useRealtimeStore()
 const theme = useThemeStore()
 const visitedTabs = useVisitedTabsStore()
+const queryPolicy = useQueryPolicyStore()
 
 /** 页签刷新计数：右键「刷新」时递增，迫使 router-view 按新 key 重挂载（保活页同时短暂移出 include 清理旧实例）。 */
 const refreshKeys = reactive<Record<string, number>>({})
@@ -270,6 +272,7 @@ function onTabsWheel(event: WheelEvent): void {
 }
 
 onMounted(() => {
+  void queryPolicy.load()
   const el = tabsBarRef.value
   if (!el) return
   // 非 passive：溢出消费纵向滚轮时阻止外层页面滚动；触控板横向手势走原生。

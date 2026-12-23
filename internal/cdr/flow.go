@@ -2,9 +2,9 @@ package cdr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,32 +21,39 @@ const (
 
 // FlowRecord is one node execution in the flow engine.
 type FlowRecord struct {
-	Domain       string
-	Node         string
-	CallID       string
-	RunID        string
-	ExecID       string
-	FlowID       string
-	FlowVersion  int
-	FlowNodeID   string
-	Title        string
-	Runnable     string
-	Arguments    string
-	Result       string
-	Error        string
-	StartedEpoch int64
-	EndedEpoch   int64
+	Domain      string
+	Node        string
+	CallID      string
+	RunID       string
+	ExecID      string
+	FlowID      string
+	FlowVersion int
+	FlowNodeID  string
+	Title       string
+	Runnable    string
+	Arguments   string
+	Result      string
+	Error       string
+	StartedAt   time.Time
+	EndedAt     time.Time
 }
 
 type FlowRepository interface {
 	InsertFlow(ctx context.Context, record FlowRecord) error
 }
 
+type FlowWriterOptions struct {
+	SpoolDir string
+}
+
 type FlowWriter struct {
 	repo   FlowRepository
 	logger *slog.Logger
+	spool  *diskSpool
 
-	queue    chan FlowRecord
+	mu       sync.Mutex
+	inbox    []FlowRecord
+	wake     chan struct{}
 	stop     chan struct{}
 	done     chan struct{}
 	attempts map[string]int
@@ -56,31 +63,41 @@ type FlowWriter struct {
 	closed   atomic.Bool
 }
 
-func NewFlowWriter(repo FlowRepository, logger *slog.Logger) *FlowWriter {
+func NewFlowWriter(repo FlowRepository, logger *slog.Logger, options ...FlowWriterOptions) *FlowWriter {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &FlowWriter{
+	w := &FlowWriter{
 		repo:     repo,
 		logger:   logger,
-		queue:    make(chan FlowRecord, defaultFlowQueueSize),
+		wake:     make(chan struct{}, 1),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 		attempts: make(map[string]int),
 	}
+	if len(options) > 0 {
+		w.spool = newDiskSpool(options[0].SpoolDir, logger)
+	}
+	return w
 }
 
 func (w *FlowWriter) Enqueue(record FlowRecord) {
-	if w.closed.Load() {
+	if w == nil || w.closed.Load() {
 		return
 	}
+	// Flow node execution records are final facts; keep them in an unbounded
+	// in-memory inbox rather than dropping them when the write side is slow.
+	if w.spool != nil {
+		if err := w.spool.put(flowRecordKey(record), record); err != nil {
+			w.logger.Error("write flow cdr spool failed", "call_id", record.CallID, "flow_node_id", record.FlowNodeID, "error", err)
+		}
+	}
+	w.mu.Lock()
+	w.inbox = append(w.inbox, record)
+	w.mu.Unlock()
 	select {
-	case w.queue <- record:
+	case w.wake <- struct{}{}:
 	default:
-		w.logger.Warn("flow cdr queue full, record dropped",
-			"call_id", record.CallID,
-			"flow_node_id", record.FlowNodeID,
-		)
 	}
 }
 
@@ -94,38 +111,53 @@ func (w *FlowWriter) Start() {
 func (w *FlowWriter) run() {
 	defer close(w.done)
 	pending := make([]FlowRecord, 0, 64)
+	if w.spool != nil {
+		for _, raw := range w.spool.load() {
+			var record FlowRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				w.logger.Warn("decode flow cdr spool record failed", "error", err)
+				continue
+			}
+			pending = append(pending, record)
+		}
+	}
 	ticker := time.NewTicker(flowFlushInterval)
 	defer ticker.Stop()
+	drainInbox := func() {
+		w.mu.Lock()
+		if len(w.inbox) == 0 {
+			w.mu.Unlock()
+			return
+		}
+		pending = append(pending, w.inbox...)
+		w.inbox = nil
+		w.mu.Unlock()
+	}
 	for {
 		select {
-		case record := <-w.queue:
-			pending = append(pending, record)
+		case <-w.wake:
+			drainInbox()
 			if len(pending) >= 64 {
 				pending, _ = w.flush(pending)
 			}
 		case <-ticker.C:
+			drainInbox()
 			pending, _ = w.flush(pending)
 		case <-w.stop:
+			drainInbox()
+			deadline := time.Now().Add(shutdownFlowFlushWindow)
 			for {
-				select {
-				case record := <-w.queue:
-					pending = append(pending, record)
-				default:
-					deadline := time.Now().Add(shutdownFlowFlushWindow)
-					for {
-						var ok bool
-						pending, ok = w.flush(pending)
-						if ok {
-							return
-						}
-						if time.Now().After(deadline) {
-							w.logger.Error("flow cdr flush on shutdown failed",
-								"records", len(pending))
-							return
-						}
-						time.Sleep(200 * time.Millisecond)
-					}
+				var ok bool
+				pending, ok = w.flush(pending)
+				if ok && len(pending) == 0 {
+					return
 				}
+				if time.Now().After(deadline) {
+					w.logger.Error("flow cdr flush on shutdown failed",
+						"records", len(pending))
+					return
+				}
+				time.Sleep(200 * time.Millisecond)
 			}
 		}
 	}
@@ -149,6 +181,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 					"error", err,
 				)
 				delete(w.attempts, flowRecordKey(record))
+				w.spool.remove(flowRecordKey(record))
 				pending = pending[1:]
 				continue
 			}
@@ -174,6 +207,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 			return pending, false
 		}
 		delete(w.attempts, flowRecordKey(record))
+		w.spool.remove(flowRecordKey(record))
 		pending = pending[1:]
 	}
 	return pending, true
@@ -196,7 +230,7 @@ func flowRecordKey(record FlowRecord) string {
 	if record.ExecID != "" {
 		return record.ExecID
 	}
-	return record.Node + "\x00" + record.CallID + "\x00" + record.FlowNodeID + "\x00" + strconv.FormatInt(record.StartedEpoch, 10)
+	return record.Node + "\x00" + record.CallID + "\x00" + record.FlowNodeID + "\x00" + record.StartedAt.Format(time.RFC3339Nano)
 }
 
 func (w *FlowWriter) Close(ctx context.Context) error {

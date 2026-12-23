@@ -80,9 +80,9 @@ type StateInterval struct {
 	State           string
 	PauseReason     string
 	CallID          string
-	StartedEpoch    int64
-	EndedEpoch      int64
-	LastSeenEpoch   int64
+	StartedAt       time.Time
+	EndedAt         time.Time
+	LastSeenAt      time.Time
 	DurationSeconds int64
 	EndReason       string
 }
@@ -91,27 +91,27 @@ type StateInterval struct {
 // store.ReportRepository.
 type HistoryStore interface {
 	CreateInterval(ctx context.Context, row StateInterval) (uint64, error)
-	CloseInterval(ctx context.Context, id uint64, endedEpoch int64, endReason string) error
-	TouchIntervals(ctx context.Context, ids []uint64, epoch int64) error
+	CloseInterval(ctx context.Context, id uint64, endedAt time.Time, endReason string) error
+	TouchIntervals(ctx context.Context, ids []uint64, at time.Time) error
 	CloseStaleOpen(ctx context.Context, endReason string) (int64, error)
-	DeleteClosedIntervalsBefore(ctx context.Context, cutoffEpoch int64, limit int) (int64, error)
+	DeleteClosedIntervalsBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
 
 // CallRow is the minimal CDR call projection needed by reports.
 type CallRow struct {
-	StartedEpoch            int64
-	Direction               string
-	AnsweredEpoch           int64
-	FirstAgentAnsweredEpoch int64
-	BillSeconds             int64
-	AgentTalkSeconds        int64
+	StartedAt            time.Time
+	Direction            string
+	AnsweredAt           time.Time
+	FirstAgentAnsweredAt time.Time
+	BillSeconds          int64
+	AgentTalkSeconds     int64
 }
 
 // QueueAttemptRow is the minimal CDR queue attempt projection needed by
-// queue reports, attributed by enqueued_epoch.
+// queue reports, attributed by EnqueuedAt in the system time zone.
 type QueueAttemptRow struct {
 	QueueName                 string
-	EnqueuedEpoch             int64
+	EnqueuedAt                time.Time
 	WaitSeconds               int64
 	ServiceLevelTargetSeconds int64
 	Result                    string
@@ -126,8 +126,8 @@ type AgentLegRow struct {
 	DeviceNumber   string
 	QueueAttemptID string
 	QueueName      string
-	StartedEpoch   int64
-	AnsweredEpoch  int64
+	StartedAt      time.Time
+	AnsweredAt     time.Time
 	BillSeconds    int64
 }
 
@@ -143,17 +143,17 @@ type UserRow struct {
 // are delivered one at a time so large ranges do not have to be loaded fully
 // into memory. It is implemented by store.ReportRepository.
 type QueryStore interface {
-	ForEachCallRow(ctx context.Context, domain string, from, to int64, fn func(CallRow) error) error
-	ForEachQueueAttemptRow(ctx context.Context, domain string, from, to int64, queueName string, fn func(QueueAttemptRow) error) error
-	ForEachAgentLegRow(ctx context.Context, domain string, from, to int64, userID uint64, fn func(AgentLegRow) error) error
-	ForEachAgentInterval(ctx context.Context, domain string, userID uint64, from, to int64, fn func(StateInterval) error) error
+	ForEachCallRow(ctx context.Context, domain string, from, to time.Time, fn func(CallRow) error) error
+	ForEachQueueAttemptRow(ctx context.Context, domain string, from, to time.Time, queueName string, fn func(QueueAttemptRow) error) error
+	ForEachAgentLegRow(ctx context.Context, domain string, from, to time.Time, userID uint64, fn func(AgentLegRow) error) error
+	ForEachAgentInterval(ctx context.Context, domain string, userID uint64, from, to time.Time, fn func(StateInterval) error) error
 	ReportAgentUsers(ctx context.Context, domain string) ([]UserRow, error)
 }
 
 // RetentionStore is the subset used by the retention manager for agent state
 // history.
 type RetentionStore interface {
-	DeleteClosedIntervalsBefore(ctx context.Context, cutoffEpoch int64, limit int) (int64, error)
+	DeleteClosedIntervalsBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
 
 // Query is one report request. From/To are in the query timezone's wall clock
@@ -163,7 +163,6 @@ type Query struct {
 	From      time.Time
 	To        time.Time
 	Interval  string
-	Timezone  *time.Location
 	QueueName string
 	Direction string
 	UserID    uint64
@@ -187,7 +186,6 @@ type CallSummary struct {
 // CallBucket is one time bucket of the calls report.
 type CallBucket struct {
 	Bucket                   string  `json:"bucket"`
-	BucketStartEpoch         int64   `json:"bucket_start_epoch"`
 	Total                    int64   `json:"total"`
 	Answered                 int64   `json:"answered"`
 	Unanswered               int64   `json:"unanswered"`
@@ -246,8 +244,7 @@ type QueueRow struct {
 
 // QueueBucket is one time bucket of the queue report (all selected queues).
 type QueueBucket struct {
-	Bucket           string `json:"bucket"`
-	BucketStartEpoch int64  `json:"bucket_start_epoch"`
+	Bucket string `json:"bucket"`
 	QueueStats
 }
 
@@ -305,9 +302,7 @@ type TimelineInterval struct {
 	PauseReason     string `json:"pause_reason,omitempty"`
 	CallID          string `json:"call_id,omitempty"`
 	StartedAt       string `json:"started_at"`
-	StartedEpoch    int64  `json:"started_epoch"`
 	EndedAt         string `json:"ended_at,omitempty"`
-	EndedEpoch      int64  `json:"ended_epoch,omitempty"`
 	DurationSeconds int64  `json:"duration_seconds"`
 	Open            bool   `json:"open,omitempty"`
 	EndReason       string `json:"end_reason,omitempty"`

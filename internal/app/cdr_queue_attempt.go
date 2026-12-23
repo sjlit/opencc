@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 // queueAttemptSink adapts ACD queue attempt events to the CDR writer. It must
@@ -27,8 +28,8 @@ func (s *queueAttemptSink) EnqueueQueueAttempt(attempt acd.QueueAttempt) {
 		Node:                      attempt.Node,
 		CallID:                    attempt.CallID,
 		QueueName:                 attempt.QueueName,
-		EnqueuedEpoch:             epoch(attempt.EnqueuedAt),
-		DequeuedEpoch:             epoch(attempt.DequeuedAt),
+		EnqueuedAt:                timebase.In(attempt.EnqueuedAt),
+		DequeuedAt:                timebase.In(attempt.DequeuedAt),
 		MaxWaitSeconds:            seconds(attempt.MaxWait),
 		ServiceLevelTargetSeconds: seconds(attempt.ServiceLevel),
 		Result:                    string(attempt.Result),
@@ -43,13 +44,6 @@ func (s *queueAttemptSink) EnqueueQueueAttempt(attempt acd.QueueAttempt) {
 		record.WaitSeconds = seconds(attempt.Wait)
 	}
 	s.writer.Enqueue(record)
-}
-
-func epoch(value time.Time) int64 {
-	if value.IsZero() {
-		return 0
-	}
-	return value.Unix()
 }
 
 func seconds(value time.Duration) int64 {

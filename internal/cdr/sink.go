@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 // Sink adapts telephony snapshots to the CDR writer. Both methods must be
@@ -39,29 +40,28 @@ func FromCallInfo(info telephony.CallInfo) Record {
 	}
 	now := time.Now()
 	firstAgentAnswer := firstAgentAnswerAt(info.Legs)
-	lastAgentUserID, lastAgentUsername, lastAgentDevice, lastQueue := lastAgentAndQueue(info.Legs)
+	lastAgentUserID, lastAgentUsername, lastAgentDevice, _ := lastAgentAndQueue(info.Legs)
 	record := Record{
 		Call: CallRecord{
-			Node:                    info.Node,
-			CallID:                  info.CallID,
-			Domain:                  info.Domain,
-			Direction:               info.Direction,
-			Caller:                  info.Caller,
-			Callee:                  info.Callee,
-			CallerDeviceNumber:      callerDeviceNumber(info.Legs),
-			LastAgentUserID:         lastAgentUserID,
-			LastAgentUsername:       lastAgentUsername,
-			LastAgentDeviceNumber:   lastAgentDevice,
-			LastQueueName:           lastQueue,
-			State:                   state,
-			EndReason:               info.EndReason,
-			StartedEpoch:            epoch(info.StartedAt),
-			AnsweredEpoch:           epochPtr(info.AnsweredAt),
-			FirstAgentAnsweredEpoch: epochPtr(firstAgentAnswer),
-			HangupEpoch:             epochPtr(info.HangupAt),
-			AgentTalkSeconds:        agentTalkSeconds(info.Legs, now),
-			TransferCount:           transferCount(info.Legs),
-			HangupCause:             info.HangupCause,
+			Node:                  info.Node,
+			CallID:                info.CallID,
+			Domain:                info.Domain,
+			Direction:             info.Direction,
+			Caller:                info.Caller,
+			Callee:                info.Callee,
+			CallerDeviceNumber:    callerDeviceNumber(info.Legs),
+			LastAgentUserID:       lastAgentUserID,
+			LastAgentUsername:     lastAgentUsername,
+			LastAgentDeviceNumber: lastAgentDevice,
+			State:                 state,
+			EndReason:             info.EndReason,
+			StartedAt:             timebase.In(info.StartedAt),
+			AnsweredAt:            optTime(valueOfTime(info.AnsweredAt)),
+			FirstAgentAnsweredAt:  optTime(valueOfTime(firstAgentAnswer)),
+			HangupAt:              optTime(valueOfTime(info.HangupAt)),
+			AgentTalkSeconds:      agentTalkSeconds(info.Legs, now),
+			TransferCount:         transferCount(info.Legs),
+			HangupCause:           info.HangupCause,
 		},
 	}
 	if info.AnsweredAt != nil && info.HangupAt != nil {
@@ -87,10 +87,10 @@ func FromCallInfo(info telephony.CallInfo) Record {
 			QueueName:      leg.QueueName,
 			RecordingID:    leg.RecordingID,
 			Primary:        leg.Primary,
-			StartedEpoch:   epoch(leg.StartedAt),
-			AnsweredEpoch:  epochPtr(leg.AnsweredAt),
-			BridgedEpoch:   epochPtr(leg.BridgedAt),
-			HangupEpoch:    epochPtr(leg.HangupAt),
+			StartedAt:      timebase.In(leg.StartedAt),
+			AnsweredAt:     optTime(valueOfTime(leg.AnsweredAt)),
+			BridgedAt:      optTime(valueOfTime(leg.BridgedAt)),
+			HangupAt:       optTime(valueOfTime(leg.HangupAt)),
 			BillSeconds:    legBillSeconds(leg),
 			HangupCause:    leg.HangupCause,
 		})
@@ -204,16 +204,16 @@ func callerDeviceNumber(legs []telephony.LegInfo) string {
 	return ""
 }
 
-func epoch(value time.Time) int64 {
+func optTime(value time.Time) time.Time {
 	if value.IsZero() {
-		return 0
+		return time.Time{}
 	}
-	return value.Unix()
+	return timebase.In(value)
 }
 
-func epochPtr(value *time.Time) int64 {
+func valueOfTime(value *time.Time) time.Time {
 	if value == nil {
-		return 0
+		return time.Time{}
 	}
-	return epoch(*value)
+	return *value
 }

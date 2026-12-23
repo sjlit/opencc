@@ -15,11 +15,11 @@ type fakeMaintenanceRepo struct {
 	markErr    error
 	markResult bool
 	listed     bool
-	before     int64
+	before     time.Time
 	marked     []string
 }
 
-func (f *fakeMaintenanceRepo) ListStaleCalls(_ context.Context, before int64, _ int) ([]StaleCall, error) {
+func (f *fakeMaintenanceRepo) ListStaleCalls(_ context.Context, before time.Time, _ int) ([]StaleCall, error) {
 	f.listed = true
 	f.before = before
 	if f.listErr != nil {
@@ -28,7 +28,7 @@ func (f *fakeMaintenanceRepo) ListStaleCalls(_ context.Context, before int64, _ 
 	return f.stale, nil
 }
 
-func (f *fakeMaintenanceRepo) MarkCallInterrupted(_ context.Context, node, callUUID string, _ int64, _ string) (bool, error) {
+func (f *fakeMaintenanceRepo) MarkCallInterrupted(_ context.Context, node, callUUID string, _ time.Time, _ string) (bool, error) {
 	if f.markErr != nil {
 		return false, f.markErr
 	}
@@ -65,9 +65,9 @@ func testJanitor(repo MaintenanceRepository, channels ChannelLister) *Janitor {
 func TestJanitorMarksCallsMissingFromNode(t *testing.T) {
 	repo := &fakeMaintenanceRepo{
 		stale: []StaleCall{
-			{Node: "fs1", CallID: "alive", StartedEpoch: 1},
-			{Node: "fs1", CallID: "gone", StartedEpoch: 2},
-			{Node: "fs2", CallID: "gone-2", StartedEpoch: 3},
+			{Node: "fs1", CallID: "alive", StartedAt: time.Unix(1, 0)},
+			{Node: "fs1", CallID: "gone", StartedAt: time.Unix(2, 0)},
+			{Node: "fs2", CallID: "gone-2", StartedAt: time.Unix(3, 0)},
 		},
 		markResult: true,
 	}
@@ -82,8 +82,8 @@ func TestJanitorMarksCallsMissingFromNode(t *testing.T) {
 	if result.Scanned != 3 || result.Live != 1 || result.Marked != 2 || result.Errors != 0 {
 		t.Fatalf("unexpected result: %+v", result)
 	}
-	if repo.before != 1700000000-3600 {
-		t.Fatalf("before = %d", repo.before)
+	if want := time.Unix(1700000000-3600, 0); !repo.before.Equal(want) {
+		t.Fatalf("before = %v, want %v", repo.before, want)
 	}
 	marked := make(map[string]struct{}, len(repo.marked))
 	for _, value := range repo.marked {

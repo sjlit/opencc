@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
 
 import type { QueryPolicy } from '@/apis/types'
+import { setSystemTimezone } from '@/utils/systemTime'
 import TimeRangePicker from './TimeRangePicker.vue'
 
 const DatePickerStub = defineComponent({
@@ -38,6 +39,7 @@ function mountPicker(modelValue: { from: string; to: string } | null) {
 }
 
 describe('TimeRangePicker', () => {
+  setSystemTimezone('Asia/Shanghai')
   it('renders one picker with a max-span hint', () => {
     const wrapper = mountPicker({
       from: '2026-12-21T00:00:00Z',
@@ -68,8 +70,8 @@ describe('TimeRangePicker', () => {
     await wrapper.vm.$nextTick()
 
     const expected = {
-      from: from.toISOString().replace(/\.\d{3}Z$/, 'Z'),
-      to: to.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      from: '2026-12-21T09:00:00+08:00',
+      to: '2026-12-21T10:00:00+08:00',
     }
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([expected])
     expect(wrapper.emitted('change')?.[0]).toEqual([expected])

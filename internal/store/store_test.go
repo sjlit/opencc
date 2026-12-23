@@ -131,23 +131,23 @@ func TestCDRUpsert(t *testing.T) {
 	callUUID := fmt.Sprintf("test-cdr-%d", suffix)
 	legUUID := callUUID + "-leg"
 	call := cdr.CallRecord{
-		Node:         "fs-test",
-		CallID:       callUUID,
-		Domain:       "example.com",
-		Direction:    "inbound",
-		Caller:       "1000",
-		Callee:       "2000",
-		State:        "ringing",
-		StartedEpoch: time.Now().Unix(),
-		HangupCause:  "",
+		Node:        "fs-test",
+		CallID:      callUUID,
+		Domain:      "example.com",
+		Direction:   "inbound",
+		Caller:      "1000",
+		Callee:      "2000",
+		State:       "ringing",
+		StartedAt:   time.Now(),
+		HangupCause: "",
 	}
 	legs := []cdr.LegRecord{{
-		Node:         "fs-test",
-		CallID:       callUUID,
-		LegID:        legUUID,
-		Direction:    "inbound",
-		State:        "ringing",
-		StartedEpoch: call.StartedEpoch,
+		Node:      "fs-test",
+		CallID:    callUUID,
+		LegID:     legUUID,
+		Direction: "inbound",
+		State:     "ringing",
+		StartedAt: call.StartedAt,
 	}}
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -160,12 +160,12 @@ func TestCDRUpsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	call.State = "ended"
-	call.AnsweredEpoch = call.StartedEpoch + 5
-	call.HangupEpoch = call.StartedEpoch + 30
+	call.AnsweredAt = call.StartedAt.Add(5 * time.Second)
+	call.HangupAt = call.StartedAt.Add(30 * time.Second)
 	call.BillSeconds = 25
 	legs[0].State = "ended"
-	legs[0].AnsweredEpoch = call.AnsweredEpoch
-	legs[0].HangupEpoch = call.HangupEpoch
+	legs[0].AnsweredAt = call.AnsweredAt
+	legs[0].HangupAt = call.HangupAt
 	if err := repo.UpsertCall(ctx, call, legs); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestCDRUpsert(t *testing.T) {
 }
 
 func TestNormalizeDSN(t *testing.T) {
-	normalized, err := normalizeDSN("opencc:pw@tcp(127.0.0.1:3306)/opencc?parseTime=true&loc=Local")
+	normalized, err := normalizeDSN("opencc:pw@tcp(127.0.0.1:3306)/opencc?parseTime=true&loc=UTC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,37 +210,12 @@ func TestNormalizeDSN(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dsn.Loc != time.Local {
-		t.Fatalf("loc = %v, want %v", dsn.Loc, time.Local)
+		t.Fatalf("loc = %v, want system local %v", dsn.Loc, time.Local)
 	}
-	_, offset := time.Now().In(time.Local).Zone()
-	want := "'" + formatZoneOffset(offset) + "'"
-	if dsn.Params["time_zone"] != want {
-		t.Fatalf("time_zone = %q, want %q", dsn.Params["time_zone"], want)
+	if !dsn.ParseTime {
+		t.Fatal("parseTime must be enabled")
 	}
-}
-
-func TestSessionTimeZoneMatchesLocal(t *testing.T) {
-	if testDriver() != "mysql" {
-		t.Skip("MySQL-specific time zone check")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	st := openTestStore(t, ctx)
-
-	var zone string
-	if err := st.GORM().WithContext(ctx).Raw("SELECT @@session.time_zone").Row().Scan(&zone); err != nil {
-		t.Fatal(err)
-	}
-	_, offset := time.Now().In(time.Local).Zone()
-	if want := formatZoneOffset(offset); zone != want {
-		t.Fatalf("session time_zone = %q, want %q", zone, want)
-	}
-
-	var now time.Time
-	if err := st.GORM().WithContext(ctx).Raw("SELECT NOW()").Row().Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	if delta := time.Until(now); delta > 5*time.Second || delta < -5*time.Second {
-		t.Fatalf("database NOW() differs from local time by %s", delta)
+	if _, ok := dsn.Params["time_zone"]; ok {
+		t.Fatalf("normalizeDSN must not pin a fixed time_zone offset: %q", dsn.Params["time_zone"])
 	}
 }

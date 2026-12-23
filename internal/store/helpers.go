@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 // isDuplicateKey reports a unique-key violation. GORM's TranslateError option
@@ -86,4 +88,19 @@ func classifyDomainError(ctx context.Context, db *gorm.DB, domain string, err er
 		return ErrDomainNotFound
 	}
 	return nil
+}
+
+func derefTime(value *time.Time) time.Time {
+	if value == nil || value.IsZero() {
+		return time.Time{}
+	}
+	return timebase.In(*value)
+}
+
+func timePtr(value time.Time) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	copy := timebase.In(value)
+	return &copy
 }

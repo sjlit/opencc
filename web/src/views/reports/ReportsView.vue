@@ -35,9 +35,10 @@ import { useThemeStore } from '@/stores/theme'
 import { getChartPalette } from '@/utils/chartTheme'
 import { describeError } from '@/utils/errors'
 import { formatDateTime, formatDuration } from '@/utils/format'
+import { useQueryPolicyStore } from '@/stores/queryPolicy'
+import { addToRFC3339, formatInSystemTime } from '@/utils/systemTime'
 import {
   resolveDefaultWindow,
-  toRFC3339,
   validateWindow,
   type TimeWindowValue,
 } from '@/utils/timeRange'
@@ -48,6 +49,8 @@ const theme = useThemeStore()
 const palette = computed(() => getChartPalette(theme.resolved))
 
 const { policy, policyLoading, policyError, ensurePolicy, retryPolicy } = useTimeWindowPolicy('reports')
+const policyStore = useQueryPolicyStore()
+const systemTimezone = computed(() => policyStore.timezone || '系统时区')
 const { policy: timelinePolicy } = useTimeWindowPolicy('report_timeline')
 
 const activeTab = ref<ReportTab>('calls')
@@ -80,8 +83,6 @@ const timelinePageSize = ref(20)
 let timelineUserId: number | null = null
 const timelineRange = ref<TimeWindowValue | null>(null)
 
-const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
-
 const STATE_LABELS: Record<string, string> = {
   logged_out: '未登录',
   idle: '空闲',
@@ -101,9 +102,9 @@ const STATE_TAG_TYPES: Record<string, 'success' | 'warning' | 'info' | 'danger' 
   wrap_up: 'warning',
 }
 
-function queryBase(): { from: string; to: string; tz?: string } | null {
+function queryBase(): { from: string; to: string } | null {
   if (!policy.value || !timeRange.value) return null
-  const validation = validateWindow(policy.value, timeRange.value, new Date())
+  const validation = validateWindow(policy.value, timeRange.value)
   if (!validation.ok) {
     ElMessage.warning(validation.error)
     return null
@@ -111,14 +112,11 @@ function queryBase(): { from: string; to: string; tz?: string } | null {
   return {
     from: timeRange.value.from,
     to: timeRange.value.to,
-    tz: browserTimezone,
   }
 }
 
 function prettyBucket(value: string): string {
-  const parsed = dayjs(value)
-  if (!parsed.isValid()) return value
-  return interval.value === 'day' ? parsed.format('MM-DD') : parsed.format('MM-DD HH:mm')
+  return formatInSystemTime(value, interval.value === 'day' ? 'MM-DD' : 'MM-DD HH:mm')
 }
 
 const callChartOption = computed(() => {
@@ -267,7 +265,6 @@ async function loadTimeline(): Promise<void> {
     const result = await getAgentTimeline(timelineUserId, {
       from: timelineRange.value.from,
       to: timelineRange.value.to,
-      tz: browserTimezone,
       limit: timelinePageSize.value,
       offset: (timelinePage.value - 1) * timelinePageSize.value,
     })
@@ -285,10 +282,10 @@ async function openTimeline(row: AgentRow): Promise<void> {
   const fromDate = dayjs(timeRange.value.from)
   const toDate = dayjs(timeRange.value.to)
   if (!fromDate.isValid() || !toDate.isValid() || !fromDate.isBefore(toDate)) return
-  let from = fromDate
+  let from = timeRange.value.from
   timelineNote.value = ''
   if (toDate.diff(fromDate, 'hour', true) > 7 * 24) {
-    from = toDate.subtract(7, 'day')
+    from = addToRFC3339(timeRange.value.to, -7, 'day')
     timelineNote.value = '状态时间线最多查询 7 天，已自动截取范围末尾 7 天。'
   }
   timelineVisible.value = true
@@ -298,7 +295,7 @@ async function openTimeline(row: AgentRow): Promise<void> {
   timelineTotal.value = 0
   timelinePage.value = 1
   timelineUserId = row.user_id
-  timelineRange.value = { from: toRFC3339(from.toDate()), to: toRFC3339(toDate.toDate()) }
+  timelineRange.value = { from, to: timeRange.value.to }
   timelineTitle.value = `${row.display_name || row.username || `用户 #${row.user_id}`} · 状态时间线`
   await loadTimeline()
 }
@@ -390,7 +387,7 @@ function handleSearch(): void {
         <el-button type="primary" @click="handleSearch">查询</el-button>
       </div>
       <div class="hint muted">
-        统计按选择的结束时间（不含）归属；时区 {{ browserTimezone || '服务器本地' }}。坐席状态时长来自 1 秒采样历史，SLA 口径为“已应答且等待不超过目标秒数 / 已应答”。
+        统计按选择的结束时间（不含）归属；时区 {{ systemTimezone }}（服务器系统时区）。坐席状态时长来自状态变更事件，SLA 口径为“已应答且等待不超过目标秒数 / 已应答”。
       </div>
     </el-card>
 

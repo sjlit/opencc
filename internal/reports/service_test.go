@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 type fakeQueryStore struct {
@@ -17,7 +18,7 @@ type fakeQueryStore struct {
 	users     []UserRow
 }
 
-func (f *fakeQueryStore) ForEachCallRow(_ context.Context, _ string, _, _ int64, fn func(CallRow) error) error {
+func (f *fakeQueryStore) ForEachCallRow(_ context.Context, _ string, _, _ time.Time, fn func(CallRow) error) error {
 	for _, row := range f.calls {
 		if err := fn(row); err != nil {
 			return err
@@ -26,7 +27,7 @@ func (f *fakeQueryStore) ForEachCallRow(_ context.Context, _ string, _, _ int64,
 	return nil
 }
 
-func (f *fakeQueryStore) ForEachQueueAttemptRow(_ context.Context, _ string, _, _ int64, queueName string, fn func(QueueAttemptRow) error) error {
+func (f *fakeQueryStore) ForEachQueueAttemptRow(_ context.Context, _ string, _, _ time.Time, queueName string, fn func(QueueAttemptRow) error) error {
 	for _, row := range f.attempts {
 		if queueName != "" && row.QueueName != queueName {
 			continue
@@ -38,7 +39,7 @@ func (f *fakeQueryStore) ForEachQueueAttemptRow(_ context.Context, _ string, _, 
 	return nil
 }
 
-func (f *fakeQueryStore) ForEachAgentLegRow(_ context.Context, _ string, _, _ int64, userID uint64, fn func(AgentLegRow) error) error {
+func (f *fakeQueryStore) ForEachAgentLegRow(_ context.Context, _ string, _, _ time.Time, userID uint64, fn func(AgentLegRow) error) error {
 	for _, row := range f.legs {
 		if userID > 0 && row.UserID != userID {
 			continue
@@ -50,7 +51,7 @@ func (f *fakeQueryStore) ForEachAgentLegRow(_ context.Context, _ string, _, _ in
 	return nil
 }
 
-func (f *fakeQueryStore) ForEachAgentInterval(_ context.Context, _ string, userID uint64, _, _ int64, fn func(StateInterval) error) error {
+func (f *fakeQueryStore) ForEachAgentInterval(_ context.Context, _ string, userID uint64, _, _ time.Time, fn func(StateInterval) error) error {
 	for _, row := range f.intervals {
 		if userID > 0 && row.UserID != userID {
 			continue
@@ -67,6 +68,13 @@ func (f *fakeQueryStore) ReportAgentUsers(context.Context, string) ([]UserRow, e
 }
 
 func almostEqual(a, b float64) bool { return math.Abs(a-b) < 0.01 }
+
+func useLocalZone(t *testing.T, loc *time.Location) {
+	t.Helper()
+	orig := time.Local
+	time.Local = loc
+	t.Cleanup(func() { time.Local = orig })
+}
 
 func TestClassifyAgentState(t *testing.T) {
 	now := time.Unix(1700000000, 0)
@@ -104,19 +112,20 @@ func TestClassifyAgentState(t *testing.T) {
 
 func TestCallsReport(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
+	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(3 * time.Hour)
 	store := &fakeQueryStore{calls: []CallRow{
-		{StartedEpoch: from.Add(10 * time.Minute).Unix(), Direction: "inbound", AnsweredEpoch: from.Add(11 * time.Minute).Unix(), FirstAgentAnsweredEpoch: from.Add(12 * time.Minute).Unix(), BillSeconds: 30, AgentTalkSeconds: 20},
-		{StartedEpoch: from.Add(90 * time.Minute).Unix(), Direction: "inbound"},
-		{StartedEpoch: from.Add(2 * time.Hour).Unix(), Direction: "outbound", AnsweredEpoch: from.Add(2*time.Hour + time.Second).Unix(), FirstAgentAnsweredEpoch: from.Add(2*time.Hour + 2*time.Second).Unix(), BillSeconds: 10, AgentTalkSeconds: 5},
+		{StartedAt: from.Add(10 * time.Minute), Direction: "inbound", AnsweredAt: from.Add(11 * time.Minute), FirstAgentAnsweredAt: from.Add(12 * time.Minute), BillSeconds: 30, AgentTalkSeconds: 20},
+		{StartedAt: from.Add(90 * time.Minute), Direction: "inbound"},
+		{StartedAt: from.Add(2 * time.Hour), Direction: "outbound", AnsweredAt: from.Add(2*time.Hour + time.Second), FirstAgentAnsweredAt: from.Add(2*time.Hour + 2*time.Second), BillSeconds: 10, AgentTalkSeconds: 5},
 	}}
 	svc := NewService(store)
-	report, err := svc.Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", Timezone: loc})
+	report, err := svc.Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Timezone != "CST" || report.Interval != "hour" || len(report.Series) != 3 {
+	if report.Timezone != timebase.ZoneName() || report.Interval != "hour" || len(report.Series) != 3 {
 		t.Fatalf("unexpected report shape: %+v", report)
 	}
 	sum := report.Summary
@@ -137,7 +146,7 @@ func TestCallsReport(t *testing.T) {
 	if report.Series[1].Bucket != "2026-12-21T01:00:00+08:00" {
 		t.Fatalf("bucket label = %q", report.Series[1].Bucket)
 	}
-	filtered, err := svc.Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", Timezone: loc, Direction: "outbound"})
+	filtered, err := svc.Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", Direction: "outbound"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,17 +157,18 @@ func TestCallsReport(t *testing.T) {
 
 func TestQueueReport(t *testing.T) {
 	loc := time.UTC
+	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(2 * time.Hour)
 	store := &fakeQueryStore{attempts: []QueueAttemptRow{
-		{QueueName: "sales", EnqueuedEpoch: from.Add(5 * time.Minute).Unix(), WaitSeconds: 10, ServiceLevelTargetSeconds: 20, Result: "answered", Finished: true},
-		{QueueName: "sales", EnqueuedEpoch: from.Add(15 * time.Minute).Unix(), WaitSeconds: 40, ServiceLevelTargetSeconds: 20, Result: "abandoned", Finished: true},
-		{QueueName: "sales", EnqueuedEpoch: from.Add(25 * time.Minute).Unix(), WaitSeconds: 5, ServiceLevelTargetSeconds: 20, Result: "", Finished: false},
-		{QueueName: "support", EnqueuedEpoch: from.Add(65 * time.Minute).Unix(), WaitSeconds: 60, ServiceLevelTargetSeconds: 30, Result: "timeout", Finished: true},
-		{QueueName: "support", EnqueuedEpoch: from.Add(70 * time.Minute).Unix(), WaitSeconds: 25, ServiceLevelTargetSeconds: 30, Result: "answered", Finished: true},
+		{QueueName: "sales", EnqueuedAt: from.Add(5 * time.Minute), WaitSeconds: 10, ServiceLevelTargetSeconds: 20, Result: "answered", Finished: true},
+		{QueueName: "sales", EnqueuedAt: from.Add(15 * time.Minute), WaitSeconds: 40, ServiceLevelTargetSeconds: 20, Result: "abandoned", Finished: true},
+		{QueueName: "sales", EnqueuedAt: from.Add(25 * time.Minute), WaitSeconds: 5, ServiceLevelTargetSeconds: 20, Result: "", Finished: false},
+		{QueueName: "support", EnqueuedAt: from.Add(65 * time.Minute), WaitSeconds: 60, ServiceLevelTargetSeconds: 30, Result: "timeout", Finished: true},
+		{QueueName: "support", EnqueuedAt: from.Add(70 * time.Minute), WaitSeconds: 25, ServiceLevelTargetSeconds: 30, Result: "answered", Finished: true},
 	}}
 	svc := NewService(store)
-	report, err := svc.Queues(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", Timezone: loc})
+	report, err := svc.Queues(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +199,7 @@ func TestQueueReport(t *testing.T) {
 		t.Fatalf("unexpected queue series: %+v", report.Series)
 	}
 
-	filtered, err := svc.Queues(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", Timezone: loc, QueueName: "support"})
+	filtered, err := svc.Queues(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", QueueName: "support"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +210,7 @@ func TestQueueReport(t *testing.T) {
 
 func TestAgentReportAndTimeline(t *testing.T) {
 	loc := time.UTC
+	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(time.Hour)
 	now := to
@@ -210,23 +221,23 @@ func TestAgentReportAndTimeline(t *testing.T) {
 			{UserID: 3, Username: "carol", DisplayName: "Carol", Enabled: true},
 		},
 		intervals: []StateInterval{
-			{ID: 1, Domain: "example.com", UserID: 1, State: StateIdle, StartedEpoch: from.Unix(), EndedEpoch: from.Add(10 * time.Minute).Unix(), DurationSeconds: 600},
-			{ID: 2, Domain: "example.com", UserID: 1, State: StateTalking, CallID: "c1", StartedEpoch: from.Add(10 * time.Minute).Unix(), EndedEpoch: from.Add(20 * time.Minute).Unix(), DurationSeconds: 600},
-			{ID: 3, Domain: "example.com", UserID: 1, State: StateWrapUp, StartedEpoch: from.Add(20 * time.Minute).Unix(), EndedEpoch: from.Add(30 * time.Minute).Unix(), DurationSeconds: 600},
-			{ID: 4, Domain: "example.com", UserID: 1, State: StatePaused, PauseReason: "break", StartedEpoch: from.Add(30 * time.Minute).Unix(), EndedEpoch: from.Add(40 * time.Minute).Unix(), DurationSeconds: 600},
-			{ID: 5, Domain: "example.com", UserID: 1, State: StateUnavailable, StartedEpoch: from.Add(40 * time.Minute).Unix(), EndedEpoch: from.Add(50 * time.Minute).Unix(), DurationSeconds: 600},
-			{ID: 6, Domain: "example.com", UserID: 1, State: StateIdle, StartedEpoch: from.Add(50 * time.Minute).Unix(), EndedEpoch: 0, LastSeenEpoch: to.Unix()},
-			{ID: 7, Domain: "example.com", UserID: 2, State: StatePaused, PauseReason: "lunch", StartedEpoch: from.Unix(), EndedEpoch: to.Unix(), DurationSeconds: 3600},
+			{ID: 1, Domain: "example.com", UserID: 1, State: StateIdle, StartedAt: from, EndedAt: from.Add(10 * time.Minute), DurationSeconds: 600},
+			{ID: 2, Domain: "example.com", UserID: 1, State: StateTalking, CallID: "c1", StartedAt: from.Add(10 * time.Minute), EndedAt: from.Add(20 * time.Minute), DurationSeconds: 600},
+			{ID: 3, Domain: "example.com", UserID: 1, State: StateWrapUp, StartedAt: from.Add(20 * time.Minute), EndedAt: from.Add(30 * time.Minute), DurationSeconds: 600},
+			{ID: 4, Domain: "example.com", UserID: 1, State: StatePaused, PauseReason: "break", StartedAt: from.Add(30 * time.Minute), EndedAt: from.Add(40 * time.Minute), DurationSeconds: 600},
+			{ID: 5, Domain: "example.com", UserID: 1, State: StateUnavailable, StartedAt: from.Add(40 * time.Minute), EndedAt: from.Add(50 * time.Minute), DurationSeconds: 600},
+			{ID: 6, Domain: "example.com", UserID: 1, State: StateIdle, StartedAt: from.Add(50 * time.Minute), EndedAt: time.Time{}, LastSeenAt: to},
+			{ID: 7, Domain: "example.com", UserID: 2, State: StatePaused, PauseReason: "lunch", StartedAt: from, EndedAt: to, DurationSeconds: 3600},
 		},
 		legs: []AgentLegRow{
-			{UserID: 1, CallID: "c1", DeviceNumber: "1001", QueueAttemptID: "att-1", QueueName: "sales", StartedEpoch: from.Add(10 * time.Minute).Unix(), AnsweredEpoch: from.Add(10 * time.Minute).Unix(), BillSeconds: 300},
-			{UserID: 1, CallID: "c2", DeviceNumber: "1001", QueueAttemptID: "att-2", QueueName: "sales", StartedEpoch: from.Add(25 * time.Minute).Unix(), AnsweredEpoch: 0, BillSeconds: 0},
-			{UserID: 1, CallID: "c3", DeviceNumber: "1001", StartedEpoch: from.Add(26 * time.Minute).Unix(), AnsweredEpoch: from.Add(26 * time.Minute).Unix(), BillSeconds: 99},
+			{UserID: 1, CallID: "c1", DeviceNumber: "1001", QueueAttemptID: "att-1", QueueName: "sales", StartedAt: from.Add(10 * time.Minute), AnsweredAt: from.Add(10 * time.Minute), BillSeconds: 300},
+			{UserID: 1, CallID: "c2", DeviceNumber: "1001", QueueAttemptID: "att-2", QueueName: "sales", StartedAt: from.Add(25 * time.Minute), AnsweredAt: time.Time{}, BillSeconds: 0},
+			{UserID: 1, CallID: "c3", DeviceNumber: "1001", StartedAt: from.Add(26 * time.Minute), AnsweredAt: from.Add(26 * time.Minute), BillSeconds: 99},
 		},
 	}
 	svc := NewService(store)
 	svc.now = func() time.Time { return now }
-	report, err := svc.Agents(context.Background(), Query{Domain: "example.com", From: from, To: to, Timezone: loc})
+	report, err := svc.Agents(context.Background(), Query{Domain: "example.com", From: from, To: to})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +271,7 @@ func TestAgentReportAndTimeline(t *testing.T) {
 		t.Fatalf("unexpected agent summary: %+v", sum)
 	}
 
-	filtered, err := svc.Agents(context.Background(), Query{Domain: "example.com", From: from, To: to, Timezone: loc, UserID: 2})
+	filtered, err := svc.Agents(context.Background(), Query{Domain: "example.com", From: from, To: to, UserID: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,13 +294,14 @@ func TestAgentReportAndTimeline(t *testing.T) {
 
 func TestCallReportAnsweredAveragesExcludeUnansweredBill(t *testing.T) {
 	loc := time.UTC
+	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 0, 0, 0, 0, loc)
 	to := from.Add(time.Hour)
 	store := &fakeQueryStore{calls: []CallRow{
-		{StartedEpoch: from.Add(time.Minute).Unix(), AnsweredEpoch: from.Add(2 * time.Minute).Unix(), FirstAgentAnsweredEpoch: from.Add(20 * time.Second).Unix(), BillSeconds: 40, AgentTalkSeconds: 30},
-		{StartedEpoch: from.Add(3 * time.Minute).Unix(), AnsweredEpoch: from.Add(4 * time.Minute).Unix(), BillSeconds: 100, AgentTalkSeconds: 80},
+		{StartedAt: from.Add(time.Minute), AnsweredAt: from.Add(2 * time.Minute), FirstAgentAnsweredAt: from.Add(20 * time.Second), BillSeconds: 40, AgentTalkSeconds: 30},
+		{StartedAt: from.Add(3 * time.Minute), AnsweredAt: from.Add(4 * time.Minute), BillSeconds: 100, AgentTalkSeconds: 80},
 	}}
-	report, err := NewService(store).Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour", Timezone: loc})
+	report, err := NewService(store).Calls(context.Background(), Query{Domain: "example.com", From: from, To: to, Interval: "hour"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,16 +316,17 @@ func TestCallReportAnsweredAveragesExcludeUnansweredBill(t *testing.T) {
 
 func TestTimelineClipsIntervalsToQueryWindow(t *testing.T) {
 	loc := time.UTC
+	useLocalZone(t, loc)
 	from := time.Date(2026, 12, 21, 10, 0, 0, 0, loc)
 	to := from.Add(10 * time.Minute)
 	now := to.Add(30 * time.Minute)
 	store := &fakeQueryStore{intervals: []StateInterval{
 		// Closed interval spanning both boundaries: clipped to [from, to).
 		{ID: 1, Domain: "example.com", UserID: 1, State: StateIdle,
-			StartedEpoch: from.Add(-30 * time.Minute).Unix(), EndedEpoch: to.Add(30 * time.Minute).Unix(), DurationSeconds: 3600},
+			StartedAt: from.Add(-30 * time.Minute), EndedAt: to.Add(30 * time.Minute), DurationSeconds: 3600},
 		// Open interval that started before the window: clipped to [from, min(now,to)).
 		{ID: 2, Domain: "example.com", UserID: 1, State: StateTalking,
-			StartedEpoch: from.Add(-5 * time.Minute).Unix(), EndedEpoch: 0, DurationSeconds: 9999},
+			StartedAt: from.Add(-5 * time.Minute), EndedAt: time.Time{}, DurationSeconds: 9999},
 	}}
 	svc := NewService(store)
 	svc.now = func() time.Time { return now }
@@ -325,13 +338,13 @@ func TestTimelineClipsIntervalsToQueryWindow(t *testing.T) {
 		t.Fatalf("timeline len = %d: %+v", len(report.Intervals), report.Intervals)
 	}
 	first := report.Intervals[0]
-	if first.StartedEpoch != from.Unix() || first.EndedEpoch != to.Unix() ||
+	if first.StartedAt != from.Format(time.RFC3339) || first.EndedAt != to.Format(time.RFC3339) ||
 		first.DurationSeconds != 600 || first.Open {
 		t.Fatalf("closed interval not clipped: %+v", first)
 	}
 	second := report.Intervals[1]
-	if second.StartedEpoch != from.Unix() || second.DurationSeconds != 600 || !second.Open ||
-		second.EndedAt != "" || second.EndedEpoch != to.Unix() {
+	if second.StartedAt != from.Format(time.RFC3339) || second.DurationSeconds != 600 || !second.Open ||
+		second.EndedAt != "" {
 		t.Fatalf("open interval not clipped: %+v", second)
 	}
 }

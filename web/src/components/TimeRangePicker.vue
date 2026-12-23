@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import type { QueryPolicy } from '@/apis/types'
+import { instantToWallDate } from '@/utils/systemTime'
 import {
   buildShortcuts,
   disabledDate,
@@ -24,8 +25,8 @@ const emit = defineEmits<{
 
 function parseValue(value: TimeWindowValue | null): [Date, Date] | null {
   if (!value) return null
-  const from = new Date(value.from)
-  const to = new Date(value.to)
+  const from = instantToWallDate(value.from)
+  const to = instantToWallDate(value.to)
   if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null
   return [from, to]
 }
@@ -54,11 +55,11 @@ watch(
   },
 )
 
-const shortcuts = computed(() => buildShortcuts(props.policy, new Date()))
+const shortcuts = computed(() => buildShortcuts(props.policy))
 const maxSpanLabel = computed(() => formatSpanSeconds(props.policy.max_span_seconds))
 
 function disabledDateFn(date: Date): boolean {
-  return disabledDate(props.policy, new Date())(date)
+  return disabledDate(props.policy)(date)
 }
 
 function handleChange(value: unknown): void {
@@ -71,7 +72,7 @@ function handleChange(value: unknown): void {
     from: toRFC3339(range[0]),
     to: toRFC3339(range[1]),
   }
-  const validation = validateWindow(props.policy, candidate, new Date())
+  const validation = validateWindow(props.policy, candidate)
   if (!validation.ok) {
     ElMessage.warning(validation.error)
     dates.value = parseValue(props.modelValue)

@@ -25,10 +25,10 @@ type Store struct {
 	cdrLocks    *cdrCallLocks
 }
 
-// normalizeDSN aligns the MySQL session time zone with Go's local zone so
-// CURRENT_TIMESTAMP / DATETIME columns are parsed with the same offset they
-// were written with. It also forces parseTime because the GORM MySQL driver
-// expects time.Time values.
+// normalizeDSN forces the driver location to the operating system time zone
+// and parseTime so time.Time values round-trip in the system time zone. It
+// deliberately does not pin a fixed numeric session offset: that would become
+// wrong across daylight-saving transitions or when the system zone changes.
 func normalizeDSN(raw string) (string, error) {
 	dsn, err := mysqldriver.ParseDSN(raw)
 	if err != nil {
@@ -36,21 +36,7 @@ func normalizeDSN(raw string) (string, error) {
 	}
 	dsn.Loc = time.Local
 	dsn.ParseTime = true
-	if dsn.Params == nil {
-		dsn.Params = make(map[string]string)
-	}
-	_, offset := time.Now().In(time.Local).Zone()
-	dsn.Params["time_zone"] = "'" + formatZoneOffset(offset) + "'"
 	return dsn.FormatDSN(), nil
-}
-
-func formatZoneOffset(offset int) string {
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	return fmt.Sprintf("%s%02d:%02d", sign, offset/3600, (offset%3600)/60)
 }
 
 func Open(ctx context.Context, cfg config.Database) (*Store, error) {

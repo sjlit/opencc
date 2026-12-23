@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import { getQueryPolicies } from '@/apis/queryPolicies'
 import type { QueryPolicy } from '@/apis/types'
 import { describeError } from '@/utils/errors'
+import { setSystemTimezone } from '@/utils/systemTime'
 
 export type QueryPolicyKey =
   | 'cdr_calls'
@@ -15,6 +16,8 @@ export type QueryPolicyKey =
 
 export const useQueryPolicyStore = defineStore('queryPolicy', () => {
   const policies = ref<Record<string, QueryPolicy>>({})
+  const timezone = ref<string | undefined>(undefined)
+  const serverNow = ref<string | undefined>(undefined)
   const loading = ref(false)
   const errorMessage = ref('')
   let loaded = false
@@ -27,6 +30,9 @@ export const useQueryPolicyStore = defineStore('queryPolicy', () => {
     pending = getQueryPolicies()
       .then((response) => {
         policies.value = response.policies
+        timezone.value = response.timezone
+        serverNow.value = response.server_now
+        setSystemTimezone(response.timezone)
         loaded = true
         errorMessage.value = ''
       })
@@ -44,5 +50,5 @@ export const useQueryPolicyStore = defineStore('queryPolicy', () => {
     return policies.value[key]
   }
 
-  return { policies, loading, errorMessage, load, getPolicy }
+  return { policies, timezone, serverNow, loading, errorMessage, load, getPolicy }
 })

@@ -230,7 +230,6 @@ function reportFixture(path: string): unknown {
   const to = '2026-12-21T23:59:59Z'
   const bucket = {
     bucket: '2026-12-21',
-    bucket_start_epoch: 0,
     total: 10,
     answered: 8,
     unanswered: 2,

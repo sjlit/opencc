@@ -390,9 +390,9 @@ func TestValidatePhase4Config(t *testing.T) {
 
 	cfg := base()
 	if cfg.CDR.CallPurgeInterval.Duration != time.Hour || cfg.CDR.PurgeBatchSize != 1000 ||
+		cfg.CDR.Writer.SpoolDir != "data/cdr-spool" ||
 		cfg.Recording.PurgeInterval.Duration != time.Hour ||
 		cfg.Reports.AgentStatePurgeInterval.Duration != time.Hour ||
-		cfg.Reports.AgentStateSampleInterval.Duration != time.Second ||
 		cfg.Auth.ConsoleCookie.Secure != "auto" {
 		t.Fatalf("unexpected defaults: %+v %+v %+v", cfg.CDR, cfg.Recording, cfg.Reports)
 	}
@@ -405,7 +405,6 @@ func TestValidatePhase4Config(t *testing.T) {
 	cfg.Recording.Root = "/var/lib/opencc/recordings"
 	cfg.Recording.Retention = Duration{24 * time.Hour}
 	cfg.Reports.AgentStateRetention = Duration{24 * time.Hour}
-	cfg.Reports.Timezone = "Asia/Shanghai"
 	cfg.Auth.ConsoleCookie.Secure = "true"
 	cfg.Auth.ConsoleCookie.AllowedOrigins = []string{" https://console.example.com/ "}
 	if err := cfg.Validate(); err != nil {
@@ -421,8 +420,6 @@ func TestValidatePhase4Config(t *testing.T) {
 		func(c *Config) { c.CDR.PurgeBatchSize = 10001 },
 		func(c *Config) { c.Recording.Retention = Duration{-time.Second} },
 		func(c *Config) { c.Reports.AgentStateRetention = Duration{-time.Second} },
-		func(c *Config) { c.Reports.Timezone = "Bad/Zone" },
-		func(c *Config) { c.Reports.AgentStateSampleInterval = Duration{10 * time.Millisecond} },
 		func(c *Config) { c.Auth.ConsoleCookie.Secure = "maybe" },
 		func(c *Config) { c.Auth.ConsoleCookie.AllowedOrigins = []string{"ftp://console.example.com"} },
 		func(c *Config) { c.Auth.ConsoleCookie.AllowedOrigins = []string{"https://console.example.com/path"} },

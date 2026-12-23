@@ -216,18 +216,15 @@ type CDR struct {
 	Writer         CDRWriter `yaml:"writer"`
 }
 
-// Reports configures historical agent state collection and report queries.
+// Reports configures historical agent state retention and report queries.
+// Report time zone is always the operating system time zone, not a config
+// value, so reports and exports share one unambiguous business time base.
 type Reports struct {
-	// Timezone is the IANA location used for report day/hour buckets. Empty
-	// uses the server local timezone.
-	Timezone string `yaml:"timezone"`
 	// AgentStateRetention removes closed agent state intervals older than
 	// this duration. Zero disables history purging.
 	AgentStateRetention Duration `yaml:"agent_state_retention"`
 	// AgentStatePurgeInterval is how often history purge runs.
 	AgentStatePurgeInterval Duration `yaml:"agent_state_purge_interval"`
-	// AgentStateSampleInterval is how often runtime agent states are sampled.
-	AgentStateSampleInterval Duration `yaml:"agent_state_sample_interval"`
 }
 
 // CDRWriter bounds the asynchronous CDR writer. The zero value is replaced by
@@ -239,6 +236,9 @@ type CDRWriter struct {
 	WriteTimeout      Duration `yaml:"write_timeout"`
 	MaxPendingRecords int      `yaml:"max_pending_records"`
 	MaxFlushRecords   int      `yaml:"max_flush_records"`
+	// SpoolDir stores final CDR and queue-attempt facts until the database
+	// commit succeeds. Empty disables disk spooling.
+	SpoolDir string `yaml:"spool_dir"`
 }
 
 type Metrics struct {
@@ -331,6 +331,7 @@ func Default() *Config {
 				WriteTimeout:      Duration{5 * time.Second},
 				MaxPendingRecords: 50000,
 				MaxFlushRecords:   500,
+				SpoolDir:          "data/cdr-spool",
 			},
 		},
 		Auth: Auth{
@@ -355,8 +356,7 @@ func Default() *Config {
 			PurgeInterval: Duration{time.Hour},
 		},
 		Reports: Reports{
-			AgentStatePurgeInterval:  Duration{time.Hour},
-			AgentStateSampleInterval: Duration{time.Second},
+			AgentStatePurgeInterval: Duration{time.Hour},
 		},
 	}
 }
@@ -533,25 +533,11 @@ func (c *Config) Validate() error {
 	if c.Recording.PurgeInterval.Duration == 0 {
 		c.Recording.PurgeInterval = Duration{time.Hour}
 	}
-	if c.Reports.AgentStateRetention.Duration < 0 || c.Reports.AgentStatePurgeInterval.Duration < 0 ||
-		c.Reports.AgentStateSampleInterval.Duration < 0 {
+	if c.Reports.AgentStateRetention.Duration < 0 || c.Reports.AgentStatePurgeInterval.Duration < 0 {
 		return fmt.Errorf("reports durations must not be negative")
 	}
 	if c.Reports.AgentStatePurgeInterval.Duration == 0 {
 		c.Reports.AgentStatePurgeInterval = Duration{time.Hour}
-	}
-	if c.Reports.AgentStateSampleInterval.Duration == 0 {
-		c.Reports.AgentStateSampleInterval = Duration{time.Second}
-	}
-	if c.Reports.AgentStateSampleInterval.Duration < 100*time.Millisecond ||
-		c.Reports.AgentStateSampleInterval.Duration > time.Hour {
-		return fmt.Errorf("reports.agent_state_sample_interval must be between 100ms and 1h")
-	}
-	c.Reports.Timezone = strings.TrimSpace(c.Reports.Timezone)
-	if c.Reports.Timezone != "" {
-		if _, err := time.LoadLocation(c.Reports.Timezone); err != nil {
-			return fmt.Errorf("reports.timezone is invalid: %w", err)
-		}
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Auth.ConsoleCookie.Secure)) {
 	case "", "auto", "true", "false":
@@ -704,6 +690,10 @@ func validateCDRWriter(w *CDRWriter) error {
 	}
 	if w.MaxFlushRecords == 0 {
 		w.MaxFlushRecords = 500
+	}
+	w.SpoolDir = strings.TrimSpace(w.SpoolDir)
+	if strings.ContainsAny(w.SpoolDir, "\"\r\n") {
+		return fmt.Errorf("cdr.writer.spool_dir must not contain quotes or newlines")
 	}
 	if w.MaxPendingRecords < w.BatchSize {
 		return fmt.Errorf("cdr.writer.max_pending_records must be at least batch_size")

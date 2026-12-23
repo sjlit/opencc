@@ -17,7 +17,11 @@ func windowRequest(query string) *http.Request {
 }
 
 func TestParseTimeWindowDefaultsAndClamps(t *testing.T) {
-	now := time.Date(2026, 12, 22, 10, 30, 0, 0, time.UTC)
+	loc := time.FixedZone("CST", 8*3600)
+	origLocal := time.Local
+	time.Local = loc
+	t.Cleanup(func() { time.Local = origLocal })
+	now := time.Date(2026, 12, 22, 10, 30, 0, 0, loc)
 
 	window, err := parseTimeWindow(windowRequest(""), policyCDRCalls, now)
 	if err != nil {
@@ -29,7 +33,7 @@ func TestParseTimeWindowDefaultsAndClamps(t *testing.T) {
 
 	// Explicit future upper bound is clamped to now.
 	window, err = parseTimeWindow(
-		windowRequest("?from=2026-12-22T09:00:00Z&to=2026-12-23T00:00:00Z"),
+		windowRequest("?from=2026-12-22T09:00:00%2B08:00&to=2026-12-23T00:00:00%2B08:00"),
 		policyCDRCalls,
 		now,
 	)
@@ -45,33 +49,30 @@ func TestParseTimeWindowDefaultsAndClamps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !window.From.Equal(time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)) {
+	if !window.From.Equal(time.Date(2026, 12, 21, 16, 0, 0, 0, loc)) {
 		t.Fatalf("from = %s", window.From)
 	}
 
-	// Explicit fractional seconds are normalized to whole seconds so the
-	// echoed window matches the SQL/epoch predicates.
+	// Explicit fractional seconds are preserved and echoed in the system zone.
 	window, err = parseTimeWindow(
-		windowRequest("?from=2026-12-22T09:00:00.900Z&to=2026-12-22T10:00:00.900Z"),
+		windowRequest("?from=2026-12-22T09:00:00.900%2B08:00&to=2026-12-22T10:00:00.900%2B08:00"),
 		policyCDRCalls,
 		now,
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := window.Response(); got.From != "2026-12-22T09:00:00Z" || got.To != "2026-12-22T10:00:00Z" {
-		t.Fatalf("unexpected normalized window: %+v", got)
+	if got := window.Response(); got.From != "2026-12-22T09:00:00.9+08:00" || got.To != "2026-12-22T10:00:00.9+08:00" {
+		t.Fatalf("unexpected system-timezone window: %+v", got)
 	}
 
-	// Default "today" preset starts at local midnight.
-	loc := time.FixedZone("UTC+8", 8*3600)
-	localNow := now.In(loc)
-	window, err = parseTimeWindow(windowRequest(""), policyReports, localNow)
+	// Default "today" preset starts at system-timezone midnight.
+	window, err = parseTimeWindow(windowRequest(""), policyReports, now)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	wantStart := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
-	if !window.From.Equal(wantStart) || !window.To.Equal(localNow) {
+	if !window.From.Equal(wantStart) || !window.To.Equal(now) {
 		t.Fatalf("unexpected today window: %+v", window)
 	}
 }
@@ -147,7 +148,10 @@ func TestQueryPoliciesEndpoint(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var body struct {
-		Policies map[string]timeWindowPolicyResponse `json:"policies"`
+		Policies         map[string]timeWindowPolicyResponse `json:"policies"`
+		Timezone         string                              `json:"timezone"`
+		UTCOffsetSeconds int                                 `json:"utc_offset_seconds"`
+		ServerNow        string                              `json:"server_now"`
 	}
 	if err := decodeAPIData(t, rec, &body); err != nil {
 		t.Fatal(err)
@@ -162,5 +166,8 @@ func TestQueryPoliciesEndpoint(t *testing.T) {
 	}
 	if _, ok := body.Policies["audit_logs"]; !ok {
 		t.Fatalf("missing audit policy")
+	}
+	if body.Timezone == "" || body.ServerNow == "" {
+		t.Fatalf("query-policies must expose system timezone metadata: %+v", body)
 	}
 }

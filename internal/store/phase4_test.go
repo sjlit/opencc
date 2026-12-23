@@ -130,26 +130,26 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		cleanupCDRTest(t, st, node)
 	})
 
-	base := int64(1700000000)
+	base := time.Unix(1700000000, 0)
 	// Intervals: one closed and one open stale row.
 	id1, err := repo.CreateInterval(ctx, reports.StateInterval{
 		Domain: domain, UserID: 7, DeviceNumber: "1001", State: reports.StateIdle,
-		StartedEpoch: base, LastSeenEpoch: base,
+		StartedAt: base, LastSeenAt: base,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CloseInterval(ctx, id1, base+10, "transition"); err != nil {
+	if err := repo.CloseInterval(ctx, id1, base.Add(10*time.Second), "transition"); err != nil {
 		t.Fatal(err)
 	}
 	id2, err := repo.CreateInterval(ctx, reports.StateInterval{
 		Domain: domain, UserID: 7, DeviceNumber: "1001", State: reports.StateTalking,
-		CallID: "call-1", StartedEpoch: base + 10, LastSeenEpoch: base + 15,
+		CallID: "call-1", StartedAt: base.Add(10 * time.Second), LastSeenAt: base.Add(15 * time.Second),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.TouchIntervals(ctx, []uint64{id2}, base+30); err != nil {
+	if err := repo.TouchIntervals(ctx, []uint64{id2}, base.Add(30*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	closed, err := repo.CloseStaleOpen(ctx, "interrupted")
@@ -157,7 +157,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		t.Fatalf("close stale open = %d err=%v", closed, err)
 	}
 	var intervals []reports.StateInterval
-	if err := repo.ForEachAgentInterval(ctx, domain, 7, base, base+100, func(row reports.StateInterval) error {
+	if err := repo.ForEachAgentInterval(ctx, domain, 7, base, base.Add(100*time.Second), func(row reports.StateInterval) error {
 		intervals = append(intervals, row)
 		return nil
 	}); err != nil {
@@ -166,10 +166,10 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	if len(intervals) != 2 {
 		t.Fatalf("intervals = %d: %+v", len(intervals), intervals)
 	}
-	if intervals[0].DurationSeconds != 10 || intervals[1].EndReason != "interrupted" || intervals[1].EndedEpoch != base+30 {
+	if intervals[0].DurationSeconds != 10 || intervals[1].EndReason != "interrupted" || !intervals[1].EndedAt.Equal(base.Add(30*time.Second)) {
 		t.Fatalf("unexpected intervals: %+v", intervals)
 	}
-	deleted, err := repo.DeleteClosedIntervalsBefore(ctx, base+31, 10)
+	deleted, err := repo.DeleteClosedIntervalsBefore(ctx, base.Add(31*time.Second), 10)
 	if err != nil || deleted < 2 {
 		t.Fatalf("delete closed = %d err=%v", deleted, err)
 	}
@@ -198,8 +198,8 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	call := model.CDRCall{
 		Node: node, CallID: "call-1", Domain: domain, Direction: "inbound",
 		Caller: "1000", Callee: "2000", State: "ended",
-		StartedEpoch: base, AnsweredEpoch: base + 1, FirstAgentAnsweredEpoch: base + 2,
-		HangupEpoch: base + 30, BillSeconds: 29, AgentTalkSeconds: 28,
+		StartedAt: base, AnsweredAt: timePtr(base.Add(time.Second)), FirstAgentAnsweredAt: timePtr(base.Add(2 * time.Second)),
+		HangupAt: timePtr(base.Add(30 * time.Second)), BillSeconds: 29, AgentTalkSeconds: 28,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := st.GORM().WithContext(ctx).Create(&call).Error; err != nil {
@@ -208,8 +208,8 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	leg := model.CDRLeg{
 		Node: node, CallID: "call-1", LegID: "leg-1", Domain: domain, DeviceNumber: "1001",
 		UserID: user.ID, LegRole: "agent", Direction: "outbound", State: "ended",
-		QueueName: "sales", StartedEpoch: base + 2, AnsweredEpoch: base + 2,
-		HangupEpoch: base + 30, BillSeconds: 28, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		QueueName: "sales", StartedAt: base.Add(2 * time.Second), AnsweredAt: timePtr(base.Add(2 * time.Second)),
+		HangupAt: timePtr(base.Add(30 * time.Second)), BillSeconds: 28, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	attemptID := "attempt-" + domain
 	leg.QueueAttemptID = &attemptID
@@ -218,7 +218,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	}
 	attempt := model.CDRQueueAttempt{
 		ID: attemptID, Domain: domain, Node: node, CallID: "call-1", QueueName: "sales",
-		EnqueuedEpoch: base, DequeuedEpoch: base + 2, WaitSeconds: 2,
+		EnqueuedAt: base, DequeuedAt: timePtr(base.Add(2 * time.Second)), WaitSeconds: 2,
 		MaxWaitSeconds: 30, ServiceLevelTargetSeconds: 20, Result: "answered",
 		Finished: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
@@ -228,7 +228,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	flow := model.CDRFlow{
 		Domain: domain, Node: node, CallID: "call-1", FlowNodeID: "n1", Title: "t",
 		Runnable: "playback", Arguments: "{}", Result: "@success",
-		StartedEpoch: base, EndedEpoch: base + 1, CreatedAt: time.Now(),
+		StartedAt: base, EndedAt: timePtr(base.Add(time.Second)), CreatedAt: time.Now(),
 	}
 	// cdr_flows has a unique nullable exec_id index; leave nil safely.
 	if err := st.GORM().WithContext(ctx).Create(&flow).Error; err != nil {
@@ -236,28 +236,28 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	}
 
 	var callRows []reports.CallRow
-	if err := repo.ForEachCallRow(ctx, domain, base, base+100, func(row reports.CallRow) error {
+	if err := repo.ForEachCallRow(ctx, domain, base, base.Add(100*time.Second), func(row reports.CallRow) error {
 		callRows = append(callRows, row)
 		return nil
 	}); err != nil || len(callRows) != 1 || callRows[0].BillSeconds != 29 {
 		t.Fatalf("call rows = %+v err=%v", callRows, err)
 	}
 	var attemptRows []reports.QueueAttemptRow
-	if err := repo.ForEachQueueAttemptRow(ctx, domain, base, base+100, "sales", func(row reports.QueueAttemptRow) error {
+	if err := repo.ForEachQueueAttemptRow(ctx, domain, base, base.Add(100*time.Second), "sales", func(row reports.QueueAttemptRow) error {
 		attemptRows = append(attemptRows, row)
 		return nil
 	}); err != nil || len(attemptRows) != 1 || attemptRows[0].WaitSeconds != 2 {
 		t.Fatalf("attempt rows = %+v err=%v", attemptRows, err)
 	}
 	var legRows []reports.AgentLegRow
-	if err := repo.ForEachAgentLegRow(ctx, domain, base, base+100, user.ID, func(row reports.AgentLegRow) error {
+	if err := repo.ForEachAgentLegRow(ctx, domain, base, base.Add(100*time.Second), user.ID, func(row reports.AgentLegRow) error {
 		legRows = append(legRows, row)
 		return nil
 	}); err != nil || len(legRows) != 1 || legRows[0].QueueAttemptID != attemptID {
 		t.Fatalf("leg rows = %+v err=%v", legRows, err)
 	}
 	var intervalRows []reports.StateInterval
-	if err := repo.ForEachAgentInterval(ctx, domain, user.ID, base, base+100, func(row reports.StateInterval) error {
+	if err := repo.ForEachAgentInterval(ctx, domain, user.ID, base, base.Add(100*time.Second), func(row reports.StateInterval) error {
 		intervalRows = append(intervalRows, row)
 		return nil
 	}); err != nil || len(intervalRows) < 2 {
@@ -265,9 +265,15 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	}
 
 	// Purge one batch from CDR tables for this test node only.
-	purged, err := st.CDR().PurgeCDRBefore(ctx, base+100, 10, node)
-	if err != nil || purged < 4 {
+	purged, err := st.CDR().PurgeCDRBefore(ctx, base.Add(100*time.Second), 10, node)
+	if err != nil || purged < 1 {
 		t.Fatalf("purged = %d err=%v", purged, err)
+	}
+	for _, table := range []string{"cdr_legs", "cdr_queue_attempts", "cdr_flows"} {
+		var left int64
+		if err := st.GORM().WithContext(ctx).Table(table).Where("node = ?", node).Count(&left).Error; err != nil || left != 0 {
+			t.Fatalf("%s rows left = %d err=%v", table, left, err)
+		}
 	}
 	var remaining int64
 	if err := st.GORM().WithContext(ctx).Model(&model.CDRCall{}).Where("node = ?", node).Count(&remaining).Error; err != nil || remaining != 0 {

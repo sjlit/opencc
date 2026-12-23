@@ -398,6 +398,9 @@ export class MockBackend {
       return {
         status: 200,
         body: {
+          timezone: 'Asia/Shanghai',
+          utc_offset_seconds: 28800,
+          server_now: '2026-12-21T12:00:00+08:00',
           policies: {
             cdr_calls: {
               default_preset: 'last24h',

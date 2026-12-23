@@ -14,11 +14,11 @@ type RecordingCandidate struct {
 	FilePath    string
 }
 
-// CDRStore removes one batch of CDR rows older than the cutoff epoch.
+// CDRStore removes one batch of CDR rows older than the cutoff.
 type CDRStore interface {
-	// PurgeCDRBefore deletes up to batch rows per CDR table older than the
-	// cutoff. When node is non-empty it only touches that FreeSWITCH node.
-	PurgeCDRBefore(ctx context.Context, cutoffEpoch int64, batch int, node string) (int64, error)
+	// PurgeCDRBefore deletes up to batch calls and their attached rows older
+	// than cutoff. When node is non-empty it only touches that FreeSWITCH node.
+	PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error)
 }
 
 // RecordingStore lists purgeable recordings and marks rows purged after the
@@ -28,7 +28,7 @@ type RecordingStore interface {
 	MarkRecordingPurged(ctx context.Context, id uint64, at time.Time) error
 }
 
-// AgentHistoryStore removes closed intervals older than the cutoff epoch.
+// AgentHistoryStore removes closed intervals older than the cutoff.
 type AgentHistoryStore interface {
-	DeleteClosedIntervalsBefore(ctx context.Context, cutoffEpoch int64, limit int) (int64, error)
+	DeleteClosedIntervalsBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
