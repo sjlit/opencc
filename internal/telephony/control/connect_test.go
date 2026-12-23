@@ -111,6 +111,7 @@ func TestServiceTransferDeviceUsesConnect(t *testing.T) {
 	result, err := svc.TransferDevice(h.ctx, "ssa.dialme.cn", "1001", TransferRequest{
 		Target:       "1002",
 		TargetDomain: "ssa.dialme.cn",
+		TransferMode: "device",
 	})
 	if err != nil {
 		t.Fatal(err)

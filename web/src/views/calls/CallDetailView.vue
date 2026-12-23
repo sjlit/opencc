@@ -7,13 +7,13 @@ import { ArrowLeft, Microphone, Refresh } from '@element-plus/icons-vue'
 import {
   getCall,
   hangupCall,
-  holdCall,
-  muteCall,
-  unholdCall,
-  unmuteCall,
+  holdCallLeg,
+  muteCallLeg,
+  unholdCallLeg,
+  unmuteCallLeg,
 } from '@/apis/calls'
 import { listMonitors, stopMonitor } from '@/apis/monitors'
-import type { CallInfo, MonitorState } from '@/apis/types'
+import type { CallInfo, LegInfo, MonitorState } from '@/apis/types'
 import MonitorCreateDialog from '@/components/MonitorCreateDialog.vue'
 import { useNow } from '@/composables/useNow'
 import { REALTIME_CHANNELS } from '@/realtime/channels'
@@ -51,6 +51,7 @@ const loading = ref(false)
 const errorMessage = ref('')
 const actionLoading = ref<Record<string, boolean>>({})
 const transferVisible = ref(false)
+const transferSource = ref<LegInfo | null>(null)
 const monitorVisible = ref(false)
 
 let requestSeq = 0
@@ -190,28 +191,37 @@ function handleMonitorCreated(): void {
   scheduleRefresh()
 }
 
-function handleHold(): void {
+function handleLegToggle(leg: LegInfo, action: 'hold' | 'unhold' | 'mute' | 'unmute'): void {
   const current = call.value
   if (!current) return
-  void runAction('hold', () => holdCall(current.call_id, current.node), '保持请求已提交')
+  const key = `${action}:${leg.leg_id}`
+  const messages: Record<typeof action, string> = {
+    hold: '保持请求已提交',
+    unhold: '取消保持请求已提交',
+    mute: '静音请求已提交',
+    unmute: '取消静音请求已提交',
+  }
+  let task: Promise<unknown>
+  switch (action) {
+    case 'hold':
+      task = holdCallLeg(current.call_id, current.node, leg.leg_id)
+      break
+    case 'unhold':
+      task = unholdCallLeg(current.call_id, current.node, leg.leg_id)
+      break
+    case 'mute':
+      task = muteCallLeg(current.call_id, current.node, leg.leg_id)
+      break
+    default:
+      task = unmuteCallLeg(current.call_id, current.node, leg.leg_id)
+  }
+  void runAction(key, () => task, messages[action])
 }
 
-function handleUnhold(): void {
-  const current = call.value
-  if (!current) return
-  void runAction('unhold', () => unholdCall(current.call_id, current.node), '取消保持请求已提交')
-}
-
-function handleMute(): void {
-  const current = call.value
-  if (!current) return
-  void runAction('mute', () => muteCall(current.call_id, current.node), '静音请求已提交')
-}
-
-function handleUnmute(): void {
-  const current = call.value
-  if (!current) return
-  void runAction('unmute', () => unmuteCall(current.call_id, current.node), '取消静音请求已提交')
+function openTransfer(leg: LegInfo): void {
+  if (!call.value || leg.state === 'ended') return
+  transferSource.value = leg
+  transferVisible.value = true
 }
 
 function backToList(): void {
@@ -278,6 +288,7 @@ function resetForRouteChange(): void {
   monitors.value = []
   errorMessage.value = ''
   transferVisible.value = false
+  transferSource.value = null
   monitorVisible.value = false
   actionLoading.value = {}
   seenEventIds = new Set(realtime.callEvents.map((entry) => entry.id))
@@ -349,45 +360,6 @@ onBeforeUnmount(() => {
                 @click="handleHangup"
               >
                 挂断
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="!activeCall"
-                @click="transferVisible = true"
-              >
-                转接
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="!activeCall"
-                :loading="isActionLoading('hold')"
-                @click="handleHold"
-              >
-                保持
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="!activeCall"
-                :loading="isActionLoading('unhold')"
-                @click="handleUnhold"
-              >
-                取消保持
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="!activeCall"
-                :loading="isActionLoading('mute')"
-                @click="handleMute"
-              >
-                静音
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="!activeCall"
-                :loading="isActionLoading('unmute')"
-                @click="handleUnmute"
-              >
-                取消静音
               </el-button>
               <el-button
                 size="small"
@@ -507,6 +479,14 @@ onBeforeUnmount(() => {
               </el-tooltip>
             </template>
           </el-table-column>
+          <el-table-column label="桥接对端" min-width="150">
+            <template #default="{ row }">
+              <el-tooltip v-if="row.bridged_to_leg_id" :content="row.bridged_to_leg_id" placement="top">
+                <span class="mono">{{ shortId(row.bridged_to_leg_id) }}</span>
+              </el-tooltip>
+              <span v-else class="muted">-</span>
+            </template>
+          </el-table-column>
           <el-table-column label="分机 / 用户" min-width="140">
             <template #default="{ row }">{{ legUser(row) }}</template>
           </el-table-column>
@@ -521,10 +501,13 @@ onBeforeUnmount(() => {
               <span v-if="!row.queue_name && !row.recording_id" class="muted">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="保持" width="80">
+          <el-table-column label="保持 / 静音" width="130">
             <template #default="{ row }">
-              <el-tag v-if="row.held" size="small" type="warning">保持中</el-tag>
-              <span v-else class="muted">否</span>
+              <div class="tag-row">
+                <el-tag v-if="row.held" size="small" type="warning">保持中</el-tag>
+                <el-tag v-if="row.muted" size="small" type="info">静音中</el-tag>
+                <span v-if="!row.held && !row.muted" class="muted">-</span>
+              </div>
             </template>
           </el-table-column>
           <el-table-column label="开始" width="155">
@@ -545,11 +528,46 @@ onBeforeUnmount(() => {
               <span v-if="row.force_closed" class="muted">（强制结束）</span>
             </template>
           </el-table-column>
+          <el-table-column label="操作" min-width="220" fixed="right">
+            <template #default="{ row }">
+              <div class="leg-actions">
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="row.state === 'ended'"
+                  :loading="isActionLoading('hold:' + row.leg_id) || isActionLoading('unhold:' + row.leg_id)"
+                  @click="handleLegToggle(row, row.held ? 'unhold' : 'hold')"
+                >
+                  {{ row.held ? '取消保持' : '保持' }}
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="row.state === 'ended'"
+                  :loading="isActionLoading('mute:' + row.leg_id) || isActionLoading('unmute:' + row.leg_id)"
+                  @click="handleLegToggle(row, row.muted ? 'unmute' : 'mute')"
+                >
+                  {{ row.muted ? '取消静音' : '静音' }}
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="row.state === 'ended'"
+                  @click="openTransfer(row)"
+                >
+                  转接
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
         </el-table>
       </el-card>
     </template>
 
-    <TransferDialog v-model="transferVisible" :call="call" @done="handleTransferDone" />
+    <TransferDialog v-model="transferVisible" :call="call" :source-leg="transferSource" @done="handleTransferDone" />
     <MonitorCreateDialog
       v-model="monitorVisible"
       :target-call-id="callId"
@@ -563,6 +581,13 @@ onBeforeUnmount(() => {
 <style scoped>
 .section {
   margin-bottom: 16px;
+}
+
+.leg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .title-row {

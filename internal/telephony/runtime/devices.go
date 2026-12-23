@@ -306,9 +306,7 @@ func (d *DeviceAPI) DeviceInfo(domain, number string) (DeviceInfo, bool) {
 	if d == nil || d.m == nil {
 		return DeviceInfo{}, false
 	}
-	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-	return d.m.devices.DeviceInfo(domain, number)
+	return d.m.DeviceSnapshot(domain, number), true
 }
 
 func (d *DeviceAPI) Get(domain, number string) (DeviceBinding, bool) {

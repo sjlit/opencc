@@ -57,11 +57,15 @@ const (
 )
 
 var (
-	ErrInvalidArgument = types.ErrInvalidArgument
-	ErrCallNotFound    = types.ErrCallNotFound
-	ErrCallNotActive   = types.ErrCallNotActive
-	ErrNodeUnavailable = types.ErrNodeUnavailable
-	ErrNoActiveCall    = types.ErrNoActiveCall
+	ErrInvalidArgument    = types.ErrInvalidArgument
+	ErrCallNotFound       = types.ErrCallNotFound
+	ErrCallNotActive      = types.ErrCallNotActive
+	ErrNodeUnavailable    = types.ErrNodeUnavailable
+	ErrNoActiveCall       = types.ErrNoActiveCall
+	ErrLegNotFound        = types.ErrLegNotFound
+	ErrLegNotActive       = types.ErrLegNotActive
+	ErrCallNotBridged     = types.ErrCallNotBridged
+	ErrDeviceStateChanged = types.ErrDeviceStateChanged
 
 	ErrDeviceBusy    = registry.ErrDeviceBusy
 	ErrDeviceInUse   = registry.ErrDeviceInUse
@@ -69,6 +73,7 @@ var (
 	ErrAgentNotFound = registry.ErrAgentNotFound
 
 	ErrCrossNodeTransfer   = domain.ErrCrossNodeTransfer
+	ErrCrossDomainTransfer = domain.ErrCrossDomainTransfer
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
 	ErrNodeAmbiguous       = domain.ErrNodeAmbiguous
 

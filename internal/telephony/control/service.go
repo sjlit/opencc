@@ -61,8 +61,18 @@ type TransferRequest struct {
 	Target       string
 	TargetDomain string
 	Context      string
-	TransferMode string // device (default) or dialplan
-	Leg          string // a, b or both
+	TransferMode string // required: device or dialplan
+	SourceLegID  string // required by call API; forbidden by device API
+}
+
+type TransferResult struct {
+	CallID       string
+	Node         string
+	SourceLegID  string
+	AnchorLegID  string
+	ReplaceLegID string
+	TargetLegID  string
+	ConnectID    string
 }
 
 // CallService is the write-side call control API. New commands should be added
@@ -70,11 +80,11 @@ type TransferRequest struct {
 type CallService interface {
 	Originate(ctx context.Context, req OriginateRequest) (OriginateResult, error)
 	Hangup(ctx context.Context, key CallKey, cause string) error
-	Transfer(ctx context.Context, key CallKey, req TransferRequest) error
-	Hold(ctx context.Context, key CallKey) error
-	Unhold(ctx context.Context, key CallKey) error
-	Mute(ctx context.Context, key CallKey) error
-	Unmute(ctx context.Context, key CallKey) error
+	Transfer(ctx context.Context, key CallKey, req TransferRequest) (TransferResult, error)
+	HoldLeg(ctx context.Context, key CallKey, legID string) error
+	UnholdLeg(ctx context.Context, key CallKey, legID string) error
+	MuteLeg(ctx context.Context, key CallKey, legID string) error
+	UnmuteLeg(ctx context.Context, key CallKey, legID string) error
 }
 
 // DeviceService is the device-centric control surface. A device has at most
@@ -327,159 +337,31 @@ func (s *Service) Hangup(ctx context.Context, key CallKey, cause string) error {
 	})
 }
 
-func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest) error {
-	target := strings.TrimSpace(req.Target)
-	if target == "" || len(target) > 128 || !targetPattern.MatchString(target) {
-		return fmt.Errorf("%w: invalid transfer target", ErrInvalidArgument)
-	}
-	contextName := strings.TrimSpace(req.Context)
-	if contextName != "" && (len(contextName) > 64 || !contextPattern.MatchString(contextName)) {
-		return fmt.Errorf("%w: invalid transfer context", ErrInvalidArgument)
-	}
-	legPreference := strings.ToLower(strings.TrimSpace(req.Leg))
-	switch legPreference {
-	case "", "a", "b", "both":
-	default:
-		return fmt.Errorf("%w: leg must be a, b or both", ErrInvalidArgument)
-	}
-	mode := strings.ToLower(strings.TrimSpace(req.TransferMode))
-	switch mode {
-	case "", "dialplan":
-		mode = "dialplan"
-	case "device":
-	default:
-		return fmt.Errorf("%w: mode must be device or dialplan", ErrInvalidArgument)
-	}
+func (s *Service) Transfer(ctx context.Context, key CallKey, req TransferRequest) (TransferResult, error) {
+	return s.transferCall(ctx, key, req)
+}
 
-	call, node, err := s.callAndNode(key)
-	if err != nil {
-		return err
-	}
-	return call.Command(ctx, func(ctx context.Context, info CallInfo) error {
-		targetDomain := NormalizeDomain(req.TargetDomain)
-		if targetDomain == "" {
-			targetDomain = NormalizeDomain(info.Domain)
-		}
-		if targetDomain == "" {
-			targetDomain = s.defaultDomain()
-		}
-		if !domainPattern.MatchString(targetDomain) {
-			return fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
-		}
-		if err := s.checkTransferDomain(targetDomain, node.Name()); err != nil {
-			return err
-		}
-		leg, err := activeLeg(info, legPreference)
-		if err != nil {
-			return err
-		}
-		if mode == "device" {
-			if s.connect == nil {
-				return ErrConnectUnavailable
-			}
-			if !deviceNumberPattern.MatchString(target) {
-				return fmt.Errorf("%w: invalid target device number", ErrInvalidArgument)
-			}
-			callerID := strings.TrimSpace(info.Caller)
-			if !callerIDPattern.MatchString(callerID) {
-				callerID = ""
-			}
-			result, err := s.connect.Connect(ctx, ConnectRequest{
-				CallKey:            key,
-				SourceLegID:        leg.LegID,
-				TargetDomain:       targetDomain,
-				TargetDeviceNumber: target,
-				CallerIDNumber:     callerID,
-				LegRole:            "callee",
-			})
-			if err != nil {
-				return err
-			}
-			s.logger.Info("transfer connect requested",
-				"call_id", key.ID, "node", key.Node, "leg_id", leg.LegID, "target", target,
-				"target_domain", targetDomain, "connect_id", result.ConnectID)
-			return nil
-		}
-
-		currentDomain := NormalizeDomain(leg.Domain)
-		if currentDomain == "" {
-			currentDomain = NormalizeDomain(info.Domain)
-		}
-		if targetDomain != currentDomain {
-			if _, err := node.API(ctx, "uuid_setvar "+leg.LegID+" cc_transfer_domain "+targetDomain); err != nil {
-				return fmt.Errorf("set transfer domain: %w", err)
-			}
-		}
-		args := []string{"uuid_transfer", leg.LegID}
-		switch legPreference {
-		case "b":
-			args = append(args, "-bleg")
-		case "both":
-			args = append(args, "-both")
-		}
-		args = append(args, target)
-		if contextName != "" {
-			args = append(args, "XML", contextName)
-		}
-		if _, err := node.API(ctx, strings.Join(args, " ")); err != nil {
-			return fmt.Errorf("transfer: %w", err)
-		}
-		s.logger.Info("transfer requested",
-			"call_id", key.ID, "node", key.Node, "leg_id", leg.LegID, "target", target,
-			"target_domain", targetDomain, "context", contextName)
-		return nil
+func (s *Service) HoldLeg(ctx context.Context, key CallKey, legID string) error {
+	return s.withCallLeg(ctx, key, legID, func(node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		return s.setHeldOnLegLocked(ctx, node, call, leg, true)
 	})
 }
 
-func (s *Service) Hold(ctx context.Context, key CallKey) error {
-	return s.simpleControl(ctx, key, "hold", func(leg *LegInfo) string {
-		return "uuid_hold " + leg.LegID
+func (s *Service) UnholdLeg(ctx context.Context, key CallKey, legID string) error {
+	return s.withCallLeg(ctx, key, legID, func(node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		return s.setHeldOnLegLocked(ctx, node, call, leg, false)
 	})
 }
 
-func (s *Service) Unhold(ctx context.Context, key CallKey) error {
-	return s.simpleControl(ctx, key, "unhold", func(leg *LegInfo) string {
-		return "uuid_hold off " + leg.LegID
+func (s *Service) MuteLeg(ctx context.Context, key CallKey, legID string) error {
+	return s.withCallLeg(ctx, key, legID, func(node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		return s.setMutedOnLegLocked(ctx, node, call, leg, true)
 	})
 }
 
-func (s *Service) Mute(ctx context.Context, key CallKey) error {
-	return s.simpleControl(ctx, key, "mute", func(leg *LegInfo) string {
-		return "uuid_audio " + leg.LegID + " start read mute"
-	})
-}
-
-func (s *Service) Unmute(ctx context.Context, key CallKey) error {
-	return s.simpleControl(ctx, key, "unmute", func(leg *LegInfo) string {
-		return "uuid_audio " + leg.LegID + " stop"
-	})
-}
-
-func (s *Service) simpleControl(ctx context.Context, key CallKey, action string, command func(*LegInfo) string) error {
-	call, node, err := s.callAndNode(key)
-	if err != nil {
-		return err
-	}
-	return call.Command(ctx, func(ctx context.Context, info CallInfo) error {
-		leg, err := activeLeg(info, "")
-		if err != nil {
-			return err
-		}
-		if _, err := node.API(ctx, command(leg)); err != nil {
-			return fmt.Errorf("%s: %w", action, err)
-		}
-		switch action {
-		case "hold":
-			if err := call.SetHeldLocked(leg.LegID, true); err != nil {
-				s.logger.Debug("set held event failed", "call_id", key.ID, "leg_id", leg.LegID, "error", err)
-			}
-		case "unhold":
-			if err := call.SetHeldLocked(leg.LegID, false); err != nil {
-				s.logger.Debug("set held event failed", "call_id", key.ID, "leg_id", leg.LegID, "error", err)
-			}
-		}
-		s.logger.Info(action+" requested", "call_id", key.ID, "node", key.Node, "leg_id", leg.LegID)
-		return nil
+func (s *Service) UnmuteLeg(ctx context.Context, key CallKey, legID string) error {
+	return s.withCallLeg(ctx, key, legID, func(node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		return s.setMutedOnLegLocked(ctx, node, call, leg, false)
 	})
 }
 
@@ -502,18 +384,24 @@ func (s *Service) callAndNode(key CallKey) (*Call, *esl.Client, error) {
 	return call, node, nil
 }
 
-// checkTransferDomain rejects a transfer whose target domain is not served by
-// the node that currently owns the call. Cross-node handoff is intentionally
-// not implemented yet.
-func (s *Service) checkTransferDomain(domain, node string) error {
+// checkTransferDomain enforces one tenant domain and one node for transfer.
+func (s *Service) checkTransferDomain(callDomain, targetDomain, node string) error {
+	callDomain = NormalizeDomain(callDomain)
+	targetDomain = NormalizeDomain(targetDomain)
+	if callDomain == "" {
+		callDomain = s.defaultDomain()
+	}
+	if targetDomain != callDomain {
+		return fmt.Errorf("%w: %s -> %s", ErrCrossDomainTransfer, callDomain, targetDomain)
+	}
 	if s.domains == nil {
 		return nil
 	}
-	if _, ok := s.domains.Nodes(domain); !ok {
-		return fmt.Errorf("%w: %s", ErrDomainNotConfigured, domain)
+	if _, ok := s.domains.Nodes(targetDomain); !ok {
+		return fmt.Errorf("%w: %s", ErrDomainNotConfigured, targetDomain)
 	}
-	if !s.domains.Allowed(domain, node) {
-		return fmt.Errorf("%w: target domain %s is not served by node %s", ErrCrossNodeTransfer, domain, node)
+	if !s.domains.Allowed(targetDomain, node) {
+		return fmt.Errorf("%w: target domain %s is not served by node %s", ErrCrossNodeTransfer, targetDomain, node)
 	}
 	return nil
 }
@@ -574,36 +462,4 @@ func (s *Service) node(domain, name string) (*esl.Client, error) {
 		return nil, ErrNodeUnavailable
 	}
 	return selected, nil
-}
-
-func activeLeg(info CallInfo, preference string) (*LegInfo, error) {
-	var primary, alternate *LegInfo
-	for i := range info.Legs {
-		leg := &info.Legs[i]
-		if leg.State == string(LegEnded) {
-			continue
-		}
-		if !legIDPattern.MatchString(leg.LegID) {
-			continue
-		}
-		if leg.Primary && primary == nil {
-			primary = leg
-		} else if alternate == nil {
-			alternate = leg
-		}
-	}
-	switch preference {
-	case "b":
-		if alternate != nil {
-			return alternate, nil
-		}
-	case "", "a", "both":
-		if primary != nil {
-			return primary, nil
-		}
-		if alternate != nil {
-			return alternate, nil
-		}
-	}
-	return nil, ErrCallNotActive
 }

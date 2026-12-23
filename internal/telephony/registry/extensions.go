@@ -129,6 +129,37 @@ type DeviceBinding struct {
 	Reserved     bool
 }
 
+// ActiveLeg returns the deterministic active leg of the device in a call
+// snapshot. Binding insertion order does not matter: the earliest started
+// non-ended leg wins, with LegID as a stable tie-breaker.
+func (b DeviceBinding) ActiveLeg(info types.CallInfo) (types.LegInfo, bool) {
+	set := make(map[string]struct{}, len(b.LegIDs)+1)
+	if b.LegID != "" {
+		set[b.LegID] = struct{}{}
+	}
+	for leg := range b.LegIDs {
+		set[leg.ID] = struct{}{}
+	}
+	var chosen *types.LegInfo
+	for i := range info.Legs {
+		leg := &info.Legs[i]
+		if leg.State == string(types.LegEnded) {
+			continue
+		}
+		if _, ok := set[leg.LegID]; !ok {
+			continue
+		}
+		if chosen == nil || leg.StartedAt.Before(chosen.StartedAt) ||
+			(leg.StartedAt.Equal(chosen.StartedAt) && leg.LegID < chosen.LegID) {
+			chosen = leg
+		}
+	}
+	if chosen == nil {
+		return types.LegInfo{}, false
+	}
+	return *chosen, true
+}
+
 // DeviceRegistry is the internal device/agent state store owned by the
 // telephony runtime Manager. External callers must go through Manager/DeviceAPI.
 // device -> active call map, reservations, SIP registration, the device
@@ -546,10 +577,16 @@ func (r *DeviceRegistry) ReleaseLeg(leg LegKey) {
 			removed = true
 		} else {
 			if anchor == leg {
+				// Choose the lexicographically smallest remaining leg so the
+				// anchor metadata is deterministic; command resolution always
+				// derives the active leg from the call snapshot instead.
+				replacement := ""
 				for id := range binding.LegIDs {
-					binding.LegID = id.ID
-					break
+					if replacement == "" || id.ID < replacement {
+						replacement = id.ID
+					}
 				}
+				binding.LegID = replacement
 			}
 			r.byDevice[key] = binding
 		}
@@ -688,63 +725,6 @@ func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, no
 		return
 	}
 	r.finishAssignmentLocked(userKey, agent, now, key, legReleased)
-}
-
-// DeviceInfo returns a runtime snapshot for one device.
-func (r *DeviceRegistry) DeviceInfo(domain, number string) (DeviceInfo, bool) {
-	domain = normalizeDomain(domain)
-	number = strings.TrimSpace(number)
-	key := NewDeviceKey(domain, number)
-	now := time.Now()
-	r.mutex.RLock()
-	binding, bound := r.byDevice[key]
-	reg, registered := r.registrations[key]
-	userKey, hasUser := r.deviceSessions[key]
-	r.mutex.RUnlock()
-	if !bound && !registered && !hasUser {
-		return DeviceInfo{}, false
-	}
-	info := DeviceInfo{Domain: domain, Number: number, State: string(DeviceIdle), Registration: reg}
-	if hasUser {
-		state := AcdStateLoggedOut
-		r.mutex.RLock()
-		if agent := r.users[userKey]; agent != nil {
-			state = agent.state
-		}
-		r.mutex.RUnlock()
-		info.CurrentUser = &DeviceUser{UserID: userKey.UserID, ACDState: state}
-	}
-	if bound {
-		if binding.Reserved {
-			info.State = string(DeviceReserved)
-		} else {
-			info.State = string(DeviceTalking)
-			if r.bindingHeldLocked(binding) {
-				info.State = string(DeviceHeld)
-			}
-		}
-		call := &DeviceCall{
-			CallID:    binding.CallKey.ID,
-			Node:      binding.CallKey.Node,
-			Domain:    binding.Domain,
-			State:     info.State,
-			Direction: binding.Direction,
-			Peer:      binding.Peer,
-			LegID:     binding.LegID,
-			LegRole:   binding.LegRole,
-			StartedAt: binding.StartedAt,
-		}
-		if call.State == string(DeviceReserved) {
-			call.State = string(DeviceReserved)
-		}
-		info.Call = call
-	}
-	_ = now
-	return info, true
-}
-
-func (r *DeviceRegistry) bindingHeldLocked(binding DeviceBinding) bool {
-	return false
 }
 
 // DeviceByUser returns the device currently used by one user.

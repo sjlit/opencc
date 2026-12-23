@@ -120,10 +120,16 @@ call: 取所有 leg 的最高状态；primary leg 结束后进入 ending
 - primary leg 挂断后 Call 进入 `ending`，等所有 leg 结束或 30 秒兜底关闭；
   兜底关闭会把残留 leg 标记为 `ended`/`force_close`，并异步挂断远端 channel；
 - Call 进入 `ended` 后保留 2 分钟的 tombstone，迟到事件不会重建 Call；
-- `held` 是 leg 的布尔属性，不参与 Call/Leg 生命周期状态；
+- `held` / `muted` 是 leg 的布尔属性，不参与 Call/Leg 生命周期状态；Hold 不随
+  unbridge 自动清除（它属于被 hold 的 leg 本身），需要对该 leg 显式 unhold 或等该
+  leg 结束；分机级 unhold 只作用于当前 bridge peer，peer 变化后使用 Call leg 接口
+  清理旧 leg；
+- Runtime 根据 `CHANNEL_BRIDGE` / `CHANNEL_UNBRIDGE` 的 A/B leg 维护成对桥接关系
+  （`LegInfo.BridgedToLegID`），leg 结束、unbridge 和 Call 关闭时双向清理；只有
+  明确成对关系的 leg 才互为 bridge peer，`CHANNEL_BRIDGE` 缺少任一侧 ID 时不猜测；
 - FreeSWITCH 的 `CHANNEL_HOLD` 事件在 hold 和 unhold 时都可能触发，不能可靠区分，
-  因此不使用真实事件；控制命令成功后通过私有 actor 事件 `CC_SET_HELD` 更新
-  leg 的 held 状态；
+  因此不使用真实事件；控制命令成功后通过 Runtime 状态锁更新 leg 的
+  `Held` / `Muted` 状态，命令失败不改变状态；
 - `Call.close()` 会把仍未结束的 leg 标记为 `ended`，设置 `force_close`，并补齐
   `hangup_at`/`destroyed_at`；`Manager` 随后异步挂断对应 FreeSWITCH channel，
   避免本地状态结束但远端通道残留。
@@ -256,16 +262,26 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   重新读取 snapshot 后才执行回调，避免并发 transfer/hangup 交错；事件驱动的
   `uuid_bridge` 和监控命令不持有该锁，避免阻塞 Call actor，失败由事件/快照
   状态兜底；
-- `hangup` 默认挂断整个 Call；`hold` 操作对端 leg，`mute` 操作分机自己的 leg；
+- `hangup` 默认挂断整个 Call；分机级 `hold/unhold` 操作分机活跃 leg 的 bridge
+  peer（无 peer 返回 `CALL_NOT_BRIDGED`），`mute/unmute` 操作分机自己的 leg；
+  Call 级 hold/unhold/mute/unmute 必须显式指定 `leg_id`，不再按 primary/alternate
+  猜测；
+- 设备状态由 Runtime 在同一状态锁下计算：`active_leg` 由绑定 leg 集合与 Call 快照
+  的确定性规则得到；设备 `held` 表示活跃 leg 自身被 hold 或其 bridge peer 被 hold；
 - 新呼叫/ACD 分配前用 `TryReserve(domain, extension, callID, node)` 原子占用分机，
   `CHANNEL_CREATE` 后由 `Bind` 替换 reservation；命令失败时释放，未建立呼叫的
   reservation 60 秒过期；
 - reservation 绑定了目标 node，CHANNEL_CREATE 出现在其他 node 时拒绝；
-- `transfer` 的 `target_domain` 默认当前 domain；目标 domain 不在当前 Call
-  的 node 上时返回 `CROSS_NODE_TRANSFER_UNSUPPORTED`；
-- 分机转接默认由 `ConnectManager` originate 目标分机并 `uuid_bridge`，不依赖
-  `default` context、`router.lua` 或其他外部 dialplan；显式 `transfer_mode=dialplan`
-  才走 `uuid_transfer`。
+- `transfer` 的 `target_domain` 默认当前 domain；跨 domain 返回
+  `CROSS_DOMAIN_FORBIDDEN`，目标 domain 不在当前 Call 的 node 上时返回
+  `CROSS_NODE_TRANSFER_UNSUPPORTED`；
+- `transfer_mode` 必填：`device` 由 `ConnectManager` originate 目标分机并
+  `uuid_bridge`（有 bridge peer 时以 peer 为 anchor、以 source leg 为 replace；
+  无 peer 时以 source leg 为 anchor），不依赖 `default` context、`router.lua`
+  或其他外部 dialplan；`dialplan` 对显式 `source_leg_id`（分机接口取设备活跃 leg
+  的 peer，无 peer 时取活跃 leg）执行 `uuid_transfer`；
+- Call 级转接必须显式传 `source_leg_id`：`device` 模式以该 leg 为被替换侧，
+  `dialplan` 模式精确对该 leg 执行 `uuid_transfer`，不再支持 `leg_preference=a/b/both`。
 
 ## 分机 Connect
 

@@ -930,6 +930,8 @@ GET /api/v1/devices/1001
 
 `state` 取值：`idle`、`reserved`、`ringing`、`talking`、`held`。
 `reserved` 表示分机已被某个待建立的呼叫占用，通常只出现很短暂的时间。
+`held` 表示分机当前活跃 leg 自身被 hold，或其当前 bridge peer 被 hold；无关 leg
+被 hold 不会影响该分机状态。分机接口发起的 hold/unhold 作用于当前 bridge peer。
 
 如果该设备当前登录了 ACD 用户，响应会额外带 `current_user`：
 
@@ -1017,16 +1019,18 @@ Content-Type: application/json
 转接，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`；跨 domain 能力后续
 配合平台管理员角色再开放。
 
-`transfer_mode` 可选（`device` / `dialplan`）。省略时：纯数字分机目标按
-`device` 处理，其他目标按 `dialplan` 处理。`device` 模式由 opencc 自己 originate
-目标分机，目标应答后执行 `uuid_bridge`，不依赖 `default` context 或外部
-Lua/dialplan。目标 leg 会带上 `cc_device_number`、`cc_domain` 和当前
-`cc_call_id`，因此分机 API 可以直接看到目标分机。
+`transfer_mode` 必填（`device` / `dialplan`），不再根据 `target` 猜测默认值。
+`device` 模式由 opencc 自己 originate 目标分机，目标应答后执行 `uuid_bridge`，
+不依赖 `default` context 或外部 Lua/dialplan。目标 leg 会带上 `cc_device_number`、
+`cc_domain` 和当前 `cc_call_id`，因此分机 API 可以直接看到目标分机。
 
-- 分机有两方通话时：目标分机桥接到分机的对端 leg，桥接完成后释放分机自己的
-  leg（blind transfer 语义）；
+- 分机有两方通话时：目标分机桥接到分机的对端 leg（`anchor=对端`），桥接完成后
+  释放分机自己的 leg（`replace=分机当前活跃 leg`，blind transfer 语义）；
 - 分机只有一条 leg 时：目标分机直接桥接到这条 leg；
-- 成功响应包含 `connect_id`，最终桥接结果由事件和 CDR 记录。
+- 成功响应包含 `connect_id`、`anchor_leg_id`、`replace_leg_id` 等字段，最终桥接
+  结果由事件和 CDR 记录；
+- `source_leg_id` 是 Call 级精确控制字段，分机接口禁止传（传了返回
+  `400 INVALID_ARGUMENT`）。
 
 如果确实要转给外部 dialplan/中继，显式传：
 
@@ -1038,7 +1042,8 @@ Lua/dialplan。目标 leg 会带上 `cc_device_number`、`cc_domain` 和当前
 }
 ```
 
-此时 opencc 使用 `uuid_transfer`，目标是否可达由外部 dialplan 负责。
+此时 opencc 使用 `uuid_transfer`，目标是否可达由外部 dialplan 负责。`context`
+只在 `dialplan` 模式允许；`device` 模式传 `context` 返回 `400 INVALID_ARGUMENT`。
 
 ### 保持 / 静音
 
@@ -1049,8 +1054,11 @@ POST /api/v1/devices/1001/mute
 POST /api/v1/devices/1001/unmute
 ```
 
-- `hold/unhold` 操作对端 leg；
-- `mute/unmute` 操作分机自己的 leg。
+- `hold/unhold` 操作分机当前活跃 leg 的 bridge peer；没有 bridge peer 时返回
+  `409 CALL_NOT_BRIDGED`，不会回退到分机自己的 leg；
+- `mute/unmute` 操作分机自己的活跃 leg；
+- hold/mute 状态是 leg 属性，命令成功后才会更新；重复请求同一目标状态是幂等的，
+  不会重复下发 FreeSWITCH 命令。
 
 控制接口返回：
 
@@ -1076,6 +1084,9 @@ POST /api/v1/devices/1001/unmute
 - `409 AGENT_NOT_LOGGED_IN`：坐席尚未 login；
 - `404 AGENT_NOT_FOUND`：坐席状态不存在（从未 login 且没有运行状态）；
 - `409 CALL_NOT_ACTIVE`：分机通话没有可控制的 leg；
+- `409 LEG_NOT_ACTIVE`：目标 leg 已结束；
+- `409 CALL_NOT_BRIDGED`：hold/unhold 或转接需要 bridge peer，但当前没有桥接对端；
+- `409 DEVICE_STATE_CHANGED`：控制命令解析期间设备绑定已变化；
 - `403 CROSS_DOMAIN_FORBIDDEN`：尝试跨 domain 转接；
 - `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标分机不在当前 FS 节点；
 - `409 NODE_AMBIGUOUS`：domain 对应多个节点，需要指定节点；
@@ -1138,9 +1149,11 @@ normal | busy | no_answer | canceled | failed | timeout | shutdown | max_duratio
 new → ringing → answered → bridged → ended
 ```
 
-`held` 是独立布尔字段，不是生命周期状态；`destroyed_at` 表示通道销毁时间。
-`held` 由 Call 快照中的 leg 状态驱动，Call 级和 Extension 级 hold 共用同一份
-状态；电话侧直接按保持不保证实时反映。
+`held`、`muted` 是独立布尔字段，不是生命周期状态；`destroyed_at` 表示通道销毁时间。
+`bridged_to_leg_id` 表示当前与该 leg 成对桥接的对端 leg，未桥接时省略。
+`held`/`muted` 由控制命令成功后写入对应的 leg 状态，命令失败不改变状态；电话侧
+直接按保持/静音不保证实时反映。设备查询状态的 `held` 表示设备活跃 leg 自身被
+hold，或其当前 bridge peer 被 hold；无关 leg 被 hold 不会影响设备状态。
 
 `force_close` 表示该 leg 是在 Call 关闭时由服务端强制终结的；服务端会异步
 尝试挂断对应 FreeSWITCH channel，避免本地状态已结束但远端仍有残留通道。
@@ -1212,39 +1225,50 @@ Content-Type: application/json
   "target_domain": "ssa.dialme.cn",
   "context": "default",
   "transfer_mode": "dialplan",
-  "leg_preference": "both"
+  "source_leg_id": "leg-a"
 }
 ```
 
 - `target` 必填，扩展号/目的地。
 - `target_domain` 可选；默认当前 Call 的 owner domain。当前版本只允许同
   domain，显式传其他 domain 返回 `403 CROSS_DOMAIN_FORBIDDEN`。
-- `transfer_mode` 可选：默认 `dialplan`；`device` 时走 opencc originate + bridge，
-  `target` 必须是分机号。
-- `context` 可选；仅 `transfer_mode=dialplan` 时使用 `XML` dialplan 和该 context。
-- `leg_preference` 可选：`a`（默认）、`b`、`both`。
-- 成功返回 `{"result":"transfer_requested","call_id":"...","node":"..."}`；
-  `transfer_mode=device` 的 `connect_id` 目前只写入日志。
+- `transfer_mode` 必填（`device` / `dialplan`），不再有默认值。
+- `source_leg_id` 必填，且必须是当前 Call 的未结束 leg：
+  - `device` 模式：`source_leg_id` 是要被替换的一侧。若它有活跃 bridge peer，
+    目标分机与 peer 桥接，成功后释放 `source_leg_id`；若没有 peer，目标直接与
+    `source_leg_id` 桥接；
+  - `dialplan` 模式：`source_leg_id` 就是实际执行
+    `uuid_transfer <source_leg_id> <target> [XML <context>]` 的 leg，不会自动
+    切换到它的 bridge peer。
+- `context` 可选；仅 `transfer_mode=dialplan` 时允许使用 `XML` dialplan 和该 context。
+- 成功返回包含 `result`、`call_id`、`node`、`source_leg_id`；`device` 模式还会
+  返回 `anchor_leg_id`、`replace_leg_id`、`connect_id`，`dialplan` 模式返回
+  `target_leg_id`。
 
 ### 保持 / 静音
 
 ```http
-POST /api/v1/calls/{id}/hold?node=fs1
-POST /api/v1/calls/{id}/unhold?node=fs1
-POST /api/v1/calls/{id}/mute?node=fs1
-POST /api/v1/calls/{id}/unmute?node=fs1
+POST /api/v1/calls/{id}/legs/{leg_id}/hold?node=fs1
+POST /api/v1/calls/{id}/legs/{leg_id}/unhold?node=fs1
+POST /api/v1/calls/{id}/legs/{leg_id}/mute?node=fs1
+POST /api/v1/calls/{id}/legs/{leg_id}/unmute?node=fs1
 ```
 
-- 均无需请求体。
+- 均无需请求体；`leg_id` 必填且必须是未结束 leg，不再自动选择 primary/alternate。
+- `hold/unhold` 操作该精确 leg；`mute/unmute` 操作该精确 leg。
 - 成功分别返回 `hold_requested`、`unhold_requested`、`mute_requested`、
-  `unmute_requested`。
+  `unmute_requested`，并带有 `call_id`、`node`、`leg_id`。
 
 ### 控制类错误码
 
 - `400 INVALID_ARGUMENT`：endpoint/target/target_domain/cause/context 等参数非法；
 - `400 DOMAIN_NOT_CONFIGURED`：domain 没有配置对应节点；
 - `404 CALL_NOT_FOUND`：Call 不存在；
+- `404 LEG_NOT_FOUND`：leg 不存在或不属于该 Call；
+- `409 LEG_NOT_ACTIVE`：leg 已结束；
 - `409 CALL_NOT_ACTIVE`：Call 没有可控制的活跃 leg；
+- `409 CALL_NOT_BRIDGED`：hold/unhold 需要 bridge peer，但当前没有桥接对端；
+- `409 DEVICE_STATE_CHANGED`：控制命令解析期间设备绑定已变化；
 - `409 CALL_AMBIGUOUS`：多节点存在同名 Call，未指定 `node`；
 - `403 CROSS_DOMAIN_FORBIDDEN`：尝试跨 domain 转接；
 - `409 CROSS_NODE_TRANSFER_UNSUPPORTED`：目标分机不在当前 FS 节点；

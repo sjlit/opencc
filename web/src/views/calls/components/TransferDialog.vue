@@ -3,12 +3,13 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { transferCall } from '@/apis/calls'
-import type { CallInfo, TransferRequest } from '@/apis/types'
+import type { CallInfo, LegInfo, TransferRequest } from '@/apis/types'
 import { describeError } from '@/utils/errors'
 
 const props = defineProps<{
   modelValue: boolean
   call: CallInfo | null
+  sourceLeg: LegInfo | null
 }>()
 
 const emit = defineEmits<{
@@ -26,7 +27,6 @@ const form = reactive({
   target: '',
   transfer_mode: 'device' as 'device' | 'dialplan',
   context: 'default',
-  leg_preference: 'a' as 'a' | 'b' | 'both',
 })
 
 watch(
@@ -36,12 +36,23 @@ watch(
     form.target = ''
     form.transfer_mode = 'device'
     form.context = 'default'
-    form.leg_preference = 'a'
   },
 )
 
+function legLabel(leg: LegInfo | null): string {
+  if (!leg) return '-'
+  const parts: string[] = []
+  if (leg.leg_role) parts.push(leg.leg_role)
+  if (leg.device_number) parts.push(leg.device_number)
+  else if (leg.username) parts.push(leg.username)
+  return `${parts.length > 0 ? parts.join(' / ') : 'leg'}（${leg.leg_id}）`
+}
+
 async function submit(): Promise<void> {
-  if (!props.call) return
+  if (!props.call || !props.sourceLeg) {
+    ElMessage.warning('请选择要转接的 leg')
+    return
+  }
   const target = form.target.trim()
   if (!target) {
     ElMessage.warning(form.transfer_mode === 'device' ? '请输入目标分机号' : '请输入转接目标')
@@ -50,7 +61,7 @@ async function submit(): Promise<void> {
   const body: TransferRequest = {
     target,
     transfer_mode: form.transfer_mode,
-    leg_preference: form.leg_preference,
+    source_leg_id: props.sourceLeg.leg_id,
   }
   if (form.transfer_mode === 'dialplan') {
     body.context = form.context.trim() || 'default'
@@ -86,6 +97,13 @@ async function submit(): Promise<void> {
         </span>
       </el-form-item>
 
+      <el-form-item label="源 Leg">
+        <span class="mono">{{ legLabel(sourceLeg) }}</span>
+        <div class="field-hint">
+          device 模式会保留对端 leg 并释放源 leg；dialplan 模式直接对该源 leg 执行 uuid_transfer。
+        </div>
+      </el-form-item>
+
       <el-form-item label="转接方式">
         <el-radio-group v-model="form.transfer_mode">
           <el-radio value="device">转接到分机</el-radio>
@@ -100,7 +118,7 @@ async function submit(): Promise<void> {
         />
         <div class="field-hint">
           <template v-if="form.transfer_mode === 'device'">
-            opencc 将呼叫目标分机，应答后与当前通话桥接（盲转）
+            opencc 将呼叫目标分机，应答后与对端 leg 桥接并释放源 leg（盲转）
           </template>
           <template v-else>
             使用 FreeSWITCH uuid_transfer 交给外部 dialplan，目标是否可达由拨号方案负责
@@ -110,14 +128,6 @@ async function submit(): Promise<void> {
 
       <el-form-item v-if="form.transfer_mode === 'dialplan'" label="Context">
         <el-input v-model="form.context" placeholder="default" />
-      </el-form-item>
-
-      <el-form-item label="Leg 偏好">
-        <el-select v-model="form.leg_preference" class="full-width">
-          <el-option label="A leg（主叫侧）" value="a" />
-          <el-option label="B leg（被叫侧）" value="b" />
-          <el-option label="both（双侧）" value="both" />
-        </el-select>
       </el-form-item>
 
       <el-alert
@@ -137,13 +147,15 @@ async function submit(): Promise<void> {
 </template>
 
 <style scoped>
-.full-width {
-  width: 100%;
-}
-
 .muted {
   color: var(--oc-text-3);
   font-size: 12px;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .field-hint {

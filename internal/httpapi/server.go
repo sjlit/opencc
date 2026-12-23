@@ -499,10 +499,10 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/calls", supervisor(s.handleOriginate))
 	api.HandleFunc("POST /api/v1/calls/{call_id}/hangup", supervisor(s.handleHangup))
 	api.HandleFunc("POST /api/v1/calls/{call_id}/transfer", supervisor(s.handleTransfer))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/hold", supervisor(s.handleHold))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/unhold", supervisor(s.handleUnhold))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/mute", supervisor(s.handleMute))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/unmute", supervisor(s.handleUnmute))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/hold", supervisor(s.handleLegHold))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unhold", supervisor(s.handleLegUnhold))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/mute", supervisor(s.handleLegMute))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unmute", supervisor(s.handleLegUnmute))
 	api.HandleFunc("GET /api/v1/agents", supervisor(s.handleAgents))
 
 	// Device control is addressed by device number.

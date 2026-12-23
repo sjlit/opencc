@@ -68,7 +68,7 @@ func TestEndpointDomain(t *testing.T) {
 	}
 }
 
-func TestServiceTransferAcrossDomainsOnSameNode(t *testing.T) {
+func TestServiceTransferRejectsCrossDomain(t *testing.T) {
 	server, err := fake.Start("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -117,28 +117,20 @@ func TestServiceTransferAcrossDomainsOnSameNode(t *testing.T) {
 		{Name: "b.example.com", Nodes: []string{"fs1"}},
 	}, []string{"fs1"})
 	svc := NewService(mgr, nodes, testLogger(), ServiceOptions{Domains: router})
-	if err := svc.Transfer(ctx, CallKey{Node: "fs1", ID: "call-domain"}, TransferRequest{
+	_, err = svc.Transfer(ctx, CallKey{Node: "fs1", ID: "call-domain"}, TransferRequest{
 		Target:       "2000",
 		TargetDomain: "b.example.com",
 		Context:      "default",
-		Leg:          "a",
-	}); err != nil {
-		t.Fatal(err)
+		TransferMode: "dialplan",
+		SourceLegID:  "leg-a",
+	})
+	if !errors.Is(err, ErrCrossDomainTransfer) {
+		t.Fatalf("expected ErrCrossDomainTransfer, got %v", err)
 	}
-
 	mutex.Lock()
 	defer mutex.Unlock()
-	want := []string{
-		"uuid_setvar leg-a cc_transfer_domain b.example.com",
-		"uuid_transfer leg-a 2000 XML default",
-	}
-	if len(commands) != len(want) {
-		t.Fatalf("commands = %v, want %v", commands, want)
-	}
-	for i := range want {
-		if commands[i] != want[i] {
-			t.Fatalf("commands = %v, want %v", commands, want)
-		}
+	if len(commands) != 0 {
+		t.Fatalf("commands = %v, want none", commands)
 	}
 }
 
@@ -197,19 +189,24 @@ func TestServiceCallControlCommands(t *testing.T) {
 
 	svc := NewService(mgr, nodes, testLogger())
 	key := CallKey{Node: "fs1", ID: "call-control"}
-	if err := svc.Hold(ctx, key); err != nil {
+	if err := svc.HoldLeg(ctx, key, "leg-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Unhold(ctx, key); err != nil {
+	if err := svc.UnholdLeg(ctx, key, "leg-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Mute(ctx, key); err != nil {
+	if err := svc.MuteLeg(ctx, key, "leg-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Unmute(ctx, key); err != nil {
+	if err := svc.UnmuteLeg(ctx, key, "leg-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Transfer(ctx, key, TransferRequest{Target: "2000", Context: "default", Leg: "both"}); err != nil {
+	if _, err := svc.Transfer(ctx, key, TransferRequest{
+		Target:       "2000",
+		Context:      "default",
+		TransferMode: "dialplan",
+		SourceLegID:  "leg-a",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -234,7 +231,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 		"uuid_hold off leg-a",
 		"uuid_audio leg-a start read mute",
 		"uuid_audio leg-a stop",
-		"uuid_transfer leg-a -both 2000 XML default",
+		"uuid_transfer leg-a 2000 XML default",
 	}
 	if len(apiCommands) != len(wantCommands) {
 		t.Fatalf("api commands = %v, want %v", apiCommands, wantCommands)
@@ -310,7 +307,7 @@ func TestServiceCommandsAreSerializedPerCall(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := svc.Hold(ctx, key); err != nil {
+			if err := svc.HoldLeg(ctx, key, "leg-a"); err != nil {
 				t.Errorf("hold: %v", err)
 			}
 		}()
@@ -332,7 +329,11 @@ func TestServiceControlValidation(t *testing.T) {
 	if _, err := svc.Originate(context.Background(), OriginateRequest{Endpoint: "user/1000"}); !errors.Is(err, ErrNodeUnavailable) {
 		t.Fatalf("expected node unavailable, got %v", err)
 	}
-	if err := svc.Transfer(context.Background(), CallKey{}, TransferRequest{Target: "bad target"}); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := svc.Transfer(context.Background(), CallKey{}, TransferRequest{
+		Target:       "bad target",
+		TransferMode: "dialplan",
+		SourceLegID:  "leg-a",
+	}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected invalid transfer target, got %v", err)
 	}
 }

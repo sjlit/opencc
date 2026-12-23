@@ -139,34 +139,45 @@ func (f *fakeCallService) Hangup(_ context.Context, key telephony.CallKey, cause
 	return f.err
 }
 
-func (f *fakeCallService) Transfer(_ context.Context, key telephony.CallKey, req telephony.TransferRequest) error {
+func (f *fakeCallService) Transfer(_ context.Context, key telephony.CallKey, req telephony.TransferRequest) (telephony.TransferResult, error) {
 	f.key = key
 	f.transferReq = req
 	f.actions = append(f.actions, "transfer")
+	result := telephony.TransferResult{
+		CallID:      key.ID,
+		Node:        key.Node,
+		SourceLegID: req.SourceLegID,
+	}
+	if req.TransferMode == "device" {
+		result.AnchorLegID = "leg-anchor"
+		result.ConnectID = "connect-1"
+	} else {
+		result.TargetLegID = req.SourceLegID
+	}
+	return result, f.err
+}
+
+func (f *fakeCallService) HoldLeg(_ context.Context, key telephony.CallKey, legID string) error {
+	f.key = key
+	f.actions = append(f.actions, "hold:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) Hold(_ context.Context, key telephony.CallKey) error {
+func (f *fakeCallService) UnholdLeg(_ context.Context, key telephony.CallKey, legID string) error {
 	f.key = key
-	f.actions = append(f.actions, "hold")
+	f.actions = append(f.actions, "unhold:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) Unhold(_ context.Context, key telephony.CallKey) error {
+func (f *fakeCallService) MuteLeg(_ context.Context, key telephony.CallKey, legID string) error {
 	f.key = key
-	f.actions = append(f.actions, "unhold")
+	f.actions = append(f.actions, "mute:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) Mute(_ context.Context, key telephony.CallKey) error {
+func (f *fakeCallService) UnmuteLeg(_ context.Context, key telephony.CallKey, legID string) error {
 	f.key = key
-	f.actions = append(f.actions, "mute")
-	return f.err
-}
-
-func (f *fakeCallService) Unmute(_ context.Context, key telephony.CallKey) error {
-	f.key = key
-	f.actions = append(f.actions, "unmute")
+	f.actions = append(f.actions, "unmute:"+legID)
 	return f.err
 }
 
@@ -268,21 +279,31 @@ func TestTransferAndSimpleControls(t *testing.T) {
 		return rec
 	}
 
-	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","leg_preference":"both"}`)
+	rec := post("/api/v1/calls/call-control/transfer", `{"target":"2000","context":"default","transfer_mode":"dialplan","source_leg_id":"leg-1"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("transfer status %d: %s", rec.Code, rec.Body.String())
 	}
-	if svc.transferReq.Target != "2000" || svc.transferReq.Leg != "both" {
+	if svc.transferReq.Target != "2000" || svc.transferReq.TransferMode != "dialplan" || svc.transferReq.SourceLegID != "leg-1" {
 		t.Fatalf("unexpected transfer request: %+v", svc.transferReq)
+	}
+	if !strings.Contains(rec.Body.String(), `"source_leg_id":"leg-1"`) {
+		t.Fatalf("transfer response missing source leg: %s", rec.Body.String())
 	}
 
 	for _, action := range []string{"hold", "unhold", "mute", "unmute"} {
-		rec = post("/api/v1/calls/call-control/"+action, "")
+		rec = post("/api/v1/calls/call-control/legs/leg-1/"+action, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s status %d: %s", action, rec.Code, rec.Body.String())
 		}
+		if !strings.Contains(rec.Body.String(), `"leg_id":"leg-1"`) {
+			t.Fatalf("%s response missing leg id: %s", action, rec.Body.String())
+		}
 	}
-	want := []string{"transfer", "hold", "unhold", "mute", "unmute"}
+	want := []string{"transfer", "hold:leg-1", "unhold:leg-1", "mute:leg-1", "unmute:leg-1"}
+	oldHold := post("/api/v1/calls/call-control/hold", "")
+	if oldHold.Code != http.StatusNotFound {
+		t.Fatalf("ambiguous old hold route status %d, want 404", oldHold.Code)
+	}
 	if len(svc.actions) != len(want) {
 		t.Fatalf("actions = %v, want %v", svc.actions, want)
 	}

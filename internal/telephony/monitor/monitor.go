@@ -671,39 +671,36 @@ func (m *MonitorManager) resolveTarget(ctx context.Context, domain string, req M
 	if info.Domain != "" && NormalizeDomain(info.Domain) != domain {
 		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotActive
 	}
-	leg, err := chooseMonitorLeg(info)
-	if err != nil {
-		return monitorTarget{}, CallInfo{}, err
+	// Pick a bridged leg that actually belongs to the requested device. A
+	// device can appear on more than one leg of the same call; if none of its
+	// legs are bridged, do not silently monitor a different party.
+	bound := make(map[string]struct{}, len(binding.LegIDs)+1)
+	if binding.LegID != "" {
+		bound[binding.LegID] = struct{}{}
 	}
-	// Prefer the leg that actually belongs to the requested device. The
-	// registry anchor is normally the agent leg, but a device can appear on
-	// more than one leg of the same call. If none of the device's legs are
-	// bridged, do not silently monitor a different party.
-	matched := false
-	for _, item := range info.Legs {
+	for key := range binding.LegIDs {
+		bound[key.ID] = struct{}{}
+	}
+	for i := range info.Legs {
+		item := &info.Legs[i]
 		if item.State != string(LegBridged) {
 			continue
 		}
-		if item.LegID == binding.LegID {
-			leg = item
-			matched = true
-			break
+		if _, ok := bound[item.LegID]; !ok {
+			continue
 		}
-		if !matched && strings.TrimSpace(item.DeviceNumber) == targetDeviceNumber {
-			leg = item
-			matched = true
+		if item.Held {
+			return monitorTarget{}, CallInfo{}, ErrMonitorTargetHeld
 		}
+		return monitorTarget{
+			key:          binding.CallKey,
+			node:         binding.CallKey.Node,
+			deviceNumber: targetDeviceNumber,
+			legID:        item.LegID,
+			domain:       domain,
+		}, info, nil
 	}
-	if !matched {
-		return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotBridged
-	}
-	return monitorTarget{
-		key:          binding.CallKey,
-		node:         binding.CallKey.Node,
-		deviceNumber: targetDeviceNumber,
-		legID:        leg.LegID,
-		domain:       domain,
-	}, info, nil
+	return monitorTarget{}, CallInfo{}, ErrMonitorTargetNotBridged
 }
 
 func chooseMonitorLeg(info CallInfo) (LegInfo, error) {

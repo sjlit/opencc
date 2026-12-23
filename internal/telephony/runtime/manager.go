@@ -417,6 +417,97 @@ func (m *Manager) setHeld(key CallKey, legID string, held bool) error {
 	return nil
 }
 
+func (m *Manager) setMuted(key CallKey, legID string, muted bool) error {
+	m.mu.Lock()
+	call := m.calls[key]
+	if call == nil {
+		m.mu.Unlock()
+		return ErrCallNotFound
+	}
+	call.setMuted(legID, muted)
+	info := call.buildSnapshot()
+	m.mu.Unlock()
+	m.emitUpdated(info)
+	return nil
+}
+
+// DeviceSnapshot returns the public device view computed from one runtime
+// state snapshot. The device active leg is deterministic and all reads happen
+// under the manager state lock.
+func (m *Manager) DeviceSnapshot(domain, number string) DeviceInfo {
+	domain = NormalizeDomain(domain)
+	number = strings.TrimSpace(number)
+	info := DeviceInfo{Domain: domain, Number: number, State: string(DeviceIdle)}
+	if m == nil {
+		return info
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if reg, ok := m.devices.Registration(domain, number); ok {
+		info.Registration = reg
+	}
+	if user, ok := m.devices.UserByDevice(domain, number); ok {
+		info.CurrentUser = &user
+	}
+	binding, bound := m.devices.Get(domain, number)
+	if !bound {
+		return info
+	}
+	if binding.Reserved {
+		info.State = string(DeviceReserved)
+		info.Call = &DeviceCall{
+			CallID:    binding.CallKey.ID,
+			Node:      binding.CallKey.Node,
+			Domain:    binding.Domain,
+			State:     string(DeviceReserved),
+			Direction: binding.Direction,
+			Peer:      binding.Peer,
+			StartedAt: binding.StartedAt,
+		}
+		return info
+	}
+	call := m.calls[binding.CallKey]
+	if call == nil {
+		m.devices.ReleaseCall(binding.CallKey)
+		return info
+	}
+	snap := call.buildSnapshot()
+	leg, ok := binding.ActiveLeg(snap)
+	if !ok {
+		return info
+	}
+	state := string(DeviceTalking)
+	switch leg.State {
+	case string(LegNew), string(LegRinging):
+		state = string(DeviceRinging)
+	case string(LegAnswered), string(LegBridged):
+		if leg.Held {
+			state = string(DeviceHeld)
+		} else if peer, ok := snap.BridgePeer(leg.LegID); ok && peer.State != string(LegEnded) && peer.Held {
+			state = string(DeviceHeld)
+		}
+	case string(LegEnded):
+		return info
+	}
+	info.State = state
+	direction := binding.Direction
+	if direction == "" {
+		direction = leg.Direction
+	}
+	info.Call = &DeviceCall{
+		CallID:    binding.CallKey.ID,
+		Node:      binding.CallKey.Node,
+		Domain:    binding.Domain,
+		State:     snap.State,
+		Direction: direction,
+		Peer:      binding.Peer,
+		LegID:     leg.LegID,
+		LegRole:   leg.LegRole,
+		StartedAt: leg.StartedAt,
+	}
+	return info
+}
+
 func (m *Manager) setRecording(key CallKey, legID, recordingID string) error {
 	m.mu.Lock()
 	call := m.calls[key]

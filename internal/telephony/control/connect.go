@@ -48,8 +48,12 @@ var (
 // ConnectRequest asks opencc to originate a target device and bridge it to
 // an existing leg. The target leg joins the same Call as the source leg.
 type ConnectRequest struct {
-	CallKey            CallKey
-	SourceLegID        string
+	CallKey CallKey
+	// SourceLegID is the existing active leg that stays in the call and is
+	// bridged to the originated target (the transfer anchor).
+	SourceLegID string
+	// ReleaseLegID, when non-empty, is hung up after the new target bridge is
+	// confirmed (the transfer replace leg).
 	ReleaseLegID       string
 	TargetDomain       string
 	TargetDeviceNumber string

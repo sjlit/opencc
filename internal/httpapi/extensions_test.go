@@ -225,6 +225,15 @@ func TestExtensionAPI(t *testing.T) {
 	if svc.transfer.Target != "2000" || svc.transfer.Context != "default" || svc.transfer.TransferMode != "dialplan" {
 		t.Fatalf("unexpected transfer %+v", svc.transfer)
 	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/devices/1001/transfer",
+		strings.NewReader(`{"target":"2000","transfer_mode":"device","source_leg_id":"leg-1"}`))
+	req = authorizeTestRequest(req, testDomain)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("device transfer with source_leg_id status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestAgentAPI(t *testing.T) {
@@ -298,6 +307,15 @@ func TestExtensionAPIErrors(t *testing.T) {
 	rec = httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "DEVICE_BUSY") {
+		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
+	}
+
+	svc.err = telephony.ErrCallNotBridged
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/devices/1001/hold", nil)
+	req = authorizeTestRequest(req, testDomain)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "CALL_NOT_BRIDGED") {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 }

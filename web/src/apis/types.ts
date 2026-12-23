@@ -478,6 +478,8 @@ export interface LegInfo {
   recording_id?: string
   primary?: boolean
   held?: boolean
+  muted?: boolean
+  bridged_to_leg_id?: string
   force_closed?: boolean
   started_at: string
   answered_at?: string
@@ -542,18 +544,23 @@ export interface CallControlResponse {
   result: string
   call_id?: string
   node?: string
+  leg_id?: string
   device_number?: string
   user_id?: number
   domain?: string
   connect_id?: string
+  source_leg_id?: string
+  anchor_leg_id?: string
+  replace_leg_id?: string
+  target_leg_id?: string
 }
 
 export interface TransferRequest {
   target: string
   target_domain?: string
   context?: string
-  transfer_mode?: 'device' | 'dialplan'
-  leg_preference?: 'a' | 'b' | 'both'
+  transfer_mode: 'device' | 'dialplan'
+  source_leg_id: string
 }
 
 // ---------------------------------------------------------------------------

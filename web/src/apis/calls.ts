@@ -77,20 +77,36 @@ export function transferCall(
   )
 }
 
-export function holdCall(callId: string, node: string): Promise<CallControlResponse> {
-  return callToggle(`/calls/${encodeURIComponent(callId)}/hold`, node)
+export function holdCallLeg(
+  callId: string,
+  node: string,
+  legId: string,
+): Promise<CallControlResponse> {
+  return callToggle(`/calls/${encodeURIComponent(callId)}/legs/${encodeURIComponent(legId)}/hold`, node)
 }
 
-export function unholdCall(callId: string, node: string): Promise<CallControlResponse> {
-  return callToggle(`/calls/${encodeURIComponent(callId)}/unhold`, node)
+export function unholdCallLeg(
+  callId: string,
+  node: string,
+  legId: string,
+): Promise<CallControlResponse> {
+  return callToggle(`/calls/${encodeURIComponent(callId)}/legs/${encodeURIComponent(legId)}/unhold`, node)
 }
 
-export function muteCall(callId: string, node: string): Promise<CallControlResponse> {
-  return callToggle(`/calls/${encodeURIComponent(callId)}/mute`, node)
+export function muteCallLeg(
+  callId: string,
+  node: string,
+  legId: string,
+): Promise<CallControlResponse> {
+  return callToggle(`/calls/${encodeURIComponent(callId)}/legs/${encodeURIComponent(legId)}/mute`, node)
 }
 
-export function unmuteCall(callId: string, node: string): Promise<CallControlResponse> {
-  return callToggle(`/calls/${encodeURIComponent(callId)}/unmute`, node)
+export function unmuteCallLeg(
+  callId: string,
+  node: string,
+  legId: string,
+): Promise<CallControlResponse> {
+  return callToggle(`/calls/${encodeURIComponent(callId)}/legs/${encodeURIComponent(legId)}/unmute`, node)
 }
 
 function callToggle(url: string, node: string): Promise<CallControlResponse> {

@@ -116,6 +116,19 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 		info, err := svc.Device(ctx, "example.com", "1001")
 		return err == nil && info.State == string(DeviceTalking)
 	})
+	bridge := bridgeEvent("leg-a", "call-1", "leg-a", "leg-b")
+	bridge.Node = "fs1"
+	bridge.Set("variable_cc_domain", "example.com")
+	mgr.HandleEvent(bridge)
+	waitFor(t, time.Second, func() bool {
+		call, ok := mgr.Get(CallKey{Node: "fs1", ID: "call-1"})
+		if !ok {
+			return false
+		}
+		info := call.Snapshot()
+		legA, okA := info.Leg("leg-a")
+		return okA && legA.BridgedToLegID == "leg-b"
+	})
 
 	if _, err := svc.HoldDevice(ctx, "example.com", "1001"); err != nil {
 		t.Fatal(err)
@@ -147,14 +160,14 @@ func TestExtensionLifecycleAndControls(t *testing.T) {
 	})
 
 	// Call-scoped hold must be visible through the extension API as well.
-	if err := svc.Hold(ctx, CallKey{Node: "fs1", ID: "call-1"}); err != nil {
+	if err := svc.HoldLeg(ctx, CallKey{Node: "fs1", ID: "call-1"}, "leg-a"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
 		info, err := svc.Device(ctx, "example.com", "1001")
 		return err == nil && info.State == string(DeviceHeld)
 	})
-	if err := svc.Unhold(ctx, CallKey{Node: "fs1", ID: "call-1"}); err != nil {
+	if err := svc.UnholdLeg(ctx, CallKey{Node: "fs1", ID: "call-1"}, "leg-a"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {

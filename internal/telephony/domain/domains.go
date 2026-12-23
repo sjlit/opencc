@@ -14,6 +14,9 @@ var (
 	// different FreeSWITCH node than the call. opencc currently keeps a Call
 	// node-local and does not hand calls over between nodes.
 	ErrCrossNodeTransfer = errors.New("cross-node transfer is not supported")
+	// ErrCrossDomainTransfer is returned when a transfer target belongs to a
+	// different tenant domain than the call.
+	ErrCrossDomainTransfer = errors.New("cross-domain transfer is not allowed")
 	// ErrDomainNotConfigured is returned when a domain is not served by any
 	// configured node.
 	ErrDomainNotConfigured = errors.New("domain is not configured")

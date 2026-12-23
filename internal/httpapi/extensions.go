@@ -313,6 +313,10 @@ func (s *Server) handleDeviceTransfer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if strings.TrimSpace(req.SourceLegID) != "" {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "source_leg_id is not allowed for device transfer", requestID(r.Context()))
+		return
+	}
 	targetDomain, ok := s.targetDomain(w, r, req.TargetDomain)
 	if !ok {
 		return
@@ -322,7 +326,6 @@ func (s *Server) handleDeviceTransfer(w http.ResponseWriter, r *http.Request) {
 		TargetDomain: targetDomain,
 		Context:      req.Context,
 		TransferMode: req.TransferMode,
-		Leg:          req.LegPreference,
 	})
 	if err != nil {
 		s.writeDeviceControlError(w, r, err)
@@ -428,6 +431,10 @@ func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if strings.TrimSpace(req.SourceLegID) != "" {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "source_leg_id is not allowed for device transfer", requestID(r.Context()))
+		return
+	}
 	targetDomain, ok := s.targetDomain(w, r, req.TargetDomain)
 	if !ok {
 		return
@@ -437,7 +444,6 @@ func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request)
 		TargetDomain: targetDomain,
 		Context:      req.Context,
 		TransferMode: req.TransferMode,
-		Leg:          req.LegPreference,
 	})
 	if err != nil {
 		s.writeDeviceControlError(w, r, err)
@@ -666,13 +672,12 @@ func (s *Server) validateDeviceNumber(w http.ResponseWriter, r *http.Request, do
 }
 
 func (s *Server) writeDeviceControlError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeCommonControlError(w, r, err) {
+		return
+	}
 	switch {
-	case errors.Is(err, telephony.ErrInvalidArgument):
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrNoActiveCall):
 		writeError(w, http.StatusConflict, "DEVICE_IDLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDeviceBusy):
-		writeError(w, http.StatusConflict, "DEVICE_BUSY", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrDeviceInUse):
 		writeError(w, http.StatusConflict, "DEVICE_IN_USE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrUserBusy):
@@ -693,18 +698,6 @@ func (s *Server) writeDeviceControlError(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusConflict, "DEVICE_REQUIRED", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrAgentNodeMismatch):
 		writeError(w, http.StatusConflict, "AGENT_NODE_MISMATCH", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCallNotActive):
-		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrNodeUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", "node is unavailable", requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConnectUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "CONNECT_UNAVAILABLE", "connect manager is not configured", requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConnectBusy):
-		writeError(w, http.StatusConflict, "CONNECT_BUSY", "call already has an active connect", requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCrossNodeTransfer):
-		writeError(w, http.StatusConflict, "CROSS_NODE_TRANSFER_UNSUPPORTED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDomainNotConfigured):
-		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("device control failed", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "internal server error", requestID(r.Context()))

@@ -28,6 +28,7 @@ type leg struct {
 	recordingID    string
 	primary        bool
 	held           bool
+	muted          bool
 	forceClose     bool
 	startedAt      time.Time
 	answeredAt     time.Time
@@ -55,6 +56,7 @@ type callState struct {
 	hangupCause string
 
 	legs            map[string]*leg
+	bridgePeers     map[string]string
 	primaryID       string
 	primaryExplicit bool
 	primaryEnded    bool
@@ -143,6 +145,24 @@ func (c *Call) SetHeldLocked(legID string, held bool) error {
 	return c.mgr.setHeld(c.key, legID, held)
 }
 
+func (c *Call) SetMuted(legID string, muted bool) error {
+	if c == nil || c.mgr == nil {
+		return ErrCallNotFound
+	}
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	return c.SetMutedLocked(legID, muted)
+}
+
+// SetMutedLocked is SetMuted for callers that already hold the per-call
+// command lock (for example inside Call.Command).
+func (c *Call) SetMutedLocked(legID string, muted bool) error {
+	if c == nil || c.mgr == nil {
+		return ErrCallNotFound
+	}
+	return c.mgr.setMuted(c.key, legID, muted)
+}
+
 func (c *Call) SetRecording(legID, recordingID string) error {
 	if c == nil || c.mgr == nil {
 		return ErrCallNotFound
@@ -194,6 +214,7 @@ func newCallState(key CallKey, domain string, startedAt time.Time, logger *slog.
 		createdAt:   time.Now(),
 		startedAt:   startedAt,
 		legs:        make(map[string]*leg),
+		bridgePeers: make(map[string]string),
 		closeGrace:  closeGrace,
 		maxDuration: maxDuration,
 	}
@@ -219,12 +240,22 @@ func (c *callState) handle(event *esl.Event) bool {
 		c.addLeg(event.UniqueID(), event, LegAnswered)
 		c.markAnswered(event.Timestamp())
 	case "CHANNEL_BRIDGE":
+		a, b, paired := bridgePair(event)
 		for _, id := range bridgeLegs(event) {
 			c.addLeg(id, event, LegBridged)
 		}
+		if paired {
+			c.setBridge(a, b)
+		}
 	case "CHANNEL_UNBRIDGE":
+		a, b, paired := bridgePair(event)
 		for _, id := range bridgeLegs(event) {
 			c.unbridgeLeg(id)
+		}
+		if paired {
+			c.clearBridgePair(a, b)
+		} else if id := event.UniqueID(); id != "" {
+			c.clearBridgeFor(id)
 		}
 	case "CHANNEL_HANGUP_COMPLETE":
 		c.addLeg(event.UniqueID(), event, LegEnded)
@@ -362,6 +393,9 @@ func (c *callState) addLeg(id string, event *esl.Event, state LegState) *leg {
 		if l.hangupCause == "" {
 			l.hangupCause = event.Get("Hangup-Cause")
 		}
+		l.held = false
+		l.muted = false
+		c.clearBridgeFor(id)
 	}
 	return l
 }
@@ -395,6 +429,68 @@ func bridgeLegs(event *esl.Event) []string {
 	return ids
 }
 
+// bridgePair returns the two legs carried by a bridge event. FreeSWITCH
+// normally sets Bridge-A-Unique-ID and Bridge-B-Unique-ID; Unique-ID is used
+// as a fallback only when one side is missing.
+func bridgePair(event *esl.Event) (string, string, bool) {
+	if event == nil {
+		return "", "", false
+	}
+	a := strings.TrimSpace(event.Get("Bridge-A-Unique-ID"))
+	b := strings.TrimSpace(event.Get("Bridge-B-Unique-ID"))
+	uid := strings.TrimSpace(event.UniqueID())
+	if a == "" {
+		a = uid
+	}
+	if b == "" && uid != a {
+		b = uid
+	}
+	if a == "" || b == "" || a == b {
+		return "", "", false
+	}
+	return a, b, true
+}
+
+func (c *callState) setBridge(a, b string) {
+	if a == "" || b == "" || a == b {
+		return
+	}
+	legA, okA := c.legs[a]
+	legB, okB := c.legs[b]
+	if !okA || !okB || legA.state == LegEnded || legB.state == LegEnded {
+		return
+	}
+	c.clearBridgeFor(a)
+	c.clearBridgeFor(b)
+	c.bridgePeers[a] = b
+	c.bridgePeers[b] = a
+}
+
+func (c *callState) clearBridgeFor(id string) {
+	if id == "" || c.bridgePeers == nil {
+		return
+	}
+	peer := c.bridgePeers[id]
+	if c.bridgePeers[id] == peer {
+		delete(c.bridgePeers, id)
+	}
+	if peer != "" && c.bridgePeers[peer] == id {
+		delete(c.bridgePeers, peer)
+	}
+}
+
+func (c *callState) clearBridgePair(a, b string) {
+	if a == "" || b == "" || c.bridgePeers == nil {
+		return
+	}
+	if c.bridgePeers[a] == b {
+		delete(c.bridgePeers, a)
+	}
+	if c.bridgePeers[b] == a {
+		delete(c.bridgePeers, b)
+	}
+}
+
 func (c *callState) unbridgeLeg(id string) {
 	l, ok := c.legs[id]
 	if !ok {
@@ -423,6 +519,9 @@ func (c *callState) removeLeg(id string, at time.Time, cause string) {
 	if l.hangupCause == "" {
 		l.hangupCause = cause
 	}
+	l.held = false
+	l.muted = false
+	c.clearBridgeFor(id)
 	if id == c.primaryID {
 		c.primaryEnded = true
 	}
@@ -553,6 +652,15 @@ func (c *callState) setHeld(id string, held bool) {
 	}
 }
 
+func (c *callState) setMuted(id string, muted bool) {
+	if id == "" {
+		return
+	}
+	if l, ok := c.legs[id]; ok {
+		l.muted = muted
+	}
+}
+
 func (c *callState) setRecording(id, recordingID string) {
 	if id == "" {
 		return
@@ -608,6 +716,11 @@ func (c *callState) closeState(reason string, skipHangup, forced bool) CallInfo 
 			l.hangupCause = forceCause
 		}
 	}
+	for _, l := range c.legs {
+		l.held = false
+		l.muted = false
+	}
+	c.bridgePeers = make(map[string]string)
 	if remaining > 0 {
 		if c.hangupCause == "" {
 			c.hangupCause = forceCause
@@ -683,6 +796,8 @@ func (c *callState) buildSnapshot() CallInfo {
 			RecordingID:    l.recordingID,
 			Primary:        l.primary,
 			Held:           l.held,
+			Muted:          l.muted,
+			BridgedToLegID: c.bridgePeers[l.id],
 			ForceClosed:    l.forceClose,
 			StartedAt:      l.startedAt,
 			HangupCause:    l.hangupCause,

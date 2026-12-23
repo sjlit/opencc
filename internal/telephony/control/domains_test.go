@@ -134,12 +134,13 @@ func TestServiceRejectsCrossNodeTransfer(t *testing.T) {
 		{Name: "b.example.com", Nodes: []string{"fs2"}},
 	}, []string{"fs1", "fs2"})
 	svc := NewService(mgr, nodes, testLogger(), ServiceOptions{Domains: router})
-	err = svc.Transfer(ctx, CallKey{Node: "fs1", ID: "call-cross-domain"}, TransferRequest{
+	_, err = svc.Transfer(ctx, CallKey{Node: "fs1", ID: "call-cross-domain"}, TransferRequest{
 		Target:       "2000",
 		TargetDomain: "b.example.com",
-		Leg:          "a",
+		TransferMode: "dialplan",
+		SourceLegID:  "leg-a",
 	})
-	if !errors.Is(err, ErrCrossNodeTransfer) {
-		t.Fatalf("expected ErrCrossNodeTransfer, got %v", err)
+	if !errors.Is(err, ErrCrossDomainTransfer) {
+		t.Fatalf("expected ErrCrossDomainTransfer, got %v", err)
 	}
 }

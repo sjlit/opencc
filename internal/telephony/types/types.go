@@ -13,11 +13,15 @@ import (
 )
 
 var (
-	ErrInvalidArgument = errors.New("invalid argument")
-	ErrCallNotFound    = errors.New("call not found")
-	ErrCallNotActive   = errors.New("call has no active legs")
-	ErrNodeUnavailable = errors.New("esl node is not available")
-	ErrNoActiveCall    = errors.New("device has no active call")
+	ErrInvalidArgument    = errors.New("invalid argument")
+	ErrCallNotFound       = errors.New("call not found")
+	ErrCallNotActive      = errors.New("call has no active legs")
+	ErrNodeUnavailable    = errors.New("esl node is not available")
+	ErrNoActiveCall       = errors.New("device has no active call")
+	ErrLegNotFound        = errors.New("leg not found")
+	ErrLegNotActive       = errors.New("leg is not active")
+	ErrCallNotBridged     = errors.New("call leg is not bridged")
+	ErrDeviceStateChanged = errors.New("device binding changed during command")
 )
 
 // Shared validation patterns. They are exported so the registry, control and
@@ -129,6 +133,8 @@ type LegInfo struct {
 	RecordingID    string     `json:"recording_id,omitempty"`
 	Primary        bool       `json:"primary,omitempty"`
 	Held           bool       `json:"held,omitempty"`
+	Muted          bool       `json:"muted,omitempty"`
+	BridgedToLegID string     `json:"bridged_to_leg_id,omitempty"`
 	ForceClosed    bool       `json:"force_closed,omitempty"`
 	StartedAt      time.Time  `json:"started_at"`
 	AnsweredAt     *time.Time `json:"answered_at,omitempty"`
@@ -155,6 +161,28 @@ type CallInfo struct {
 	HangupAt       *time.Time `json:"hangup_at,omitempty"`
 	HangupCause    string     `json:"hangup_cause,omitempty"`
 	EndReason      string     `json:"end_reason,omitempty"`
+}
+
+// Leg returns the leg with the given ID from the snapshot.
+func (info CallInfo) Leg(legID string) (*LegInfo, bool) {
+	if legID == "" {
+		return nil, false
+	}
+	for i := range info.Legs {
+		if info.Legs[i].LegID == legID {
+			return &info.Legs[i], true
+		}
+	}
+	return nil, false
+}
+
+// BridgePeer returns the leg currently paired with legID, if any.
+func (info CallInfo) BridgePeer(legID string) (*LegInfo, bool) {
+	leg, ok := info.Leg(legID)
+	if !ok || leg.BridgedToLegID == "" {
+		return nil, false
+	}
+	return info.Leg(leg.BridgedToLegID)
 }
 
 // HasBridgedLeg reports whether legID is in the bridged state in this

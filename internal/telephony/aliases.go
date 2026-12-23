@@ -67,6 +67,7 @@ type (
 	OriginateResult  = control.OriginateResult
 	DeviceResult     = control.DeviceResult
 	TransferRequest  = control.TransferRequest
+	TransferResult   = control.TransferResult
 	CallService      = control.CallService
 	DeviceService    = control.DeviceService
 
@@ -125,15 +126,20 @@ var (
 	IsReservedVar       = control.IsReservedVar
 	DeviceNumberPattern = types.DeviceNumberPattern
 
-	ErrInvalidArgument = types.ErrInvalidArgument
-	ErrCallNotFound    = types.ErrCallNotFound
-	ErrCallNotActive   = types.ErrCallNotActive
-	ErrNodeUnavailable = types.ErrNodeUnavailable
-	ErrNoActiveCall    = types.ErrNoActiveCall
+	ErrInvalidArgument    = types.ErrInvalidArgument
+	ErrCallNotFound       = types.ErrCallNotFound
+	ErrCallNotActive      = types.ErrCallNotActive
+	ErrNodeUnavailable    = types.ErrNodeUnavailable
+	ErrNoActiveCall       = types.ErrNoActiveCall
+	ErrLegNotFound        = types.ErrLegNotFound
+	ErrLegNotActive       = types.ErrLegNotActive
+	ErrCallNotBridged     = types.ErrCallNotBridged
+	ErrDeviceStateChanged = types.ErrDeviceStateChanged
 
 	ErrCrossNodeTransfer   = domain.ErrCrossNodeTransfer
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
 	ErrNodeAmbiguous       = domain.ErrNodeAmbiguous
+	ErrCrossDomainTransfer = domain.ErrCrossDomainTransfer
 
 	ErrDeviceBusy         = registry.ErrDeviceBusy
 	ErrDeviceInUse        = registry.ErrDeviceInUse

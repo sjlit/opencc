@@ -10,7 +10,7 @@ vi.mock('./request', () => ({
 }))
 
 import { http } from './request'
-import { getCall, hangupCall, holdCall, listAllCalls, listCalls, transferCall } from './calls'
+import { getCall, hangupCall, holdCallLeg, listAllCalls, listCalls, muteCallLeg, transferCall } from './calls'
 import { pauseAgent } from './agents'
 import { getSystemNodes } from './system'
 
@@ -79,17 +79,22 @@ describe('API modules', () => {
     await transferCall('c1', 'fs1', {
       target: '1002',
       transfer_mode: 'device',
-      leg_preference: 'both',
+      source_leg_id: 'leg-b',
     })
     expect(postMock).toHaveBeenCalledWith(
       '/calls/c1/transfer',
-      { target: '1002', transfer_mode: 'device', leg_preference: 'both' },
+      { target: '1002', transfer_mode: 'device', source_leg_id: 'leg-b' },
       { params: { node: 'fs1' } },
     )
 
     postMock.mockResolvedValueOnce({ result: 'hold_requested' })
-    await holdCall('c1', 'fs1')
-    expect(postMock).toHaveBeenCalledWith('/calls/c1/hold', undefined, {
+    await holdCallLeg('c1', 'fs1', 'leg-b')
+    expect(postMock).toHaveBeenCalledWith('/calls/c1/legs/leg-b/hold', undefined, {
+      params: { node: 'fs1' },
+    })
+    postMock.mockResolvedValueOnce({ result: 'mute_requested' })
+    await muteCallLeg('c1', 'fs1', 'leg-b')
+    expect(postMock).toHaveBeenCalledWith('/calls/c1/legs/leg-b/mute', undefined, {
       params: { node: 'fs1' },
     })
   })
