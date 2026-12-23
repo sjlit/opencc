@@ -25,6 +25,9 @@ func Bootstrap(ctx context.Context, users UserRepository, cfg config.Bootstrap, 
 	if cfg.Domain == "" || cfg.Username == "" || cfg.Password == "" {
 		return ErrBootstrapRequired
 	}
+	if cfg.PrimaryDeviceNumber != "" {
+		return fmt.Errorf("bootstrap primary_device_number is not supported; create the device and bind it after startup")
+	}
 	hash, err := HashPassword(cfg.Password)
 	if err != nil {
 		return fmt.Errorf("bootstrap password: %w", err)

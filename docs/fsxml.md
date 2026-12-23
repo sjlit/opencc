@@ -26,6 +26,7 @@ domain=ssa.dialme.cn
 user=15626585645
 ```
 
+- 请求的 `domain` 必须存在于 `domains` 表；未知 domain 对 directory 返回明确 not-found，对 opencc dialplan 返回明确 hangup，不能回退到 FreeSWITCH 静态 dialplan；
 - `user` 非空：依次查 `devices` 和 `remote-register` trunk，返回该用户；
 - `user` 为空：返回该 domain 下所有 enabled 分机和 remote-register trunk；没有
   用户时返回空的 directory 文档（带 `section name="directory"`）；

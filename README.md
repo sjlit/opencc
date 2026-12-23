@@ -237,14 +237,17 @@ docs/console-acceptance.md  发布前人工验收清单
 
 存储层使用 GORM。`database.driver` 支持 `mysql` 和 `postgres`。
 `database.auto_migrate` 默认关闭；开发期在 `configs/config.local.yaml`
-中设为 `true`，启动会按 `internal/store/model` 中的模型自动建表，
-并写入默认 flow。关闭该开关后，启动只连接数据库，不修改 schema。
+中设为 `true`，启动会按 `internal/store/model` 中的模型自动建表；默认 flow
+由应用启动时为配置的 domain 初始化。关闭该开关后，启动只连接数据库，不修改 schema。
 
-> AutoMigrate 只创建或补充表结构，不会删除已移除的列或索引。开发期修改模型后，
-> 如果字段/索引需要收缩，直接删除数据库并重启，让 AutoMigrate 从空库重建。
+> AutoMigrate 只创建或补充表结构，不会删除已移除的列或索引。当前 schema 使用
+> `domains` 表及各表外键/唯一约束（包括 `users`、`devices`、`queues`、`queue_members`、
+> `flows` 等）；开发期修改模型后应直接清空数据库并重启，让 AutoMigrate 从空库重建
+> （可用 `scripts/reset-dev-db.sh --yes`），不要依赖旧库自动补齐约束。
 
-`auth_sessions.user_id` 和 `queue_members.queue_id` 使用数据库级外键，
-删除用户或队列时由 `ON DELETE CASCADE` 清理关联行。
+`auth_sessions.user_id`、`queue_members.(domain, queue_id)` 和
+`queue_members.(domain, user_id)` 使用数据库级外键；删除用户或队列时由
+`ON DELETE CASCADE` 清理关联行。
 
 PostgreSQL 示例：
 

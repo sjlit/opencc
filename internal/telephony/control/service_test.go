@@ -218,7 +218,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 		Endpoint:       "user/1000@example.com",
 		CallerIDNumber: "2000",
 		Timeout:        30,
-		Vars:           map[string]string{"cc_test": "1"},
+		Vars:           map[string]string{"x_test": "1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +251,7 @@ func TestServiceCallControlCommands(t *testing.T) {
 	if !strings.HasPrefix(command, "originate ") {
 		t.Fatalf("originate command %q must start with 'originate '", command)
 	}
-	for _, fragment := range []string{"cc_call_id=", "cc_primary_leg=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "cc_test=1", "origination_uuid=" + result.CallID} {
+	for _, fragment := range []string{"cc_call_id=", "cc_primary_leg=true", "export_vars=cc_call_id", "user/1000@example.com", "&park()", "originate_timeout=30", "x_test=1", "origination_uuid=" + result.CallID} {
 		if !strings.Contains(command, fragment) {
 			t.Fatalf("originate command %q missing %q", command, fragment)
 		}

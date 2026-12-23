@@ -698,6 +698,8 @@ func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusNotFound, "FLOW_VERSION_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrFlowExists):
 		writeError(w, http.StatusConflict, "FLOW_EXISTS", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrDomainNotFound):
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrFlowInvalid):
 		writeError(w, http.StatusBadRequest, "FLOW_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

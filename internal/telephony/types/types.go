@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
 )
 
@@ -22,7 +23,7 @@ var (
 // Shared validation patterns. They are exported so the registry, control and
 // call packages validate the same SIP/domain shapes.
 var (
-	DomainPattern       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
+	DomainPattern       = domain.Pattern
 	DeviceNumberPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
 	LegIDPattern        = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	TargetPattern       = regexp.MustCompile(`^[A-Za-z0-9_+*#@.\-]+$`)

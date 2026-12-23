@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 )
 
 // Event type names exposed to push clients and broker subscribers.
@@ -67,7 +69,7 @@ func NewEvent(eventType, domain string, payload any) (Event, error) {
 // API: trim whitespace and lowercase. It intentionally does not validate the
 // domain syntax; producers and tickets already carry validated domains.
 func NormalizeDomain(domain string) string {
-	return strings.ToLower(strings.TrimSpace(domain))
+	return tenantdomain.Normalize(domain)
 }
 
 // Selector restricts the events delivered to a Broker subscription. Empty

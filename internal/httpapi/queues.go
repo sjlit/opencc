@@ -222,9 +222,6 @@ func (s *Server) validateQueueMembers(ctx context.Context, domain string, member
 		return nil
 	}
 	for _, member := range members {
-		if !member.Enabled {
-			continue
-		}
 		user, err := s.users.GetUserByID(ctx, member.UserID)
 		if err != nil {
 			if errors.Is(err, store.ErrUserNotFound) {
@@ -232,7 +229,10 @@ func (s *Server) validateQueueMembers(ctx context.Context, domain string, member
 			}
 			return err
 		}
-		if user.Domain != domain || !user.Enabled || !user.ACDEnabled {
+		if telephony.NormalizeDomain(user.Domain) != telephony.NormalizeDomain(domain) {
+			return fmt.Errorf("queue member user %d is not in the queue domain", member.UserID)
+		}
+		if member.Enabled && (!user.Enabled || !user.ACDEnabled) {
 			return fmt.Errorf("queue member user %d is not enabled for ACD", member.UserID)
 		}
 	}
@@ -495,6 +495,10 @@ func (s *Server) writeQueueError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrDomainNotFound):
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrQueueMemberInvalid):
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	default:

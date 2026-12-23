@@ -18,10 +18,19 @@ func TestUserRepositoryCRUD(t *testing.T) {
 
 	username := fmt.Sprintf("user-%d", time.Now().UnixNano())
 	domain := fmt.Sprintf("auth-test-%d.example.com", time.Now().UnixNano())
+	ensureTestDomain(t, st, domain)
+	if err := st.Devices().CreateDevice(ctx, Device{
+		Domain: domain, Number: "1001", Password: "pwd", CallTimeout: 30,
+		UserContext: "default", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM devices WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	user := User{
@@ -92,10 +101,12 @@ func TestUserRepositoryLastAdminGuard(t *testing.T) {
 	st := openTestStore(t, ctx)
 	repo := st.Users()
 	domain := fmt.Sprintf("admin-guard-%d.example.com", time.Now().UnixNano())
+	ensureTestDomain(t, st, domain)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	adminA := User{Domain: domain, Username: "admin-a", PasswordHash: "hash", Role: UserRoleAdmin, Enabled: true}
@@ -141,10 +152,19 @@ func TestUserRepositoryExtensionUnique(t *testing.T) {
 	st := openTestStore(t, ctx)
 	repo := st.Users()
 	domain := fmt.Sprintf("ext-unique-%d.example.com", time.Now().UnixNano())
+	ensureTestDomain(t, st, domain)
+	if err := st.Devices().CreateDevice(ctx, Device{
+		Domain: domain, Number: "1001", Password: "pwd", CallTimeout: 30,
+		UserContext: "default", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM devices WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true}
@@ -174,12 +194,14 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	sessions := st.Sessions()
 	domain := "auth-session-test.example.com"
 	username := fmt.Sprintf("session-%d", time.Now().UnixNano())
+	ensureTestDomain(t, st, domain)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		if user, err := users.GetUserByUsername(cleanupCtx, username); err == nil {
 			_ = users.DeleteUser(cleanupCtx, user.ID)
 		}
+		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	if err := users.CreateUser(ctx, User{
@@ -244,14 +266,15 @@ func TestUserDeleteCascadesSessions(t *testing.T) {
 	sessions := st.Sessions()
 	domain := fmt.Sprintf("cascade-%d.example.com", time.Now().UnixNano())
 	username := fmt.Sprintf("cascade-%d", time.Now().UnixNano())
+	ensureTestDomain(t, st, domain)
 	var user *User
 	t.Cleanup(func() {
-		if user == nil {
-			return
-		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_ = users.DeleteUser(cleanupCtx, user.ID)
+		if user != nil {
+			_ = users.DeleteUser(cleanupCtx, user.ID)
+		}
+		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	if err := users.CreateUser(ctx, User{

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -433,5 +434,25 @@ func TestValidatePhase4Config(t *testing.T) {
 		if err := cfg.Validate(); err == nil {
 			t.Errorf("bad config #%d accepted", i)
 		}
+	}
+}
+
+func TestValidateBootstrapRejectsPrimaryDeviceAndLongDomain(t *testing.T) {
+	cfg := Default()
+	cfg.Database.DSN = "dsn"
+	cfg.Auth.JWT.Secret = testJWTSecret
+	cfg.FreeSWITCH.AllowNoNodes = true
+	cfg.Auth.Bootstrap = Bootstrap{
+		Domain: "example.com", Username: "admin", Password: "admin12345",
+		PrimaryDeviceNumber: "1001",
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("bootstrap primary device must be rejected")
+	}
+	cfg.Auth.Bootstrap.PrimaryDeviceNumber = ""
+	long := strings.Repeat("a", 65)
+	cfg.Telephony.DefaultDomain = long
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("domain longer than 64 bytes must be rejected")
 	}
 }

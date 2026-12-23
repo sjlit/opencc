@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/store/model"
 )
 
 // ConfigSnapshot is an immutable view of all configuration read by /fs/xml
@@ -27,6 +28,7 @@ type ConfigSnapshot struct {
 	outbound   map[string][]OutboundRoute
 	queues     map[string]map[string]acd.QueueDefinition
 	flows      map[string]map[string]int
+	domains    map[string]struct{}
 }
 
 // GatewayStatus reports the applied state of the gateway reconciler.
@@ -67,6 +69,7 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 		return nil, fmt.Errorf("store database is not configured")
 	}
 	var (
+		domains  []string
 		devices  []Device
 		trunks   []Trunk
 		inbound  []InboundRoute
@@ -76,6 +79,9 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 	)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
+		if err = tx.WithContext(ctx).Model(&model.Domain{}).Order("name").Pluck("name", &domains).Error; err != nil {
+			return fmt.Errorf("list domains: %w", err)
+		}
 		if devices, err = (&DeviceRepository{db: tx}).ListAllDevices(ctx); err != nil {
 			return err
 		}
@@ -102,12 +108,13 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 	if err != nil {
 		return nil, fmt.Errorf("load config snapshot: %w", err)
 	}
-	return buildConfigSnapshot(devices, trunks, inbound, outbound, queues, releases), nil
+	return buildConfigSnapshot(domains, devices, trunks, inbound, outbound, queues, releases), nil
 }
 
 // buildConfigSnapshot converts the rows read in one transaction into the
 // immutable lookup structure served by /fs/xml.
 func buildConfigSnapshot(
+	domains []string,
 	devices []Device,
 	trunks []Trunk,
 	inbound []InboundRoute,
@@ -116,6 +123,7 @@ func buildConfigSnapshot(
 	releases []FlowRelease,
 ) *ConfigSnapshot {
 	snapshot := &ConfigSnapshot{
+		domains:  make(map[string]struct{}, len(domains)),
 		devices:  make(map[string]map[string]Device),
 		inbound:  make(map[string]map[string]InboundRoute),
 		trunks:   make(map[string]map[string]Trunk),
@@ -123,6 +131,12 @@ func buildConfigSnapshot(
 		outbound: make(map[string][]OutboundRoute),
 		queues:   make(map[string]map[string]acd.QueueDefinition),
 		flows:    make(map[string]map[string]int),
+	}
+	for _, domain := range domains {
+		domain = normalizeFlowDomain(domain)
+		if domain != "" {
+			snapshot.domains[domain] = struct{}{}
+		}
 	}
 	for _, device := range devices {
 		domain := normalizeFlowDomain(device.Domain)
@@ -241,6 +255,15 @@ func (s *ConfigSnapshot) ListGateways() []Trunk {
 	return append([]Trunk(nil), s.gateways...)
 }
 
+// DomainExists reports whether the domain was present in the loaded snapshot.
+func (s *ConfigSnapshot) DomainExists(raw string) bool {
+	if s == nil || len(s.domains) == 0 {
+		return false
+	}
+	_, ok := s.domains[normalizeFlowDomain(raw)]
+	return ok
+}
+
 func (s *ConfigSnapshot) GetDevice(domain, number string) (*Device, error) {
 	if s == nil {
 		return nil, ErrDeviceNotFound
@@ -310,8 +333,8 @@ func (s *ConfigSnapshot) LookupInbound(domain, destination string) (string, int,
 	return route.FlowID, version, true, nil
 }
 
-// ActiveFlowVersion resolves the active release of flowID for domain. The
-// shared default flow falls back to the system default domain.
+// ActiveFlowVersion resolves the active release of flowID for domain. Flow
+// releases are domain-local: there is no cross-domain fallback.
 func (s *ConfigSnapshot) ActiveFlowVersion(domain, flowID string) (int, bool) {
 	if s == nil {
 		return 0, false
@@ -324,13 +347,6 @@ func (s *ConfigSnapshot) activeFlowVersion(domain, flowID string) (int, bool) {
 	if flows := s.flows[domain]; flows != nil {
 		if version, ok := flows[flowID]; ok && version > 0 {
 			return version, true
-		}
-	}
-	if flowID == "default" && domain != "default" {
-		if flows := s.flows["default"]; flows != nil {
-			if version, ok := flows[flowID]; ok && version > 0 {
-				return version, true
-			}
 		}
 	}
 	return 0, false

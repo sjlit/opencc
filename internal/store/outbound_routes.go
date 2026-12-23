@@ -214,6 +214,12 @@ func (r *OutboundRouteRepository) CreateOutboundRoute(ctx context.Context, route
 		if isDuplicateKey(err) {
 			return ErrOutboundRouteExists
 		}
+		if mapped := classifyDomainError(ctx, r.db, route.Domain, err); mapped != nil {
+			return mapped
+		}
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("%w: %w", ErrTrunkNotFound, err)
+		}
 		return fmt.Errorf("create outbound route %s/%s: %w", route.Domain, route.Name, err)
 	}
 	return nil
@@ -243,6 +249,12 @@ func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route
 		"revision":         gorm.Expr("revision + 1"),
 	})
 	if result.Error != nil {
+		if mapped := classifyDomainError(ctx, r.db, route.Domain, result.Error); mapped != nil {
+			return mapped
+		}
+		if isForeignKeyViolation(result.Error) {
+			return fmt.Errorf("%w: %w", ErrTrunkNotFound, result.Error)
+		}
 		return fmt.Errorf("update outbound route %s/%s: %w", route.Domain, route.Name, result.Error)
 	}
 	if result.RowsAffected > 0 {
@@ -279,6 +291,13 @@ func (r *OutboundRouteRepository) DeleteOutboundRoute(ctx context.Context, domai
 }
 
 func (r *OutboundRouteRepository) ensureTrunk(ctx context.Context, route OutboundRoute) error {
+	exists, err := domainExists(ctx, r.db, route.Domain)
+	if err != nil {
+		return fmt.Errorf("check outbound route domain %s: %w", route.Domain, err)
+	}
+	if !exists {
+		return ErrDomainNotFound
+	}
 	trunk, err := (&TrunkRepository{db: r.db}).GetTrunk(ctx, route.Domain, route.TrunkName)
 	if err != nil {
 		return err

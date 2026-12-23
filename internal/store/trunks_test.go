@@ -15,6 +15,7 @@ func cleanupTrunkTest(t *testing.T, st *Store, domain string) {
 		"DELETE FROM outbound_routes WHERE domain = ?",
 		"DELETE FROM trunks WHERE domain = ?",
 		"DELETE FROM devices WHERE domain = ?",
+		"DELETE FROM domains WHERE name = ?",
 	} {
 		testExec(t, st, ctx, statement, domain)
 	}
@@ -29,6 +30,7 @@ func TestTrunkAndOutboundRouteRepository(t *testing.T) {
 	domain := "trunk-test.example.com"
 	cleanupTrunkTest(t, st, domain)
 	t.Cleanup(func() { cleanupTrunkTest(t, st, domain) })
+	ensureTestDomain(t, st, domain)
 
 	peer := Trunk{
 		Domain:    domain,

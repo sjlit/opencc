@@ -31,12 +31,8 @@ func TestFlowLoad(t *testing.T) {
 		t.Fatalf("active default flow = %+v, err=%v", active, err)
 	}
 
-	fallback, err := st.Flows().LoadFlow(ctx, "ssa.dialme.cn", "default", 1)
-	if err != nil {
-		t.Fatalf("default domain fallback: %v", err)
-	}
-	if fallback.Domain != "default" || fallback.Version != 1 {
-		t.Fatalf("unexpected fallback flow: %+v", fallback)
+	if _, err := st.Flows().LoadFlow(ctx, "ssa.dialme.cn", "default", 1); !errors.Is(err, ivr.ErrFlowNotFound) {
+		t.Fatalf("cross-domain default flow must not fall back: %v", err)
 	}
 
 	if _, err := st.Flows().LoadFlow(ctx, "default", "missing-flow", 1); err == nil {
@@ -53,11 +49,13 @@ func TestFlowCRUD(t *testing.T) {
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("test-%d.example.com", time.Now().UnixNano())
 	flowID := "crud"
+	ensureTestDomain(t, st, domain)
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		testExec(t, st, cleanupCtx, "DELETE FROM flow_releases WHERE domain = ? AND flow_id = ?", domain, flowID)
 		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ? AND flow_id = ?", domain, flowID)
+		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 
 	flow := ivr.FlowDef{

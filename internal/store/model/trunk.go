@@ -27,6 +27,7 @@ type Trunk struct {
 	Revision         uint64    `gorm:"column:revision;not null"`
 	CreatedAt        time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt        time.Time `gorm:"column:updated_at;not null"`
+	DomainRef        *Domain   `gorm:"foreignKey:Domain;references:Name;constraint:fk_trunks_domain,OnUpdate:CASCADE,OnDelete:RESTRICT"`
 }
 
 func (Trunk) TableName() string { return "trunks" }

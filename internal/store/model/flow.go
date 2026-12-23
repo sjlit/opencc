@@ -12,6 +12,7 @@ type Flow struct {
 	Definition string    `gorm:"column:definition;not null"`
 	CreatedAt  time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt  time.Time `gorm:"column:updated_at;not null"`
+	DomainRef  *Domain   `gorm:"foreignKey:Domain;references:Name;constraint:fk_flows_domain,OnUpdate:CASCADE,OnDelete:RESTRICT"`
 }
 
 func (Flow) TableName() string { return "flows" }

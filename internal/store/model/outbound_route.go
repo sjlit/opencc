@@ -18,6 +18,8 @@ type OutboundRoute struct {
 	Revision       uint64    `gorm:"column:revision;not null"`
 	CreatedAt      time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt      time.Time `gorm:"column:updated_at;not null"`
+	DomainRef      *Domain   `gorm:"foreignKey:Domain;references:Name;constraint:fk_outbound_routes_domain,OnUpdate:CASCADE,OnDelete:RESTRICT"`
+	TrunkRef       *Trunk    `gorm:"foreignKey:Domain,TrunkName;references:Domain,Name;constraint:fk_outbound_routes_trunk,OnUpdate:CASCADE,OnDelete:RESTRICT"`
 }
 
 func (OutboundRoute) TableName() string { return "outbound_routes" }

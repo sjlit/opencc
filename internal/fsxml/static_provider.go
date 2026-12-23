@@ -51,6 +51,12 @@ type TrunkProvider interface {
 	ListGateways(ctx context.Context) ([]store.Trunk, error)
 }
 
+// DomainValidator reports whether a tenant domain is configured. It is
+// optional for tests and older providers.
+type DomainValidator interface {
+	DomainExists(ctx context.Context, domain string) (bool, error)
+}
+
 // OutboundRouteProvider resolves an external number to a trunk.
 type OutboundRouteProvider interface {
 	LookupOutbound(ctx context.Context, domain, destination string) (*store.OutboundRoute, *store.Trunk, error)
@@ -91,10 +97,28 @@ func NewFullProvider(routes InboundRouteProvider, devices DeviceProvider, trunks
 	return p
 }
 
+func (p *StaticProvider) domainKnown(ctx context.Context, domain string) (bool, error) {
+	if p.routes == nil {
+		return true, nil
+	}
+	checker, ok := p.routes.(DomainValidator)
+	if !ok {
+		return true, nil
+	}
+	return checker.DomainExists(ctx, domain)
+}
+
 func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]byte, error) {
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	if domain == "" {
 		domain = "default"
+	}
+	known, err := p.domainKnown(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		return []byte(directoryNotFoundXML), nil
 	}
 	user = strings.TrimSpace(user)
 	if p.devices == nil && p.trunks == nil {
@@ -281,6 +305,13 @@ func (p *StaticProvider) Dialplan(ctx context.Context, params map[string]string)
 	if domain == "" {
 		domain = "default"
 	}
+	known, err := p.domainKnown(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		return []byte(openccHangupDialplan("UNALLOCATED_NUMBER")), nil
+	}
 	flowID := "default"
 	flowVersion := 0
 	var resolver FlowVersionResolver
@@ -343,6 +374,13 @@ func (p *StaticProvider) outboundDialplan(ctx context.Context, params map[string
 	domain := strings.ToLower(strings.TrimSpace(params["domain"]))
 	if domain == "" {
 		domain = "default"
+	}
+	known, err := p.domainKnown(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
 	}
 	destination := strings.TrimSpace(params["destination"])
 	if p.outbound == nil || destination == "" {
@@ -432,6 +470,21 @@ func outboundHangupDialplan(cause string) string {
       <extension name="opencc_outbound_entry">
         <condition field="destination_number" expression="^.*$">
           <action application="set" data="cc_direction=outbound"/>
+          <action application="hangup" data="` + escapeXMLValue(cause) + `"/>
+        </condition>
+      </extension>
+    </context>
+  </section>
+</document>`
+}
+
+func openccHangupDialplan(cause string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<document type="freeswitch/xml">
+  <section name="dialplan">
+    <context name="` + DefaultDialplanContext + `">
+      <extension name="opencc_entry">
+        <condition field="destination_number" expression="^.*$">
           <action application="hangup" data="` + escapeXMLValue(cause) + `"/>
         </condition>
       </extension>

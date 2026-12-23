@@ -24,13 +24,15 @@ flow_releases (
 run 快照和步骤由后台异步写入器批量/重试写入，数据库变慢或不可用不会阻塞
 Actor 处理通话事件。
 
-`auto_migrate` 开启时，`store.Migrate` 在还没有 `default` 流程时用
-`ivr.DefaultFlow()` 写入 `default/default` v1 并建立 active release。
+`store.Migrate` 只负责创建/更新 schema；应用启动时会为配置中的每个 domain
+分别写入自己的 `default/default` v1 active release（含配置的 `default_domain`、
+`telephony.domains` 和 bootstrap domain），不再无条件创建 `default` domain。
+因此 flow 和 route 引用不会跨域解析。
 
 `/fs/xml` entry dialplan 根据 inbound route 和 flow release 设置具体版本：
 
 ```text
-cc_flow_id=<route flow_id，fallback default>
+cc_flow_id=<route flow_id，未命中时当前 domain 的 default>
 cc_flow_version=<具体版本号>
 ```
 
@@ -46,9 +48,8 @@ active release，由 `ConfigSnapshot` 在生成 dialplan 时解析成具体版�
 `ConfigSnapshot`）取当前发布版本，并在本次通话内固定；没有 resolver 时对
 active 解析结果做短暂缓存，避免同一版本重复访问存储。
 
-`default` flow 允许跨 domain 回退：某个 domain 没有自己的 `default` flow 时，
-先使用 `domain='default'` 的行，再回退到代码内置 flow。非 `default` 的 flow
-不会跨 domain 回退。
+`default` flow 按 domain 独立存在，不跨 domain 回退。若某 domain 缺少 local
+default flow，加载失败时才使用代码内置 fallback（仅用于数据库不可用的容错）。
 
 ## 定义格式
 
@@ -293,8 +294,8 @@ GET    /api/v1/flow-runs/{run_id}
 - `POST .../validate` 是发布前 dry-run，不落库；
 - flow-runs 查询按 token 所属 domain 隔离，需要 supervisor/admin 权限。
 
-共享的 `default` flow 存放在 `default` domain；修改并发布它会影响所有回退到
-默认 flow 的 domain。
+每个 domain 都有自己的 `default` flow 和 active release；修改并发布它只影响
+该 domain 的路由回退，不会跨 domain 生效。
 
 ## 节点
 

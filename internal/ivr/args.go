@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 )
 
 // ArgError is one problem found while decoding a node's arguments. Code is
@@ -454,7 +456,6 @@ var (
 	terminatorPattern = regexp.MustCompile(`^[0-9*#]{1,8}$`)
 	nodeIDPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	targetPattern     = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,128}$`)
-	domainPattern     = regexp.MustCompile(`^[A-Za-z0-9_.:\-]{1,128}$`)
 	contextPattern    = regexp.MustCompile(`^[A-Za-z0-9_.\-]{1,64}$`)
 )
 
@@ -468,7 +469,7 @@ var patterns = map[string]func(string) error{
 	"queue":      validatePattern(queueNamePattern, "must match [A-Za-z0-9_.-]{1,64}"),
 	"terminator": validatePattern(terminatorPattern, "must contain only digits, * and # (1-8 characters)"),
 	"target":     validatePattern(targetPattern, "has an invalid format"),
-	"domain":     validatePattern(domainPattern, "has an invalid format"),
+	"domain":     validateDomain,
 	"context":    validatePattern(contextPattern, "has an invalid format"),
 	"cause":      validateCause,
 	"tts_engine": validatePattern(ttsEnginePattern, "must match [A-Za-z0-9_.-]{1,32}"),
@@ -484,6 +485,13 @@ func validatePattern(pattern *regexp.Regexp, problem string) func(string) error 
 		}
 		return nil
 	}
+}
+
+func validateDomain(value string) error {
+	if _, err := tenantdomain.Validate(value); err != nil {
+		return errors.New("has an invalid format")
+	}
+	return nil
 }
 
 func validateSound(value string) error {

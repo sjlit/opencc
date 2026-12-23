@@ -273,6 +273,8 @@ func (s *Server) writeOutboundRouteError(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrDomainNotFound):
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("outbound route store timeout", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusGatewayTimeout, "OUTBOUND_ROUTE_STORE_TIMEOUT", "outbound route store timed out", requestID(r.Context()))

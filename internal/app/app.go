@@ -14,6 +14,7 @@ import (
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/config"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/fsxml"
@@ -63,12 +64,48 @@ type App struct {
 	callsWG sync.WaitGroup
 }
 
+func configuredDomainNames(cfg *config.Config) []string {
+	if cfg == nil {
+		return []string{tenantdomain.Default}
+	}
+	seen := map[string]struct{}{}
+	result := make([]string, 0, len(cfg.Telephony.Domains)+3)
+	add := func(raw string) {
+		name := tenantdomain.Normalize(raw)
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		result = append(result, name)
+	}
+	add(cfg.Telephony.DefaultDomain)
+	for _, item := range cfg.Telephony.Domains {
+		add(item.Name)
+	}
+	if cfg.Auth.Bootstrap.Domain != "" {
+		add(cfg.Auth.Bootstrap.Domain)
+	}
+	return result
+}
+
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
 	st, err := store.OpenWithLogger(ctx, cfg.Database, logger)
 	if err != nil {
 		return nil, err
 	}
 	if err = st.Migrate(ctx); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	domainNames := configuredDomainNames(cfg)
+	if err = st.Domains().Ensure(ctx, domainNames...); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("ensure configured domains: %w", err)
+	}
+	if err = st.EnsureDefaultFlows(ctx, domainNames...); err != nil {
 		_ = st.Close()
 		return nil, err
 	}
@@ -286,6 +323,16 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
 		Domains: domains,
 		Connect: connect,
+		UserLookup: func(ctx context.Context, id uint64) (string, bool, bool, error) {
+			user, err := st.Users().GetUserByID(ctx, id)
+			if errors.Is(err, store.ErrUserNotFound) {
+				return "", false, false, nil
+			}
+			if err != nil {
+				return "", false, false, err
+			}
+			return user.Domain, user.Enabled, true, nil
+		},
 	})
 	eventDomains := pushDomains(cfg)
 	reportRepo := st.Reports()

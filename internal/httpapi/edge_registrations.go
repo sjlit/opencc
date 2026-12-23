@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -60,6 +61,18 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	if !telephony.DomainPattern.MatchString(domain) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid domain", requestID(r.Context()))
 		return
+	}
+	if s.store != nil {
+		exists, err := s.store.DomainExists(r.Context(), domain)
+		if err != nil {
+			s.logger.Error("edge registration domain check failed", "domain", domain, "error", err, "request_id", requestID(r.Context()))
+			writeError(w, http.StatusInternalServerError, "REGISTRY_ERROR", "domain check failed", requestID(r.Context()))
+			return
+		}
+		if !exists {
+			writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", store.ErrDomainNotFound.Error(), requestID(r.Context()))
+			return
+		}
 	}
 	deviceNumber := strings.TrimSpace(body.DeviceNumber)
 	if !telephony.DeviceNumberPattern.MatchString(deviceNumber) {

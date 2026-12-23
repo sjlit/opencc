@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,10 +57,50 @@ func openTestStore(t *testing.T, ctx context.Context) *Store {
 	if err = st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err = st.Domains().Ensure(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.EnsureDefaultFlows(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
 	if err = st.DB().PingContext(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func ensureTestDomain(t *testing.T, st *Store, domain string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := st.Domains().Ensure(ctx, domain); err != nil {
+		t.Fatalf("ensure test domain %s: %v", domain, err)
+	}
+}
+
+var testUserSequence atomic.Uint64
+
+func createTestUser(t *testing.T, st *Store, domain string) uint64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	username := fmt.Sprintf("test-user-%d-%d", time.Now().UnixNano(), testUserSequence.Add(1))
+	user := User{
+		Domain:       domain,
+		Username:     username,
+		PasswordHash: "x",
+		Role:         UserRoleAgent,
+		ACDEnabled:   true,
+		Enabled:      true,
+	}
+	if err := st.Users().CreateUser(ctx, user); err != nil {
+		t.Fatalf("create test user: %v", err)
+	}
+	created, err := st.Users().GetUserByUsername(ctx, username)
+	if err != nil {
+		t.Fatalf("load test user: %v", err)
+	}
+	return created.ID
 }
 
 // testExec runs raw cleanup SQL through GORM so the placeholder syntax is

@@ -95,17 +95,24 @@ type DeviceService interface {
 	UnmuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 }
 
+// UserLookup resolves an external originate user_id inside the active domain.
+// The callback is optional so unit tests and single-purpose embedders do not
+// need a user store.
+type UserLookup func(ctx context.Context, id uint64) (domain string, enabled, found bool, err error)
+
 type ServiceOptions struct {
-	Domains *DomainRouter
-	Connect *ConnectManager
+	Domains    *DomainRouter
+	Connect    *ConnectManager
+	UserLookup UserLookup
 }
 
 type Service struct {
-	calls   *Manager
-	nodes   *esl.NodeManager
-	logger  *slog.Logger
-	domains *DomainRouter
-	connect *ConnectManager
+	calls      *Manager
+	nodes      *esl.NodeManager
+	logger     *slog.Logger
+	domains    *DomainRouter
+	connect    *ConnectManager
+	userLookup UserLookup
 }
 
 func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...ServiceOptions) *Service {
@@ -114,13 +121,15 @@ func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opt
 	}
 	domains := NewDomainRouter(DefaultDomain, nil, nil)
 	connect := (*ConnectManager)(nil)
+	var userLookup UserLookup
 	if len(opts) > 0 {
 		if opts[0].Domains != nil {
 			domains = opts[0].Domains
 		}
 		connect = opts[0].Connect
+		userLookup = opts[0].UserLookup
 	}
-	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains, connect: connect}
+	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains, connect: connect, userLookup: userLookup}
 }
 
 func (s *Service) defaultDomain() string {
@@ -146,6 +155,13 @@ func (s *Service) normalizeDomain(domain string) (string, error) {
 	return domain, nil
 }
 
+// IsReservedVar reports whether key belongs to the service-owned metadata
+// namespace. cc_var_* is the user flow export namespace and remains allowed.
+func IsReservedVar(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	return strings.HasPrefix(lower, "cc_") && !strings.HasPrefix(lower, "cc_var_")
+}
+
 func (s *Service) Originate(ctx context.Context, req OriginateRequest) (OriginateResult, error) {
 	endpoint := strings.TrimSpace(req.Endpoint)
 	if endpoint == "" || len(endpoint) > 512 || !endpointPattern.MatchString(endpoint) {
@@ -165,6 +181,15 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	}
 	if req.Timeout < 0 || req.Timeout > 3600 {
 		return OriginateResult{}, fmt.Errorf("%w: timeout must be between 0 and 3600", ErrInvalidArgument)
+	}
+	if req.UserID != 0 && s.userLookup != nil {
+		userDomain, enabled, found, err := s.userLookup(ctx, req.UserID)
+		if err != nil {
+			return OriginateResult{}, fmt.Errorf("lookup user %d: %w", req.UserID, err)
+		}
+		if !found || !enabled || NormalizeDomain(userDomain) != domain {
+			return OriginateResult{}, fmt.Errorf("%w: user_id is not an enabled user in the domain", ErrInvalidArgument)
+		}
 	}
 	callerID := strings.TrimSpace(req.CallerIDNumber)
 	if callerID != "" && (len(callerID) > 128 || !callerIDPattern.MatchString(callerID)) {
@@ -194,6 +219,9 @@ func (s *Service) Originate(ctx context.Context, req OriginateRequest) (Originat
 	for key, value := range req.Vars {
 		if !varKeyPattern.MatchString(key) || len(key) > 64 {
 			return OriginateResult{}, fmt.Errorf("%w: invalid var name %q", ErrInvalidArgument, key)
+		}
+		if IsReservedVar(key) {
+			return OriginateResult{}, fmt.Errorf("%w: reserved var name %q", ErrInvalidArgument, key)
 		}
 		if len(value) > 256 || strings.ContainsAny(value, ",{}\r\n") {
 			return OriginateResult{}, fmt.Errorf("%w: invalid value for var %q", ErrInvalidArgument, key)

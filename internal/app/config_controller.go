@@ -302,6 +302,12 @@ func (c *ConfigController) Current() *store.ConfigSnapshot {
 }
 
 // Status reports desired/applied state for the config API.
+// DomainExists exposes the loaded domain set to the fsxml provider.
+func (c *ConfigController) DomainExists(_ context.Context, raw string) (bool, error) {
+	snap := c.Current()
+	return snap != nil && snap.DomainExists(raw), nil
+}
+
 func (c *ConfigController) Status() store.ConfigStatus {
 	status := store.ConfigStatus{}
 	if c == nil {

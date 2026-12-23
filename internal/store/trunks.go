@@ -304,6 +304,9 @@ func (r *TrunkRepository) CreateTrunk(ctx context.Context, trunk Trunk) error {
 		if isDuplicateKey(err) {
 			return ErrTrunkExists
 		}
+		if mapped := classifyDomainError(ctx, r.db, trunk.Domain, err); mapped != nil {
+			return mapped
+		}
 		return fmt.Errorf("create trunk %s/%s: %w", trunk.Domain, trunk.Name, err)
 	}
 	return nil
@@ -355,6 +358,9 @@ func (r *TrunkRepository) UpdateTrunk(ctx context.Context, trunk Trunk) error {
 				"revision":          gorm.Expr("revision + 1"),
 			})
 		if result.Error != nil {
+			if mapped := classifyDomainError(ctx, tx, trunk.Domain, result.Error); mapped != nil {
+				return mapped
+			}
 			return fmt.Errorf("update trunk %s/%s: %w", trunk.Domain, trunk.Name, result.Error)
 		}
 		return nil
@@ -377,6 +383,9 @@ func (r *TrunkRepository) DeleteTrunk(ctx context.Context, domain, name string) 
 		Where("domain = ? AND name = ?", domain, name).
 		Delete(&model.Trunk{})
 	if result.Error != nil {
+		if isForeignKeyViolation(result.Error) {
+			return ErrTrunkInUse
+		}
 		return fmt.Errorf("delete trunk %s/%s: %w", domain, name, result.Error)
 	}
 	if result.RowsAffected == 0 {

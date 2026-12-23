@@ -1,11 +1,12 @@
 # Glossary
 
-This project uses two core entities and one ACD projection. The words below are
+This project uses three core entities (Domain, User, Device) and one ACD projection. The words below are
 the only names used in the public API and database.
 
 | Term | Meaning | Key fields |
 |---|---|---|
-| **User** | A person and API login account. A user may be enabled for ACD. | `id`, `username`, `role`, `primary_device_number`, `acd_enabled` |
+| **Domain** | Tenant and configuration boundary; canonical lower-case name, primary key of `domains`. | `name` |
+| **User** | A person and API login account. Username is globally unique across all domains. | `id`, `domain`, `username`, `role`, `primary_device_number`, `acd_enabled` |
 | **Device** | A SIP endpoint identified by its number. | `domain`, `number`, `enabled`, `revision` |
 | **Device number** | The SIP number of a device. This replaces the old `extension` field. | `device_number` in references, `number` on the Device resource |
 | **ACD state** | Runtime availability of a user for queue work. | `logged_out`, `available`, `paused`, `wrap_up` |
@@ -13,7 +14,7 @@ the only names used in the public API and database.
 | **Call** | One call, identified by `call_id` within one FreeSWITCH node. | `call_id`, `node`, `state` |
 | **Leg** | One FreeSWITCH channel, identified by `leg_id`. | `leg_id`, `device_number`, `user_id`, `leg_role` |
 | **Queue** | ACD queue. | `name`, `strategy` |
-| **Queue member** | A user assigned to a queue. | `queue_id`, `user_id`, `penalty` |
+| **Queue member** | A user assigned to a queue in the same domain. | `domain`, `queue_id`, `user_id`, `penalty` |
 | **Queue attempt** | One wait in a queue. | `queue_name`, `result`, `answered_leg_id` |
 | **Supervisor** | A user role that can monitor devices. | `role: supervisor` |
 | **Registrar** | SIP registration node or edge. | `registrar` |
@@ -21,6 +22,11 @@ the only names used in the public API and database.
 
 ## Rules
 
+- `domain` is a first-class row in `domains`; users/devices/queues/trunks/routes/flows
+  reference it with foreign keys. History tables keep the domain name as an immutable
+  audit snapshot.
+- `username` is the global login identity and is globally unique; login does not take
+  a domain. Domain and username are immutable after account creation.
 - `extension` is no longer an API or database entity. Use `device.number` or
   `device_number`.
 - `agent` is no longer a persisted entity or API resource. Use

@@ -17,6 +17,7 @@ type Device struct {
 	Revision       uint64    `gorm:"column:revision;not null"`
 	CreatedAt      time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt      time.Time `gorm:"column:updated_at;not null"`
+	DomainRef      *Domain   `gorm:"foreignKey:Domain;references:Name;constraint:fk_devices_domain,OnUpdate:CASCADE,OnDelete:RESTRICT"`
 }
 
 func (Device) TableName() string { return "devices" }

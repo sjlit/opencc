@@ -191,7 +191,8 @@ DELETE /api/v1/users/{id}
 }
 ```
 
-- `username` 全局唯一，不可修改；
+- `username` 是全局登录身份，在所有 domain 范围内唯一（大小写规范化后比较），不可修改；登录请求不需要携带 domain；
+- 账号的 `domain` 创建后不可修改；`domain` 必须是启动配置已初始化的 domain；
 - 密码 8–72 字节，使用 bcrypt 存储；
 - `role`：`admin` / `supervisor` / `agent`；
 - `primary_device_number` 可选；必须指向同 domain 下已启用的设备，且非空时不能与其他账号重复；
@@ -413,6 +414,7 @@ POST /api/v1/devices
 - `404 DEVICE_NOT_FOUND`：设备不存在；
 - `409 DEVICE_EXISTS`：同 domain/number 已存在；
 - `400 INVALID_ARGUMENT`：number/password/call_timeout 等非法；
+- `404 DOMAIN_NOT_FOUND`：当前 domain 未初始化；
 - `503 DEVICE_STORE_UNAVAILABLE`：设备存储未配置；
 - `504 DEVICE_STORE_TIMEOUT`：数据库请求超时；
 - `500 DEVICE_STORE_ERROR`：数据库或内部错误。
@@ -420,7 +422,7 @@ POST /api/v1/devices
 ## Inbound route
 
 被叫号码到 flow 的路由按 `domain + destination` 精确匹配；没有命中时回退到
-`default` flow。
+当前 domain 自己的 `default` flow；route 引用的 flow 必须在同一 domain 存在。
 
 ```http
 GET    /api/v1/inbound-routes
@@ -443,6 +445,7 @@ POST /api/v1/inbound-routes
 ```
 
 - `destination` 是精确被叫号码，允许 `+ * # . @ - _` 等字符；
+- `flow_id` 必须是当前 domain 已发布（存在 flow release）的流程；非 0 的 `flow_version` 必须是对应流程的已存在版本；
 - `flow_version=0` 表示跟随该 flow 当前的 active release，入口 dialplan 会解析成
   具体版本；
 - 创建/更新时校验 flow 或具体版本是否存在；
@@ -615,7 +618,7 @@ POST /api/v1/flows
 - `GET /flows` 分页返回每个 flow 的 `latest_version` 和 `active_version`（`q` 按 flow_id/名称过滤）；`GET /flows/{flow_id}/versions` 按版本倒序分页；
 - 发布/回滚后刷新配置快照，新通话使用解析出的具体版本；进行中的 FlowActor
   固定使用已加载版本，缓存按不可变具体版本索引，无需手工失效；
-- 共享 `default` flow 存放在 `default` domain，其他 domain 会回退到它；
+- 每个配置 domain 在启动时初始化自己的 `default` flow v1；不存在跨 domain 回退；
 - 创建/新增版本会执行发布校验；`errors` 会拒绝发布，`warnings` 会随响应返回；
 - `flow-runs` 返回流程运行实例和节点执行记录，按 `call_id/flow_id/status` 过滤并支持 `limit/offset` 分页，时间窗遵循统一约定（`flow_runs` 策略，按 `started_at` 过滤，响应附带 `window`），按 token 所属 domain 隔离；
 - `flow-runs/stats` 按 flow/version/status 聚合运行次数、平均/最大耗时，`from`/
@@ -727,7 +730,7 @@ PUT    /api/v1/queues/{name}/members
   仅更新成员请使用 `PUT .../members`；
 - `PUT` 和 `PUT .../members` 必须带 `revision`（必须大于 0，缺失或 0 返回
   `400 VERSION_REQUIRED`），冲突返回 `409 CONFIG_REVISION_CONFLICT`；
-- 队列成员必须是同 domain 下存在的设备；
+- 队列成员必须指向同 domain 下已存在、启用且启用了 ACD 的用户账号（HTTP 层校验）；数据库复合外键还会保证队列与用户属于同一 domain；
 - 服务写入 `queues`/`queue_members` 后通知 ConfigController，由它用完整队列集合调用 ACD `ReloadAll`；
 - `strategy` 支持 `longest_idle_agent`、`round_robin`；
 - `penalty` 越小优先级越高；
@@ -1156,7 +1159,7 @@ Content-Type: application/json
   "caller_id_number": "2000",
   "timeout_seconds": 30,
   "vars": {
-    "cc_test": "1"
+    "x_test": "1"
   }
 }
 ```
@@ -1169,6 +1172,7 @@ Content-Type: application/json
 - `role` 可选，默认 `callee`，写入 `cc_leg_role`。
 - `node` 可选；domain 只配置了一个可用节点时可省略；配置多个节点时必须显式指定。
 - `timeout` 单位秒，0 表示使用 FreeSWITCH 默认值。
+- 请求 `vars` 不能使用 `cc_` 前缀的内部变量（`cc_var_*` 除外），`user_id` 必须是当前 domain 内的用户；
 - `cc_call_id`、`cc_domain`、`cc_primary_leg` 由 opencc 自动注入，
   不允许覆盖。
 - `cc_call_id`、`cc_domain` 会自动加入 `export_vars`，保证 A/B leg 归入
@@ -1877,7 +1881,7 @@ set cc_call_id=${call_id}
 set cc_domain=<请求的 domain>
 set cc_primary_leg=true
 set cc_leg_role=caller
-set cc_flow_id=<route flow_id，fallback default>
+set cc_flow_id=<route flow_id，未命中时当前 domain 的 default>
 set cc_flow_version=<route 指定版本或 active release 解析出的具体版本>
 export cc_call_id=${call_id}
 export cc_domain=<请求的 domain>
@@ -1895,4 +1899,4 @@ park
 `cc_domain`。被叫号码来自 `Caller-Destination-Number` /
 `Hunt-Destination-Number`；opencc 从配置快照按 `domain + destination` 查询
 `inbound_routes`，命中时使用 route 的 `flow_id/flow_version`，否则回退
-`default` flow。后续 Flow 按 `{domain, flow_id, version}` 加载。
+当前 domain 自己的 `default` flow。后续 Flow 按 `{domain, flow_id, version}` 加载。

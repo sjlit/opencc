@@ -64,8 +64,8 @@ func (r *UserRepository) CreateUser(ctx context.Context, user User) error {
 	}
 	row := newUserModel(user)
 	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
-		if isDuplicateKey(err) {
-			return r.classifyUserDuplicate(ctx, r.db.WithContext(ctx), user)
+		if isDuplicateKey(err) || isForeignKeyViolation(err) {
+			return r.classifyUserWriteError(ctx, r.db.WithContext(ctx), user, err)
 		}
 		return fmt.Errorf("create user %s/%s: %w", user.Domain, user.Username, err)
 	}
@@ -211,7 +211,7 @@ func (r *UserRepository) UpdateUser(ctx context.Context, user User) error {
 				"revision":              gorm.Expr("revision + 1"),
 			})
 		if result.Error != nil {
-			if isDuplicateKey(result.Error) {
+			if isDuplicateKey(result.Error) || isForeignKeyViolation(result.Error) {
 				duplicate = true
 				return result.Error
 			}
@@ -224,8 +224,14 @@ func (r *UserRepository) UpdateUser(ctx context.Context, user User) error {
 	})
 	if duplicate {
 		// PostgreSQL aborts the transaction after a constraint violation, so
-		// classify the duplicate only after the transaction has rolled back.
-		return r.classifyUserDuplicate(ctx, r.db.WithContext(ctx), user)
+		// classify the constraint only after the transaction has rolled back.
+		classifyUser := user
+		if classifyUser.Domain == "" {
+			if current, loadErr := r.GetUserByID(ctx, user.ID); loadErr == nil {
+				classifyUser = *current
+			}
+		}
+		return r.classifyUserWriteError(ctx, r.db.WithContext(ctx), classifyUser, nil)
 	}
 	return err
 }
@@ -247,11 +253,7 @@ func (r *UserRepository) DeleteUser(ctx context.Context, id uint64) error {
 		if isActiveAdmin(*current) && adminCount <= 1 {
 			return ErrLastAdmin
 		}
-		// queue_members.user_id has no database cascade; remove it explicitly.
-		if err := tx.Where("user_id = ?", id).Delete(&model.QueueMember{}).Error; err != nil {
-			return fmt.Errorf("delete user queue memberships %d: %w", id, err)
-		}
-		// auth_sessions.user_id has ON DELETE CASCADE.
+		// queue_members.user_id and auth_sessions.user_id use ON DELETE CASCADE.
 		result := tx.Where("id = ?", id).Delete(&model.User{})
 		if result.Error != nil {
 			return fmt.Errorf("delete user %d: %w", id, result.Error)
@@ -295,6 +297,31 @@ func lockEnabledAdmins(ctx context.Context, tx *gorm.DB, domain string) (int64, 
 
 func isActiveAdmin(user User) bool {
 	return user.Role == UserRoleAdmin && user.Enabled
+}
+
+func (r *UserRepository) classifyUserWriteError(ctx context.Context, db *gorm.DB, user User, cause error) error {
+	domain := normalizeFlowDomain(user.Domain)
+	var count int64
+	if err := db.WithContext(ctx).Model(&model.Domain{}).Where("name = ?", domain).Count(&count).Error; err != nil {
+		return fmt.Errorf("classify user domain: %w", err)
+	}
+	if count == 0 {
+		return ErrDomainNotFound
+	}
+	if user.PrimaryDeviceNumber != "" {
+		if err := db.WithContext(ctx).Model(&model.Device{}).
+			Where("domain = ? AND number = ?", domain, user.PrimaryDeviceNumber).
+			Count(&count).Error; err != nil {
+			return fmt.Errorf("classify primary device: %w", err)
+		}
+		if count == 0 {
+			return ErrDeviceNotFound
+		}
+	}
+	if cause != nil && isForeignKeyViolation(cause) {
+		return fmt.Errorf("user foreign key: %w", cause)
+	}
+	return r.classifyUserDuplicate(ctx, db, user)
 }
 
 // classifyUserDuplicate maps a unique-key violation to a stable domain error.

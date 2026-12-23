@@ -15,6 +15,7 @@ import (
 var (
 	ErrDeviceNotFound = errors.New("device not found")
 	ErrDeviceExists   = errors.New("device already exists")
+	ErrDeviceInUse    = errors.New("device is in use")
 )
 
 // Device is the persisted directory configuration for one device number.
@@ -118,6 +119,9 @@ func (r *DeviceRepository) CreateDevice(ctx context.Context, device Device) erro
 		if isDuplicateKey(err) {
 			return ErrDeviceExists
 		}
+		if mapped := classifyDomainError(ctx, r.db, device.Domain, err); mapped != nil {
+			return mapped
+		}
 		return fmt.Errorf("create device %s/%s: %w", device.Domain, device.Number, err)
 	}
 	return nil
@@ -145,6 +149,9 @@ func (r *DeviceRepository) UpdateDevice(ctx context.Context, device Device) erro
 		"revision":         gorm.Expr("revision + 1"),
 	})
 	if result.Error != nil {
+		if mapped := classifyDomainError(ctx, r.db, device.Domain, result.Error); mapped != nil {
+			return mapped
+		}
 		return fmt.Errorf("update device %s/%s: %w", device.Domain, device.Number, result.Error)
 	}
 	if result.RowsAffected > 0 {
@@ -187,6 +194,9 @@ func (r *DeviceRepository) DeleteDevice(ctx context.Context, domain, number stri
 		Where("domain = ? AND number = ?", domain, number).
 		Delete(&model.Device{})
 	if result.Error != nil {
+		if isForeignKeyViolation(result.Error) {
+			return ErrDeviceInUse
+		}
 		return fmt.Errorf("delete device %s/%s: %w", domain, number, result.Error)
 	}
 	if result.RowsAffected == 0 {

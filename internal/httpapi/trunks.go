@@ -418,6 +418,8 @@ func (s *Server) writeTrunkError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
 	case errors.Is(err, store.ErrDirectoryUserExists):
 		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
+	case errors.Is(err, store.ErrDomainNotFound):
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("trunk store timeout", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusGatewayTimeout, "TRUNK_STORE_TIMEOUT", "trunk store timed out", requestID(r.Context()))

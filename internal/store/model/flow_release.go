@@ -10,6 +10,8 @@ type FlowRelease struct {
 	ActiveVersion int       `gorm:"column:active_version;not null"`
 	Revision      uint64    `gorm:"column:revision;not null"`
 	UpdatedAt     time.Time `gorm:"column:updated_at;not null"`
+	DomainRef     *Domain   `gorm:"foreignKey:Domain;references:Name;constraint:fk_flow_releases_domain,OnUpdate:CASCADE,OnDelete:RESTRICT"`
+	FlowRef       *Flow     `gorm:"foreignKey:Domain,FlowID,ActiveVersion;references:Domain,FlowID,Version;constraint:fk_flow_releases_version,OnUpdate:CASCADE,OnDelete:RESTRICT"`
 }
 
 func (FlowRelease) TableName() string { return "flow_releases" }

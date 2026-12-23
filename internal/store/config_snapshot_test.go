@@ -17,6 +17,7 @@ func TestLoadConfigSnapshot(t *testing.T) {
 	domain := "snapshot-test.example.com"
 	cleanupTrunkTest(t, st, domain)
 	t.Cleanup(func() { cleanupTrunkTest(t, st, domain) })
+	ensureTestDomain(t, st, domain)
 
 	if err := st.Devices().CreateDevice(ctx, Device{
 		Domain: domain, Number: "1001", Password: "pwd",
@@ -98,11 +99,13 @@ func TestConfigSnapshotResolvesFlowActiveVersion(t *testing.T) {
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("flow-snapshot-%d.example.com", time.Now().UnixNano())
 	flowID := "support"
+	ensureTestDomain(t, st, domain)
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		testExec(t, st, cleanupCtx, "DELETE FROM flow_releases WHERE domain = ? AND flow_id = ?", domain, flowID)
 		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ? AND flow_id = ?", domain, flowID)
+		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 
 	flow := ivr.FlowDef{ID: flowID, Name: "support", Start: "hangup",

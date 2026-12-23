@@ -90,20 +90,10 @@ func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) validateInboundRouteFlow(ctx context.Context, route store.InboundRoute) error {
-	if s.flows == nil || !route.Enabled {
+	if s.flows == nil {
 		return nil
 	}
-	load := func(domain string) error {
-		_, err := s.flows.LoadFlowVersion(ctx, domain, route.FlowID, route.FlowVersion)
-		return err
-	}
-	err := load(route.Domain)
-	// The shared default flow lives in the default domain and other domains
-	// fall back to it at runtime, so route validation must accept that too.
-	if errors.Is(err, ivr.ErrFlowNotFound) && route.FlowID == "default" && route.Domain != "default" {
-		err = load("default")
-	}
-	if err != nil {
+	if _, err := s.flows.LoadFlowVersion(ctx, route.Domain, route.FlowID, route.FlowVersion); err != nil {
 		if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
 			return fmt.Errorf("flow %s version %d not found", route.FlowID, route.FlowVersion)
 		}
@@ -313,6 +303,8 @@ func (s *Server) writeInboundRouteError(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusConflict, "INBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
+	case errors.Is(err, store.ErrDomainNotFound):
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("inbound route store timeout", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusGatewayTimeout, "INBOUND_ROUTE_TIMEOUT", "inbound route store timed out", requestID(r.Context()))

@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store/model"
 )
@@ -87,9 +88,6 @@ func (r *FlowRepository) LoadFlow(ctx context.Context, domain, flowID string, ve
 		version = active
 	}
 	flow, err := r.loadFlowRow(ctx, domain, flowID, version)
-	if errors.Is(err, ivr.ErrFlowNotFound) && flowID == "default" && domain != "default" {
-		flow, err = r.loadFlowRow(ctx, "default", flowID, version)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -130,15 +128,6 @@ func (r *FlowRepository) activeVersion(ctx context.Context, domain, flowID strin
 	}
 	if ok {
 		return version, nil
-	}
-	if flowID == "default" && domain != "default" {
-		version, ok, err = r.activeVersionExact(ctx, "default", flowID)
-		if err != nil {
-			return 0, err
-		}
-		if ok {
-			return version, nil
-		}
 	}
 	return 0, ivr.ErrFlowNotFound
 }
@@ -469,6 +458,9 @@ func (r *FlowRepository) CreateFlow(ctx context.Context, domain string, flow ivr
 			if isDuplicateKey(err) {
 				return ErrFlowExists
 			}
+			if mapped := classifyDomainError(ctx, tx, domain, err); mapped != nil {
+				return mapped
+			}
 			return fmt.Errorf("create flow %s/%s: %w", domain, flow.ID, err)
 		}
 		release := model.FlowRelease{
@@ -533,6 +525,9 @@ func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID s
 				UpdatedAt:  now,
 			}
 			if err := tx.Create(&row).Error; err != nil {
+				if mapped := classifyDomainError(ctx, tx, domain, err); mapped != nil {
+					return mapped
+				}
 				return err
 			}
 			createdVersion = flow.Version
@@ -590,9 +585,5 @@ func (r *FlowRepository) PublishFlowVersion(ctx context.Context, domain, flowID 
 }
 
 func normalizeFlowDomain(domain string) string {
-	domain = strings.ToLower(strings.TrimSpace(domain))
-	if domain == "" {
-		return "default"
-	}
-	return domain
+	return tenantdomain.Normalize(domain)
 }

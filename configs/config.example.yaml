@@ -104,7 +104,6 @@ auth:
     # 可用 OPENCC_BOOTSTRAP_PASSWORD 覆盖
     password: "change-me-now"
     display_name: "Administrator"
-    primary_device_number: ""
 
 debug:
   enabled: false

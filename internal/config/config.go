@@ -14,16 +14,17 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 )
 
 var (
-	domainPattern      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$`)
 	edgeGatewayPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	edgeHeaderPattern  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 )
 
 func normalizeDomain(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
+	return tenantdomain.Normalize(raw)
 }
 
 const defaultConfigPath = "configs/config.yaml"
@@ -580,13 +581,14 @@ func (c *Config) Validate() error {
 	if strings.ContainsAny(c.Recording.Root, "\"\r\n") {
 		return fmt.Errorf("recording.root must not contain quotes or newlines")
 	}
-	c.Telephony.DefaultDomain = normalizeDomain(c.Telephony.DefaultDomain)
-	if c.Telephony.DefaultDomain == "" {
-		c.Telephony.DefaultDomain = "default"
+	if strings.TrimSpace(c.Telephony.DefaultDomain) == "" {
+		c.Telephony.DefaultDomain = tenantdomain.Default
 	}
-	if !domainPattern.MatchString(c.Telephony.DefaultDomain) {
-		return fmt.Errorf("telephony.default_domain is invalid")
+	defaultDomain, err := tenantdomain.Validate(c.Telephony.DefaultDomain)
+	if err != nil {
+		return fmt.Errorf("telephony.default_domain is invalid: %w", err)
 	}
+	c.Telephony.DefaultDomain = defaultDomain
 	if err := validateEdge(&c.Telephony.Edge); err != nil {
 		return err
 	}
@@ -620,13 +622,11 @@ func (c *Config) Validate() error {
 	seenDomains := make(map[string]struct{}, len(c.Telephony.Domains))
 	for i := range c.Telephony.Domains {
 		d := &c.Telephony.Domains[i]
-		d.Name = normalizeDomain(d.Name)
-		if d.Name == "" {
-			return fmt.Errorf("telephony.domains[%d].name is required", i)
+		name, err := tenantdomain.Validate(d.Name)
+		if err != nil {
+			return fmt.Errorf("telephony.domains[%d].name is invalid: %w", i, err)
 		}
-		if !domainPattern.MatchString(d.Name) {
-			return fmt.Errorf("telephony.domains[%d].name %q is invalid", i, d.Name)
-		}
+		d.Name = name
 		if _, ok := seenDomains[d.Name]; ok {
 			return fmt.Errorf("duplicate telephony domain %q", d.Name)
 		}
@@ -641,6 +641,11 @@ func (c *Config) Validate() error {
 	if len(c.Telephony.Domains) > 0 {
 		if _, ok := seenDomains[c.Telephony.DefaultDomain]; !ok {
 			return fmt.Errorf("telephony.default_domain %q must be listed in telephony.domains", c.Telephony.DefaultDomain)
+		}
+		if c.Auth.Bootstrap.Domain != "" {
+			if _, ok := seenDomains[c.Auth.Bootstrap.Domain]; !ok {
+				return fmt.Errorf("auth.bootstrap.domain %q must be listed in telephony.domains", c.Auth.Bootstrap.Domain)
+			}
 		}
 	}
 
@@ -742,8 +747,12 @@ func validateEdge(e *Edge) error {
 			return fmt.Errorf("telephony.edge.address has an invalid port")
 		}
 	}
-	if e.InviteDomain != "" && !domainPattern.MatchString(e.InviteDomain) {
-		return fmt.Errorf("telephony.edge.invite_domain is invalid")
+	if e.InviteDomain != "" {
+		inviteDomain, err := tenantdomain.Validate(e.InviteDomain)
+		if err != nil {
+			return fmt.Errorf("telephony.edge.invite_domain is invalid: %w", err)
+		}
+		e.InviteDomain = inviteDomain
 	}
 
 	for i, raw := range e.AllowedCIDRs {
@@ -801,9 +810,11 @@ func validateBootstrap(b *Bootstrap) error {
 	if b.Domain == "" || b.Username == "" || b.Password == "" {
 		return fmt.Errorf("auth.bootstrap.domain, username and password must be configured together")
 	}
-	if !domainPattern.MatchString(b.Domain) {
-		return fmt.Errorf("auth.bootstrap.domain is invalid")
+	bootDomain, err := tenantdomain.Validate(b.Domain)
+	if err != nil {
+		return fmt.Errorf("auth.bootstrap.domain is invalid: %w", err)
 	}
+	b.Domain = bootDomain
 	if len(b.Username) > 64 {
 		return fmt.Errorf("auth.bootstrap.username must be at most 64 bytes")
 	}
@@ -815,6 +826,9 @@ func validateBootstrap(b *Bootstrap) error {
 	}
 	if len(b.PrimaryDeviceNumber) > 64 {
 		return fmt.Errorf("auth.bootstrap.primary_device_number must be at most 64 bytes")
+	}
+	if b.PrimaryDeviceNumber != "" {
+		return fmt.Errorf("auth.bootstrap.primary_device_number is no longer supported; create the device and bind it after startup")
 	}
 	return nil
 }

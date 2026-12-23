@@ -119,6 +119,19 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := s.requestPrincipal(w, r)
+	if req.UserID != 0 && s.users != nil {
+		user, err := s.users.GetUserByID(r.Context(), req.UserID)
+		if err != nil || telephony.NormalizeDomain(user.Domain) != domain || !user.Enabled {
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "user_id is not an enabled user in the current domain", requestID(r.Context()))
+			return
+		}
+	}
+	for key := range req.Vars {
+		if telephony.IsReservedVar(key) {
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "reserved var name: "+key, requestID(r.Context()))
+			return
+		}
+	}
 	deviceNumber := strings.TrimSpace(req.DeviceNumber)
 	if deviceNumber == "" {
 		deviceNumber = strings.TrimSpace(principal.PrimaryDeviceNumber)

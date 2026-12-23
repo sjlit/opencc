@@ -15,10 +15,12 @@ func TestDeviceRepositoryCRUD(t *testing.T) {
 
 	domain := "device-test.example.com"
 	extension := "1001"
+	ensureTestDomain(t, st, domain)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		_ = repo.DeleteDevice(cleanupCtx, domain, extension)
+		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	device := Device{

@@ -490,6 +490,10 @@ func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusConflict, "LAST_ADMIN", "at least one enabled administrator is required", requestID(r.Context()))
 	case errors.Is(err, store.ErrUserPrimaryDeviceTaken):
 		writeError(w, http.StatusConflict, "PRIMARY_DEVICE_IN_USE", "primary device is already bound to another user", requestID(r.Context()))
+	case errors.Is(err, store.ErrDomainNotFound):
+		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrDeviceNotFound):
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device not found", requestID(r.Context()))
 	default:
 		s.logger.Error("user operation failed", "error", err, "request_id", requestID(r.Context()))
 		writeError(w, http.StatusInternalServerError, "USER_STORE_ERROR", "user operation failed", requestID(r.Context()))

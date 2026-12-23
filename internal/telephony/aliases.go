@@ -122,6 +122,7 @@ const (
 
 var (
 	DomainPattern       = types.DomainPattern
+	IsReservedVar       = control.IsReservedVar
 	DeviceNumberPattern = types.DeviceNumberPattern
 
 	ErrInvalidArgument = types.ErrInvalidArgument

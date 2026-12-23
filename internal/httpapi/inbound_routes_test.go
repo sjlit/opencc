@@ -165,7 +165,7 @@ func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-func TestInboundRouteAcceptsSharedDefaultFlow(t *testing.T) {
+func TestInboundRouteRejectsForeignDefaultFlow(t *testing.T) {
 	routes := newFakeInboundRouteStore()
 	flowsStore := newFakeFlowStore()
 	if _, err := flowsStore.CreateFlow(context.Background(), "default", ivr.FlowDef{
@@ -180,8 +180,19 @@ func TestInboundRouteAcceptsSharedDefaultFlow(t *testing.T) {
 
 	rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/inbound-routes",
 		`{"destination":"9999","flow_id":"default","flow_version":0}`)
-	if rec.Code != http.StatusCreated {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "flow default version 0 not found") {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := flowsStore.CreateFlow(context.Background(), testDomain, ivr.FlowDef{
+		ID: "default", Name: "domain default", Start: "hangup",
+		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = inboundRouteRequest(t, s, http.MethodPost, "/api/v1/inbound-routes",
+		`{"destination":"9999","flow_id":"default","flow_version":0}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("per-domain default create status %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

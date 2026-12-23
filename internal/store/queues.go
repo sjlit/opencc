@@ -118,9 +118,12 @@ func (r *QueueRepository) CreateQueue(ctx context.Context, def acd.QueueDefiniti
 			if isDuplicateKey(err) {
 				return acd.ErrQueueExists
 			}
+			if mapped := classifyDomainError(ctx, tx, def.Domain, err); mapped != nil {
+				return mapped
+			}
 			return fmt.Errorf("create queue %s/%s: %w", def.Domain, def.Name, err)
 		}
-		if err := insertMembers(ctx, tx, row.ID, def.Members); err != nil {
+		if err := insertMembers(ctx, tx, def.Domain, row.ID, def.Members); err != nil {
 			return err
 		}
 		return nil
@@ -167,6 +170,9 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 			"revision":                     gorm.Expr("revision + 1"),
 		})
 		if result.Error != nil {
+			if mapped := classifyDomainError(ctx, tx, def.Domain, result.Error); mapped != nil {
+				return mapped
+			}
 			return fmt.Errorf("update queue %s/%s: %w", def.Domain, def.Name, result.Error)
 		}
 		if result.RowsAffected == 0 {
@@ -175,7 +181,7 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 		if err := tx.Where("queue_id = ?", row.ID).Delete(&model.QueueMember{}).Error; err != nil {
 			return err
 		}
-		return insertMembers(ctx, tx, row.ID, def.Members)
+		return insertMembers(ctx, tx, def.Domain, row.ID, def.Members)
 	})
 }
 
@@ -201,7 +207,7 @@ func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name strin
 		if err := tx.Where("queue_id = ?", row.ID).Delete(&model.QueueMember{}).Error; err != nil {
 			return err
 		}
-		if err := insertMembers(ctx, tx, row.ID, normalized.Members); err != nil {
+		if err := insertMembers(ctx, tx, domain, row.ID, normalized.Members); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.Queue{}).Where("id = ?", row.ID).
@@ -233,13 +239,14 @@ func (r *QueueRepository) DeleteQueue(ctx context.Context, domain, name string) 
 	})
 }
 
-func insertMembers(ctx context.Context, tx *gorm.DB, queueID uint64, members []acd.QueueMember) error {
+func insertMembers(ctx context.Context, tx *gorm.DB, domain string, queueID uint64, members []acd.QueueMember) error {
 	if len(members) == 0 {
 		return nil
 	}
 	rows := make([]model.QueueMember, 0, len(members))
 	for _, member := range members {
 		rows = append(rows, model.QueueMember{
+			Domain:  normalizeFlowDomain(domain),
 			QueueID: queueID,
 			UserID:  member.UserID,
 			Penalty: member.Penalty,
@@ -247,6 +254,9 @@ func insertMembers(ctx context.Context, tx *gorm.DB, queueID uint64, members []a
 		})
 	}
 	if err := tx.WithContext(ctx).Create(&rows).Error; err != nil {
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("%w: %w", ErrQueueMemberInvalid, err)
+		}
 		return fmt.Errorf("insert queue members: %w", err)
 	}
 	return nil

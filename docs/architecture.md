@@ -81,6 +81,13 @@ domain 是业务隔离边界，node 是 FreeSWITCH 运行实例。两者不是�
 - 分机身份是 `{domain, extension}`；
 - 一个 Call 只属于一个 node，但同一节点上的 leg 可以属于不同 domain；
 - 跨 domain 转接只支持同一 node；跨 node 转接暂不支持。
+- `domains` 是数据库实体表；`users`、`devices`、`queues`、`trunks`、
+  `inbound_routes`、`outbound_routes`、`flows`、`flow_releases` 通过外键引用它；
+  `users.(domain, primary_device_number)` 指向 `devices.(domain, number)`，
+  `queue_members.(domain, queue_id/user_id)` 保证成员与队列同域；
+  `inbound_routes.(domain, flow_id)` 指向当前 domain 的 `flow_releases`，
+  非空 `(domain, flow_id, flow_version)` 指向 `flows` 的具体版本。
+- `username` 全局唯一，登录不携带 domain；账号创建后 `domain`/`username` 不可改。
 
 配置：
 
@@ -328,7 +335,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 每个队列内部按全局到达序号 FIFO；并发 offer 失败重排时保留原到达序号，
   不会因为重试而插队。多个队列共享空闲坐席时按各队首 caller 的全局到达
   顺序仲裁：最早等待且当前可服务的队首先分配，避免 map 遍历顺序决定归属；
-- 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
+- 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离，
+  成员关系有同域复合外键并在删除用户时级联清理；
   flow 节点只引用队列名，修改成员不需要改 flow；ACD 内存中的定义是调度依据，
   但只由 ConfigController 通过 `ReloadAll` 用完整队列集合和快照代次替换
   （旧视图不会复活已删队列），`Enqueue` 不读库；等待中的 caller 保留原 deadline；
@@ -514,7 +522,8 @@ leg 的 domain；跨 domain 同节点转接不会把两个 domain 计费混在�
   `export cc_call_id`；实测 FreeSWITCH 会把裸 export 解释为导出变量并置为
   `UNDEF`，显式赋值 export 才安全；
 - `/fs/xml` 按 `domain + Caller-Destination-Number` 查询 `inbound_routes`；
-  命中时选择对应 flow/version，未命中回退 `default` flow；
+  命中时选择对应 flow/version，未命中回退当前 domain 的 `default` flow；
+  未在 `domains` 中配置的 domain 不返回可路由 dialplan（明确 hangup）或 directory 用户；
 - 真实的流程节点由 Go Flow Actor 执行，`/fs/xml` 不生成 IVR 图。
 
 ## Flow Actor
@@ -548,12 +557,14 @@ Manager
 - 流程定义 revision 存储在 `flows`，`flow_releases` 保存每个 flow 的 active
   version；`/fs/xml` 在 `ConfigSnapshot` 中把 route/active 解析成具体版本，
   `ivr.Manager` 按不可变具体版本缓存，无需手工失效；启动 seed 写入
-  `default` domain 的 `default` v1；
+  每个配置 domain 自己的 `default` v1；
 - 每次运行和节点执行分别写入 `flow_runs` / `flow_run_steps`，并可通过
   `/api/v1/flow-runs` 查询；进程重启会把遗留活跃 run 标为 `interrupted`；
 - 节点为 playback/input/condition/expression/switch/assignment/sleep/queue/
   transfer/wait_bridge_end/subflow/return/hangup，均在 FreeSWITCH 1.10.10 上
   用真实 SIP 或 loopback 通话验证过；
+- 流程、默认 flow 和 flow release 严格按 domain 隔离；每个已配置 domain 启动时
+  都会 seed 自己的 `default/default` v1，不做跨 domain 回退；
 - `POST /flows/{id}/validate` 是发布前 dry-run，支持 flow 级 fallback；
 - 每个节点结果通过 `cdr.FlowWriter` 异步写入 `cdr_flows`，记录 domain、
   fs_node、flow_id/version；节点执行计数、耗时和 fallback 次数通过

@@ -57,6 +57,8 @@ type ConnectRequest struct {
 	CallerIDNumber     string
 	Timeout            time.Duration
 	LegRole            string
+	QueueAttemptID     string
+	QueueName          string
 	// ConnectID lets a caller pre-allocate the connect identifier so it can be
 	// published before Connect submits the originate. Empty generates a UUID.
 	ConnectID string
@@ -274,6 +276,12 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	vars["cc_leg_role"] = role
 	vars["cc_primary_leg"] = "false"
 	vars["cc_connect_id"] = connectID
+	if req.QueueAttemptID != "" {
+		vars["cc_queue_attempt_id"] = req.QueueAttemptID
+	}
+	if req.QueueName != "" {
+		vars["cc_queue_name"] = req.QueueName
+	}
 	if callerID != "" {
 		vars["origination_caller_id_number"] = callerID
 	}
@@ -930,6 +938,9 @@ func connectVars(raw map[string]string) (map[string]string, error) {
 	for key, value := range raw {
 		if !varKeyPattern.MatchString(key) || len(key) > 64 {
 			return nil, fmt.Errorf("%w: invalid var name %q", ErrInvalidArgument, key)
+		}
+		if IsReservedVar(key) {
+			return nil, fmt.Errorf("%w: reserved var name %q", ErrInvalidArgument, key)
 		}
 		if len(value) > 256 || strings.ContainsAny(value, ",{}\r\n") {
 			return nil, fmt.Errorf("%w: invalid value for var %q", ErrInvalidArgument, key)

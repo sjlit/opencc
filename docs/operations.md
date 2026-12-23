@@ -40,6 +40,8 @@ OPENCC_DB_DSN=opencc:<db-password>@tcp(127.0.0.1:3306)/opencc?charset=utf8mb4&pa
 - `database.auto_migrate`：生产默认 `false`，由部署流程管理 schema。当前仓库没有
   独立 migration 工具；新库首次部署可临时在有备份的空库上开启一次
   `auto_migrate: true` 建表后关闭。AutoMigrate 只增不删，修改字段/索引需人工处理；
+  当前 schema 使用 `domains` 表和各表外键/唯一约束，旧库不能依赖 AutoMigrate 补齐，
+  开发/测试环境需按 `scripts/reset-dev-db.sh` 清空后重建；
 - `http.trusted_proxies`：Nginx 同机反代时填 `["127.0.0.1/32"]`（或实际代理 IP），
   否则限流、审计拿不到真实 IP，且控制台 Cookie 的 `Secure` 推导失效；
 - `auth.console_cookie.secure`：生产 HTTPS 保持 `auto` 或显式 `true`；

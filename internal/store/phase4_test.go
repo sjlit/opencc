@@ -121,6 +121,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	st := openTestStore(t, ctx)
 	repo := st.Reports()
 	domain := phase4TestDomain()
+	ensureTestDomain(t, st, domain)
 	node := "p4-node-" + domain
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -186,6 +187,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		_ = st.GORM().WithContext(cleanupCtx).Where("domain = ?", domain).Delete(&model.User{}).Error
+		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 	users, err := repo.ReportAgentUsers(ctx, domain)
 	if err != nil || len(users) != 1 || users[0].UserID != user.ID {

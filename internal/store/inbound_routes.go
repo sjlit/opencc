@@ -55,7 +55,7 @@ func (r *InboundRouteRepository) LookupInbound(ctx context.Context, domain, dest
 		}
 		return "", 0, false, fmt.Errorf("lookup inbound route %s/%s: %w", domain, destination, err)
 	}
-	return row.FlowID, row.FlowVersion, true, nil
+	return row.FlowID, intValue(row.FlowVersion), true, nil
 }
 
 func (r *InboundRouteRepository) ListInboundRoutes(ctx context.Context, domain string) ([]InboundRoute, error) {
@@ -136,6 +136,9 @@ func (r *InboundRouteRepository) CreateInboundRoute(ctx context.Context, route I
 		if isDuplicateKey(err) {
 			return ErrInboundRouteExists
 		}
+		if mapped := classifyDomainError(ctx, r.db, route.Domain, err); mapped != nil {
+			return mapped
+		}
 		return fmt.Errorf("create inbound route %s/%s: %w", route.Domain, route.Destination, err)
 	}
 	return nil
@@ -152,11 +155,14 @@ func (r *InboundRouteRepository) UpdateInboundRoute(ctx context.Context, route I
 	}
 	result := query.Updates(map[string]any{
 		"flow_id":      route.FlowID,
-		"flow_version": route.FlowVersion,
+		"flow_version": nullableIntValue(route.FlowVersion),
 		"enabled":      route.Enabled,
 		"revision":     gorm.Expr("revision + 1"),
 	})
 	if result.Error != nil {
+		if mapped := classifyDomainError(ctx, r.db, route.Domain, result.Error); mapped != nil {
+			return mapped
+		}
 		return fmt.Errorf("update inbound route %s/%s: %w", route.Domain, route.Destination, result.Error)
 	}
 	if result.RowsAffected > 0 {
@@ -205,7 +211,7 @@ func inboundRouteFromModel(row model.InboundRoute) InboundRoute {
 		Domain:      row.Domain,
 		Destination: row.Destination,
 		FlowID:      row.FlowID,
-		FlowVersion: row.FlowVersion,
+		FlowVersion: intValue(row.FlowVersion),
 		Enabled:     row.Enabled,
 		Revision:    row.Revision,
 		CreatedAt:   row.CreatedAt,
@@ -226,7 +232,7 @@ func newInboundRouteModel(route InboundRoute) model.InboundRoute {
 		Domain:      route.Domain,
 		Destination: route.Destination,
 		FlowID:      route.FlowID,
-		FlowVersion: route.FlowVersion,
+		FlowVersion: intPointer(route.FlowVersion),
 		Enabled:     route.Enabled,
 		Revision:    1,
 	}
