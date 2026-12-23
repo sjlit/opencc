@@ -221,7 +221,6 @@ async function submit(): Promise<void> {
           () => updateTrunk(editingName.value as string, { ...body, revision: form.revision }),
           {
             successMessage: 'Trunk 已保存',
-            pendingMessage: 'Trunk 已保存，配置快照与网关正在后台生效；请勿重复提交。',
             fallbackError: '保存 Trunk 失败',
             conflictMessage: '该 Trunk 已被其他人修改。加载最新数据会覆盖当前未保存的内容。',
             onConflict: reloadCurrentTrunk,
@@ -229,11 +228,10 @@ async function submit(): Promise<void> {
         )
       : await runConfigWrite(() => createTrunk(body), {
           successMessage: 'Trunk 已创建',
-          pendingMessage: 'Trunk 已创建，配置快照与网关正在后台生效；请勿重复提交。',
           fallbackError: '创建 Trunk 失败',
           onConflict: load,
         })
-    if (result.outcome === 'saved' || result.outcome === 'pending') {
+    if (result.outcome === 'saved') {
       dialogVisible.value = false
       if (editingName.value) await load()
       else handleReset()
@@ -255,11 +253,10 @@ async function handleDelete(trunk: Trunk): Promise<void> {
   }
   const result = await runConfigWrite(() => deleteTrunk(trunk.name), {
     successMessage: 'Trunk 已删除',
-    pendingMessage: 'Trunk 已删除，配置快照与网关正在后台生效；请勿重复提交。',
     fallbackError: '删除 Trunk 失败',
     onConflict: load,
   })
-  if (result.outcome === 'saved' || result.outcome === 'pending') await afterDelete()
+  if (result.outcome === 'saved') await afterDelete()
 }
 
 function registrationTagType(state: TrunkState): 'success' | 'info' | 'danger' {

@@ -90,12 +90,11 @@ async function submit(): Promise<void> {
       () => createFlow({ ...starterDefinition(), flow_id: flowId }),
       {
         successMessage: '流程已创建，可在画布中继续编排',
-        pendingMessage: '流程已创建，配置快照正在后台生效；请勿重复提交。',
         fallbackError: '创建流程失败',
         onConflict: load,
       },
     )
-    if (result.outcome === 'saved' || result.outcome === 'pending') {
+    if (result.outcome === 'saved') {
       dialogVisible.value = false
       await load()
       void router.push({ name: 'flow-edit', params: { flowId } })

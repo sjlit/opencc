@@ -258,7 +258,7 @@ GET /readyz
 clean-slate 恢复（恢复中返回 `503 NODE_RECOVERING`）。它不代表：
 
 - 某个 domain 对应的所有节点都可用；
-- 配置快照不是 stale；
+- 配置协调不处于 pending；
 - CDR / 审计 writer 没有积压；
 - edge 模式下注册状态完整。
 
@@ -327,48 +327,37 @@ POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 }
 ```
 
-`GET /api/v1/system/config/status` 返回配置快照：
+`GET /api/v1/system/config/status` 返回配置协调状态：
 
 ```json
 {
   "generation": 12,
+  "routing_generation": 12,
+  "queues_applied_generation": 12,
+  "gateways_applied_generation": 11,
+  "pending": true,
   "loaded_at": "2026-12-09T10:00:00+08:00",
+  "last_attempt_at": "2026-12-09T10:01:00+08:00",
+  "last_success_at": "2026-12-09T10:00:00+08:00",
+  "last_error": "",
+  "consecutive_failures": 0,
   "device_count": 2,
   "inbound_route_count": 1,
   "trunk_count": 3,
   "outbound_route_count": 2,
-  "queue_count": 2,
-  "last_attempt_at": "2026-12-09T10:01:00+08:00",
-  "last_error": "",
-  "consecutive_failures": 0,
-  "stale": false,
-  "recovery_pending": false,
-  "recovery_base_generation": 0,
-  "last_recovery_at": "2026-12-09T10:02:00+08:00",
-  "last_recovery_error": ""
+  "queue_count": 2
 }
 ```
 
-配置写接口在数据库提交成功但快照 reload 失败时返回
-`503 CONFIG_APPLIED_RELOAD_PENDING`，响应体带 `"applied": true`。此时配置已经
-落库，客户端不要重复提交写操作；服务会在后台按退避重试快照 reload，成功后
-自动重新应用 gateway 和 ACD 队列定义。轮询 `system/config/status` 可观察
-`stale`、`last_error`、`consecutive_failures`，以及派生状态恢复进度
-`recovery_pending` / `recovery_base_generation` / `last_recovery_error`。
+配置写接口只在数据库提交失败时返回错误；提交成功后由统一的 ConfigController
+异步加载 desired snapshot，并依次更新路由快照、ACD 队列和 FreeSWITCH gateway。
+客户端不需要重复提交。`pending` 表示路由、队列或 gateway 尚未收敛到
+`generation`；`last_error`、`consecutive_failures`、各 `*_applied_generation`
+用于观察后台重试进度，失败时 controller 会按 1s→30s 退避重试。
 
-`POST /api/v1/system/config/reload`：
-
-```json
-{
-  "scope": "all",
-  "profile": "default"
-}
-```
-
-- `scope`：`all` / `gateway`；
-- 请求进入后台 reload worker，2 秒内合并；
-- worker 执行 `reloadxml` + `sofia profile <profile> rescan`；
-- 接口返回 `202 reload_requested`，不等待命令完成。
+`POST /api/v1/system/config/reload` 触发一次配置协调（无需请求体），返回
+`202 {"result":"reconcile_requested"}`；不会等待 FreeSWITCH 命令完成，可通过
+`system/config/status` 观察结果。
 
 `POST /api/v1/system/esl/api`：
 
@@ -529,7 +518,7 @@ remote_register 示例：
 - trunk 的 `register_user` 不能与同 domain 的 device number 冲突；
 - 密码不回显，只返回 `password_set` / `register_password_set`；
 - `PUT` 必须带 `revision`，冲突返回 `409 CONFIG_REVISION_CONFLICT`；
-- trunk 变更后 opencc 会刷新配置快照，并触发 `reloadxml` + `sofia profile <profile> rescan`；
+- trunk 变更后 ConfigController 会比较 desired gateway 集合并触发 `reloadxml` + `sofia profile <profile> rescan`；
 - 删除/禁用 gateway 会先 `killgw`；
 - `GET .../state` 返回 remote_register 的 SIP 注册状态，或 register gateway 的
   `sofia status gateway` 文本。
@@ -739,7 +728,7 @@ PUT    /api/v1/queues/{name}/members
 - `PUT` 和 `PUT .../members` 必须带 `revision`（必须大于 0，缺失或 0 返回
   `400 VERSION_REQUIRED`），冲突返回 `409 CONFIG_REVISION_CONFLICT`；
 - 队列成员必须是同 domain 下存在的设备；
-- 服务写入 `queues`/`queue_members` 后调用 ACD `ReloadQueue`；
+- 服务写入 `queues`/`queue_members` 后通知 ConfigController，由它用完整队列集合调用 ACD `ReloadAll`；
 - `strategy` 支持 `longest_idle_agent`、`round_robin`；
 - `penalty` 越小优先级越高；
 - `max_wait_seconds` 为等待秒数；`ring_timeout_seconds` 最大 55 秒；
@@ -1849,13 +1838,14 @@ Content-Type: application/x-www-form-urlencoded
 `/fs/xml` 提供 directory、dialplan 和 configuration 三类 section：
 
 - `section=directory`：从数据库 `devices` 和 remote_register trunk 生成用户 XML；
-  domain 完全没有配置时返回空文档回退静态 directory，已有配置但用户不存在/禁用
-  时返回 `user not found`；
+  用户不存在/禁用时返回 `user not found`，domain 无用户时返回空 directory；不会
+  返回空文档回退静态 directory；
 - `Hunt-Context=opencc`：返回 `opencc` entry dialplan；
 - `Hunt-Context=opencc_outbound`：按 outbound route/trunk 生成外呼 bridge；
 - `section=configuration` + `key_value=sofia.conf`：从 peer/register trunk 生成
   sofia gateway 列表；
-- 其他 context / configuration：返回空文档，由 FreeSWITCH 回退本地静态 XML。
+- 非 opencc 的 dialplan context 返回空文档，由 FreeSWITCH 使用本地静态 dialplan；
+  `sofia.conf` 始终由 opencc 生成（即使 gateway 为空）。
 
 `opencc_outbound` dialplan 负责：
 

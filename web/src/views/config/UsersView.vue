@@ -184,7 +184,7 @@ async function submit(): Promise<void> {
             onConflict: load,
           },
         )
-    if (result.outcome === 'saved' || result.outcome === 'pending') {
+    if (result.outcome === 'saved') {
       dialogVisible.value = false
       if (editingId.value != null) await load()
       else handleReset()

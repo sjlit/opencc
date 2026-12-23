@@ -139,9 +139,7 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 		s.writeInboundRouteError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	created, err := s.inboundRoutes.GetInboundRoute(r.Context(), route.Domain, route.Destination)
 	if err != nil {
 		s.writeInboundRouteError(w, r, err)
@@ -195,9 +193,7 @@ func (s *Server) handleInboundRouteUpdate(w http.ResponseWriter, r *http.Request
 		s.writeInboundRouteError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	updated, err := s.inboundRoutes.GetInboundRoute(r.Context(), domain, destination)
 	if err != nil {
 		s.writeInboundRouteError(w, r, err)
@@ -223,9 +219,7 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 		s.writeInboundRouteError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, nil)
 }
 

@@ -132,24 +132,6 @@ func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]store.Device
 	return f.list, nil
 }
 
-func (f fakeDeviceProvider) CountDevices(_ context.Context, domain string) (int64, error) {
-	if f.err != nil {
-		return 0, f.err
-	}
-	var count int64
-	for key := range f.devices {
-		if strings.HasPrefix(key, domain+"/") {
-			count++
-		}
-	}
-	for _, device := range f.list {
-		if device.Domain == domain {
-			count++
-		}
-	}
-	return count, nil
-}
-
 func TestStaticProviderDynamicDirectory(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
@@ -217,19 +199,30 @@ func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 	}
 }
 
-func TestStaticProviderDynamicDirectoryEmptyFallsBack(t *testing.T) {
+func TestStaticProviderDynamicDirectoryEmptyDoesNotFallBack(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{})
-	for _, user := range []string{"missing", ""} {
-		body, err := provider.Directory(context.Background(), "ssa.dialme.cn", user)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(body), `section name="directory"`) {
-			t.Fatalf("empty devices must fall back to static directory: %s", body)
-		}
-		if !strings.Contains(string(body), `document type="freeswitch/xml"`) {
-			t.Fatalf("fallback document missing root: %s", body)
-		}
+	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `section name="result"`) ||
+		!strings.Contains(string(body), `status="user not found"`) {
+		t.Fatalf("missing user in empty domain must be not found: %s", body)
+	}
+	if strings.Contains(string(body), `section name="directory"`) {
+		t.Fatalf("missing user must not return a directory section: %s", body)
+	}
+
+	body, err = provider.Directory(context.Background(), "ssa.dialme.cn", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `section name="directory"`) ||
+		!strings.Contains(string(body), `<domain name="ssa.dialme.cn"`) {
+		t.Fatalf("empty domain must return an explicit empty directory: %s", body)
+	}
+	if strings.Contains(string(body), `<user id=`) {
+		t.Fatalf("empty domain must not contain users: %s", body)
 	}
 }
 
@@ -284,13 +277,6 @@ func (f fakeTrunkProvider) ListRemoteRegisters(context.Context, string) ([]store
 		return nil, f.err
 	}
 	return f.list, nil
-}
-
-func (f fakeTrunkProvider) CountRemoteRegisters(context.Context, string) (int64, error) {
-	if f.err != nil {
-		return 0, f.err
-	}
-	return int64(len(f.list)), nil
 }
 
 func (f fakeTrunkProvider) ListGateways(context.Context) ([]store.Trunk, error) {

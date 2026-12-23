@@ -289,17 +289,6 @@ func (r *TrunkRepository) GetRemoteRegister(ctx context.Context, domain, user st
 	return &trunk, nil
 }
 
-func (r *TrunkRepository) CountRemoteRegisters(ctx context.Context, domain string) (int64, error) {
-	domain = normalizeFlowDomain(domain)
-	var count int64
-	if err := r.db.WithContext(ctx).Model(&model.Trunk{}).
-		Where("domain = ? AND trunk_mode = ? AND enabled = ?", domain, string(TrunkModeRemoteRegister), true).
-		Count(&count).Error; err != nil {
-		return 0, fmt.Errorf("count remote-register trunks %s: %w", domain, err)
-	}
-	return count, nil
-}
-
 func (r *TrunkRepository) CreateTrunk(ctx context.Context, trunk Trunk) error {
 	if err := NormalizeTrunk(&trunk); err != nil {
 		return err

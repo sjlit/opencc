@@ -2,35 +2,77 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/store"
 )
 
-type gatewayReloadRequest struct {
+var (
+	gatewayDebounceDelay = 500 * time.Millisecond
+	gatewayRetryInitial  = time.Second
+	gatewayRetryMax      = 30 * time.Second
+	gatewayPendingRetry  = time.Second
+)
+
+const gatewayCommandTimeout = 45 * time.Second
+
+type gatewayKey struct {
 	profile string
 	gateway string
 }
 
-// GatewayReloader coalesces trunk changes and applies them to FreeSWITCH in the
-// background. reloadxml + sofia rescan can take longer than an HTTP write
-// timeout, so callers only enqueue work. Pending requests are stored in a map
-// (not a bounded channel) so the last change can never be dropped.
+func gatewayKeyFor(trunk store.Trunk) gatewayKey {
+	profile := strings.TrimSpace(trunk.Profile)
+	if profile == "" {
+		profile = "default"
+	}
+	return gatewayKey{profile: profile, gateway: strings.TrimSpace(trunk.GatewayName)}
+}
+
+func gatewayMap(gateways []store.Trunk) map[gatewayKey]store.Trunk {
+	result := make(map[gatewayKey]store.Trunk, len(gateways))
+	for _, trunk := range gateways {
+		key := gatewayKeyFor(trunk)
+		if key.gateway == "" {
+			continue
+		}
+		result[key] = trunk
+	}
+	return result
+}
+
+// GatewayReloader reconciles the desired peer/register gateway set from the
+// config controller to every ready FreeSWITCH node. It owns retries, stale
+// gateway cleanup and the applied generation exposed by /system/config/status.
 type GatewayReloader struct {
 	nodes  *esl.NodeManager
 	logger *slog.Logger
 
-	mutex   sync.Mutex
-	pending map[string]map[string]struct{}
-	wake    chan struct{}
-	closed  atomic.Bool
+	mu                  sync.Mutex
+	ready               func(node string) bool
+	desiredGen          uint64
+	desired             map[gatewayKey]store.Trunk
+	nodeApplied         map[string]map[gatewayKey]store.Trunk
+	nodeAppliedGen      map[string]uint64
+	nodeForce           map[string]bool
+	appliedGen          uint64
+	lastAttemptAt       time.Time
+	lastSuccessAt       time.Time
+	lastError           string
+	consecutiveFailures int
 
-	retryMutex sync.Mutex
-	retries    map[string]int
+	wake   chan struct{}
+	closed atomic.Bool
 }
 
 func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayReloader {
@@ -38,26 +80,84 @@ func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayRel
 		logger = slog.Default()
 	}
 	return &GatewayReloader{
-		nodes:   nodes,
-		logger:  logger,
-		pending: make(map[string]map[string]struct{}),
-		wake:    make(chan struct{}, 1),
-		retries: make(map[string]int),
+		nodes:          nodes,
+		logger:         logger,
+		desired:        make(map[gatewayKey]store.Trunk),
+		nodeApplied:    make(map[string]map[gatewayKey]store.Trunk),
+		nodeAppliedGen: make(map[string]uint64),
+		nodeForce:      make(map[string]bool),
+		wake:           make(chan struct{}, 1),
 	}
 }
 
-func (r *GatewayReloader) RequestGateway(profile string) {
-	r.resetRetries(profile)
-	r.enqueue(gatewayReloadRequest{profile: profile})
+// SetReadyCheck installs the node recovery readiness predicate. Without it,
+// gateway reconciliation only requires an ESL connection.
+func (r *GatewayReloader) SetReadyCheck(fn func(node string) bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.ready = fn
+	r.mu.Unlock()
 }
 
-func (r *GatewayReloader) RequestKillGateway(profile, gateway string) {
-	r.resetRetries(profile)
-	r.enqueue(gatewayReloadRequest{profile: profile, gateway: gateway})
+// NotifyNodeReady forces a full gateway rescan on a node that just completed
+// recovery. It catches changes made while the node was down and stale gateways
+// left over from an earlier process.
+func (r *GatewayReloader) NotifyNodeReady(node string) {
+	if r == nil || node == "" || r.closed.Load() {
+		return
+	}
+	r.mu.Lock()
+	r.nodeForce[node] = true
+	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
 }
 
-// Close prevents timers created by scheduleRetry from enqueueing work after
-// shutdown. It is safe to call more than once.
+// SetDesired replaces the desired gateway set. Calls are non-blocking; the
+// Run worker computes diffs against each node's last applied set and retries
+// until all ready nodes converge.
+func (r *GatewayReloader) SetDesired(gen uint64, gateways []store.Trunk) {
+	if r == nil || r.closed.Load() {
+		return
+	}
+	desired := gatewayMap(gateways)
+	r.mu.Lock()
+	if gen < r.desiredGen {
+		r.mu.Unlock()
+		return
+	}
+	r.desiredGen = gen
+	r.desired = desired
+	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Status reports the latest applied generation and error state.
+func (r *GatewayReloader) Status() store.GatewayStatus {
+	if r == nil {
+		return store.GatewayStatus{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return store.GatewayStatus{
+		DesiredGeneration:   r.desiredGen,
+		AppliedGeneration:   r.appliedGen,
+		Pending:             r.desiredGen > r.appliedGen || r.lastError != "",
+		LastAttemptAt:       r.lastAttemptAt,
+		LastSuccessAt:       r.lastSuccessAt,
+		LastError:           r.lastError,
+		ConsecutiveFailures: r.consecutiveFailures,
+	}
+}
+
+// Close prevents new work from being scheduled.
 func (r *GatewayReloader) Close() {
 	if r == nil {
 		return
@@ -65,53 +165,140 @@ func (r *GatewayReloader) Close() {
 	r.closed.Store(true)
 }
 
-func (r *GatewayReloader) resetRetries(profile string) {
-	if r == nil {
-		return
-	}
-	if profile == "" {
-		profile = "default"
-	}
-	r.retryMutex.Lock()
-	delete(r.retries, profile)
-	r.retryMutex.Unlock()
+func (r *GatewayReloader) snapshotDesired() (uint64, map[gatewayKey]store.Trunk) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.desiredGen, cloneGatewayMap(r.desired)
 }
 
-func (r *GatewayReloader) enqueue(req gatewayReloadRequest) {
-	if r == nil || r.closed.Load() {
-		return
+func cloneGatewayMap(src map[gatewayKey]store.Trunk) map[gatewayKey]store.Trunk {
+	dst := make(map[gatewayKey]store.Trunk, len(src))
+	for key, trunk := range src {
+		dst[key] = trunk
 	}
-	profile := req.profile
-	if profile == "" {
-		profile = "default"
-	}
-	r.mutex.Lock()
-	if r.pending[profile] == nil {
-		r.pending[profile] = make(map[string]struct{})
-	}
-	if req.gateway != "" {
-		r.pending[profile][req.gateway] = struct{}{}
-	}
-	r.mutex.Unlock()
-	select {
-	case r.wake <- struct{}{}:
-	default:
-	}
+	return dst
 }
 
+func (r *GatewayReloader) nodeReady(node string) bool {
+	r.mu.Lock()
+	check := r.ready
+	r.mu.Unlock()
+	if check != nil {
+		return check(node)
+	}
+	client, ok := r.nodes.Get(node)
+	return ok && client != nil && client.Connected()
+}
+
+func (r *GatewayReloader) nodeState(node string) (applied map[gatewayKey]store.Trunk, gen uint64, force bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	applied = cloneGatewayMap(r.nodeApplied[node])
+	return applied, r.nodeAppliedGen[node], r.nodeForce[node]
+}
+
+func (r *GatewayReloader) setNodeApplied(node string, gen uint64, desired map[gatewayKey]store.Trunk) {
+	r.mu.Lock()
+	r.nodeApplied[node] = cloneGatewayMap(desired)
+	r.nodeAppliedGen[node] = gen
+	r.nodeForce[node] = false
+	r.mu.Unlock()
+}
+
+func (r *GatewayReloader) setNodeGeneration(node string, gen uint64) {
+	r.mu.Lock()
+	r.nodeAppliedGen[node] = gen
+	r.nodeForce[node] = false
+	r.mu.Unlock()
+}
+
+func (r *GatewayReloader) recomputeAppliedGen(nodeNames []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(nodeNames) == 0 {
+		r.appliedGen = 0
+		return
+	}
+	min := r.nodeAppliedGen[nodeNames[0]]
+	for _, name := range nodeNames[1:] {
+		if gen := r.nodeAppliedGen[name]; gen < min {
+			min = gen
+		}
+	}
+	r.appliedGen = min
+}
+
+func (r *GatewayReloader) markSuccess() {
+	r.mu.Lock()
+	r.lastSuccessAt = time.Now()
+	r.lastError = ""
+	r.consecutiveFailures = 0
+	r.mu.Unlock()
+}
+
+// Run applies desired gateway changes until ctx is cancelled.
 func (r *GatewayReloader) Run(ctx context.Context) {
 	if r == nil || r.nodes == nil {
 		return
 	}
-	timer := time.NewTimer(time.Hour)
-	if !timer.Stop() {
-		<-timer.C
+	delay := gatewayRetryInitial
+	for {
+		if !r.waitWakeDebounced(ctx) {
+			return
+		}
+		for {
+			if r.closed.Load() {
+				return
+			}
+			gen, desired := r.snapshotDesired()
+			if gen == 0 {
+				break
+			}
+			allApplied, err := r.reconcile(ctx, gen, desired)
+			if err != nil {
+				r.recordFailure(err)
+				if !r.waitRetry(ctx, delay) {
+					return
+				}
+				if delay < gatewayRetryMax {
+					delay *= 2
+					if delay > gatewayRetryMax {
+						delay = gatewayRetryMax
+					}
+				}
+				continue
+			}
+			if !allApplied {
+				if !r.waitRetry(ctx, gatewayPendingRetry) {
+					return
+				}
+				continue
+			}
+			r.markSuccess()
+			delay = gatewayRetryInitial
+			r.mu.Lock()
+			more := r.desiredGen > r.appliedGen
+			r.mu.Unlock()
+			if more {
+				continue
+			}
+			break
+		}
 	}
+}
+
+func (r *GatewayReloader) waitWakeDebounced(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-r.wake:
+	}
+	timer := time.NewTimer(gatewayDebounceDelay)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-r.wake:
 			if !timer.Stop() {
 				select {
@@ -119,111 +306,326 @@ func (r *GatewayReloader) Run(ctx context.Context) {
 				default:
 				}
 			}
-			timer.Reset(2 * time.Second)
+			timer.Reset(gatewayDebounceDelay)
 		case <-timer.C:
-			pending := r.takePending()
-			if len(pending) == 0 {
-				continue
-			}
-			r.apply(ctx, pending)
+			return true
 		}
 	}
 }
 
-func (r *GatewayReloader) takePending() map[string]map[string]struct{} {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	if len(r.pending) == 0 {
-		return nil
+func (r *GatewayReloader) waitRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	case <-r.wake:
+		return true
 	}
-	pending := r.pending
-	r.pending = make(map[string]map[string]struct{})
-	return pending
 }
 
-const (
-	gatewayReloadRetryDelay = 10 * time.Second
-	gatewayReloadMaxRetries = 5
-)
+func (r *GatewayReloader) recordFailure(err error) {
+	r.mu.Lock()
+	r.lastAttemptAt = time.Now()
+	r.lastError = err.Error()
+	r.consecutiveFailures++
+	r.mu.Unlock()
+	if r.logger != nil {
+		r.logger.Warn("gateway reconcile failed", "error", err)
+	}
+}
 
-func (r *GatewayReloader) apply(ctx context.Context, pending map[string]map[string]struct{}) {
-	for profile, gateways := range pending {
-		failed := false
-		for _, stats := range r.nodes.Stats() {
-			if !stats.Connected {
-				continue
-			}
-			client, ok := r.nodes.Get(stats.Name)
-			if !ok {
-				continue
-			}
-			commandCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			if _, err := client.APIWithTimeout(commandCtx, 45*time.Second, "reloadxml"); err != nil {
-				cancel()
-				failed = true
-				r.logger.Warn("gateway reloadxml failed", "node", stats.Name, "error", err)
-				continue
-			}
-			for gateway := range gateways {
-				if _, err := client.APIWithTimeout(commandCtx, 45*time.Second,
-					"sofia profile "+profile+" killgw "+gateway); err != nil {
-					failed = true
-					r.logger.Warn("gateway kill failed", "node", stats.Name, "gateway", gateway, "error", err)
-				}
-			}
-			if _, err := client.APIWithTimeout(commandCtx, 45*time.Second,
-				"sofia profile "+profile+" rescan"); err != nil {
-				failed = true
-				r.logger.Warn("gateway rescan failed", "node", stats.Name, "error", err)
-			}
-			cancel()
+// reconcile applies desired to every ready node. Nodes that are not ready are
+// left pending and retried; per-node applied state prevents re-running the
+// same commands on already converged nodes.
+func (r *GatewayReloader) reconcile(
+	ctx context.Context,
+	gen uint64,
+	desired map[gatewayKey]store.Trunk,
+) (bool, error) {
+	stats := r.nodes.Stats()
+	if len(stats) == 0 {
+		return false, errors.New("no configured FreeSWITCH node available for gateway reconcile")
+	}
+	r.mu.Lock()
+	r.lastAttemptAt = time.Now()
+	r.mu.Unlock()
+
+	nodeNames := make([]string, 0, len(stats))
+	var firstErr error
+	outcomes := make(map[string]*profileOutcome)
+	mark := func(profile string, failed bool) {
+		if profile == "" {
+			profile = "default"
 		}
+		outcome := outcomes[profile]
+		if outcome == nil {
+			outcome = &profileOutcome{}
+			outcomes[profile] = outcome
+		}
+		outcome.attempted = true
 		if failed {
-			r.scheduleRetry(profile, gateways)
-		} else {
-			// A successful pass resets the consecutive-failure budget so a
-			// later unrelated transient error still gets retries.
-			r.resetRetries(profile)
+			outcome.failed = true
+		}
+	}
+	for _, stats := range stats {
+		nodeNames = append(nodeNames, stats.Name)
+		client, ok := r.nodes.Get(stats.Name)
+		if !ok || client == nil || !client.Connected() || !r.nodeReady(stats.Name) {
+			continue
+		}
+		applied, _, force := r.nodeState(stats.Name)
+		profiles, kill := planNodeGatewayChanges(desired, applied, force)
+		if !force && len(profiles) == 0 && len(kill) == 0 {
+			r.setNodeGeneration(stats.Name, gen)
+			continue
+		}
+		if force || len(profiles) > 0 || len(kill) > 0 {
+			actual, err := queryNodeGateways(ctx, client)
+			if err != nil {
+				markFailedProfiles(profiles, desired, mark)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("node %s list gateways: %w", stats.Name, err)
+				}
+				continue
+			}
+			addStaleGateways(actual, desired, applied, kill, profiles)
+		}
+		if len(profiles) == 0 && len(kill) == 0 {
+			r.setNodeGeneration(stats.Name, gen)
+			continue
+		}
+		failedProfiles, err := r.applyNode(ctx, client, profiles, kill)
+		for profile := range profiles {
+			mark(profile, failedProfiles[profile])
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		r.setNodeApplied(stats.Name, gen, desired)
+	}
+	r.recomputeAppliedGen(nodeNames)
+	emitGatewayMetrics(outcomes)
+	if firstErr != nil {
+		return false, firstErr
+	}
+	for _, name := range nodeNames {
+		r.mu.Lock()
+		applied := r.nodeAppliedGen[name]
+		r.mu.Unlock()
+		if applied < gen {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+type profileOutcome struct {
+	attempted bool
+	failed    bool
+}
+
+func markFailedProfiles(
+	profiles map[string]bool,
+	desired map[gatewayKey]store.Trunk,
+	mark func(string, bool),
+) {
+	for profile := range profiles {
+		mark(profile, true)
+	}
+	if len(profiles) == 0 {
+		for key := range desired {
+			mark(key.profile, true)
+		}
+	}
+}
+
+func emitGatewayMetrics(outcomes map[string]*profileOutcome) {
+	profiles := make([]string, 0, len(outcomes))
+	for profile := range outcomes {
+		profiles = append(profiles, profile)
+	}
+	sort.Strings(profiles)
+	for _, profile := range profiles {
+		outcome := outcomes[profile]
+		if !outcome.attempted {
+			continue
 		}
 		result := "success"
-		if failed {
+		if outcome.failed {
 			result = "failure"
+			metrics.Counter("gateway_reload_retries_total", map[string]string{"profile": profile}).Add(1)
 		}
-		metrics.Counter("gateway_reload_total", map[string]string{
-			"profile": profile,
-			"result":  result,
-		}).Add(1)
+		metrics.Counter("gateway_reload_total", map[string]string{"profile": profile, "result": result}).Add(1)
 	}
 }
 
-// scheduleRetry re-enqueues a gateway reload after a transient FreeSWITCH
-// failure. takePending already cleared the request, so without this a failed
-// reloadxml/rescan would be lost until the next admin write.
-func (r *GatewayReloader) scheduleRetry(profile string, gateways map[string]struct{}) {
-	if r == nil || r.closed.Load() {
-		return
-	}
-	if profile == "" {
-		profile = "default"
-	}
-	r.retryMutex.Lock()
-	r.retries[profile]++
-	attempt := r.retries[profile]
-	r.retryMutex.Unlock()
-	if attempt > gatewayReloadMaxRetries {
-		r.logger.Warn("gateway reload retries exhausted",
-			"profile", profile, "attempts", attempt-1)
-		return
-	}
-	metrics.Counter("gateway_reload_retries_total", map[string]string{"profile": profile}).Add(1)
-	retryGateways := make(map[string]struct{}, len(gateways))
-	for gateway := range gateways {
-		retryGateways[gateway] = struct{}{}
-	}
-	time.AfterFunc(gatewayReloadRetryDelay, func() {
-		r.enqueue(gatewayReloadRequest{profile: profile})
-		for gateway := range retryGateways {
-			r.enqueue(gatewayReloadRequest{profile: profile, gateway: gateway})
+func planNodeGatewayChanges(
+	desired map[gatewayKey]store.Trunk,
+	applied map[gatewayKey]store.Trunk,
+	force bool,
+) (profiles map[string]bool, kill map[string]map[string]struct{}) {
+	profiles = make(map[string]bool)
+	kill = make(map[string]map[string]struct{})
+	addKill := func(key gatewayKey) {
+		if kill[key.profile] == nil {
+			kill[key.profile] = make(map[string]struct{})
 		}
-	})
+		kill[key.profile][key.gateway] = struct{}{}
+		profiles[key.profile] = true
+	}
+	for key, old := range applied {
+		next, ok := desired[key]
+		if ok && reflect.DeepEqual(old, next) {
+			continue
+		}
+		addKill(key)
+	}
+	for key, next := range desired {
+		old, ok := applied[key]
+		if ok && reflect.DeepEqual(old, next) {
+			continue
+		}
+		profiles[key.profile] = true
+	}
+	if force {
+		for key := range desired {
+			profiles[key.profile] = true
+		}
+		for key := range applied {
+			profiles[key.profile] = true
+		}
+	}
+	return profiles, kill
+}
+
+func addStaleGateways(
+	actual map[gatewayKey]struct{},
+	desired map[gatewayKey]store.Trunk,
+	applied map[gatewayKey]store.Trunk,
+	kill map[string]map[string]struct{},
+	profiles map[string]bool,
+) {
+	managed := map[string]bool{"default": true}
+	for key := range desired {
+		managed[key.profile] = true
+	}
+	for key := range applied {
+		managed[key.profile] = true
+	}
+	for key := range kill {
+		managed[key] = true
+	}
+	for key := range actual {
+		if !managed[key.profile] {
+			continue
+		}
+		if _, ok := desired[key]; ok {
+			continue
+		}
+		if kill[key.profile] == nil {
+			kill[key.profile] = make(map[string]struct{})
+		}
+		kill[key.profile][key.gateway] = struct{}{}
+		profiles[key.profile] = true
+	}
+}
+
+func (r *GatewayReloader) applyNode(
+	ctx context.Context,
+	client *esl.Client,
+	profiles map[string]bool,
+	kill map[string]map[string]struct{},
+) (map[string]bool, error) {
+	failedProfiles := make(map[string]bool)
+	profileNames := make([]string, 0, len(profiles))
+	for profile := range profiles {
+		profileNames = append(profileNames, profile)
+	}
+	sort.Strings(profileNames)
+
+	commandCtx, cancel := context.WithTimeout(ctx, gatewayCommandTimeout)
+	defer cancel()
+	if _, err := client.APIWithTimeout(commandCtx, gatewayCommandTimeout, "reloadxml"); err != nil {
+		for _, profile := range profileNames {
+			failedProfiles[profile] = true
+		}
+		return failedProfiles, fmt.Errorf("node %s reloadxml: %w", client.Name(), err)
+	}
+	var firstErr error
+	for _, profile := range profileNames {
+		killNames := make([]string, 0, len(kill[profile]))
+		for gateway := range kill[profile] {
+			killNames = append(killNames, gateway)
+		}
+		sort.Strings(killNames)
+		for _, gateway := range killNames {
+			cmd := "sofia profile " + profile + " killgw " + gateway
+			if _, err := client.APIWithTimeout(commandCtx, gatewayCommandTimeout, cmd); err != nil && !isGatewayGoneError(err) {
+				failedProfiles[profile] = true
+				if firstErr == nil {
+					firstErr = fmt.Errorf("node %s killgw %s/%s: %w", client.Name(), profile, gateway, err)
+				}
+			}
+		}
+		if _, err := client.APIWithTimeout(commandCtx, gatewayCommandTimeout,
+			"sofia profile "+profile+" rescan"); err != nil {
+			failedProfiles[profile] = true
+			if firstErr == nil {
+				firstErr = fmt.Errorf("node %s rescan %s: %w", client.Name(), profile, err)
+			}
+		}
+	}
+	return failedProfiles, firstErr
+}
+
+func queryNodeGateways(ctx context.Context, client *esl.Client) (map[gatewayKey]struct{}, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, gatewayCommandTimeout)
+	defer cancel()
+	output, err := client.APIWithTimeout(commandCtx, gatewayCommandTimeout, "sofia status gateway")
+	if err != nil {
+		return nil, err
+	}
+	return parseGatewayStatus(output), nil
+}
+
+func parseGatewayStatus(output string) map[gatewayKey]struct{} {
+	result := make(map[gatewayKey]struct{})
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "===") || strings.Contains(line, "Profile::Gateway-Name") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		first := fields[0]
+		idx := strings.Index(first, "::")
+		if idx <= 0 || idx+2 >= len(first) {
+			continue
+		}
+		profile := strings.TrimSpace(first[:idx])
+		gateway := strings.TrimSpace(first[idx+2:])
+		if profile == "" || gateway == "" {
+			continue
+		}
+		result[gatewayKey{profile: profile, gateway: gateway}] = struct{}{}
+	}
+	return result
+}
+
+func isGatewayGoneError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "no such gateway") ||
+		strings.Contains(text, "gateway not found") ||
+		strings.Contains(text, "not found")
 }

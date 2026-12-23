@@ -47,7 +47,7 @@ type App struct {
 	queueAttemptWriter *cdr.QueueAttemptWriter
 	flowWriter         *cdr.FlowWriter
 	janitor            *cdr.Janitor
-	snapshots          *store.SnapshotManager
+	configController   *ConfigController
 	gatewayReloader    *GatewayReloader
 	api                *httpapi.Server
 	auth               *auth.Service
@@ -103,12 +103,6 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		_ = st.Close()
 		return nil, fmt.Errorf("bootstrap auth: %w", err)
 	}
-	snapshots := st.SnapshotManager()
-	if err = snapshots.Reload(ctx); err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("load config snapshot: %w", err)
-	}
-
 	clients := make([]*esl.Client, 0, len(cfg.FreeSWITCH.Nodes))
 	allNodes := make([]string, 0, len(cfg.FreeSWITCH.Nodes))
 	for _, node := range cfg.FreeSWITCH.Nodes {
@@ -261,7 +255,6 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
 	var waitingStateChanged func(domain string)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
-		acd.WithQueueProvider(st.Queues()),
 		acd.WithQueueMedia(queueMedia),
 		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
 		acd.WithAssignmentSink(source.NewAssignedSink(pushHub, logger)),
@@ -272,16 +265,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		})),
 		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
-	// Queue definitions live only in ACD memory: seed them from the startup
-	// snapshot (already loaded above). Enqueue never reads the provider.
-	if snap := snapshots.Current(); snap != nil {
-		if err := acdMgr.ReloadAll(ctx, snap.QueueDefinitions(), snap.Generation); err != nil {
-			return nil, fmt.Errorf("seed acd queues: %w", err)
-		}
+	configController := NewConfigController(st, logger, acdMgr, gatewayReloader)
+	if err := configController.Initialize(ctx); err != nil {
+		return nil, fmt.Errorf("initialize config: %w", err)
 	}
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
-		ivr.WithActiveFlowResolver(snapshots),
+		ivr.WithActiveFlowResolver(configController),
 		ivr.WithFlowSink(flowWriter),
 		ivr.WithFlowRunStore(st.FlowRuns()),
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
@@ -348,6 +338,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	monitorStateChanged = monitorProjector.NotifyStateChanged
 	pushTickets := push.NewTicketStore(30 * time.Second)
 	recovery := newNodeRecovery(cfg, logger, nodes, calls, acdMgr)
+	gatewayReloader.SetReadyCheck(func(node string) bool {
+		return recovery.NodeState(node) == nodeStateReady
+	})
+	recovery.onReady = gatewayReloader.NotifyNodeReady
 	api := httpapi.New(httpapi.Deps{
 		Config:            cfg,
 		Logger:            logger,
@@ -357,16 +351,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		DeviceControl:     control,
 		Monitors:          monitors,
 		Queues:            st.Queues(),
-		ACD:               acdMgr,
 		QueueStates:       acdMgr,
 		QueueWaiting:      acdMgr,
 		Devices:           st.Devices(),
 		CDR:               cdrStore,
 		Flows:             st.Flows(),
 		FlowRuns:          st.FlowRuns(),
-		FSXML:             fsxml.NewFullProvider(snapshots, snapshots, snapshots, snapshots),
-		ConfigSnapshot:    snapshots,
-		GatewayReloader:   gatewayReloader,
+		FSXML:             fsxml.NewFullProvider(configController, configController, configController, configController),
+		ConfigController:  configController,
 		InboundRoutes:     st.InboundRoutes(),
 		Trunks:            st.Trunks(),
 		OutboundRoutes:    st.OutboundRoutes(),
@@ -404,7 +396,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		queueAttemptWriter: queueAttemptWriter,
 		flowWriter:         flowWriter,
 		janitor:            janitor,
-		snapshots:          snapshots,
+		configController:   configController,
 		gatewayReloader:    gatewayReloader,
 		api:                api,
 		auth:               authService,
@@ -426,13 +418,6 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	recovery.retryRegistrations = func(ctx context.Context, node string) {
 		app.reconcileNodeRegistrations(ctx, node)
 	}
-	// A failed config snapshot reload may have missed derived state (gateway
-	// configuration and ACD queue definitions). Re-apply it once the snapshot
-	// retry loop succeeds. The callback receives the snapshot that was active
-	// when the failure window began, so deletions are not lost if recovery is
-	// delayed by another successful reload.
-	snapshots.SetLogger(logger)
-	snapshots.SetOnRecover(app.recoverConfig)
 	return app, nil
 }
 
@@ -510,8 +495,8 @@ func (a *App) Run(ctx context.Context) error {
 	if a.gatewayReloader != nil {
 		a.runLoop(func() { a.gatewayReloader.Run(runCtx) })
 	}
-	if a.snapshots != nil {
-		a.runLoop(func() { a.snapshots.RetryLoop(runCtx) })
+	if a.configController != nil {
+		a.runLoop(func() { a.configController.Run(runCtx) })
 	}
 	if a.auth != nil {
 		a.runLoop(func() { a.sessionJanitor(runCtx) })
@@ -652,46 +637,6 @@ func (a *App) sessionJanitor(ctx context.Context) {
 				a.logger.Warn("auth session cleanup failed", "error", err)
 			}
 			cancel()
-		}
-	}
-}
-
-// recoverConfig re-applies state derived from the configuration snapshot after
-// a failed reload eventually succeeds. The write already committed; without
-// this, FreeSWITCH gateways and ACD queues would keep the pre-failure state.
-// base is the snapshot captured when the failure window began; current is the
-// new snapshot. A nil base means no earlier snapshot was available, so only
-// current objects need to be reloaded.
-func (a *App) recoverConfig(base, current *store.ConfigSnapshot) {
-	if a == nil || current == nil {
-		return
-	}
-
-	if a.gatewayReloader != nil {
-		if base != nil {
-			currentGateways := make(map[string]struct{})
-			for _, trunk := range current.ListGateways() {
-				currentGateways[trunk.Profile+"\x00"+trunk.GatewayName] = struct{}{}
-			}
-			for _, trunk := range base.ListGateways() {
-				if _, ok := currentGateways[trunk.Profile+"\x00"+trunk.GatewayName]; !ok {
-					a.gatewayReloader.RequestKillGateway(trunk.Profile, trunk.GatewayName)
-				}
-			}
-		}
-		for _, profile := range current.GatewayProfiles() {
-			a.gatewayReloader.RequestGateway(profile)
-		}
-	}
-
-	if a.acdMgr != nil {
-		// Full replace from the recovered snapshot: queues deleted by the
-		// write whose reload failed disappear from ACD memory, and the
-		// snapshot generation guards against stale reapplications.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := a.acdMgr.ReloadAll(ctx, current.QueueDefinitions(), current.Generation); err != nil {
-			a.logger.Warn("queue reload after snapshot recovery failed", "error", err)
 		}
 	}
 }

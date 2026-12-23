@@ -24,8 +24,6 @@ var connectIDPattern = regexp.MustCompile(`cc_connect_id=([^,}]+)`)
 type fakeQueueProvider struct {
 	mutex  sync.Mutex
 	queues map[queueKey]*QueueDefinition
-	loads  int
-	fail   bool
 }
 
 func newFakeQueueProvider() *fakeQueueProvider {
@@ -55,44 +53,22 @@ func (p *fakeQueueProvider) set(t *testing.T, def QueueDefinition) {
 	p.mutex.Unlock()
 }
 
-func (p *fakeQueueProvider) LoadQueue(_ context.Context, domain, name string) (*QueueDefinition, error) {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-	p.loads++
-	if p.fail {
-		return nil, errors.New("provider is down")
-	}
-	def := p.queues[queueKey{Domain: telephony.NormalizeDomain(domain), Name: name}]
-	if def == nil {
-		return nil, ErrQueueNotFound
-	}
-	clone := *def
-	clone.Members = append([]QueueMember(nil), def.Members...)
-	return &clone, nil
-}
-
-func (p *fakeQueueProvider) setFail(fail bool) {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-	p.fail = fail
-}
-
-func (p *fakeQueueProvider) loadCount() int {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-	return p.loads
-}
-
-func (p *fakeQueueProvider) resetLoads() {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-	p.loads = 0
-}
-
 func (p *fakeQueueProvider) remove(domain, name string) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 	delete(p.queues, queueKey{Domain: telephony.NormalizeDomain(domain), Name: name})
+}
+
+func (p *fakeQueueProvider) all() []QueueDefinition {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	result := make([]QueueDefinition, 0, len(p.queues))
+	for _, def := range p.queues {
+		clone := *def
+		clone.Members = append([]QueueMember(nil), def.Members...)
+		result = append(result, clone)
+	}
+	return result
 }
 
 type collectingQueueAttemptSink struct {
@@ -122,9 +98,10 @@ type queueHarness struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	mutex    sync.Mutex
-	apiCmds  []string
-	bgapiCmd string
+	mutex     sync.Mutex
+	apiCmds   []string
+	bgapiCmd  string
+	reloadGen uint64
 }
 
 func newQueueHarness(t *testing.T, extra ...Option) *queueHarness {
@@ -163,7 +140,6 @@ func newQueueHarness(t *testing.T, extra ...Option) *queueHarness {
 	h.attemptSink = &collectingQueueAttemptSink{}
 	media := telephony.NewQueueMedia(nodes, logger)
 	options := []Option{
-		WithQueueProvider(h.provider),
 		WithQueueMedia(media),
 		WithQueueAttemptSink(h.attemptSink),
 	}
@@ -180,6 +156,14 @@ func newQueueHarness(t *testing.T, extra ...Option) *queueHarness {
 		server.Close()
 	})
 	return h
+}
+
+func (h *queueHarness) reloadAll(t *testing.T) {
+	t.Helper()
+	h.reloadGen++
+	if err := h.acd.ReloadAll(h.ctx, h.provider.all(), h.reloadGen); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *queueHarness) apiCommands() []string {
@@ -213,10 +197,7 @@ func (h *queueHarness) setQueue(t *testing.T, def QueueDefinition) {
 	def.Name = "support"
 	def.Enabled = true
 	h.provider.set(t, def)
-	// Queue definitions are memory-only now: Enqueue no longer loads them.
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 }
 
 func (h *queueHarness) login(t *testing.T, extensions ...string) {
@@ -793,9 +774,7 @@ func TestQueueDisabled(t *testing.T) {
 		Name:    "disabled",
 		Enabled: false,
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "disabled"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-disabled"},
 		CallerLegID: "caller-disabled",
@@ -864,9 +843,7 @@ func TestQueueReloadAddsMember(t *testing.T) {
 		Enabled:     true,
 		Members:     enabledMembers("1002"),
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_device_number=1002") })
 }
 
@@ -893,9 +870,7 @@ func TestQueueReloadDisabledCancelsWaiter(t *testing.T) {
 		Name:    "support",
 		Enabled: false,
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrQueueUnavailable) {
@@ -1260,9 +1235,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 		Enabled:     true,
 		Members:     enabledMembers("1002"),
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "sales"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 
 	h.createCallerWithExtension(t, "call-domain-1", "caller-domain-1", "2001")
 	h.createCallerWithExtension(t, "call-domain-2", "caller-domain-2", "2002")
@@ -1693,9 +1666,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 		})
 		done := enqueueWaiting(t, h, "call-disable", "leg-disable")
 		h.provider.set(t, QueueDefinition{Domain: "ssa.dialme.cn", Name: "support", Enabled: false})
-		if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-			t.Fatal(err)
-		}
+		h.reloadAll(t)
 		assertUnavailable(t, h, "call-disable", done, true)
 	})
 	t.Run("deleted while waiting", func(t *testing.T) {
@@ -1707,9 +1678,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 		})
 		done := enqueueWaiting(t, h, "call-delete", "leg-delete")
 		h.provider.remove("ssa.dialme.cn", "support")
-		if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-			t.Fatal(err)
-		}
+		h.reloadAll(t)
 		assertUnavailable(t, h, "call-delete", done, false)
 	})
 }
@@ -1856,42 +1825,18 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 	})
 }
 
-func TestEnqueueNeverLoadsFromProvider(t *testing.T) {
-	h := newQueueHarness(t)
-	h.login(t, "1001")
-	def := QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: true,
-		MaxWait: 5 * time.Second, RingTimeout: time.Second,
-		Members: enabledMembers("1001"),
-	}
-	if err := h.acd.ReloadAll(h.ctx, []QueueDefinition{def}, 1); err != nil {
-		t.Fatal(err)
-	}
-	h.provider.setFail(true)
-	h.provider.resetLoads()
-	h.enqueueCaller(t, "call-noload", "caller-noload")
-	h.waitAssignment(t, "1001", true)
-	if got := h.provider.loadCount(); got != 0 {
-		t.Fatalf("provider loads during Enqueue = %d, want 0", got)
-	}
-}
-
 func TestStaleReloadIsIgnored(t *testing.T) {
 	h := newQueueHarness(t)
 	h.provider.set(t, QueueDefinition{
 		Domain: "ssa.dialme.cn", Name: "support", Enabled: false, Revision: 2,
 		Members: enabledMembers("1001"),
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 	h.provider.set(t, QueueDefinition{
 		Domain: "ssa.dialme.cn", Name: "support", Enabled: true, Revision: 1,
 		Members: enabledMembers("1001"),
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 	h.createCaller(t, "call-stale", "caller-stale")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-stale"},
@@ -1907,9 +1852,7 @@ func TestStaleReloadIsIgnored(t *testing.T) {
 		Domain: "ssa.dialme.cn", Name: "support", Enabled: true, Revision: 3,
 		Members: enabledMembers("1001"),
 	})
-	if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", "support"); err != nil {
-		t.Fatal(err)
-	}
+	h.reloadAll(t)
 	handle, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-stale"},
 		CallerLegID: "caller-stale",

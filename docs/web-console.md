@@ -225,7 +225,7 @@ npm run build        # 类型检查 + 构建到 web/dist
 
 - `web/e2e/` 使用 Playwright 驱动构建后的 `/console/`，通过 `page.route` /
   `page.routeWebSocket` 模拟 REST/WS，覆盖认证与角色权限、实时快照/增量/重连、
-  配置冲突与 reload pending、流程画布/校验、CDR/报表/大屏等关键路径；
+  配置冲突与配置 pending、流程画布/校验、CDR/报表/大屏等关键路径；
 - 首次运行安装浏览器：`make web-e2e-install`；
 - 本地运行：`make web-e2e`（会先构建再启动 preview server）；
 - 真实环境只读冒烟：`scripts/run-console-smoke.sh`，或
@@ -375,13 +375,12 @@ web/src/
 - 更新接口必须携带 `revision`（用户为 `USER_REVISION_CONFLICT`，其他配置为
   `CONFIG_REVISION_CONFLICT` / `CONFIG_VERSION_CONFLICT`）。收到冲突时**不自动重试**，
   弹窗询问是否加载最新数据；确认后调用 `onConflict` 刷新列表/表单并覆盖未保存内容；
-- `503 CONFIG_APPLIED_RELOAD_PENDING` 表示配置已经落库、只是配置快照/gateway/队列
-  后台生效中：按已提交处理，不重复提交；`configStatus` store 标记 pending，并在布局
-  顶部显示恢复横幅，每 2 秒轮询 `/system/config/status` 直到 `stale`、
-  `recovery_pending`、`consecutive_failures` 恢复；错误时保留错误信息继续重试；
+- 配置写成功即视为已提交；`runConfigWrite` 成功后刷新 `configStatus` store。若
+  `/system/config/status` 返回 `pending=true`，布局顶部显示生效中横幅，每 2 秒轮询
+  直到 `pending` 和 `consecutive_failures` 清零；错误时保留错误信息继续重试；
 - 队列 `PUT` 是完整替换且省略 `members` 会清空成员，因此队列表单始终提交完整字段
   和成员列表；
-- 流程创建/发布/回滚也可能触发配置快照 pending，同样走上述处理。
+- 流程创建/发布/回滚同样通过 ConfigController 收敛，前端使用同一状态横幅。
 
 已知限制（配置与流程）：
 

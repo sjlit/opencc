@@ -186,7 +186,7 @@ async function submit(): Promise<void> {
           fallbackError: '创建呼入路由失败',
           onConflict: load,
         })
-    if (result.outcome === 'saved' || result.outcome === 'pending') {
+    if (result.outcome === 'saved') {
       dialogVisible.value = false
       if (editingDestination.value) await load()
       else handleReset()

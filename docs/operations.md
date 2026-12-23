@@ -121,7 +121,7 @@ curl -fsS http://127.0.0.1:32180/readyz
 curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allowed_cidrs 内
 ```
 
-日志中关注：`config_reload_failures_total`、`gateway_reload_*`、`retention_*`、
+日志中关注：`config_reconcile_failures_total`、`gateway_reload_*`、`retention_*`、
 `cdr_dropped_*`、节点恢复日志（`node_recovery_*`）、`console auth` 拒绝日志和请求 `request_id`。
 
 控制台常见问题：
@@ -141,8 +141,9 @@ curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allo
   下可读、文件未被保留清理或外部移动；审计中可查下载/播放记录；
 - **报表为空**：坐席报表依赖 `reports.agent_state_sample_interval` 采集，阶段 4 之前
   的时间段没有历史数据；确认查询时间范围和时区（页面按浏览器时区显示，API 支持 `tz`）；
-- **配置保存后提示生效中**：`503 CONFIG_APPLIED_RELOAD_PENDING` 表示已落库、后台重试中，
-  不要重复提交；在系统状态页观察 `stale`/`recovery_pending` 恢复。
+- **配置保存后提示生效中**：写请求已成功提交，`/system/config/status` 返回
+  `pending=true` 表示路由、队列或 gateway 仍在后台收敛；不要重复提交，在系统状态页
+  观察 `pending`、`last_error` 和各 `*_applied_generation` 恢复。
 
 ## 非功能基线
 

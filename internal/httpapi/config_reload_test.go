@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,69 +13,60 @@ import (
 	"github.com/sjlit/opencc/internal/store"
 )
 
-type fakeConfigSnapshot struct {
-	reloadErr error
-	status    store.SnapshotStatus
-	current   *store.ConfigSnapshot
+type fakeConfigController struct {
+	status   store.ConfigStatus
+	current  *store.ConfigSnapshot
+	notifies int
 }
 
-func (f *fakeConfigSnapshot) Reload(context.Context) error { return f.reloadErr }
-func (f *fakeConfigSnapshot) Status() store.SnapshotStatus { return f.status }
-func (f *fakeConfigSnapshot) Current() *store.ConfigSnapshot {
-	if f.current != nil {
-		return f.current
-	}
-	return &store.ConfigSnapshot{Generation: f.status.Generation}
+func (f *fakeConfigController) Notify() { f.notifies++ }
+func (f *fakeConfigController) Status() store.ConfigStatus {
+	return f.status
+}
+func (f *fakeConfigController) Current() *store.ConfigSnapshot {
+	return f.current
 }
 
-type fakeGatewayReloader struct {
-	profiles []string
-	kills    int
-}
-
-func (f *fakeGatewayReloader) RequestGateway(profile string) {
-	f.profiles = append(f.profiles, profile)
-}
-
-func (f *fakeGatewayReloader) RequestKillGateway(string, string) {
-	f.kills++
-}
-
-func TestConfigReloadPendingResponse(t *testing.T) {
+func TestConfigReloadRequestsReconcile(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	snapshot := &fakeConfigSnapshot{reloadErr: context.DeadlineExceeded}
-	s := New(Deps{Config: cfg, Logger: logger, ConfigSnapshot: snapshot})
+	controller := &fakeConfigController{}
+	s := New(Deps{Config: cfg, Logger: logger, ConfigController: controller})
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/config/reload", nil)
-	if s.reloadSnapshotOrPending(rec, req) {
-		t.Fatal("expected reload failure")
-	}
-	if rec.Code != http.StatusServiceUnavailable {
+	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/system/config/reload", nil), testDomain)
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "CONFIG_APPLIED_RELOAD_PENDING") ||
-		!strings.Contains(rec.Body.String(), `"applied":true`) {
+	if !strings.Contains(rec.Body.String(), `"result":"reconcile_requested"`) {
 		t.Fatalf("unexpected body: %s", rec.Body.String())
+	}
+	if controller.notifies != 1 {
+		t.Fatalf("notifies = %d, want 1", controller.notifies)
 	}
 }
 
-func TestConfigStatusExposesReloadFailure(t *testing.T) {
+func TestConfigStatusExposesConvergenceState(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	attempt := time.Unix(1_700_000_000, 0)
-	snapshot := &fakeConfigSnapshot{status: store.SnapshotStatus{
-		Generation:             3,
-		LastAttemptAt:          attempt,
-		LastError:              "database is down",
-		ConsecutiveFailures:    2,
-		Stale:                  true,
-		RecoveryPending:        true,
-		RecoveryBaseGeneration: 2,
-		LastRecoveryError:      "recovery callback panicked",
+	controller := &fakeConfigController{status: store.ConfigStatus{
+		Generation:                3,
+		RoutingGeneration:         3,
+		QueuesAppliedGeneration:   2,
+		GatewaysAppliedGeneration: 1,
+		Pending:                   true,
+		LastAttemptAt:             attempt,
+		LastError:                 "database is down",
+		ConsecutiveFailures:       2,
+		Devices:                   5,
+		InboundRoutes:             2,
+		Trunks:                    1,
+		OutboundRoutes:            4,
+		Queues:                    3,
 	}}
-	s := New(Deps{Config: cfg, Logger: logger, ConfigSnapshot: snapshot})
+	s := New(Deps{Config: cfg, Logger: logger, ConfigController: controller})
 
 	req := authorizeTestRequest(httptest.NewRequest(http.MethodGet, "/api/v1/system/config/status", nil), testDomain)
 	rec := httptest.NewRecorder()
@@ -87,12 +77,14 @@ func TestConfigStatusExposesReloadFailure(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`"generation":3`,
+		`"routing_generation":3`,
+		`"queues_applied_generation":2`,
+		`"gateways_applied_generation":1`,
+		`"pending":true`,
 		`"last_error":"database is down"`,
 		`"consecutive_failures":2`,
-		`"stale":true`,
-		`"recovery_pending":true`,
-		`"recovery_base_generation":2`,
-		`"last_recovery_error":"recovery callback panicked"`,
+		`"device_count":5`,
+		`"queue_count":3`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body missing %s: %s", want, body)
@@ -100,49 +92,14 @@ func TestConfigStatusExposesReloadFailure(t *testing.T) {
 	}
 }
 
-func TestConfigReloadEndpointDoesNotRequestGatewayOnFailure(t *testing.T) {
+func TestConfigUnavailableWithoutController(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	snapshot := &fakeConfigSnapshot{reloadErr: context.DeadlineExceeded}
-	gateways := &fakeGatewayReloader{}
-	s := New(Deps{Config: cfg, Logger: logger, ConfigSnapshot: snapshot, GatewayReloader: gateways})
-
-	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/system/config/reload",
-		strings.NewReader(`{"scope":"gateway","profile":"default"}`)), testDomain)
-	req.Header.Set("Content-Type", "application/json")
+	s := New(Deps{Config: cfg, Logger: logger})
 	rec := httptest.NewRecorder()
+	req := authorizeTestRequest(httptest.NewRequest(http.MethodGet, "/api/v1/system/config/status", nil), testDomain)
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if len(gateways.profiles) != 0 {
-		t.Fatalf("gateway reload requested after failed snapshot: %v", gateways.profiles)
-	}
-}
-
-func TestConfigReloadRefreshesQueues(t *testing.T) {
-	cfg := config.Default()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	snapshot := &fakeConfigSnapshot{current: &store.ConfigSnapshot{Generation: 7}}
-	reloader := &fakeQueueReloader{}
-	gateways := &fakeGatewayReloader{}
-	s := New(Deps{
-		Config: cfg, Logger: logger, ConfigSnapshot: snapshot,
-		GatewayReloader: gateways, ACD: reloader,
-	})
-
-	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/system/config/reload",
-		strings.NewReader(`{"scope":"all","profile":"default"}`)), testDomain)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
-	}
-	if reloader.reloadAlls != 1 {
-		t.Fatalf("ReloadAll calls = %d, want 1", reloader.reloadAlls)
-	}
-	if reloader.lastGen != 7 {
-		t.Fatalf("ReloadAll generation = %d, want snapshot generation 7", reloader.lastGen)
 	}
 }

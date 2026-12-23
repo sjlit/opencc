@@ -250,14 +250,8 @@ async function saveNewVersion(): Promise<void> {
   try {
     const result = await runConfigWrite(() => createFlowVersion(flowId.value, payload), {
       successMessage: '已保存为新版本',
-      pendingMessage: '流程已保存，配置快照正在后台生效；请勿重复提交。',
       fallbackError: '保存新版本失败',
       onConflict: () => load(),
-      onPending: async () => {
-        await loadVersions()
-        const latest = Math.max(...versionOptions.value.map((item) => item.version))
-        if (latest > 0) await load(latest)
-      },
     })
     if (result.outcome === 'saved' && result.data) {
       await loadVersions()
@@ -314,13 +308,8 @@ async function publish(version: number): Promise<void> {
   try {
     const result = await runConfigWrite(() => publishFlowVersion(flowId.value, version), {
       successMessage: isRollback ? `v${version} 已回滚为当前生效版本` : `v${version} 已发布`,
-      pendingMessage: '发布已保存，配置快照正在后台生效；请勿重复提交。',
       fallbackError: isRollback ? '回滚流程失败' : '发布流程失败',
       onConflict: () => load(),
-      onPending: async () => {
-        await loadVersions()
-        await load(version)
-      },
     })
     if (result.outcome === 'saved') {
       versionDialog.value = false

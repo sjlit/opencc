@@ -45,10 +45,6 @@ const (
 	autoMaxWaitingPerAgent = 2
 	minAutoMaxWaiting      = 20
 	maxAutoMaxWaiting      = 1000
-
-	queueReloadRetryInterval = 5 * time.Second
-	queueReloadRetryMaxDelay = time.Minute
-	queueReloadTimeout       = 5 * time.Second
 )
 
 // mediaFinishTimeout bounds how long finish() waits for the stop-media
@@ -69,9 +65,7 @@ type agentKey struct {
 
 // manager is the public facade. All mutable queue/waiter state lives in the
 // actor (actorState, owned by the run goroutine); the facade only posts
-// messages and waits for replies. The one exception is the dirty-queue retry
-// bookkeeping below, which is guarded by reloadMutex and never touches actor
-// state directly (it goes through ReloadQueue).
+// messages and waits for replies.
 type manager struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -80,7 +74,6 @@ type manager struct {
 	connect *telephony.ConnectManager
 	logger  *slog.Logger
 
-	provider    QueueProvider
 	attemptSink QueueAttemptSink
 	assignSink  AssignmentSink
 	media       QueueMedia
@@ -99,31 +92,9 @@ type manager struct {
 	mediaPool *mediaPool
 	callbacks *callbackRunner // flow OnDone callbacks
 	attempts  *callbackRunner // ordered attempt sink delivery
-
-	reloadMutex sync.Mutex
-	reloadOpMu  sync.Mutex // serializes ReloadQueue load+apply sequences
-	dirtyQueues map[queueKey]queueReloadState
-	retrying    bool
-}
-
-// queueReloadState tracks a failed ReloadQueue so the manager can retry it in
-// the background. A database write has already committed at this point, so
-// dropping the reload would leave the ACD on a stale definition.
-type queueReloadState struct {
-	next     time.Time
-	attempts int
 }
 
 type Option func(*manager)
-
-// WithQueueProvider supplies the domain-scoped queue repository used by
-// ReloadQueue. Enqueue/QueueState do not need a provider: definitions are
-// seeded into memory at startup and refreshed after writes.
-func WithQueueProvider(provider QueueProvider) Option {
-	return func(m *manager) {
-		m.provider = provider
-	}
-}
 
 // WithWaitingChangeSink registers a non-blocking notification sink for
 // changes to the waiting-call projection.
@@ -202,7 +173,6 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 		devices:          devices,
 		connect:          connect,
 		logger:           logger,
-		dirtyQueues:      make(map[queueKey]queueReloadState),
 		done:             make(chan struct{}),
 		mediaWorkerCount: mediaWorkers,
 		offerWorkerCount: offerWorkers,
@@ -396,43 +366,6 @@ func (m *manager) QueueState(ctx context.Context, domain, name string) (QueueSta
 	return state, nil
 }
 
-// ReloadQueue refreshes one queue definition after a repository write. The
-// database load happens here, on the caller goroutine; only the resulting
-// definition is posted to the actor. If the queue was deleted or disabled,
-// queued callers are released with ErrQueueUnavailable (flow routes @error).
-func (m *manager) ReloadQueue(ctx context.Context, domain, name string) error {
-	if m == nil || m.provider == nil {
-		return ErrQueueUnavailable
-	}
-	domain = telephony.NormalizeDomain(domain)
-	name = strings.TrimSpace(name)
-	if domain == "" || name == "" {
-		return fmt.Errorf("%w: domain and queue are required", telephony.ErrInvalidArgument)
-	}
-	qk := queueKey{Domain: domain, Name: name}
-	// Reloads are read-then-apply operations. Serializing them prevents an
-	// older load from being applied after a later delete/update has already
-	// been reflected in the actor.
-	m.reloadOpMu.Lock()
-	defer m.reloadOpMu.Unlock()
-	def, err := m.provider.LoadQueue(ctx, domain, name)
-	switch {
-	case errors.Is(err, ErrQueueNotFound):
-		err = m.apply(ctx, message{kind: msgRemoveQueue, qk: qk})
-	case err != nil:
-	default:
-		if err = NormalizeQueueDefinition(def); err == nil {
-			err = m.apply(ctx, message{kind: msgApplyQueue, def: def})
-		}
-	}
-	if err != nil {
-		m.markQueueDirty(qk)
-		return err
-	}
-	m.clearQueueDirty(qk)
-	return nil
-}
-
 // ReloadAll replaces the in-memory queue set with defs (already the database's
 // complete view), removing queues that are absent. generation guards against
 // stale snapshots resurrecting deleted queues; 0 always applies.
@@ -538,61 +471,6 @@ func (m *manager) MarkNodeRestartCalls(calls map[telephony.CallKey]struct{}) {
 	if len(calls) > 0 {
 		m.post(message{kind: msgMarkRestart, keys: calls})
 	}
-}
-
-func (m *manager) retryDirtyQueues() {
-	now := time.Now()
-	m.reloadMutex.Lock()
-	if m.retrying {
-		m.reloadMutex.Unlock()
-		return
-	}
-	m.retrying = true
-	keys := make([]queueKey, 0, len(m.dirtyQueues))
-	for qk, state := range m.dirtyQueues {
-		if now.Before(state.next) {
-			continue
-		}
-		delete(m.dirtyQueues, qk)
-		keys = append(keys, qk)
-	}
-	m.reloadMutex.Unlock()
-	defer func() {
-		m.reloadMutex.Lock()
-		m.retrying = false
-		m.reloadMutex.Unlock()
-	}()
-	for _, qk := range keys {
-		ctx, cancel := context.WithTimeout(m.ctx, queueReloadTimeout)
-		err := m.ReloadQueue(ctx, qk.Domain, qk.Name)
-		cancel()
-		if err != nil {
-			m.logger.Warn("queue reload retry failed",
-				"domain", qk.Domain, "queue_name", qk.Name, "error", err)
-		}
-	}
-}
-
-func (m *manager) markQueueDirty(qk queueKey) {
-	m.reloadMutex.Lock()
-	if m.dirtyQueues == nil {
-		m.dirtyQueues = make(map[queueKey]queueReloadState)
-	}
-	state := m.dirtyQueues[qk]
-	state.attempts++
-	delay := queueReloadRetryInterval * time.Duration(1<<min(state.attempts-1, 4))
-	if delay > queueReloadRetryMaxDelay {
-		delay = queueReloadRetryMaxDelay
-	}
-	state.next = time.Now().Add(delay)
-	m.dirtyQueues[qk] = state
-	m.reloadMutex.Unlock()
-}
-
-func (m *manager) clearQueueDirty(qk queueKey) {
-	m.reloadMutex.Lock()
-	delete(m.dirtyQueues, qk)
-	m.reloadMutex.Unlock()
 }
 
 func (m *manager) emitAssigned(info AssignedCall) {

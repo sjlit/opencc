@@ -43,7 +43,6 @@ const FRIENDLY_MESSAGES: Record<string, string> = {
   CONFIG_REVISION_CONFLICT: '配置已被其他人修改，请加载最新数据后重试',
   CONFIG_VERSION_CONFLICT: '配置已被其他人修改，请加载最新数据后重试',
   USER_REVISION_CONFLICT: '用户信息已被其他人修改，请加载最新数据后重试',
-  CONFIG_APPLIED_RELOAD_PENDING: '配置已保存，正在后台生效，请勿重复提交',
   VERSION_REQUIRED: '缺少配置版本号，请刷新后重试',
   USER_NOT_FOUND: '用户不存在',
   USER_EXISTS: '用户名已存在',

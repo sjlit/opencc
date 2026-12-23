@@ -16,14 +16,6 @@ describe('config error classification', () => {
     ).toBe('revision_conflict')
   })
 
-  it('recognizes applied-but-reload-pending writes', () => {
-    expect(
-      classifyConfigError(
-        new ApiError(503, { code: 'CONFIG_APPLIED_RELOAD_PENDING', message: '' }),
-      ),
-    ).toBe('reload_pending')
-  })
-
   it('treats other failures as generic errors', () => {
     expect(classifyConfigError(new ApiError(400, { code: 'INVALID_ARGUMENT', message: '' }))).toBe(
       'error',

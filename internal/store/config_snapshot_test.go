@@ -2,20 +2,15 @@ package store
 
 import (
 	"context"
-	"errors"
-	"io"
-	"log/slog"
-	"sync/atomic"
+	"fmt"
 	"testing"
 	"time"
-
-	"fmt"
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/ivr"
 )
 
-func TestConfigSnapshotManager(t *testing.T) {
+func TestLoadConfigSnapshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
@@ -48,11 +43,10 @@ func TestConfigSnapshotManager(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	manager := st.SnapshotManager()
-	if err := manager.Reload(ctx); err != nil {
+	snapshot, err := st.LoadConfigSnapshot(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := manager.Current()
 	if snapshot == nil {
 		t.Fatal("snapshot is nil")
 	}
@@ -69,136 +63,13 @@ func TestConfigSnapshotManager(t *testing.T) {
 	if route.Name != "nine" || trunk.Name != "peer" {
 		t.Fatalf("lookup = %+v %+v", route, trunk)
 	}
-	status := manager.Status()
-	if status.Generation != 1 || status.Devices == 0 || status.Trunks == 0 || status.OutboundRoutes == 0 {
-		t.Fatalf("unexpected status: %+v", status)
+	devices, inbound, trunks, outbound, queues := snapshot.Counts()
+	if devices == 0 || inbound != 0 || trunks == 0 || outbound == 0 || queues != 0 {
+		t.Fatalf("counts = %d %d %d %d %d", devices, inbound, trunks, outbound, queues)
 	}
-	if status.Stale || status.LastError != "" || status.LastAttemptAt.IsZero() {
-		t.Fatalf("unexpected reload status: %+v", status)
+	if gateways := snapshot.ListGateways(); len(gateways) != 1 || gateways[0].Name != "peer" {
+		t.Fatalf("gateways = %+v", gateways)
 	}
-	if profiles := snapshot.GatewayProfiles(); len(profiles) != 1 || profiles[0] != "default" {
-		t.Fatalf("gateway profiles = %v", profiles)
-	}
-	if err := manager.Reload(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if generation := manager.Current().Generation; generation != 2 {
-		t.Fatalf("generation after second reload = %d", generation)
-	}
-}
-
-func TestSnapshotManagerTracksReloadFailures(t *testing.T) {
-	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
-	manager.recordFailure(errors.New("database is down"))
-	status := manager.Status()
-	if !status.Stale || status.ConsecutiveFailures != 1 || status.LastError != "database is down" {
-		t.Fatalf("unexpected failure status: %+v", status)
-	}
-	manager.recordSuccess()
-	status = manager.Status()
-	if status.Stale || status.ConsecutiveFailures != 0 || status.LastError != "" {
-		t.Fatalf("unexpected success status: %+v", status)
-	}
-}
-
-func TestSnapshotManagerRecoveryUsesFailureBase(t *testing.T) {
-	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
-	base := &ConfigSnapshot{Generation: 1}
-	manager.current.Store(base)
-	manager.recordFailure(errors.New("database is down"))
-
-	current := &ConfigSnapshot{Generation: 2}
-	manager.current.Store(current)
-
-	type result struct {
-		base    *ConfigSnapshot
-		current *ConfigSnapshot
-	}
-	got := make(chan result, 1)
-	manager.SetOnRecover(func(b, c *ConfigSnapshot) {
-		got <- result{base: b, current: c}
-	})
-	manager.recordSuccess()
-
-	select {
-	case value := <-got:
-		if value.base != base || value.current != current {
-			t.Fatalf("recovery got base=%p current=%p", value.base, value.current)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("recovery callback was not invoked")
-	}
-}
-
-func TestSnapshotManagerRecoverySurvivesPanic(t *testing.T) {
-	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
-	manager.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	base := &ConfigSnapshot{Generation: 1}
-	manager.current.Store(base)
-	manager.recordFailure(errors.New("database is down"))
-
-	started := make(chan struct{})
-	manager.SetOnRecover(func(_, _ *ConfigSnapshot) {
-		close(started)
-		panic("boom")
-	})
-	manager.recordSuccess()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("recovery callback was not invoked")
-	}
-
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		manager.statusMu.RLock()
-		restored := manager.recoveryBase == base
-		recovering := manager.recovering
-		manager.statusMu.RUnlock()
-		if restored && !recovering {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("panic recovery did not restore the base and reset state")
-}
-
-func TestSnapshotManagerRecoveryCoalescesOverlappingRuns(t *testing.T) {
-	manager := &SnapshotManager{dirty: make(chan struct{}, 1)}
-	first := &ConfigSnapshot{Generation: 1}
-	manager.current.Store(first)
-	manager.recordFailure(errors.New("database is down"))
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
-	manager.SetOnRecover(func(_, _ *ConfigSnapshot) {
-		if calls.Add(1) == 1 {
-			close(entered)
-			<-release
-		}
-	})
-	manager.recordSuccess()
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("first recovery callback was not invoked")
-	}
-
-	second := &ConfigSnapshot{Generation: 2}
-	manager.current.Store(second)
-	manager.recordFailure(errors.New("database is down again"))
-	manager.recordSuccess()
-	close(release)
-
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if calls.Load() >= 2 {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("recovery calls = %d, want at least 2", calls.Load())
 }
 
 func TestConfigSnapshotDerivedLists(t *testing.T) {
@@ -206,16 +77,14 @@ func TestConfigSnapshotDerivedLists(t *testing.T) {
 		gateways: []Trunk{
 			{Name: "b", Profile: "edge"},
 			{Name: "a", Profile: "default"},
-			{Name: "c", Profile: "edge"},
 		},
 		queues: map[string]map[string]acd.QueueDefinition{
 			"b.example.com": {"support": {Domain: "b.example.com", Name: "support"}},
 			"a.example.com": {"sales": {Domain: "a.example.com", Name: "sales"}},
 		},
 	}
-	profiles := snapshot.GatewayProfiles()
-	if len(profiles) != 2 || profiles[0] != "default" || profiles[1] != "edge" {
-		t.Fatalf("profiles = %v", profiles)
+	if gateways := snapshot.ListGateways(); len(gateways) != 2 || gateways[0].Name != "b" {
+		t.Fatalf("gateways = %+v", gateways)
 	}
 	queues := snapshot.QueueDefinitions()
 	if len(queues) != 2 || queues[0].Name != "sales" || queues[1].Name != "support" {
@@ -248,14 +117,14 @@ func TestConfigSnapshotResolvesFlowActiveVersion(t *testing.T) {
 	if err := st.Flows().PublishFlowVersion(ctx, domain, flowID, second.Version); err != nil {
 		t.Fatal(err)
 	}
-	manager := st.SnapshotManager()
-	if err := manager.Reload(ctx); err != nil {
+	snapshot, err := st.LoadConfigSnapshot(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if version, ok := manager.ResolveFlowActive(ctx, domain, flowID); !ok || version != 2 {
+	if version, ok := snapshot.ActiveFlowVersion(domain, flowID); !ok || version != 2 {
 		t.Fatalf("active version = %d, ok=%v, want 2", version, ok)
 	}
-	if version, ok := manager.Current().ActiveFlowVersion("default", "default"); !ok || version != 1 {
+	if version, ok := snapshot.ActiveFlowVersion("default", "default"); !ok || version != 1 {
 		t.Fatalf("default active version = %d, ok=%v, want 1", version, ok)
 	}
 }

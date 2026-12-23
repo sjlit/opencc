@@ -30,8 +30,5 @@ export function getRetentionStatus(): Promise<RetentionStatusResponse> {
 }
 
 export function requestConfigReload(): Promise<ConfigReloadResponse> {
-  return http.post<ConfigReloadResponse>('/system/config/reload', {
-    scope: 'all',
-    profile: 'default',
-  })
+  return http.post<ConfigReloadResponse>('/system/config/reload')
 }

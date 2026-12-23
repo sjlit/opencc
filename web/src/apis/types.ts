@@ -221,25 +221,24 @@ export interface SystemStatus {
 
 export interface ConfigStatus {
   generation: number
+  routing_generation: number
+  queues_applied_generation: number
+  gateways_applied_generation: number
+  pending: boolean
   loaded_at?: string
+  last_attempt_at?: string
+  last_success_at?: string
+  last_error: string
+  consecutive_failures: number
   device_count: number
   inbound_route_count: number
   trunk_count: number
   outbound_route_count: number
   queue_count: number
-  last_attempt_at?: string
-  last_error: string
-  consecutive_failures: number
-  stale: boolean
-  recovery_pending: boolean
-  recovery_base_generation: number
-  last_recovery_at?: string
-  last_recovery_error: string
 }
 
 export interface ConfigReloadResponse {
   result: string
-  profile: string
 }
 
 // ---------------------------------------------------------------------------

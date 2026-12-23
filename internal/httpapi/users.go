@@ -452,13 +452,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyDirectoryChanged(domain)
 	s.disconnectPushUser(user.ID, "", "account_deleted")
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
-	if err := s.reloadQueues(r.Context()); err != nil {
-		s.writeConfigReloadPending(w, r, err)
-		return
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, nil)
 }
 

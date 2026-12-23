@@ -329,12 +329,10 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   不会因为重试而插队。多个队列共享空闲坐席时按各队首 caller 的全局到达
   顺序仲裁：最早等待且当前可服务的队首先分配，避免 map 遍历顺序决定归属；
 - 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离；
-  flow 节点只引用队列名，修改成员不需要改 flow；但 ACD 内存中的定义才是
-  调度依据：启动时用配置快照种子加载，写库后 `ReloadQueue` 单个刷新（读取和
-  应用串行化，避免并发删除后被旧加载结果复活），配置恢复/重载用 `ReloadAll`
-  全量替换（带快照代次，旧视图不会复活已删队列），
-  `Enqueue` 不读库；等待中的 caller 保留原 deadline；队列删除/禁用会释放
-  等待者并记 `unavailable`，flow 走 `@error`（只有队列满才是 `@overflow`）；
+  flow 节点只引用队列名，修改成员不需要改 flow；ACD 内存中的定义是调度依据，
+  但只由 ConfigController 通过 `ReloadAll` 用完整队列集合和快照代次替换
+  （旧视图不会复活已删队列），`Enqueue` 不读库；等待中的 caller 保留原 deadline；
+  队列删除/禁用会释放等待者并记 `unavailable`，flow 走 `@error`（只有队列满才是 `@overflow`）；
 - `GET /api/v1/queues/{name}/state` 返回实时快照：waiting、最长
   等待、assigned、坐席状态计数和 offered/answered/abandoned/timeout/overflow/unavailable
   计数；计数是进程内累计，重启后归零；
@@ -567,26 +565,27 @@ Manager
 
 - 可变配置（devices、queues、inbound_routes、trunks、outbound_routes）带
   `version`，更新使用乐观锁；冲突返回 `409 CONFIG_VERSION_CONFLICT`；
-- 启动时加载配置快照，写成功后原子替换；`/fs/xml` 的 directory、
-  inbound/outbound dialplan 和 sofia.conf 都读快照，不逐请求查数据库；
+- 配置写入只提交数据库并通知 `ConfigController`；controller 在单个只读
+  `REPEATABLE READ` 事务中加载所有配置表，原子替换路由快照（`/fs/xml`、
+  IVR active release 使用），然后用同一 snapshot generation 调用 ACD
+  `ReloadAll`，并把 desired gateway 集合交给 `GatewayReloader`；
+- 路由快照、ACD 队列和 gateway 由同一个 controller 驱动并分别记录
+  `routing_generation` / `queues_applied_generation` /
+  `gateways_applied_generation`；失败时同一 controller 按 1s→30s 退避重试，
+  不再维护独立的 recovery base、dirty queue 或 handler 级 reload；
+- `/api/v1/system/config/status` 暴露 `generation`、`pending`、`last_error`、
+  `consecutive_failures` 和各 consumer 的 applied generation；
 - trunk 三种模式：`peer`（IP 白名单）、`register`（FS 注册到线路）、
   `remote-register`（外部网关注册到 FS）；
 - peer/register trunk 生成 sofia gateway；remote-register trunk 合并进
   directory，外呼使用 `user/<register_user>@<domain>`；
-- 启用 `configuration` binding 后 opencc 接管 `sofia.conf`；trunk 写成功后
-  `reloadxml` + `sofia profile <profile> rescan`，删除时先 `killgw`；
+- 启用 `configuration` binding 后 opencc 接管 `sofia.conf`；gateway 集合变化
+  由 `GatewayReloader` 统一执行 `reloadxml` + `killgw` +
+  `sofia profile <profile> rescan`；按节点记录 applied generation，节点恢复 ready
+  时强制全量对账并清理 FreeSWITCH 上已不在 desired 集合中的 stale gateway；
 - 静态 `sip_profiles/gateways/*.xml` 不再生效，切换前必须把现有 gateway 导入
   `trunks`；
-- 配置写提交成功但快照 reload 失败时，API 返回
-  `503 CONFIG_APPLIED_RELOAD_PENDING`，不会把旧快照当成新配置报告成功；
-  `SnapshotManager.RetryLoop` 在后台按 1s→30s 退避重试，成功后通过
-  `OnRecover` 重新触发 gateway reload 和 ACD 队列 reload；
-- `/api/v1/system/config/status` 暴露 `stale`、`last_error`、
-  `consecutive_failures`、`last_attempt_at`，以及恢复状态
-  `recovery_pending`、`recovery_base_generation`、`last_recovery_at`、
-  `last_recovery_error`；
-- ACD 队列 reload 失败会进入 `dirtyQueues`，后台每 5s 重试并指数退避；
-  gateway reload 失败会重新入队，避免一次 FreeSWITCH 抖动丢失 trunk 变更。
+- 写接口提交成功即返回成功；客户端通过 `system/config/status` 的 `pending` 观察后台收敛。
 
 ## 失败处理
 
@@ -612,11 +611,12 @@ Manager
   `max_duration`；
 - 数据库失败：启动失败；运行期 CDR 写失败进入内存重试，不阻塞 Call；
   `pending` 有上限并优先保留 final 快照，恢复后连续排空；
-- 配置快照 reload 失败：写操作已提交，API 返回 pending 错误，后台重试；
-  不再出现“接口成功但 `/fs/xml` 仍读旧配置”的静默状态；
-- 配置快照在一个只读 `REPEATABLE READ` 事务中读取五张配置表，避免并发写
-  产生“新旧混合”的快照；恢复以失败窗口开始时的快照为基准做 diff，即使恢复
-  被后续成功写延迟，也不会漏掉删除的 gateway/queue；
+- 配置协调失败：写操作已提交，controller 记录 pending/last_error 并按退避
+  重试；`/fs/xml` 在成功读取快照后立即切换，队列/gateway 未完成前 status 显示
+  pending，不会静默假装全部生效；
+- 配置快照在一个只读 `REPEATABLE READ` 事务中读取六张配置表，避免并发写
+  产生“新旧混合”的快照；gateway diff 基于上一次已应用集合，失败后重试同一
+  desired snapshot；
 - 登录/刷新限流和 `/metrics` CIDR 使用同一个客户端 IP 解析：默认只看 TCP
   对端地址；配置 `http.trusted_proxies` 后，仅当直接来源是可信代理时才解析
   `X-Forwarded-For`，并从右向左取第一个不可信地址；
@@ -635,7 +635,7 @@ Manager
 - Call：inbox 丢弃计数、强制关闭计数（按 reason）；
 - CDR：pending 条数、入队/写入/丢弃/失败计数；
 - Auth：`auth_rate_limited_total{dimension}`；
-- 配置：`config_reload_failures_total`、`config_recovery_total{result}`；
+- 配置：`config_reconcile_failures_total`、`config_reconcile_total{result}`；
 - Gateway：`gateway_reload_total{profile,result}`、`gateway_reload_retries_total{profile}`。
 
 指标是进程内累计值，重启后归零；需要持久化报表时再落库。
@@ -668,7 +668,7 @@ Manager
 ## 阶段 5：测试、发布与交付收口
 
 - 控制台 E2E：`web/e2e/` 使用 Playwright 覆盖认证/会话、角色权限、实时快照与
-  增量/重连、配置冲突与 reload pending、流程画布/校验、CDR/报表/大屏等关键路径；
+  增量/重连、配置冲突与配置 pending、流程画布/校验、CDR/报表/大屏等关键路径；
   `page.routeWebSocket` 用于模拟实时协议；真实环境浏览器冒烟为显式 opt-in；
 - 发布：CI 在 `web` job 中执行 lint/type-check/Vitest/构建体积预算、内嵌构建和
   Playwright E2E，并产出带校验和的单二进制 artifact；推送 `v*` tag 触发

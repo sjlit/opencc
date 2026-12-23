@@ -171,16 +171,11 @@ func (s *Server) handleTrunkCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	created, err := s.trunks.GetTrunk(r.Context(), trunk.Domain, trunk.Name)
 	if err != nil {
 		s.writeTrunkError(w, r, err)
 		return
-	}
-	if created.TrunkMode == store.TrunkModePeer || created.TrunkMode == store.TrunkModeRegister {
-		s.requestGatewayReload(created.Profile)
 	}
 	writeJSON(w, http.StatusCreated, trunkResponseFrom(*created))
 }
@@ -226,23 +221,11 @@ func (s *Server) handleTrunkUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	updated, err := s.trunks.GetTrunk(r.Context(), domain, name)
 	if err != nil {
 		s.writeTrunkError(w, r, err)
 		return
-	}
-	if existing.TrunkMode == store.TrunkModePeer || existing.TrunkMode == store.TrunkModeRegister ||
-		updated.TrunkMode == store.TrunkModePeer || updated.TrunkMode == store.TrunkModeRegister {
-		s.requestGatewayReload(updated.Profile)
-		if existing.Profile != updated.Profile {
-			s.requestGatewayReload(existing.Profile)
-		}
-		if existing.GatewayName != "" {
-			s.requestKillGateway(existing.Profile, existing.GatewayName)
-		}
 	}
 	writeJSON(w, http.StatusOK, trunkResponseFrom(*updated))
 }
@@ -260,21 +243,11 @@ func (s *Server) handleTrunkDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	existing, err := s.trunks.GetTrunk(r.Context(), domain, name)
-	if err != nil {
-		s.writeTrunkError(w, r, err)
-		return
-	}
 	if err := s.trunks.DeleteTrunk(r.Context(), domain, name); err != nil {
 		s.writeTrunkError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
-	if existing.TrunkMode == store.TrunkModePeer || existing.TrunkMode == store.TrunkModeRegister {
-		s.requestKillGateway(existing.Profile, existing.GatewayName)
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": "trunk_deleted",
 		"domain": domain,

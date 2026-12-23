@@ -94,7 +94,7 @@ function retentionTargetLabel(target: string): string {
 
 async function handleReloadConfig(): Promise<void> {
   try {
-    await ElMessageBox.confirm('将触发配置快照重载、队列刷新和 gateway rescan，确认继续？', '重载配置', {
+    await ElMessageBox.confirm('将重新协调配置快照、队列和 gateway 配置，确认继续？', '重载配置', {
       type: 'warning',
       confirmButtonText: '确认重载',
       cancelButtonText: '取消',
@@ -105,7 +105,7 @@ async function handleReloadConfig(): Promise<void> {
   reloading.value = true
   try {
     const resp = await requestConfigReload()
-    ElMessage.success(`已提交配置重载（${resp.result}）`)
+    ElMessage.success(`已请求配置协调（${resp.result}）`)
     window.setTimeout(() => {
       void loadConfigStatus()
     }, 1000)
@@ -224,11 +224,8 @@ useRefreshOnActivated(loadAll)
 
       <template v-if="configStatus">
         <div class="config-tags section">
-          <el-tag :type="configStatus.stale ? 'danger' : 'success'">
-            {{ configStatus.stale ? '快照过期' : '快照正常' }}
-          </el-tag>
-          <el-tag :type="configStatus.recovery_pending ? 'warning' : 'info'">
-            {{ configStatus.recovery_pending ? '恢复中' : '无待恢复项' }}
+          <el-tag :type="configStatus.pending ? 'warning' : 'success'">
+            {{ configStatus.pending ? '生效中' : '已生效' }}
           </el-tag>
           <el-tag v-if="configStatus.consecutive_failures > 0" type="danger">
             连续失败 {{ configStatus.consecutive_failures }} 次
@@ -243,22 +240,24 @@ useRefreshOnActivated(loadAll)
           :closable="false"
           class="section"
         />
-        <el-alert
-          v-if="configStatus.last_recovery_error"
-          :title="`最近恢复错误：${configStatus.last_recovery_error}`"
-          type="warning"
-          show-icon
-          :closable="false"
-          class="section"
-        />
 
         <el-descriptions :column="3" border>
-          <el-descriptions-item label="Generation">{{ configStatus.generation }}</el-descriptions-item>
+          <el-descriptions-item label="Desired Generation">{{ configStatus.generation }}</el-descriptions-item>
+          <el-descriptions-item label="路由 Generation">{{ configStatus.routing_generation }}</el-descriptions-item>
+          <el-descriptions-item label="队列已应用 Generation">
+            {{ configStatus.queues_applied_generation }}
+          </el-descriptions-item>
+          <el-descriptions-item label="网关已应用 Generation">
+            {{ configStatus.gateways_applied_generation }}
+          </el-descriptions-item>
           <el-descriptions-item label="加载时间">
             {{ formatDateTime(configStatus.loaded_at) }}
           </el-descriptions-item>
           <el-descriptions-item label="最后尝试">
             {{ formatDateTime(configStatus.last_attempt_at) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="最后成功">
+            {{ formatDateTime(configStatus.last_success_at) }}
           </el-descriptions-item>
           <el-descriptions-item label="设备数">{{ configStatus.device_count }}</el-descriptions-item>
           <el-descriptions-item label="队列数">{{ configStatus.queue_count }}</el-descriptions-item>
@@ -268,12 +267,6 @@ useRefreshOnActivated(loadAll)
           </el-descriptions-item>
           <el-descriptions-item label="Outbound Route">
             {{ configStatus.outbound_route_count }}
-          </el-descriptions-item>
-          <el-descriptions-item label="恢复基准 Generation">
-            {{ configStatus.recovery_base_generation }}
-          </el-descriptions-item>
-          <el-descriptions-item label="最后恢复时间">
-            {{ formatDateTime(configStatus.last_recovery_at) }}
           </el-descriptions-item>
         </el-descriptions>
       </template>

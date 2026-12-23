@@ -47,12 +47,6 @@ type QueueDefinition struct {
 	Members            []QueueMember `json:"members"`
 }
 
-// QueueProvider only reads the database; loads happen on caller goroutines
-// (ReloadQueue), never on the actor.
-type QueueProvider interface {
-	LoadQueue(ctx context.Context, domain, name string) (*QueueDefinition, error)
-}
-
 // WaitingChangeSink receives a non-blocking notification whenever the set of
 // waiting callers in a domain may have changed. The caller re-reads the
 // waiting list through the manager; implementations must not block the actor.
@@ -248,7 +242,6 @@ type Manager interface {
 	// WaitingCalls returns the current queued callers of one domain in queue
 	// name and arrival order. Offered waiters are excluded.
 	WaitingCalls(ctx context.Context, domain string) ([]WaitingCall, error)
-	ReloadQueue(ctx context.Context, domain, name string) error
 	// ReloadAll replaces the in-memory queue set with defs (the database's
 	// complete view): queues absent from defs are removed. generation is the
 	// config snapshot generation; a call with a generation not greater than

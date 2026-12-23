@@ -117,9 +117,7 @@ func (s *Server) handleOutboundRouteCreate(w http.ResponseWriter, r *http.Reques
 		s.writeOutboundRouteError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	created, err := s.outboundRoutes.GetOutboundRoute(r.Context(), route.Domain, route.Name)
 	if err != nil {
 		s.writeOutboundRouteError(w, r, err)
@@ -169,9 +167,7 @@ func (s *Server) handleOutboundRouteUpdate(w http.ResponseWriter, r *http.Reques
 		s.writeOutboundRouteError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	updated, err := s.outboundRoutes.GetOutboundRoute(r.Context(), domain, name)
 	if err != nil {
 		s.writeOutboundRouteError(w, r, err)
@@ -197,9 +193,7 @@ func (s *Server) handleOutboundRouteDelete(w http.ResponseWriter, r *http.Reques
 		s.writeOutboundRouteError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": "outbound_route_deleted",
 		"domain": domain,

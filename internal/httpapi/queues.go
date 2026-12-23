@@ -240,7 +240,7 @@ func (s *Server) validateQueueMembers(ctx context.Context, domain string, member
 }
 
 func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
-	if s.queues == nil || s.acd == nil {
+	if s.queues == nil {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
@@ -266,13 +266,7 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeQueueError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
-	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		s.writeConfigReloadPending(w, r, err)
-		return
-	}
+	s.notifyConfig(r.Context())
 	created, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
 	if err != nil {
 		s.writeQueueError(w, r, err)
@@ -282,7 +276,7 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.queues == nil || s.acd == nil {
+	if s.queues == nil {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
@@ -319,13 +313,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeQueueError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
-	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		s.writeConfigReloadPending(w, r, err)
-		return
-	}
+	s.notifyConfig(r.Context())
 	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
 	if err != nil {
 		s.writeQueueError(w, r, err)
@@ -335,7 +323,7 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
-	if s.queues == nil || s.acd == nil {
+	if s.queues == nil {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
@@ -352,18 +340,12 @@ func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeQueueError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
-	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		s.writeConfigReloadPending(w, r, err)
-		return
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"result": "queue_deleted", "domain": def.Domain, "name": def.Name})
 }
 
 func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
-	if s.queues == nil || s.acd == nil {
+	if s.queues == nil {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
 		return
 	}
@@ -398,13 +380,7 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 		s.writeQueueError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
-	if err := s.acd.ReloadQueue(r.Context(), def.Domain, def.Name); err != nil {
-		s.writeConfigReloadPending(w, r, err)
-		return
-	}
+	s.notifyConfig(r.Context())
 	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
 	if err != nil {
 		s.writeQueueError(w, r, err)

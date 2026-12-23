@@ -368,7 +368,7 @@ func (r *stubResolver) set(flowID string, version int) {
 	r.mutex.Unlock()
 }
 
-func TestManagerCachesActiveResolutionWithoutResolver(t *testing.T) {
+func TestManagerWithoutResolverLoadsActiveVersionFromProvider(t *testing.T) {
 	provider := &stubProvider{defs: map[string]*FlowDef{"menu": decodeDef(t, providerFlow)}}
 	m := newStubManager(provider)
 	for range 2 {
@@ -377,8 +377,8 @@ func TestManagerCachesActiveResolutionWithoutResolver(t *testing.T) {
 			t.Fatalf("flow=%+v err=%v", flow, err)
 		}
 	}
-	if got := provider.loadCount(); got != 1 {
-		t.Fatalf("provider loads = %d, want 1", got)
+	if got := provider.loadCount(); got != 2 {
+		t.Fatalf("provider loads = %d, want 2 (no active-version cache without resolver)", got)
 	}
 }
 

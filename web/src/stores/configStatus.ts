@@ -10,17 +10,16 @@ const POLL_INTERVAL_MS = 2000
 export const useConfigStatusStore = defineStore('configStatus', () => {
   const status = ref<ConfigStatus | null>(null)
   const error = ref('')
-  const pending = ref(false)
   const polling = ref(false)
 
   let timer: ReturnType<typeof setTimeout> | null = null
   let started = false
 
   const needsAttention = computed(() => {
-    if (pending.value || error.value) return true
+    if (error.value) return true
     const current = status.value
     if (!current) return false
-    return current.stale || current.recovery_pending || current.consecutive_failures > 0
+    return current.pending || current.consecutive_failures > 0
   })
 
   function clearTimer(): void {
@@ -31,10 +30,10 @@ export const useConfigStatusStore = defineStore('configStatus', () => {
   }
 
   function shouldKeepPolling(): boolean {
-    if (pending.value) return true
+    if (error.value) return true
     const current = status.value
     if (!current) return false
-    return current.stale || current.recovery_pending || current.consecutive_failures > 0
+    return current.pending || current.consecutive_failures > 0
   }
 
   function schedule(): void {
@@ -55,9 +54,6 @@ export const useConfigStatusStore = defineStore('configStatus', () => {
       const next = await getConfigStatus()
       status.value = next
       error.value = ''
-      if (!next.stale && !next.recovery_pending && next.consecutive_failures === 0) {
-        pending.value = false
-      }
     } catch (caught) {
       error.value = describeError(caught, '读取配置生效状态失败')
     }
@@ -75,21 +71,13 @@ export const useConfigStatusStore = defineStore('configStatus', () => {
     polling.value = false
   }
 
-  function markPending(): void {
-    pending.value = true
-    if (!started) started = true
-    void refresh()
-  }
-
   return {
     status,
     error,
-    pending,
     polling,
     needsAttention,
     start,
     stop,
     refresh,
-    markPending,
   }
 })

@@ -2,9 +2,7 @@ package acd
 
 import (
 	"context"
-	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -70,9 +68,7 @@ func TestSharedAgentGoesToQueueWithOldestWaitingCaller(t *testing.T) {
 			Enabled: true,
 			Members: enabledMembers("1001"),
 		})
-		if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", name); err != nil {
-			t.Fatal(err)
-		}
+		h.reloadAll(t)
 	}
 	h.login(t, "1001")
 	if _, err := h.calls.Devices().AgentPause("ssa.dialme.cn", userIDFor("1001"), "test"); err != nil {
@@ -114,9 +110,7 @@ func TestSharedAgentsGlobalFIFOAcrossQueues(t *testing.T) {
 			Enabled: true,
 			Members: enabledMembers("1001", "1002"),
 		})
-		if err := h.acd.ReloadQueue(h.ctx, "ssa.dialme.cn", name); err != nil {
-			t.Fatal(err)
-		}
+		h.reloadAll(t)
 	}
 	h.login(t, "1001", "1002")
 	for _, ext := range []string{"1001", "1002"} {
@@ -210,66 +204,4 @@ func TestBlockedOnDoneDoesNotStallActor(t *testing.T) {
 		t.Fatal("actor stalled behind a blocked OnDone callback")
 	}
 	close(release)
-}
-
-type serialReloadProvider struct {
-	mu       sync.Mutex
-	started  chan struct{}
-	release  chan struct{}
-	calls    int
-	old      QueueDefinition
-	started1 sync.Once
-}
-
-func (p *serialReloadProvider) LoadQueue(_ context.Context, domain, name string) (*QueueDefinition, error) {
-	p.mu.Lock()
-	p.calls++
-	call := p.calls
-	p.mu.Unlock()
-	if call == 1 {
-		p.started1.Do(func() { close(p.started) })
-		<-p.release
-		def := p.old
-		return &def, nil
-	}
-	return nil, ErrQueueNotFound
-}
-
-func TestReloadQueueSerializesStaleLoadWithDelete(t *testing.T) {
-	p := &serialReloadProvider{started: make(chan struct{}), release: make(chan struct{})}
-	p.old = QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: true,
-		Strategy: StrategyLongestIdle, Members: []QueueMember{},
-	}
-	if err := NormalizeQueueDefinition(&p.old); err != nil {
-		t.Fatal(err)
-	}
-	h := newQueueHarness(t, WithQueueProvider(p))
-
-	first := make(chan error, 1)
-	go func() { first <- h.acd.ReloadQueue(context.Background(), "ssa.dialme.cn", "support") }()
-	select {
-	case <-p.started:
-	case <-time.After(time.Second):
-		t.Fatal("first reload did not load")
-	}
-
-	second := make(chan error, 1)
-	go func() { second <- h.acd.ReloadQueue(context.Background(), "ssa.dialme.cn", "support") }()
-	time.Sleep(30 * time.Millisecond)
-	p.mu.Lock()
-	callsWhileFirstBlocked := p.calls
-	p.mu.Unlock()
-	if callsWhileFirstBlocked != 1 {
-		t.Fatalf("second reload loaded concurrently: calls = %d", callsWhileFirstBlocked)
-	}
-	close(p.release)
-	for i, ch := range []chan error{first, second} {
-		if err := <-ch; err != nil {
-			t.Fatalf("reload %d: %v", i+1, err)
-		}
-	}
-	if _, err := h.acd.QueueState(context.Background(), "ssa.dialme.cn", "support"); !errors.Is(err, ErrQueueNotFound) {
-		t.Fatalf("deleted queue resurrected: %v", err)
-	}
 }

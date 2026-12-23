@@ -215,20 +215,20 @@ export class MockBackend {
   auditLogs: any[] = []
   configStatus: any = {
     generation: 3,
+    routing_generation: 3,
+    queues_applied_generation: 3,
+    gateways_applied_generation: 3,
+    pending: false,
     loaded_at: '2026-12-21T09:00:00Z',
+    last_attempt_at: '2026-12-21T09:00:00Z',
+    last_success_at: '2026-12-21T09:00:00Z',
+    last_error: '',
+    consecutive_failures: 0,
     device_count: 1,
     inbound_route_count: 0,
     trunk_count: 0,
     outbound_route_count: 0,
     queue_count: 1,
-    last_attempt_at: '2026-12-21T09:00:00Z',
-    last_error: '',
-    consecutive_failures: 0,
-    stale: false,
-    recovery_pending: false,
-    recovery_base_generation: 0,
-    last_recovery_at: '',
-    last_recovery_error: '',
   }
   systemStatus: any = {
     version: 'test-version',
@@ -458,7 +458,7 @@ export class MockBackend {
       return { status: 200, body: { targets: this.retentionStatus } }
     }
     if (method === 'POST' && path === '/system/config/reload') {
-      return { status: 202, body: { result: 'reload_requested', profile: 'default' } }
+      return { status: 202, body: { result: 'reconcile_requested' } }
     }
     if (method === 'GET' && path === '/system/nodes') {
       return { status: 200, body: { nodes: this.systemStatus.nodes.map((n: any) => ({ name: n.name, connected: n.connected })) } }

@@ -41,7 +41,6 @@ type FlowVersionResolver interface {
 type DeviceProvider interface {
 	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
-	CountDevices(ctx context.Context, domain string) (int64, error)
 }
 
 // TrunkProvider supplies remote-register trunks, which also appear in the
@@ -49,7 +48,6 @@ type DeviceProvider interface {
 type TrunkProvider interface {
 	GetRemoteRegister(ctx context.Context, domain, user string) (*store.Trunk, error)
 	ListRemoteRegisters(ctx context.Context, domain string) ([]store.Trunk, error)
-	CountRemoteRegisters(ctx context.Context, domain string) (int64, error)
 	ListGateways(ctx context.Context) ([]store.Trunk, error)
 }
 
@@ -94,15 +92,19 @@ func NewFullProvider(routes InboundRouteProvider, devices DeviceProvider, trunks
 }
 
 func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]byte, error) {
-	if p.devices == nil && p.trunks == nil {
-		// Backward-compatible behavior: let FreeSWITCH fall back to static XML.
-		return []byte(emptyXML), nil
-	}
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	if domain == "" {
 		domain = "default"
 	}
 	user = strings.TrimSpace(user)
+	if p.devices == nil && p.trunks == nil {
+		// Dynamic directory ownership is exclusive: never return an empty
+		// document that lets FreeSWITCH fall back to static XML accounts.
+		if user != "" {
+			return []byte(directoryNotFoundXML), nil
+		}
+		return marshalDirectory(domain, nil)
+	}
 	if user != "" {
 		if p.devices != nil {
 			device, err := p.devices.GetDevice(ctx, domain, user)
@@ -125,15 +127,6 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 				return nil, err
 			}
 		}
-		// An entirely unconfigured domain is treated as "not migrated yet" so
-		// FreeSWITCH can fall back to static XML during the initial rollout.
-		total, err := p.directoryCount(ctx, domain)
-		if err != nil {
-			return nil, err
-		}
-		if total == 0 {
-			return []byte(emptyXML), nil
-		}
 		return []byte(directoryNotFoundXML), nil
 	}
 
@@ -148,9 +141,6 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 				users = append(users, directoryUserFromDevice(device))
 			}
 		}
-		if len(devices) == 0 && p.trunks == nil {
-			return []byte(emptyXML), nil
-		}
 	}
 	if p.trunks != nil {
 		trunks, err := p.trunks.ListRemoteRegisters(ctx, domain)
@@ -161,46 +151,24 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 			users = append(users, directoryUserFromTrunk(trunk))
 		}
 	}
-	if len(users) == 0 {
-		total, err := p.directoryCount(ctx, domain)
-		if err != nil {
-			return nil, err
-		}
-		if total == 0 {
-			return []byte(emptyXML), nil
-		}
-	}
 	return marshalDirectory(domain, users)
-}
-
-func (p *StaticProvider) directoryCount(ctx context.Context, domain string) (int64, error) {
-	var total int64
-	if p.devices != nil {
-		count, err := p.devices.CountDevices(ctx, domain)
-		if err != nil {
-			return 0, err
-		}
-		total += count
-	}
-	if p.trunks != nil {
-		count, err := p.trunks.CountRemoteRegisters(ctx, domain)
-		if err != nil {
-			return 0, err
-		}
-		total += count
-	}
-	return total, nil
 }
 
 // Configuration serves the sofia.conf generated from peer/register trunks.
 // remote-register trunks are directory users, not gateways, and are skipped.
 func (p *StaticProvider) Configuration(ctx context.Context, name string) ([]byte, error) {
-	if name != "sofia.conf" || p.trunks == nil {
+	if name != "sofia.conf" {
 		return []byte(emptyXML), nil
 	}
-	trunks, err := p.trunks.ListGateways(ctx)
-	if err != nil {
-		return nil, err
+	var (
+		trunks []store.Trunk
+		err    error
+	)
+	if p.trunks != nil {
+		trunks, err = p.trunks.ListGateways(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	gateways := make([]string, 0, len(trunks))
 	for _, trunk := range trunks {

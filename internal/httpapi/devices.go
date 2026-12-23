@@ -193,9 +193,7 @@ func (s *Server) handleDeviceCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeDeviceError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	created, err := s.devices.GetDevice(r.Context(), device.Domain, device.Number)
 	if err != nil {
 		s.writeDeviceError(w, r, err)
@@ -251,9 +249,7 @@ func (s *Server) handleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeDeviceError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	updated, err := s.devices.GetDevice(r.Context(), domain, number)
 	if err != nil {
 		s.writeDeviceError(w, r, err)
@@ -298,9 +294,7 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeDeviceError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": "device_deleted",
 		"domain": domain,

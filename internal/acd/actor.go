@@ -86,8 +86,6 @@ const (
 	msgAnnounce
 	msgAnnounceDone
 	msgAnnounceStopped
-	msgApplyQueue
-	msgRemoveQueue
 	msgReloadAll
 	msgQueueState
 	msgWaitingCalls
@@ -177,9 +175,7 @@ func (s *actorState) queue(qk queueKey) *queueState {
 func (s *actorState) run() {
 	defer close(s.m.done)
 	dispatchTick := time.NewTicker(dispatchInterval)
-	reloadTick := time.NewTicker(queueReloadRetryInterval)
 	defer dispatchTick.Stop()
-	defer reloadTick.Stop()
 	for {
 		// Tick checks sit between messages so ticks cannot starve while the
 		// mailbox stays non-empty: a pending tick is handled before the
@@ -187,9 +183,6 @@ func (s *actorState) run() {
 		select {
 		case <-dispatchTick.C:
 			s.onTick(time.Now())
-			continue
-		case <-reloadTick.C:
-			go s.m.retryDirtyQueues() // database reads stay off the actor
 			continue
 		default:
 		}
@@ -206,8 +199,6 @@ func (s *actorState) run() {
 			return
 		case <-dispatchTick.C:
 			s.onTick(time.Now())
-		case <-reloadTick.C:
-			go s.m.retryDirtyQueues()
 		case <-s.m.box.signal:
 		}
 	}
@@ -221,12 +212,6 @@ func (s *actorState) handle(msg message) {
 		s.replyTo(msg, s.state(msg.qk))
 	case msgWaitingCalls:
 		s.replyTo(msg, reply{waiting: s.waitingCalls(msg.qk.Domain)})
-	case msgApplyQueue:
-		s.applyQueue(msg.def)
-		s.replyTo(msg, reply{})
-	case msgRemoveQueue:
-		s.removeQueue(msg.qk)
-		s.replyTo(msg, reply{})
 	case msgReloadAll:
 		s.reloadAll(msg.defs, msg.gen)
 		s.replyTo(msg, reply{})

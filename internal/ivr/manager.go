@@ -133,7 +133,6 @@ type Manager struct {
 
 	flowMutex     sync.Mutex
 	flows         *flowCache
-	activeFlows   map[flowKey]activeFlowResolution
 	flowCacheSize int
 }
 
@@ -141,11 +140,6 @@ type flowKey struct {
 	domain  string
 	id      string
 	version int
-}
-
-type activeFlowResolution struct {
-	version int
-	expires time.Time
 }
 
 func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...Option) *Manager {
@@ -160,7 +154,6 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 		actors:        make(map[telephony.CallKey]*Actor),
 		starting:      make(map[telephony.CallKey]struct{}),
 		flowCacheSize: defaultFlowCacheSize,
-		activeFlows:   make(map[flowKey]activeFlowResolution),
 		runStore:      newMemoryRunStore(),
 		session:       eslSession{},
 	}
@@ -473,50 +466,19 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	key := flowKey{domain: domain, id: flow.ID, version: flow.Version}
 	m.flowMutex.Lock()
 	m.flows.put(key, flow)
-	if requestedActive {
-		m.cacheActiveFlowLocked(domain, flowID, flow.Version)
-	}
 	m.flowMutex.Unlock()
 	return flow, nil
 }
 
-// activeFlowResolutionTTL bounds how long a provider-only active lookup may
-// reuse a version without a resolver. Deployments wire ConfigSnapshot as the
-// resolver, which updates immediately on publish.
-var activeFlowResolutionTTL = time.Second
-
 func (m *Manager) resolveActiveFlow(domain, flowID string) (int, bool) {
-	if m.activeResolver != nil {
-		if active, ok := m.activeResolver.ResolveFlowActive(m.ctx, domain, flowID); ok && active > 0 {
-			return active, true
-		}
-	}
-	m.flowMutex.Lock()
-	defer m.flowMutex.Unlock()
-	entry, ok := m.activeFlows[flowKey{domain: domain, id: flowID}]
-	if !ok {
+	if m.activeResolver == nil {
 		return 0, false
 	}
-	if time.Now().After(entry.expires) {
-		delete(m.activeFlows, flowKey{domain: domain, id: flowID})
+	active, ok := m.activeResolver.ResolveFlowActive(m.ctx, domain, flowID)
+	if !ok || active <= 0 {
 		return 0, false
 	}
-	return entry.version, true
-}
-
-func (m *Manager) cacheActiveFlowLocked(domain, flowID string, version int) {
-	now := time.Now()
-	if len(m.activeFlows) >= 1024 {
-		for key, entry := range m.activeFlows {
-			if now.After(entry.expires) {
-				delete(m.activeFlows, key)
-			}
-		}
-	}
-	m.activeFlows[flowKey{domain: domain, id: flowID}] = activeFlowResolution{
-		version: version,
-		expires: now.Add(activeFlowResolutionTTL),
-	}
+	return active, true
 }
 
 func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {

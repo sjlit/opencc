@@ -118,32 +118,6 @@ func (f *fakeQueueStore) DeleteQueue(_ context.Context, domain, name string) err
 	return nil
 }
 
-type fakeQueueReloader struct {
-	reloads    []string
-	err        error
-	reloadAlls int
-	lastGen    uint64
-	lastDefs   []acd.QueueDefinition
-}
-
-func (f *fakeQueueReloader) ReloadQueue(_ context.Context, domain, name string) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.reloads = append(f.reloads, queueStoreKey(domain, name))
-	return nil
-}
-
-func (f *fakeQueueReloader) ReloadAll(_ context.Context, defs []acd.QueueDefinition, generation uint64) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.reloadAlls++
-	f.lastGen = generation
-	f.lastDefs = defs
-	return nil
-}
-
 type fakeQueueStateProvider struct {
 	state acd.QueueState
 	err   error
@@ -159,10 +133,10 @@ func (f *fakeQueueStateProvider) QueueState(_ context.Context, domain, name stri
 	return state, nil
 }
 
-func newQueueTestServer(store QueueStore, reloader QueueReloader, states ...QueueStateProvider) *Server {
+func newQueueTestServer(store QueueStore, states ...QueueStateProvider) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	deps := Deps{Config: cfg, Logger: logger, Queues: store, ACD: reloader}
+	deps := Deps{Config: cfg, Logger: logger, Queues: store, ConfigController: &fakeConfigController{}}
 	if len(states) > 0 {
 		deps.QueueStates = states[0]
 	}
@@ -178,8 +152,7 @@ func queueRequest(method, path, body string) *http.Request {
 
 func TestQueueCRUD(t *testing.T) {
 	store := newFakeQueueStore()
-	reloader := &fakeQueueReloader{}
-	s := newQueueTestServer(store, reloader)
+	s := newQueueTestServer(store)
 
 	body := `{
 		"name":"support",
@@ -211,9 +184,6 @@ func TestQueueCRUD(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `"tts_voice":"zh"`) || !strings.Contains(rec.Body.String(), `"announce_interval_seconds":30`) {
 		t.Fatalf("tts fields missing from response: %s", rec.Body.String())
-	}
-	if len(reloader.reloads) != 1 || reloader.reloads[0] != "example.com/support" {
-		t.Fatalf("reloads = %v", reloader.reloads)
 	}
 	if len(store.defs["example.com/support"].Members) != 2 {
 		t.Fatalf("members not stored: %+v", store.defs["example.com/support"])
@@ -269,7 +239,6 @@ func TestQueueCRUD(t *testing.T) {
 
 func TestQueueStateAPI(t *testing.T) {
 	store := newFakeQueueStore()
-	reloader := &fakeQueueReloader{}
 	states := &fakeQueueStateProvider{state: acd.QueueState{
 		Enabled:            true,
 		Strategy:           acd.StrategyRoundRobin,
@@ -281,7 +250,7 @@ func TestQueueStateAPI(t *testing.T) {
 		},
 		Stats: acd.QueueStats{Enqueued: 9, Answered: 5, Timeout: 2, Abandoned: 1, Overflow: 1},
 	}}
-	s := newQueueTestServer(store, reloader, states)
+	s := newQueueTestServer(store, states)
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/support/state", ""))
@@ -305,8 +274,7 @@ func TestQueueStateAPI(t *testing.T) {
 
 func TestQueueAPIErrors(t *testing.T) {
 	store := newFakeQueueStore()
-	reloader := &fakeQueueReloader{}
-	s := newQueueTestServer(store, reloader)
+	s := newQueueTestServer(store)
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodGet, "/api/v1/queues/missing", ""))
@@ -329,20 +297,12 @@ func TestQueueAPIErrors(t *testing.T) {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 
-	reloader.err = errors.New("reload failed")
-	store.defs["example.com/reload"] = acd.QueueDefinition{Domain: "example.com", Name: "reload", Enabled: true}
-	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, queueRequest(http.MethodDelete, "/api/v1/queues/reload", ""))
-	if rec.Code != http.StatusServiceUnavailable ||
-		!strings.Contains(rec.Body.String(), "CONFIG_APPLIED_RELOAD_PENDING") {
-		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
-	}
 }
 
 func TestQueueStoreErrorRedacted(t *testing.T) {
 	queues := newFakeQueueStore()
 	queues.err = errors.New("Error 1045: Access denied for user 'opencc'@'localhost'")
-	server := newQueueTestServer(queues, &fakeQueueReloader{})
+	server := newQueueTestServer(queues)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, queueRequest(http.MethodGet,
@@ -361,7 +321,7 @@ func TestQueueStoreErrorRedacted(t *testing.T) {
 
 func TestQueueUpdateRejectsZeroRevision(t *testing.T) {
 	store := newFakeQueueStore()
-	s := newQueueTestServer(store, &fakeQueueReloader{})
+	s := newQueueTestServer(store)
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPost, "/api/v1/queues",

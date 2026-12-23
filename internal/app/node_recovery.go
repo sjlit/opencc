@@ -43,6 +43,7 @@ type nodeRecovery struct {
 
 	syncRegistrations  func(ctx context.Context, node string) error
 	retryRegistrations func(ctx context.Context, node string)
+	onReady            func(node string)
 
 	mu      sync.Mutex
 	states  map[string]string
@@ -297,6 +298,12 @@ func (r *nodeRecovery) completeRecovery(node string) bool {
 	r.mu.Unlock()
 	metrics.Counter("node_recovery_completed_total", map[string]string{"node": node}).Add(1)
 	r.logger.Info("freeswitch node recovered and ready", "node", node)
+	r.mu.Lock()
+	onReady := r.onReady
+	r.mu.Unlock()
+	if onReady != nil {
+		onReady(node)
+	}
 	return true
 }
 

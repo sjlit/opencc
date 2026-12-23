@@ -22,7 +22,7 @@ onBeforeUnmount(() => {
     <el-alert
       v-if="store.error"
       :title="store.error"
-      :description="store.pending ? '配置快照恢复状态暂时无法获取，将自动重试。' : undefined"
+      description="配置生效状态暂时无法获取，将自动重试。"
       type="error"
       show-icon
       :closable="false"
@@ -30,26 +30,23 @@ onBeforeUnmount(() => {
     <el-alert
       v-else-if="store.status"
       :title="
-        store.pending || store.status.stale || store.status.recovery_pending
-          ? '配置已保存，配置快照或网关/队列正在后台重试生效；请勿重复提交相同修改。'
-          : '配置重载存在异常记录'
+        store.status.pending
+          ? '配置已保存，路由、队列或网关正在后台生效；请勿重复提交相同修改。'
+          : '配置生效存在异常记录'
       "
       :description="
         [
           store.status.last_error ? `最近错误：${store.status.last_error}` : '',
-          store.status.last_recovery_error
-            ? `恢复错误：${store.status.last_recovery_error}`
-            : '',
           store.status.last_attempt_at
             ? `最近尝试：${formatDateTime(store.status.last_attempt_at)}`
             : '',
           `连续失败 ${store.status.consecutive_failures} 次`,
-          store.polling ? '正在自动刷新恢复状态…' : '',
+          store.polling ? '正在自动刷新生效状态…' : '',
         ]
           .filter(Boolean)
           .join('；')
       "
-      :type="store.polling ? 'warning' : 'error'"
+      :type="store.status.pending ? 'warning' : 'error'"
       show-icon
       :closable="false"
     />

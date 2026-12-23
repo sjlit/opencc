@@ -188,7 +188,7 @@ test.describe('运营查询与坐席操作', () => {
     const confirm = page.locator('.el-message-box', { hasText: '重载配置' })
     await expect(confirm).toBeVisible()
     await confirm.getByRole('button', { name: '确认重载' }).click()
-    await expect(page.getByText('已提交配置重载（reload_requested）')).toBeVisible()
+    await expect(page.getByText('已请求配置协调（reconcile_requested）')).toBeVisible()
     expect(backend.hasRequest('POST', '/system/config/reload')).toBe(true)
   })
 

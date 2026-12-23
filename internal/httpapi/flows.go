@@ -348,9 +348,7 @@ func (s *Server) handleFlowCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusCreated, flowResponseWithWarnings(*item, lint.Warnings))
 }
 
@@ -520,9 +518,7 @@ func (s *Server) handleFlowPublish(w http.ResponseWriter, r *http.Request) {
 		s.writeFlowError(w, r, err)
 		return
 	}
-	if !s.reloadSnapshotOrPending(w, r) {
-		return
-	}
+	s.notifyConfig(r.Context())
 	item, err := s.flows.LoadFlowVersion(r.Context(), domain, flowID, body.Version)
 	if err != nil {
 		s.writeFlowError(w, r, err)

@@ -82,19 +82,12 @@ test.describe('配置管理交互', () => {
     expect(putCount).toBe(1)
   })
 
-  test('503 生效中提示且横幅轮询恢复后消失', async ({ page }) => {
+  test('配置写成功后生效中横幅自动轮询并消失', async ({ page }) => {
     let pendingAt = 0
     backend.intercept = (req) => {
       if (req.method === 'PUT' && req.path === '/users/3') {
         pendingAt = Date.now()
-        return {
-          status: 503,
-          body: {
-            code: 'CONFIG_APPLIED_RELOAD_PENDING',
-            message: 'config applied, reload pending',
-            applied: true,
-          },
-        }
+        return undefined
       }
       if (
         req.method === 'GET' &&
@@ -104,7 +97,7 @@ test.describe('配置管理交互', () => {
       ) {
         return {
           status: 200,
-          body: { ...backend.configStatus, stale: true, consecutive_failures: 1, last_error: 'reload failed' },
+          body: { ...backend.configStatus, pending: true, consecutive_failures: 1, last_error: 'reconcile pending' },
         }
       }
       return undefined
@@ -116,12 +109,11 @@ test.describe('配置管理交互', () => {
     const dialog = page.locator('.el-dialog', { hasText: '编辑用户' })
     await dialog.getByRole('button', { name: '保存' }).click()
 
-    await expect(page.getByText('配置已保存，正在生效；请勿重复提交。')).toBeVisible()
     await expect(
-      page.getByText('配置已保存，配置快照或网关/队列正在后台重试生效；请勿重复提交相同修改。'),
+      page.getByText('配置已保存，路由、队列或网关正在后台生效；请勿重复提交相同修改。'),
     ).toBeVisible()
     await expect(
-      page.getByText('配置已保存，配置快照或网关/队列正在后台重试生效；请勿重复提交相同修改。'),
+      page.getByText('配置已保存，路由、队列或网关正在后台生效；请勿重复提交相同修改。'),
     ).toBeHidden({ timeout: 8_000 })
     expect(
       backend.requests.filter((item) => item.method === 'PUT' && item.path === '/users/3').length,

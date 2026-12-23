@@ -27,11 +27,9 @@ user=15626585645
 ```
 
 - `user` 非空：依次查 `devices` 和 `remote-register` trunk，返回该用户；
-- `user` 为空：返回该 domain 下所有 enabled 分机和 remote-register trunk；
-- 该 domain 在 `devices` 和 remote-register trunk 中**一条记录都没有**：返回空
-  `<document type="freeswitch/xml"></document>`，由 FreeSWITCH 回退到本地静态
-  directory，避免首次切换 xml_curl 时因未导入分机导致全部无法注册；
-- 该 domain 已有设备记录，但请求的分机不存在或 disabled：返回
+- `user` 为空：返回该 domain 下所有 enabled 分机和 remote-register trunk；没有
+  用户时返回空的 directory 文档（带 `section name="directory"`）；
+- 请求的分机不存在或 disabled：始终返回
 
 ```xml
 <document type="freeswitch/xml">
@@ -41,9 +39,9 @@ user=15626585645
 </document>
 ```
 
-> 一个 domain 只要在 `devices` 或 remote-register trunk 中存在任意记录（包括
-> disabled），就视为已接管：未导入的用户不会被静态 XML 兜底。切换前应把该
-> domain 的所有分机/trunk 注册账号导入。
+> dynamic directory 接管后不会返回空 `<document>` 让 FreeSWITCH 回退本地静态
+> directory；即使某 domain 没有任何 device/trunk，也只会得到“无此用户”或空
+> directory。切换前应把该 domain 的所有分机/trunk 注册账号导入。
 
 生成的目录示例：
 
@@ -267,4 +265,6 @@ fs_cli -x "reload mod_xml_curl"
 fs_cli -x "reloadxml"
 ```
 
-静态 directory 文件保留在 `/apps/simulate/conf/directory/default/`，可作为回退。
+静态 directory 文件保留在 `/apps/simulate/conf/directory/default/` 仅作历史备份；
+启用 dynamic directory 后不会自动回退到这些文件，删除 database 记录不会让静态
+账号重新生效。

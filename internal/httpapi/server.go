@@ -34,11 +34,6 @@ type QueueStore interface {
 	DeleteQueue(ctx context.Context, domain, name string) error
 }
 
-type QueueReloader interface {
-	ReloadQueue(ctx context.Context, domain, name string) error
-	ReloadAll(ctx context.Context, defs []acd.QueueDefinition, generation uint64) error
-}
-
 type QueueStateProvider interface {
 	QueueState(ctx context.Context, domain, name string) (acd.QueueState, error)
 }
@@ -97,15 +92,10 @@ type TrunkStore interface {
 	DeleteTrunk(ctx context.Context, domain, name string) error
 }
 
-type ConfigSnapshot interface {
-	Reload(ctx context.Context) error
-	Status() store.SnapshotStatus
+type ConfigController interface {
 	Current() *store.ConfigSnapshot
-}
-
-type GatewayReloader interface {
-	RequestGateway(profile string)
-	RequestKillGateway(profile, gateway string)
+	Notify()
+	Status() store.ConfigStatus
 }
 
 type OutboundRouteStore interface {
@@ -188,7 +178,6 @@ type Deps struct {
 	Service           telephony.CallService
 	DeviceControl     telephony.DeviceService
 	Queues            QueueStore
-	ACD               QueueReloader
 	QueueStates       QueueStateProvider
 	QueueWaiting      QueueWaitingProvider
 	Devices           DeviceStore
@@ -199,8 +188,7 @@ type Deps struct {
 	Trunks            TrunkStore
 	OutboundRoutes    OutboundRouteStore
 	Monitors          MonitorService
-	ConfigSnapshot    ConfigSnapshot
-	GatewayReloader   GatewayReloader
+	ConfigController  ConfigController
 	FSXML             fsxml.Provider
 	Store             *store.Store
 	Auth              AuthService
@@ -228,7 +216,6 @@ type Server struct {
 	service           telephony.CallService
 	deviceControl     telephony.DeviceService
 	queues            QueueStore
-	acd               QueueReloader
 	queueStates       QueueStateProvider
 	queueWaiting      QueueWaitingProvider
 	devices           DeviceStore
@@ -239,8 +226,7 @@ type Server struct {
 	trunks            TrunkStore
 	outboundRoutes    OutboundRouteStore
 	monitors          MonitorService
-	configSnapshot    ConfigSnapshot
-	gatewayReloader   GatewayReloader
+	configController  ConfigController
 	fsxml             fsxml.Provider
 	store             *store.Store
 	authService       AuthService
@@ -282,7 +268,6 @@ func New(deps Deps) *Server {
 		service:           deps.Service,
 		deviceControl:     deps.DeviceControl,
 		queues:            deps.Queues,
-		acd:               deps.ACD,
 		queueStates:       deps.QueueStates,
 		queueWaiting:      deps.QueueWaiting,
 		devices:           deps.Devices,
@@ -293,8 +278,7 @@ func New(deps Deps) *Server {
 		trunks:            deps.Trunks,
 		outboundRoutes:    deps.OutboundRoutes,
 		monitors:          deps.Monitors,
-		configSnapshot:    deps.ConfigSnapshot,
-		gatewayReloader:   deps.GatewayReloader,
+		configController:  deps.ConfigController,
 		fsxml:             deps.FSXML,
 		store:             deps.Store,
 		authService:       deps.Auth,
