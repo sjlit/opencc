@@ -104,6 +104,7 @@ func (w *recordingMetaWriter) Run() {
 				} else {
 					w.logger.Error("recording metadata retry backlog full; dropping event",
 						"recording_id", item.event.meta.RecordingID, "error", err)
+					metrics.Counter("recording_metadata_dropped_total", nil).Add(1)
 				}
 				continue
 			}

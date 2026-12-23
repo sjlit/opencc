@@ -15,6 +15,7 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
@@ -209,50 +210,51 @@ type Deps struct {
 }
 
 type Server struct {
-	cfg               *config.Config
-	logger            *slog.Logger
-	nodes             *esl.NodeManager
-	calls             *telephony.Manager
-	service           telephony.CallService
-	deviceControl     telephony.DeviceService
-	queues            QueueStore
-	queueStates       QueueStateProvider
-	queueWaiting      QueueWaitingProvider
-	devices           DeviceStore
-	cdr               CDRStore
-	flows             FlowStore
-	flowRuns          FlowRunStore
-	inboundRoutes     InboundRouteStore
-	trunks            TrunkStore
-	outboundRoutes    OutboundRouteStore
-	monitors          MonitorService
-	configController  ConfigController
-	fsxml             fsxml.Provider
-	store             *store.Store
-	authService       AuthService
-	users             UserStore
-	audit             AuditStore
-	push              *push.Hub
-	tickets           *push.TicketStore
-	console           fs.FS
-	recordings        RecordingStore
-	retention         RetentionStatusProvider
-	reportService     ReportService
-	directoryNotifier DirectoryNotifier
-	nodeReady         func() bool
-	nodeState         func(node string) string
-	recordingTickets  *recordingTicketStore
-	auditCh           chan store.AuditLog
-	auditStop         chan struct{}
-	auditDone         chan struct{}
-	auditCloseOnce    sync.Once
-	loginLimiter      *rateLimiter
-	reportSem         chan struct{}
-	trustedProxies    []*net.IPNet
-	edgeToken         string
-	edgeAllowedCIDRs  []*net.IPNet
-	handler           http.Handler
-	startAt           time.Time
+	cfg                *config.Config
+	logger             *slog.Logger
+	nodes              *esl.NodeManager
+	calls              *telephony.Manager
+	service            telephony.CallService
+	deviceControl      telephony.DeviceService
+	queues             QueueStore
+	queueStates        QueueStateProvider
+	queueWaiting       QueueWaitingProvider
+	devices            DeviceStore
+	cdr                CDRStore
+	flows              FlowStore
+	flowRuns           FlowRunStore
+	inboundRoutes      InboundRouteStore
+	trunks             TrunkStore
+	outboundRoutes     OutboundRouteStore
+	monitors           MonitorService
+	configController   ConfigController
+	fsxml              fsxml.Provider
+	store              *store.Store
+	authService        AuthService
+	users              UserStore
+	audit              AuditStore
+	push               *push.Hub
+	tickets            *push.TicketStore
+	console            fs.FS
+	recordings         RecordingStore
+	retention          RetentionStatusProvider
+	reportService      ReportService
+	directoryNotifier  DirectoryNotifier
+	nodeReady          func() bool
+	nodeState          func(node string) string
+	recordingTickets   *recordingTicketStore
+	auditCh            chan store.AuditLog
+	auditStop          chan struct{}
+	auditDone          chan struct{}
+	auditCloseOnce     sync.Once
+	durationHistograms sync.Map
+	loginLimiter       *rateLimiter
+	reportSem          chan struct{}
+	trustedProxies     []*net.IPNet
+	edgeToken          string
+	edgeAllowedCIDRs   []*net.IPNet
+	handler            http.Handler
+	startAt            time.Time
 }
 
 func New(deps Deps) *Server {
@@ -353,7 +355,19 @@ func (s *Server) runAuditWriter() {
 					return
 				}
 			}
-			s.logger.Warn("audit writer drain budget exhausted")
+			dropped := 0
+			for draining := true; draining; {
+				select {
+				case <-s.auditCh:
+					dropped++
+				default:
+					draining = false
+				}
+			}
+			if dropped > 0 {
+				metrics.Counter("audit_dropped_total", map[string]string{"reason": "shutdown_timeout"}).Add(uint64(dropped))
+			}
+			s.logger.Warn("audit writer drain budget exhausted", "dropped", dropped)
 			return
 		}
 	}
@@ -363,6 +377,7 @@ func (s *Server) writeAudit(entry store.AuditLog) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := s.audit.Write(ctx, entry); err != nil {
+		metrics.Counter("audit_write_failures_total", nil).Add(1)
 		s.logger.Error("audit log write failed",
 			"request_id", entry.RequestID,
 			"method", entry.Method,
@@ -548,5 +563,5 @@ func (s *Server) routes() http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/api/v1/", apiHandler)
 	root.Handle("/", s.loggingMiddleware(public))
-	return s.recoverMiddleware(s.requestIDMiddleware(root))
+	return s.requestIDMiddleware(s.recoverMiddleware(root))
 }

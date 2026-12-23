@@ -33,14 +33,14 @@ func TestGatewayReloaderTracksDesiredGeneration(t *testing.T) {
 func TestParseGatewayStatus(t *testing.T) {
 	output := `    Profile::Gateway-Name	                        Data    	State	Ping Time	IB Calls(F/T)	OB Calls(F/T)
 =================================================================================================
-default::cc_ssa.dialme.cn_sim-carrier	sip:carrier-test@192.168.9.199:5060	FAIL_WAIT	  0.00	0/0	0/1 (retry: NEVER)
+default::cc_test.local_sim-carrier	sip:carrier-test@192.168.9.199:5060	FAIL_WAIT	  0.00	0/0	0/1 (retry: NEVER)
      default::43136100186	  sip:FreeSWITCH@10.0.12.12:5060	NOREG	  0.00	0/0	0/0
           default::666666	sip:FreeSWITCH@192.168.10.150:5060	NOREG	  0.00	0/0	0/0
 =================================================================================================
 3 gateways: Inbound(Failed/Total): 0/0,Outbound(Failed/Total):0/1`
 	got := parseGatewayStatus(output)
 	for _, key := range []gatewayKey{
-		{profile: "default", gateway: "cc_ssa.dialme.cn_sim-carrier"},
+		{profile: "default", gateway: "cc_test.local_sim-carrier"},
 		{profile: "default", gateway: "43136100186"},
 		{profile: "default", gateway: "666666"},
 	} {

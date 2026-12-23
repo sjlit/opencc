@@ -19,7 +19,7 @@ func TestConnectConcurrentSameCall(t *testing.T) {
 			_, err := h.connect.Connect(h.ctx, ConnectRequest{
 				CallKey:            CallKey{Node: "fs1", ID: "concurrent-connect-call"},
 				SourceLegID:        "leg-a",
-				TargetDomain:       "ssa.dialme.cn",
+				TargetDomain:       "test.local",
 				TargetDeviceNumber: "1002",
 				Timeout:            5 * time.Second,
 			})
@@ -50,6 +50,6 @@ func TestConnectConcurrentSameCall(t *testing.T) {
 
 	h.connect.CancelCall(CallKey{Node: "fs1", ID: "concurrent-connect-call"})
 	waitFor(t, 2*time.Second, func() bool {
-		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("ssa.dialme.cn", "1002")
+		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("test.local", "1002")
 	})
 }

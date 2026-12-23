@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/sjlit/opencc/internal/logger"
 )
 
 // Middleware requires a Bearer access token for every /api/v1 route except
@@ -41,7 +43,8 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		SetPrincipal(ctx, principal)
-		next.ServeHTTP(w, r)
+		ctx = logger.WithFields(ctx, "user_id", principal.UserID, "domain", principal.Domain)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
+	"github.com/sjlit/opencc/internal/spool"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
@@ -104,7 +105,22 @@ func cdrSpoolSubdir(base, kind string) string {
 	return filepath.Join(base, kind)
 }
 
+// validateSpoolDirs fails startup when a configured spool directory cannot be
+// created or written. A silently disabled spool would turn durable facts into
+// best-effort ones without any operator-visible signal.
+func validateSpoolDirs(base string) error {
+	for _, kind := range []string{"calls", "queue-attempts", "flows", "flow-runs"} {
+		if err := spool.ValidateDir(cdrSpoolSubdir(base, kind)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, error) {
+	if err := validateSpoolDirs(cfg.CDR.Writer.SpoolDir); err != nil {
+		return nil, err
+	}
 	st, err := store.OpenWithLogger(ctx, cfg.Database, logger)
 	if err != nil {
 		return nil, err

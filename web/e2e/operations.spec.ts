@@ -16,7 +16,7 @@ test.describe('运营查询与坐席操作', () => {
       {
         node: 'fs1',
         call_id: 'cdr-call-1',
-        domain: 'ssa.dialme.cn',
+        domain: 'test.local',
         direction: 'inbound',
         caller: '13800000001',
         callee: '9999',
@@ -64,7 +64,7 @@ test.describe('运营查询与坐席操作', () => {
             queue_attempts: [
               {
                 id: 'attempt-1',
-                domain: 'ssa.dialme.cn',
+                domain: 'test.local',
                 node: 'fs1',
                 call_id: 'cdr-call-1',
                 queue_name: 'sales',
@@ -199,7 +199,7 @@ test.describe('运营查询与坐席操作', () => {
         request_id: 'req-1',
         user_id: 1,
         username: 'admin',
-        domain: 'ssa.dialme.cn',
+        domain: 'test.local',
         method: 'POST',
         path: '/api/v1/users',
         status: 200,

@@ -58,13 +58,13 @@ func TestDialplanDomainFromChannelVariable(t *testing.T) {
 	rec := postForm(t, h, url.Values{
 		"section":              {"dialplan"},
 		"Hunt-Context":         {DefaultDialplanContext},
-		"variable_domain_name": {"ssa.dialme.cn"},
-		"variable_sip_to_host": {"ssa.dialme.cn"},
+		"variable_domain_name": {"test.local"},
+		"variable_sip_to_host": {"test.local"},
 	}, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `data-domain="ssa.dialme.cn"`) {
+	if !strings.Contains(rec.Body.String(), `data-domain="test.local"`) {
 		t.Fatalf("domain not propagated: %s", rec.Body.String())
 	}
 }

@@ -167,3 +167,42 @@ curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allo
 - 事件不持久化、不回放，客户端重连后依赖快照恢复；
 - 录音文件依赖共享存储，未内置对象存储加密/法律保留；
 - 控制台登录/刷新限流为进程内令牌桶，重启后重置。
+
+## 指标、直方图与告警基线
+
+`GET /metrics` 除了 counter/gauge，还暴露关键路径的 Prometheus histogram
+（`_bucket{le}`、`_sum`、`_count`）。指标是进程内累计，重启归零；告警以下方
+规则为初始建议，压测/生产运行后按基线校准。完整交付语义和字段规范见
+[observability.md](observability.md)。
+
+常用查询示例：
+
+```promql
+# HTTP p99 延迟（按路由）
+histogram_quantile(0.99,
+  sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))
+# ESL 命令 p95 与错误率
+histogram_quantile(0.95,
+  sum by (le, node, command) (rate(esl_command_duration_seconds_bucket[5m])))
+sum(rate(esl_command_duration_seconds_count{result="error"}[5m]))
+  / sum(rate(esl_command_duration_seconds_count[5m]))
+# 事件分发滞后 p99（reader 收到 -> Runtime 处理）
+histogram_quantile(0.99,
+  sum by (le, node) (rate(esl_event_dispatch_delay_seconds_bucket[5m])))
+# ACD 等待 p95
+histogram_quantile(0.95,
+  sum by (le, domain, queue_name) (rate(acd_wait_seconds_bucket[5m])))
+```
+
+建议的初始告警规则：
+
+| 告警 | 条件示例 | 说明 |
+|---|---|---|
+| CDR 写失败/积压 | `increase(cdr_failed_total[5m]) > 0` 持续，或 `cdr_pending > 1000` 或 `cdr_flush_duration_seconds` p99 接近写超时 | DB 故障或写入饱和；final 会继续走 spool/重试 |
+| 磁盘 spool 失败 | `increase(spool_failures_total[5m]) > 0` | 立即处理：必达事实的持久化保护失效 |
+| 审计/录音元数据丢弃 | `increase(audit_dropped_total[5m]) > 0`、`increase(audit_write_failures_total[5m]) > 0`、`increase(recording_metadata_dropped_total[5m]) > 0` | 当前为尽力而为事实，需调整容量或 DB 健康 |
+| 节点事件滞后 | `esl_event_dispatch_delay_seconds` p99 > 1s，或 `node_recovery_*` 增加 | Runtime 锁竞争、事件洪峰或节点异常 |
+| ESL 命令错误 | `esl_command_duration_seconds_count{result!="ok"}` 比例 > 1% | FreeSWITCH/网络异常 |
+| 配置未收敛 | `config_reconcile_failures_total` 增加，或 `/api/v1/system/config/status` 长时间 `pending=true` | 配置协调失败（队列/gateway 未应用） |
+| 报表 rollup 滞后 | `report_rollup_lag_seconds > 300` 或 `report_rollup_backlog_total` 增加 | 报表查询会返回 409 重算中 |
+| 推送慢客户端 | `push_slow_clients_closed_total` 持续增加 | 客户端消费能力不足或网络问题 |

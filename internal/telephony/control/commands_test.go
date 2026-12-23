@@ -57,7 +57,7 @@ func TestServiceTransferValidationSourceAndMode(t *testing.T) {
 	h := newConnectHarness(t)
 	h.createSource(t, "call-validation")
 	svc := NewService(h.calls, h.nodes, testLogger(), ServiceOptions{
-		Domains: NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}),
+		Domains: NewDomainRouter("test.local", nil, []string{"fs1"}),
 		Connect: h.connect,
 	})
 	key := CallKey{Node: "fs1", ID: "call-validation"}
@@ -67,7 +67,7 @@ func TestServiceTransferValidationSourceAndMode(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("missing source error = %v, want ErrInvalidArgument", err)
 	}
-	if _, err := svc.TransferDevice(h.ctx, "ssa.dialme.cn", "1001", TransferRequest{
+	if _, err := svc.TransferDevice(h.ctx, "test.local", "1001", TransferRequest{
 		Target:       "2000",
 		TransferMode: "dialplan",
 		SourceLegID:  "leg-a",
@@ -80,24 +80,24 @@ func TestDeviceHoldRequiresBridgeAndTracksPeer(t *testing.T) {
 	h := newConnectHarness(t)
 	h.createSource(t, "call-hold")
 	svc := NewService(h.calls, h.nodes, testLogger(), ServiceOptions{
-		Domains: NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}),
+		Domains: NewDomainRouter("test.local", nil, []string{"fs1"}),
 		Connect: h.connect,
 	})
 
-	if _, err := svc.HoldDevice(h.ctx, "ssa.dialme.cn", "1001"); !errors.Is(err, ErrCallNotBridged) {
+	if _, err := svc.HoldDevice(h.ctx, "test.local", "1001"); !errors.Is(err, ErrCallNotBridged) {
 		t.Fatalf("unbridged hold error = %v, want ErrCallNotBridged", err)
 	}
 
 	legB := eventOnNode("CHANNEL_CREATE", "leg-b", "call-hold", "fs1")
-	legB.Set("variable_cc_domain", "ssa.dialme.cn")
+	legB.Set("variable_cc_domain", "test.local")
 	legB.Set("variable_cc_device_number", "1002")
 	h.calls.HandleEvent(legB)
 	bridge := bridgeEvent("leg-a", "call-hold", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 
-	if _, err := svc.HoldDevice(h.ctx, "ssa.dialme.cn", "1001"); err != nil {
+	if _, err := svc.HoldDevice(h.ctx, "test.local", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(h.apiCommands(), "uuid_hold leg-b") {
@@ -111,17 +111,17 @@ func TestDeviceHoldRequiresBridgeAndTracksPeer(t *testing.T) {
 	if legA, _ := info.Leg("leg-a"); legA.Held {
 		t.Fatal("device leg must not be marked held by device hold")
 	}
-	if snap := h.calls.DeviceSnapshot("ssa.dialme.cn", "1001"); snap.State != string(DeviceHeld) {
+	if snap := h.calls.DeviceSnapshot("test.local", "1001"); snap.State != string(DeviceHeld) {
 		t.Fatalf("device state = %q, want held", snap.State)
 	}
 
-	if _, err := svc.UnholdDevice(h.ctx, "ssa.dialme.cn", "1001"); err != nil {
+	if _, err := svc.UnholdDevice(h.ctx, "test.local", "1001"); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(h.apiCommands(), "uuid_hold off leg-b") {
 		t.Fatalf("commands = %v, want unhold on peer leg-b", h.apiCommands())
 	}
-	if snap := h.calls.DeviceSnapshot("ssa.dialme.cn", "1001"); snap.State != string(DeviceTalking) {
+	if snap := h.calls.DeviceSnapshot("test.local", "1001"); snap.State != string(DeviceTalking) {
 		t.Fatalf("device state after unhold = %q, want talking", snap.State)
 	}
 }
@@ -130,7 +130,7 @@ func TestCallLegCommandsUseExplicitLeg(t *testing.T) {
 	h := newConnectHarness(t)
 	h.createSource(t, "call-leg")
 	svc := NewService(h.calls, h.nodes, testLogger(), ServiceOptions{
-		Domains: NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}),
+		Domains: NewDomainRouter("test.local", nil, []string{"fs1"}),
 		Connect: h.connect,
 	})
 	key := CallKey{Node: "fs1", ID: "call-leg"}
@@ -164,15 +164,15 @@ func TestCallTransferBridgeReplacesSourceAndDialplanUsesExactLeg(t *testing.T) {
 		h := newConnectHarness(t)
 		h.createSource(t, "call-transfer")
 		legB := eventOnNode("CHANNEL_CREATE", "leg-b", "call-transfer", "fs1")
-		legB.Set("variable_cc_domain", "ssa.dialme.cn")
+		legB.Set("variable_cc_domain", "test.local")
 		legB.Set("variable_cc_device_number", "1002")
 		h.calls.HandleEvent(legB)
 		bridge := bridgeEvent("leg-a", "call-transfer", "leg-a", "leg-b")
 		bridge.Node = "fs1"
-		bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+		bridge.Set("variable_cc_domain", "test.local")
 		h.calls.HandleEvent(bridge)
 		svc := NewService(h.calls, h.nodes, testLogger(), ServiceOptions{
-			Domains: NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}),
+			Domains: NewDomainRouter("test.local", nil, []string{"fs1"}),
 			Connect: h.connect,
 		})
 		key := CallKey{Node: "fs1", ID: "call-transfer"}
@@ -203,15 +203,15 @@ func TestCallTransferBridgeReplacesSourceAndDialplanUsesExactLeg(t *testing.T) {
 		h := newConnectHarness(t)
 		h.createSource(t, "call-dialplan")
 		legB := eventOnNode("CHANNEL_CREATE", "leg-b", "call-dialplan", "fs1")
-		legB.Set("variable_cc_domain", "ssa.dialme.cn")
+		legB.Set("variable_cc_domain", "test.local")
 		legB.Set("variable_cc_device_number", "1002")
 		h.calls.HandleEvent(legB)
 		bridge := bridgeEvent("leg-a", "call-dialplan", "leg-a", "leg-b")
 		bridge.Node = "fs1"
-		bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+		bridge.Set("variable_cc_domain", "test.local")
 		h.calls.HandleEvent(bridge)
 		svc := NewService(h.calls, h.nodes, testLogger(), ServiceOptions{
-			Domains: NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}),
+			Domains: NewDomainRouter("test.local", nil, []string{"fs1"}),
 			Connect: h.connect,
 		})
 		key := CallKey{Node: "fs1", ID: "call-dialplan"}

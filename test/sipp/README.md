@@ -16,7 +16,7 @@
 ## 前置条件
 
 1. FreeSWITCH 和 opencc 正常运行；
-2. SIPp 使用的设备已存在，例如 `15626585645`：
+2. SIPp 使用的设备已存在，例如 `1001`：
    - `devices` 表有该号码；
    - FreeSWITCH directory 密码与 `SIPP_PASS` 一致；
    - 不需要预先注册，SIPp 会直接走 `INVITE + 407` 认证。
@@ -66,7 +66,7 @@ export LD_LIBRARY_PATH=/tmp/opencode/sipp-root/usr/lib/x86_64-linux-gnu
 先跑 1 路确认认证和 media 正常：
 
 ```bash
-SIPP_PASS='Pwd#15626585645' \
+SIPP_PASS='Pwd#1001' \
 SIPP_CALLS=1 SIPP_CONCURRENCY=1 SIPP_RATE=1 \
 SIPP_BIN="${SIPP_BIN:-sipp}" \
 scripts/run-sipp.sh
@@ -75,7 +75,7 @@ scripts/run-sipp.sh
 50 并发、10 呼/秒：
 
 ```bash
-SIPP_PASS='Pwd#15626585645' \
+SIPP_PASS='Pwd#1001' \
 SIPP_CALLS=50 SIPP_CONCURRENCY=50 SIPP_RATE=10 \
 SIPP_BIN="${SIPP_BIN:-sipp}" \
 scripts/run-sipp.sh
@@ -105,7 +105,7 @@ Failed call           | 0
 ssh root@192.168.9.199 'podman exec vos fs_cli -x "show channels count"'
 # 0 total
 
-mysql ... -e "SELECT state, COUNT(*) FROM cdr_calls WHERE caller='15626585645' GROUP BY state;"
+mysql ... -e "SELECT state, COUNT(*) FROM cdr_calls WHERE caller='1001' GROUP BY state;"
 # ended 50+ 
 ```
 
@@ -177,11 +177,11 @@ done
 ```bash
 curl -X POST http://127.0.0.1:32180/api/v1/trunks \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"sipp-gw","trunk_mode":"peer","profile":"default","gateway_name":"sipp-gw","proxy":"192.168.6.76:5080","transport":"udp","from_domain":"ssa.dialme.cn","enabled":true}'
+  -d '{"name":"sipp-gw","trunk_mode":"peer","profile":"default","gateway_name":"sipp-gw","proxy":"192.168.6.76:5080","transport":"udp","from_domain":"test.local","enabled":true}'
 
 curl -X POST http://127.0.0.1:32180/api/v1/trunks \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"sipp-gw-r","trunk_mode":"peer","profile":"default","gateway_name":"sipp-gw-r","proxy":"192.168.6.76:5081","transport":"udp","from_domain":"ssa.dialme.cn","enabled":true}'
+  -d '{"name":"sipp-gw-r","trunk_mode":"peer","profile":"default","gateway_name":"sipp-gw-r","proxy":"192.168.6.76:5081","transport":"udp","from_domain":"test.local","enabled":true}'
 ```
 
 创建两个 outbound route：

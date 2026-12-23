@@ -22,14 +22,14 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 	defer mgr.Close()
 	devices := mgr.Devices()
 	for _, ext := range []string{"1001", "1002"} {
-		if _, err := devices.AgentLogin("ssa.dialme.cn", userIDFor(ext), ext); err != nil {
+		if _, err := devices.AgentLogin("test.local", userIDFor(ext), ext); err != nil {
 			t.Fatal(err)
 		}
 	}
 	m := &manager{logger: logger, devices: devices}
 	s := newActorState(m)
 	def := &QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: true,
+		Domain: "test.local", Name: "support", Enabled: true,
 		MaxWait: 5 * time.Second, RingTimeout: time.Second, RetryDelay: 50 * time.Millisecond,
 		Members: enabledMembers("1001", "1002"),
 	}
@@ -37,10 +37,10 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.applyQueue(def)
-	qs := s.queues[queueKey{Domain: "ssa.dialme.cn", Name: "support"}]
+	qs := s.queues[queueKey{Domain: "test.local", Name: "support"}]
 
 	key := telephony.CallKey{Node: "fs1", ID: "call-stale-offer"}
-	info, err := devices.TryAcquireForACD("ssa.dialme.cn", userIDFor("1002"), telephony.AcquireRequest{
+	info, err := devices.TryAcquireForACD("test.local", userIDFor("1002"), telephony.AcquireRequest{
 		QueueName: "support", CallKey: key, RetryDelay: 50 * time.Millisecond,
 	})
 	if err != nil {
@@ -50,9 +50,9 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 		id: 1, attemptID: "attempt-1", phase: phaseOffering,
 		req: Request{
 			CallKey: key, CallerLegID: "caller-leg",
-			Domain: "ssa.dialme.cn", QueueName: "support",
+			Domain: "test.local", QueueName: "support",
 		},
-		agent:      agentKey{Domain: "ssa.dialme.cn", UserID: userIDFor("1002"), DeviceNumber: info.CurrentDeviceNumber},
+		agent:      agentKey{Domain: "test.local", UserID: userIDFor("1002"), DeviceNumber: info.CurrentDeviceNumber},
 		connectID:  "conn-2",
 		offerSeq:   2,
 		enqueuedAt: time.Now(), deadline: time.Now().Add(time.Minute),
@@ -61,10 +61,10 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 	s.waiters[w.id] = w
 	qs.live[w.id] = w
 	s.byCall[key] = map[uint64]*waiter{w.id: w}
-	s.domainWait["ssa.dialme.cn"]++
+	s.domainWait["test.local"]++
 
 	staleResult := telephony.ConnectResult{
-		ConnectID: "conn-1", CallID: key.ID, Domain: "ssa.dialme.cn",
+		ConnectID: "conn-1", CallID: key.ID, Domain: "test.local",
 		DeviceNumber: "1001", UserID: userIDFor("1001"), Node: "fs1", TargetLegID: "leg-old",
 	}
 	s.offerSubmitted(w.id, 1, staleResult, nil)
@@ -76,7 +76,7 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 	if w.agent.UserID != userIDFor("1002") || w.connectID != "conn-2" {
 		t.Fatalf("stale result overwrote new offer: agent=%+v connectID=%q", w.agent, w.connectID)
 	}
-	info2, ok := devices.AgentInfo("ssa.dialme.cn", userIDFor("1002"))
+	info2, ok := devices.AgentInfo("test.local", userIDFor("1002"))
 	if !ok || info2.Assignment == nil {
 		t.Fatalf("agent 1002 assignment lost to stale result: %+v ok=%v", info2, ok)
 	}
@@ -96,14 +96,14 @@ func TestFinishCompletesWhenMediaStopResultLost(t *testing.T) {
 	m.mediaPool = pool
 
 	s := newActorState(m)
-	qs := s.queue(queueKey{Domain: "ssa.dialme.cn", Name: "support"})
+	qs := s.queue(queueKey{Domain: "test.local", Name: "support"})
 	done := make(chan error, 1)
 	now := time.Now()
 	w := &waiter{
 		id: 7, attemptID: "attempt-7", phase: phaseQueued,
 		req: Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: "call-lost-stop"},
-			CallerLegID: "caller-leg", Domain: "ssa.dialme.cn", QueueName: "support",
+			CallerLegID: "caller-leg", Domain: "test.local", QueueName: "support",
 			OnDone: func(err error) { done <- err },
 		},
 		enqueuedAt: now, deadline: now.Add(time.Minute),

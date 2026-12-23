@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/logger"
 	"github.com/sjlit/opencc/internal/telephony/edge"
 )
 
@@ -422,7 +423,7 @@ func (m *MonitorManager) Start(ctx context.Context, req MonitorRequest) (Monitor
 		"monitor_id", monitorID,
 		"domain", domain,
 		"node", target.node,
-		"supervisor", supervisor,
+		"supervisor", logger.MaskNumber(supervisor),
 		"target_call_id", target.key.ID,
 		"target_leg", target.legID,
 		"mode", mode,
@@ -440,7 +441,7 @@ func (m *MonitorManager) failStart(session *monitorSession, err error) {
 	m.logger.Warn("monitor originate failed",
 		"monitor_id", session.state.ID,
 		"domain", session.state.Domain,
-		"supervisor", session.state.SupervisorDeviceNumber,
+		"supervisor", logger.MaskNumber(session.state.SupervisorDeviceNumber),
 		"error", err,
 	)
 }
@@ -1085,7 +1086,7 @@ func (m *MonitorManager) finalizeLocked(session *monitorSession, state, reason, 
 		"monitor_id", session.state.ID,
 		"domain", session.state.Domain,
 		"node", session.state.Node,
-		"supervisor", session.state.SupervisorDeviceNumber,
+		"supervisor", logger.MaskNumber(session.state.SupervisorDeviceNumber),
 		"target_call_id", session.state.TargetCallID,
 		"state", state,
 		"reason", session.state.EndReason,

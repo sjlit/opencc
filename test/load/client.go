@@ -42,7 +42,7 @@ func loadConfig(t *testing.T) config {
 		baseURL:     strings.TrimRight(envOr("OPENCC_LOADTEST_URL", "http://127.0.0.1:32180"), "/"),
 		username:    strings.TrimSpace(os.Getenv("OPENCC_LOADTEST_USERNAME")),
 		password:    os.Getenv("OPENCC_LOADTEST_PASSWORD"),
-		domain:      envOr("OPENCC_LOADTEST_DOMAIN", "ssa.dialme.cn"),
+		domain:      envOr("OPENCC_LOADTEST_DOMAIN", "test.local"),
 		node:        envOr("OPENCC_LOADTEST_NODE", "fs1"),
 		driver:      envOr("OPENCC_LOADTEST_DRIVER", "mysql"),
 		dsn:         os.Getenv("OPENCC_LOADTEST_DSN"),
@@ -756,7 +756,7 @@ func (c *apiClient) originate(ctx context.Context, domain, node, caller string) 
 		Endpoint:       "loopback/9999",
 		CallerIDNumber: caller,
 		TimeoutSeconds: 30,
-		Vars:           map[string]string{"cc_loadtest": caller},
+		Vars:           map[string]string{"loadtest_caller": caller},
 	})
 	if err != nil {
 		return 0, time.Since(start), err
@@ -821,8 +821,8 @@ func (c *apiClient) waitForCDR(ctx context.Context, t *testing.T, cfg config, ca
 		query := `SELECT
 			COALESCE(SUM(CASE WHEN state = 'ended' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN state IN ('initiated','ringing','answered','bridged','ending') THEN 1 ELSE 0 END), 0)
-			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND started_epoch >= ?`
-		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since.Unix()).Row().Scan(&completed, &active); err != nil {
+			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND started_at >= ?`
+		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since).Row().Scan(&completed, &active); err != nil {
 			t.Fatalf("query CDR: %v", err)
 		}
 		if completed >= expected {
@@ -864,8 +864,8 @@ func (c *apiClient) waitForQueueCDR(ctx context.Context, t *testing.T, cfg confi
 			COALESCE(SUM(CASE WHEN state = 'ended' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN state IN ('initiated','ringing','answered','bridged','ending') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN last_agent_device_number <> '' THEN 1 ELSE 0 END), 0)
-			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND started_epoch >= ?`
-		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since.Unix()).Row().Scan(&completed, &active, &withDevice); err != nil {
+			FROM cdr_calls WHERE node = ? AND domain = ? AND caller = ? AND started_at >= ?`
+		if err := db.GORM().WithContext(ctx).Raw(query, cfg.node, cfg.domain, caller, since).Row().Scan(&completed, &active, &withDevice); err != nil {
 			t.Fatalf("query queue CDR: %v", err)
 		}
 		if completed >= expected && active == 0 {

@@ -180,6 +180,18 @@ func (s *actorState) stopTimers(w *waiter) {
 // record updates queue counters and metrics. It is the only place that
 // writes QueueStats for finished waiters (overflow is counted at enqueue).
 func (s *actorState) record(w *waiter) {
+	if w == nil {
+		return
+	}
+	wait := w.dequeuedAt.Sub(w.enqueuedAt)
+	if wait < 0 {
+		wait = 0
+	}
+	metrics.ObserveDuration("acd_wait_seconds", map[string]string{
+		"domain":     w.req.Domain,
+		"queue_name": w.req.QueueName,
+		"result":     string(w.result),
+	}, wait)
 	if w.stats == nil {
 		return
 	}
@@ -396,7 +408,7 @@ func (s *actorState) offerSubmitted(id uint64, seq uint64, result telephony.Conn
 	w.connectID = result.ConnectID
 	s.m.devices.SetConnectID(w.req.Domain, w.agent.UserID, w.req.CallKey, result.ConnectID)
 	s.m.logger.Info("queue agent ringing",
-		"call_id", w.req.CallKey.ID, "queue_attempt_id", w.attemptID,
+		"call_id", w.req.CallKey.ID, "domain", w.req.Domain, "queue_attempt_id", w.attemptID,
 		"queue_name", w.req.QueueName, "user_id", w.agent.UserID, "connect_id", result.ConnectID)
 }
 
@@ -525,7 +537,7 @@ func (s *actorState) requeue(w *waiter, fault offerFault, cause error) {
 		"domain": qk.Domain, "queue_name": qk.Name, "reason": faultLabel(fault),
 	}).Add(1)
 	s.m.logger.Warn("queue agent connect failed",
-		"call_id", w.req.CallKey.ID, "queue_attempt_id", w.attemptID, "queue_name", qk.Name,
+		"call_id", w.req.CallKey.ID, "domain", w.req.Domain, "queue_attempt_id", w.attemptID, "queue_name", qk.Name,
 		"user_id", userID, "reason", faultLabel(fault), "error", cause)
 	s.m.mediaPool.startMOH(w, 0)
 	s.scheduleAnnounce(w)

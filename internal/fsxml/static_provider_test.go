@@ -73,7 +73,7 @@ func TestStaticProviderInboundRoute(t *testing.T) {
 	provider := NewStaticProvider(fakeInboundRoutes{flowID: "support", version: 2, found: true})
 	body, err := provider.Dialplan(context.Background(), map[string]string{
 		"context":     DefaultDialplanContext,
-		"domain":      "ssa.dialme.cn",
+		"domain":      "test.local",
 		"destination": "9999",
 	})
 	if err != nil {
@@ -81,7 +81,7 @@ func TestStaticProviderInboundRoute(t *testing.T) {
 	}
 	xml := string(body)
 	for _, fragment := range []string{
-		`data="cc_domain=ssa.dialme.cn"`,
+		`data="cc_domain=test.local"`,
 		`data="cc_direction=inbound"`,
 		`data="cc_flow_id=support"`,
 		`data="cc_flow_version=2"`,
@@ -96,7 +96,7 @@ func TestStaticProviderFallsBackToDefaultFlow(t *testing.T) {
 	provider := NewStaticProvider(fakeInboundRoutes{found: false})
 	body, err := provider.Dialplan(context.Background(), map[string]string{
 		"context":     DefaultDialplanContext,
-		"domain":      "ssa.dialme.cn",
+		"domain":      "test.local",
 		"destination": "9999",
 	})
 	if err != nil {
@@ -135,8 +135,8 @@ func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]store.Device
 func TestStaticProviderDynamicDirectory(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
-			"ssa.dialme.cn/15626585645": {
-				Domain:         "ssa.dialme.cn",
+			"test.local/15626585645": {
+				Domain:         "test.local",
 				Number:         "15626585645",
 				DisplayName:    `pjsua <A> & co`,
 				Password:       "Pwd#15626585645",
@@ -148,14 +148,14 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 			},
 		},
 	})
-	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "15626585645")
+	body, err := provider.Directory(context.Background(), "test.local", "15626585645")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(body)
 	for _, fragment := range []string{
 		`<section name="directory">`,
-		`<domain name="ssa.dialme.cn" alias="true">`,
+		`<domain name="test.local" alias="true">`,
 		`<user id="15626585645">`,
 		`<param name="password" value="Pwd#15626585645"></param>`,
 		`<param name="vm-password" value="Pwd#15626585645"></param>`,
@@ -173,10 +173,10 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 	configured := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
-			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Number: "1001", Password: "x", Enabled: true},
+			"test.local/1001": {Domain: "test.local", Number: "1001", Password: "x", Enabled: true},
 		},
 	})
-	body, err := configured.Directory(context.Background(), "ssa.dialme.cn", "missing")
+	body, err := configured.Directory(context.Background(), "test.local", "missing")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,10 +187,10 @@ func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 
 	disabled := NewProvider(nil, fakeDeviceProvider{
 		devices: map[string]store.Device{
-			"ssa.dialme.cn/1001": {Domain: "ssa.dialme.cn", Number: "1001", Password: "x", Enabled: false},
+			"test.local/1001": {Domain: "test.local", Number: "1001", Password: "x", Enabled: false},
 		},
 	})
-	body, err = disabled.Directory(context.Background(), "ssa.dialme.cn", "1001")
+	body, err = disabled.Directory(context.Background(), "test.local", "1001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 
 func TestStaticProviderDynamicDirectoryEmptyDoesNotFallBack(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{})
-	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "missing")
+	body, err := provider.Directory(context.Background(), "test.local", "missing")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,12 +213,12 @@ func TestStaticProviderDynamicDirectoryEmptyDoesNotFallBack(t *testing.T) {
 		t.Fatalf("missing user must not return a directory section: %s", body)
 	}
 
-	body, err = provider.Directory(context.Background(), "ssa.dialme.cn", "")
+	body, err = provider.Directory(context.Background(), "test.local", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(body), `section name="directory"`) ||
-		!strings.Contains(string(body), `<domain name="ssa.dialme.cn"`) {
+		!strings.Contains(string(body), `<domain name="test.local"`) {
 		t.Fatalf("empty domain must return an explicit empty directory: %s", body)
 	}
 	if strings.Contains(string(body), `<user id=`) {
@@ -229,11 +229,11 @@ func TestStaticProviderDynamicDirectoryEmptyDoesNotFallBack(t *testing.T) {
 func TestStaticProviderDynamicDirectoryListsEnabled(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
 		list: []store.Device{
-			{Domain: "ssa.dialme.cn", Number: "1001", Password: "a", Enabled: true},
-			{Domain: "ssa.dialme.cn", Number: "1002", Password: "b", Enabled: false},
+			{Domain: "test.local", Number: "1001", Password: "a", Enabled: true},
+			{Domain: "test.local", Number: "1002", Password: "b", Enabled: false},
 		},
 	})
-	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "")
+	body, err := provider.Directory(context.Background(), "test.local", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestStaticProviderDynamicDirectoryListsEnabled(t *testing.T) {
 func TestStaticProviderDynamicDirectoryError(t *testing.T) {
 	sentinel := errors.New("db down")
 	provider := NewProvider(nil, fakeDeviceProvider{err: sentinel})
-	if _, err := provider.Directory(context.Background(), "ssa.dialme.cn", "1001"); !errors.Is(err, sentinel) {
+	if _, err := provider.Directory(context.Background(), "test.local", "1001"); !errors.Is(err, sentinel) {
 		t.Fatalf("expected provider error, got %v", err)
 	}
 }
@@ -299,7 +299,7 @@ func (f fakeOutboundProvider) LookupOutbound(context.Context, string, string) (*
 func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 	trunks := fakeTrunkProvider{
 		list: []store.Trunk{{
-			Domain:           "ssa.dialme.cn",
+			Domain:           "test.local",
 			Name:             "remote-a",
 			TrunkMode:        store.TrunkModeRemoteRegister,
 			RegisterUser:     "gw100",
@@ -307,8 +307,8 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 			Enabled:          true,
 		}},
 		remote: map[string]store.Trunk{
-			"ssa.dialme.cn/gw100": {
-				Domain:           "ssa.dialme.cn",
+			"test.local/gw100": {
+				Domain:           "test.local",
 				Name:             "remote-a",
 				TrunkMode:        store.TrunkModeRemoteRegister,
 				RegisterUser:     "gw100",
@@ -318,7 +318,7 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 		},
 	}
 	provider := NewFullProvider(nil, fakeDeviceProvider{}, trunks, nil)
-	body, err := provider.Directory(context.Background(), "ssa.dialme.cn", "gw100")
+	body, err := provider.Directory(context.Background(), "test.local", "gw100")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 
 func TestStaticProviderOutboundDialplan(t *testing.T) {
 	route := &store.OutboundRoute{
-		Domain:       "ssa.dialme.cn",
+		Domain:       "test.local",
 		Name:         "nine",
 		MatchPrefix:  "9",
 		StripDigits:  1,
@@ -343,7 +343,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 		Enabled:      true,
 	}
 	trunk := &store.Trunk{
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		Name:        "peer-a",
 		TrunkMode:   store.TrunkModePeer,
 		GatewayName: "cc_peer-a",
@@ -352,7 +352,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 	provider := NewFullProvider(nil, nil, nil, fakeOutboundProvider{route: route, trunk: trunk})
 	body, err := provider.Dialplan(context.Background(), map[string]string{
 		"context":       OutboundDialplanContext,
-		"domain":        "ssa.dialme.cn",
+		"domain":        "test.local",
 		"destination":   "90123",
 		"caller_number": "1001",
 	})
@@ -377,18 +377,18 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 	trunk.RegisterUser = "gw100"
 	body, err = provider.Dialplan(context.Background(), map[string]string{
 		"context":     OutboundDialplanContext,
-		"domain":      "ssa.dialme.cn",
+		"domain":      "test.local",
 		"destination": "90123",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(body), `data="user/gw100@ssa.dialme.cn"`) {
+	if !strings.Contains(string(body), `data="user/gw100@test.local"`) {
 		t.Fatalf("remote-register outbound endpoint missing:\n%s", body)
 	}
 	body, err = NewFullProvider(nil, nil, nil, fakeOutboundProvider{err: store.ErrOutboundRouteNotFound}).Dialplan(context.Background(), map[string]string{
 		"context":     OutboundDialplanContext,
-		"domain":      "ssa.dialme.cn",
+		"domain":      "test.local",
 		"destination": "0000",
 	})
 	if err != nil {
@@ -403,7 +403,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 func TestStaticProviderConfigurationGateways(t *testing.T) {
 	provider := NewFullProvider(nil, nil, fakeTrunkProvider{gateways: []store.Trunk{
 		{
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			Name:        "peer-a",
 			TrunkMode:   store.TrunkModePeer,
 			GatewayName: "cc_peer-a",
@@ -411,7 +411,7 @@ func TestStaticProviderConfigurationGateways(t *testing.T) {
 			Enabled:     true,
 		},
 		{
-			Domain:        "ssa.dialme.cn",
+			Domain:        "test.local",
 			Name:          "register-a",
 			TrunkMode:     store.TrunkModeRegister,
 			GatewayName:   "cc_register-a",
@@ -458,7 +458,7 @@ func TestStaticProviderResolvesActiveFlowVersion(t *testing.T) {
 			active:            4,
 		})
 		body, err := provider.Dialplan(context.Background(), map[string]string{
-			"context": DefaultDialplanContext, "domain": "ssa.dialme.cn", "destination": "9999",
+			"context": DefaultDialplanContext, "domain": "test.local", "destination": "9999",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -473,7 +473,7 @@ func TestStaticProviderResolvesActiveFlowVersion(t *testing.T) {
 			active:            3,
 		})
 		body, err := provider.Dialplan(context.Background(), map[string]string{
-			"context": DefaultDialplanContext, "domain": "ssa.dialme.cn", "destination": "9999",
+			"context": DefaultDialplanContext, "domain": "test.local", "destination": "9999",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -489,7 +489,7 @@ func TestStaticProviderResolvesActiveFlowVersion(t *testing.T) {
 			active:            9,
 		})
 		body, err := provider.Dialplan(context.Background(), map[string]string{
-			"context": DefaultDialplanContext, "domain": "ssa.dialme.cn", "destination": "9999",
+			"context": DefaultDialplanContext, "domain": "test.local", "destination": "9999",
 		})
 		if err != nil {
 			t.Fatal(err)

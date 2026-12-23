@@ -99,7 +99,7 @@ test.describe('页签保活与溢出', () => {
   test('内容区滚动位置切页签保留，刷新与关闭重开后归零', async ({ page }) => {
     const base = {
       node: 'fs1',
-      domain: 'ssa.dialme.cn',
+      domain: 'test.local',
       direction: 'inbound',
       caller: '13800000000',
       callee: '9999',

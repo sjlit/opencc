@@ -22,8 +22,8 @@ devices 表
 ```text
 POST /fs/xml
 section=directory
-domain=ssa.dialme.cn
-user=15626585645
+domain=test.local
+user=1001
 ```
 
 - 请求的 `domain` 必须存在于 `domains` 表；未知 domain 对 directory 返回明确 not-found，对 opencc dialplan 返回明确 hangup，不能回退到 FreeSWITCH 静态 dialplan；
@@ -50,7 +50,7 @@ user=15626585645
 <?xml version="1.0" encoding="UTF-8"?>
 <document type="freeswitch/xml">
   <section name="directory">
-    <domain name="ssa.dialme.cn" alias="true">
+    <domain name="test.local" alias="true">
       <params>
         <param name="dial-string"
                value="{^^:sip_invite_domain=${dialed_domain}:presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(*/${dialed_user}@${dialed_domain})}"/>
@@ -58,17 +58,17 @@ user=15626585645
       <groups>
         <group name="default">
           <users>
-            <user id="15626585645">
+            <user id="1001">
               <params>
                 <param name="password" value="..."/>
                 <param name="vm-password" value="..."/>
               </params>
               <variables>
                 <variable name="toll_allow" value="domestic,international,local"/>
-                <variable name="accountcode" value="15626585645"/>
+                <variable name="accountcode" value="1001"/>
                 <variable name="user_context" value="default"/>
-                <variable name="effective_caller_id_name" value="15626585645"/>
-                <variable name="effective_caller_id_number" value="15626585645"/>
+                <variable name="effective_caller_id_name" value="1001"/>
+                <variable name="effective_caller_id_number" value="1001"/>
                 <variable name="outbound_caller_id_name" value="$${outbound_caller_name}"/>
                 <variable name="outbound_caller_id_number" value="$${outbound_caller_id}"/>
                 <variable name="callgroup" value="techsupport"/>
@@ -225,12 +225,12 @@ fs_cli -x "reloadxml"
 ```bash
 # directory
 curl -X POST \
-  -d "section=directory&domain=ssa.dialme.cn&user=15626585645" \
+  -d "section=directory&domain=test.local&user=1001" \
   http://192.168.6.76:32180/fs/xml
 
 # dialplan
 curl -X POST \
-  -d "section=dialplan&Hunt-Context=opencc&domain=ssa.dialme.cn" \
+  -d "section=dialplan&Hunt-Context=opencc&domain=test.local" \
   http://192.168.6.76:32180/fs/xml
 ```
 
@@ -239,9 +239,9 @@ directory 应返回 `<section name="directory">`，dialplan 应返回 `opencc` c
 测试注册：
 
 ```bash
-pjsua --id 'sip:15626585645@ssa.dialme.cn' \
+pjsua --id 'sip:1001@test.local' \
   --registrar 'sip:192.168.9.199:5060' \
-  --realm '*' --username 15626585645 --password '<password>' \
+  --realm '*' --username 1001 --password '<password>' \
   --local-port 5062 --null-audio
 ```
 

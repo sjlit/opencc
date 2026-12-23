@@ -305,7 +305,7 @@ func (s *actorState) enqueue(msg message) reply {
 		"domain": req.Domain, "queue_name": req.QueueName,
 	}).Add(1)
 	s.m.logger.Info("queue enqueued",
-		"call_id", req.CallKey.ID, "queue_attempt_id", w.attemptID,
+		"call_id", req.CallKey.ID, "domain", req.Domain, "queue_attempt_id", w.attemptID,
 		"queue_name", req.QueueName, "members", len(def.Members), "strategy", def.Strategy,
 		"max_wait", maxWait)
 	s.dispatchAll()

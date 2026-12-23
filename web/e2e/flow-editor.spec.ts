@@ -24,14 +24,14 @@ const limits = {
 }
 
 const flowVersion = {
-  domain: 'ssa.dialme.cn',
+  domain: 'test.local',
   flow_id: 'support',
   name: 'support ivr',
   version: 1,
   active: true,
   definition: {
     id: 'support',
-    domain: 'ssa.dialme.cn',
+    domain: 'test.local',
     name: 'support ivr',
     version: 1,
     start: 'welcome',

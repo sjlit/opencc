@@ -31,14 +31,14 @@ func TestFlowLoad(t *testing.T) {
 		t.Fatalf("active default flow = %+v, err=%v", active, err)
 	}
 
-	if _, err := st.Flows().LoadFlow(ctx, "ssa.dialme.cn", "default", 1); !errors.Is(err, ivr.ErrFlowNotFound) {
+	if _, err := st.Flows().LoadFlow(ctx, "test.local", "default", 1); !errors.Is(err, ivr.ErrFlowNotFound) {
 		t.Fatalf("cross-domain default flow must not fall back: %v", err)
 	}
 
 	if _, err := st.Flows().LoadFlow(ctx, "default", "missing-flow", 1); err == nil {
 		t.Fatal("expected missing flow error")
 	}
-	if _, err := st.Flows().LoadFlow(ctx, "ssa.dialme.cn", "missing-flow", 1); err == nil {
+	if _, err := st.Flows().LoadFlow(ctx, "test.local", "missing-flow", 1); err == nil {
 		t.Fatal("non-default flow must not fall back across domains")
 	}
 }

@@ -368,7 +368,8 @@ func (m *Manager) enqueue(cmd command) bool {
 		return true
 	default:
 		m.logger.Warn("recording command queue full",
-			"call_id", cmd.key.ID, "agent_leg", cmd.agentLeg, "kind", cmd.kind)
+			"call_id", cmd.key.ID, "domain", cmd.domain, "recording_id", cmd.recordingID,
+			"agent_leg", cmd.agentLeg, "kind", cmd.kind)
 		return false
 	}
 }
@@ -403,7 +404,8 @@ func (m *Manager) execute(cmd command) {
 		}
 		if err := m.start(cmd); err != nil {
 			m.logger.Warn("recording start failed",
-				"call_id", cmd.key.ID, "agent_leg", cmd.agentLeg, "error", err)
+				"call_id", cmd.key.ID, "domain", cmd.domain, "recording_id", cmd.recordingID,
+				"agent_leg", cmd.agentLeg, "error", err)
 			m.mutex.Lock()
 			key := LegKey{Node: cmd.key.Node, ID: cmd.agentLeg}
 			if item := m.sessions[key]; item != nil && item.recordingID == cmd.recordingID {
@@ -417,7 +419,8 @@ func (m *Manager) execute(cmd command) {
 		err := m.stopRecording(cmd)
 		if err != nil {
 			m.logger.Debug("recording stop failed",
-				"call_id", cmd.key.ID, "agent_leg", cmd.agentLeg, "error", err)
+				"call_id", cmd.key.ID, "domain", cmd.domain, "recording_id", cmd.recordingID,
+				"agent_leg", cmd.agentLeg, "error", err)
 		}
 		m.notifyStop(cmd, err)
 	}
@@ -459,7 +462,8 @@ func (m *Manager) attachRecording(cmd command) {
 		if call, ok := m.calls.Get(cmd.key); ok {
 			if err := call.SetRecording(cmd.agentLeg, cmd.recordingID); err != nil {
 				m.logger.Debug("attach recording id failed",
-					"call_id", cmd.key.ID, "agent_leg", cmd.agentLeg, "error", err)
+					"call_id", cmd.key.ID, "domain", cmd.domain, "recording_id", cmd.recordingID,
+					"agent_leg", cmd.agentLeg, "error", err)
 			}
 		}
 	}
@@ -609,7 +613,8 @@ func (m *Manager) Close() {
 		err := m.stopRecording(cmd)
 		if err != nil {
 			m.logger.Debug("recording stop failed",
-				"call_id", item.key.ID, "agent_leg", item.agentLeg, "error", err)
+				"call_id", item.key.ID, "domain", item.domain, "recording_id", item.recordingID,
+				"agent_leg", item.agentLeg, "error", err)
 		}
 		m.notifyStop(cmd, err)
 	}

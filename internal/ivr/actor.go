@@ -190,7 +190,7 @@ func (a *Actor) run() {
 	fallbackUsed := false
 	for node != nil {
 		if a.steps >= a.stepLimit {
-			a.logger.Warn("flow exceeded max steps", "call_id", a.key.ID, "flow_id", a.flow.ID, "steps", a.steps)
+			a.logger.Warn("flow exceeded max steps", "call_id", a.key.ID, "flow_id", a.flow.ID, "run_id", a.runID, "steps", a.steps)
 			// The per-run fallback allowance is shared by the root flow and
 			// every subflow. Entering fallback without budget would record a
 			// fallback that can never execute.
@@ -229,7 +229,7 @@ func (a *Actor) run() {
 			return
 		case err != nil:
 			// An unexpected error is routed like any other failure.
-			a.logger.Error("flow node failed", "call_id", a.key.ID, "flow_id", a.flow.ID,
+			a.logger.Error("flow node failed", "call_id", a.key.ID, "flow_id", a.flow.ID, "run_id", a.runID,
 				"node", node.ID, "error", err)
 			step = Step{Result: ResultError}
 		}
@@ -252,7 +252,7 @@ func (a *Actor) run() {
 				a.finish("handoff")
 				return
 			}
-			a.logger.Warn("flow has no route", "call_id", a.key.ID, "flow_id", a.flow.ID,
+			a.logger.Warn("flow has no route", "call_id", a.key.ID, "flow_id", a.flow.ID, "run_id", a.runID,
 				"node", node.ID, "result", step.Result)
 			if fallback, ok := a.enterFallback(&fallbackUsed, "no_route"); ok {
 				node = fallback
@@ -280,7 +280,7 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 	for node != nil {
 		if a.steps >= a.stepLimit {
 			a.logger.Warn("subflow exceeded max steps", "call_id", a.key.ID,
-				"flow_id", child.ID, "steps", a.steps)
+				"flow_id", child.ID, "run_id", a.runID, "steps", a.steps)
 			if !a.stepLimitExtended {
 				if fallback, ok := a.enterFallback(&fallbackUsed, "max_steps"); ok {
 					a.extendStepLimit()
@@ -304,7 +304,7 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 		case errors.Is(err, ErrHungUp), errors.Is(err, ErrCanceled):
 			return Step{}, err
 		case err != nil:
-			a.logger.Error("subflow node failed", "call_id", a.key.ID, "flow_id", child.ID,
+			a.logger.Error("subflow node failed", "call_id", a.key.ID, "flow_id", child.ID, "run_id", a.runID,
 				"node", node.ID, "error", err)
 			step = Step{Result: ResultError}
 		}
@@ -319,7 +319,7 @@ func (a *Actor) runSubflowChild(child *Flow) (Step, error) {
 			if failure, known := node.failures[step.Result]; node.Kind.EndsRun() && known && !failure && step.Result == ResultSuccess {
 				return Step{Result: step.Result, Call: CallHandedOff}, nil
 			}
-			a.logger.Warn("subflow has no route", "call_id", a.key.ID, "flow_id", child.ID,
+			a.logger.Warn("subflow has no route", "call_id", a.key.ID, "flow_id", child.ID, "run_id", a.runID,
 				"node", node.ID, "result", step.Result)
 			if fallback, ok := a.enterFallback(&fallbackUsed, "no_route"); ok {
 				node = fallback
@@ -484,7 +484,7 @@ func (a *Actor) enterFallback(used *bool, reason string) (*Node, bool) {
 		return nil, false
 	}
 	*used = true
-	a.logger.Info("flow fallback", "call_id", a.key.ID, "flow_id", a.flow.ID,
+	a.logger.Info("flow fallback", "call_id", a.key.ID, "flow_id", a.flow.ID, "run_id", a.runID,
 		"reason", reason, "node", fallback.ID)
 	recordFlowFallbackMetric(a.call.Domain, a.flow, reason)
 	return fallback, true
@@ -545,7 +545,7 @@ func (a *Actor) hangupReliably(cause string) {
 			return
 		}
 	}
-	a.logger.Error("flow hangup failed", "call_id", a.key.ID, "flow_id", a.flow.ID,
+	a.logger.Error("flow hangup failed", "call_id", a.key.ID, "flow_id", a.flow.ID, "run_id", a.runID,
 		"leg_id", a.legID, "cause", cause, "attempts", hangupAttempts, "error", err)
 	metrics.Counter("ivr_flow_hangup_failed_total", map[string]string{"domain": a.call.Domain}).Add(1)
 	a.manager.forceCloseCall(a.key, a.legID, forceCloseReason)

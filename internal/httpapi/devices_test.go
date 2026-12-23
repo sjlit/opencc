@@ -160,7 +160,7 @@ func TestDeviceCRUD(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update status %d: %s", rec.Code, rec.Body.String())
 	}
-	stored := devices.devices[deviceKey("ssa.dialme.cn", "15626585645")]
+	stored := devices.devices[deviceKey("test.local", "15626585645")]
 	if stored.DisplayName != "pjsua A2" || stored.CallTimeout != 60 || stored.Password != "Pwd#15626585645" {
 		t.Fatalf("unexpected stored device: %+v", stored)
 	}
@@ -176,7 +176,7 @@ func TestDeviceCRUD(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status %d: %s", rec.Code, rec.Body.String())
 	}
-	if _, ok := devices.devices[deviceKey("ssa.dialme.cn", "15626585645")]; ok {
+	if _, ok := devices.devices[deviceKey("test.local", "15626585645")]; ok {
 		t.Fatal("device was not deleted")
 	}
 }

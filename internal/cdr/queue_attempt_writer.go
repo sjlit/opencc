@@ -2,14 +2,13 @@ package cdr
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjlit/opencc/internal/delivery"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
@@ -28,7 +27,7 @@ const (
 type QueueAttemptWriter struct {
 	repo   QueueAttemptRepository
 	logger *slog.Logger
-	spool  *spool.Disk
+	spool  *delivery.Spool[QueueAttemptRecord]
 
 	queue      chan QueueAttemptRecord
 	finalQueue chan QueueAttemptRecord
@@ -39,15 +38,7 @@ type QueueAttemptWriter struct {
 	started  atomic.Bool
 	closed   atomic.Bool
 
-	pending         atomic.Int64
-	enqueued        atomic.Uint64
-	written         atomic.Uint64
-	dropped         atomic.Uint64
-	failed          atomic.Uint64
-	enqueuedMetric  *atomic.Uint64
-	writtenMetric   *atomic.Uint64
-	droppedMetric   *atomic.Uint64
-	failedMetric    *atomic.Uint64
+	stats           *delivery.Stats
 	batchSize       int
 	flushInterval   time.Duration
 	writeTimeout    time.Duration
@@ -109,13 +100,13 @@ func NewQueueAttemptWriter(
 		maxPending:      opts.MaxPendingRecords,
 		maxFlushRecords: opts.MaxFlushRecords,
 	}
-	w.spool = spool.New(opts.SpoolDir, logger)
-	w.enqueuedMetric = metrics.Counter("cdr_queue_attempt_enqueued_total", nil)
-	w.writtenMetric = metrics.Counter("cdr_queue_attempt_written_total", nil)
-	w.droppedMetric = metrics.Counter("cdr_queue_attempt_dropped_total", nil)
-	w.failedMetric = metrics.Counter("cdr_queue_attempt_failed_total", nil)
-	metrics.GaugeFunc("cdr_queue_attempt_pending", nil, func() int64 {
-		return w.pending.Load()
+	w.spool = delivery.OpenSpool[QueueAttemptRecord](opts.SpoolDir, "queue_attempts", logger)
+	w.stats = delivery.NewStats(delivery.MetricNames{
+		Enqueued: "cdr_queue_attempt_enqueued_total",
+		Written:  "cdr_queue_attempt_written_total",
+		Dropped:  "cdr_queue_attempt_dropped_total",
+		Failed:   "cdr_queue_attempt_failed_total",
+		Pending:  "cdr_queue_attempt_pending",
 	})
 	return w
 }
@@ -130,17 +121,14 @@ func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
 		return
 	}
 	if record.Finished {
-		if w.spool != nil {
-			if err := w.spool.Put(record.ID, record); err != nil {
-				w.logger.Error("write queue attempt spool failed", "attempt_id", record.ID, "error", err)
-			}
+		if err := w.spool.Save(record.ID, record); err != nil {
+			w.logger.Error("write queue attempt spool failed", "attempt_id", record.ID, "error", err)
 		}
 		// Final queue attempts are never discarded. Apply backpressure to the
 		// ACD close path instead of losing the terminal result.
 		select {
 		case w.finalQueue <- record:
-			w.enqueued.Add(1)
-			w.enqueuedMetric.Add(1)
+			w.stats.AddEnqueued(1)
 			return
 		case <-w.stop:
 			return
@@ -148,11 +136,9 @@ func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
 	}
 	select {
 	case w.queue <- record:
-		w.enqueued.Add(1)
-		w.enqueuedMetric.Add(1)
+		w.stats.AddEnqueued(1)
 	default:
-		w.dropped.Add(1)
-		w.droppedMetric.Add(1)
+		w.stats.AddDropped(1)
 		w.logger.Error("cdr queue attempt queue full, record dropped",
 			"attempt_id", record.ID, "call_id", record.CallID, "finished", record.Finished)
 	}
@@ -168,40 +154,31 @@ func (w *QueueAttemptWriter) Start() {
 func (w *QueueAttemptWriter) run() {
 	defer close(w.done)
 	pending := make(map[string]QueueAttemptRecord)
-	if w.spool != nil {
-		for _, raw := range w.spool.Load() {
-			var record QueueAttemptRecord
-			if err := json.Unmarshal(raw, &record); err != nil {
-				w.logger.Warn("decode queue attempt spool record failed", "error", err)
-				continue
-			}
-			record.Finished = true
-			w.storePending(pending, record)
-		}
-	}
+	w.spool.Replay(func(record QueueAttemptRecord) error {
+		record.Finished = true
+		w.storePending(pending, record)
+		return nil
+	})
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
-	backoff := w.flushInterval
-	var lastAttempt time.Time
+	pacer := delivery.NewBackoff(w.flushInterval, maxCDRBackoff)
 	flush := func(force bool) bool {
 		if len(pending) == 0 {
 			return true
 		}
-		if !force && time.Since(lastAttempt) < backoff {
+		now := time.Now()
+		if !pacer.Allowed(force, now) {
 			return false
 		}
-		lastAttempt = time.Now()
+		pacer.Attempt(now)
 		if err := w.flush(pending); err != nil {
+			wait := pacer.Failure()
 			w.logger.Warn("cdr queue attempt flush failed",
-				"records", len(pending), "backoff", backoff, "error", err)
-			backoff *= 2
-			if backoff > maxCDRBackoff {
-				backoff = maxCDRBackoff
-			}
+				"records", len(pending), "backoff", wait, "error", err)
 			return false
 		}
-		backoff = w.flushInterval
+		pacer.Success()
 		return true
 	}
 
@@ -243,8 +220,7 @@ func (w *QueueAttemptWriter) storePending(
 	}
 	if !exists && len(pending) >= maxPending {
 		if !record.Finished {
-			w.dropped.Add(1)
-			w.droppedMetric.Add(1)
+			w.stats.AddDropped(1)
 			w.logger.Warn("cdr queue attempt pending full, record dropped",
 				"attempt_id", record.ID, "call_id", record.CallID)
 			return
@@ -259,15 +235,14 @@ func (w *QueueAttemptWriter) storePending(
 			break
 		}
 		if evicted {
-			w.dropped.Add(1)
-			w.droppedMetric.Add(1)
+			w.stats.AddDropped(1)
 		} else {
 			w.logger.Warn("cdr queue attempt pending exceeds limit with final records",
 				"attempt_id", record.ID, "call_id", record.CallID, "pending", len(pending))
 		}
 	}
 	pending[record.ID] = record
-	w.pending.Store(int64(len(pending)))
+	w.stats.SetPending(int64(len(pending)))
 }
 
 func (w *QueueAttemptWriter) drain(pending map[string]QueueAttemptRecord) {
@@ -294,7 +269,11 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 	if len(pending) == 0 {
 		return nil
 	}
-	defer w.pending.Store(int64(len(pending)))
+	started := time.Now()
+	defer func() {
+		metrics.ObserveDuration("cdr_flush_duration_seconds", map[string]string{"kind": "queue_attempts"}, time.Since(started))
+	}()
+	defer w.stats.SetPending(int64(len(pending)))
 	ctx, cancel := context.WithTimeout(context.Background(), w.writeTimeout)
 	defer cancel()
 
@@ -317,28 +296,25 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 		var firstErr error
 		for _, record := range records {
 			if recordErr := w.repo.UpsertQueueAttempt(ctx, record); recordErr != nil {
-				w.failed.Add(1)
-				w.failedMetric.Add(1)
+				w.stats.AddFailed(1)
 				if firstErr == nil {
 					firstErr = recordErr
 				}
 				continue
 			}
-			w.written.Add(1)
-			w.writtenMetric.Add(1)
+			w.stats.AddWritten(1)
 			delete(pending, record.ID)
 			if record.Finished {
-				w.spool.Remove(record.ID)
+				w.spool.Forget(record.ID)
 			}
 		}
 		return firstErr
 	}
-	w.written.Add(uint64(len(records)))
-	w.writtenMetric.Add(uint64(len(records)))
+	w.stats.AddWritten(uint64(len(records)))
 	for i, id := range ids {
 		delete(pending, id)
 		if records[i].Finished {
-			w.spool.Remove(id)
+			w.spool.Forget(id)
 		}
 	}
 	return nil

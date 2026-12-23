@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/logger"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/telephony/registry"
 	"github.com/sjlit/opencc/internal/telephony/types"
 )
@@ -53,6 +55,7 @@ type Manager struct {
 	nodeFault          func(node, reason string)
 	stateChanged       atomic.Pointer[func()]
 	devices            *registry.DeviceRegistry
+	eventHistograms    sync.Map
 
 	mu          sync.Mutex
 	calls       map[CallKey]*callState
@@ -138,6 +141,10 @@ func (m *Manager) Run(ctx context.Context, events <-chan *esl.Event) {
 			if !ok {
 				return
 			}
+			if event != nil && !event.ReceivedAt.IsZero() {
+				m.eventHistogram("esl_event_dispatch_delay_seconds", event.Node, event.Name()).
+					ObserveDuration(time.Since(event.ReceivedAt))
+			}
 			m.HandleEvent(event)
 		}
 	}
@@ -185,6 +192,16 @@ func (m *Manager) endOp() {
 	m.mu.Unlock()
 }
 
+func (m *Manager) eventHistogram(name, node, event string) *metrics.Histogram {
+	key := name + "\x00" + node + "\x00" + event
+	if cached, ok := m.eventHistograms.Load(key); ok {
+		return cached.(*metrics.Histogram)
+	}
+	h := metrics.HistogramSeries(name, map[string]string{"node": node, "event": event}, nil)
+	actual, _ := m.eventHistograms.LoadOrStore(key, h)
+	return actual.(*metrics.Histogram)
+}
+
 func (m *Manager) HandleEvent(event *esl.Event) {
 	if event == nil {
 		return
@@ -192,6 +209,11 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 	if !m.beginOp() {
 		return
 	}
+	started := time.Now()
+	handleHistogram := m.eventHistogram("esl_event_handle_duration_seconds", event.Node, event.Name())
+	defer func() {
+		handleHistogram.ObserveDuration(time.Since(started))
+	}()
 	defer m.endOp()
 	defer func() {
 		if value := recover(); value != nil {
@@ -261,7 +283,9 @@ func (m *Manager) applyEvent(event *esl.Event) func() {
 		call.setTimerCallback(func() { m.closeCall(key, "", false, false) })
 		m.calls[key] = call
 		call.startTimers(m)
-		m.logger.Info("call created", "call_id", key.ID, "node", key.Node, "event", event.Name())
+		m.logger.Info("call created",
+			"call_id", key.ID, "node", key.Node, "domain", call.domain,
+			"leg_id", event.UniqueID(), "event", event.Name())
 	}
 
 	keep := call.handle(event)
@@ -372,7 +396,9 @@ func (m *Manager) finishClose(key CallKey, info CallInfo) {
 			}()
 		}
 	}
-	m.logger.Debug("call removed", "call_id", key.ID, "node", key.Node, "legs", len(info.Legs))
+	m.logger.Debug("call removed",
+		"call_id", key.ID, "node", key.Node, "domain", info.Domain,
+		"legs", len(info.Legs), "reason", info.EndReason)
 }
 
 func (m *Manager) closeCall(key CallKey, reason string, skipHangup, forced bool) {
@@ -641,13 +667,13 @@ func (m *Manager) updateDeviceLocked(event *esl.Event, key CallKey) (fault strin
 		if errors.Is(err, ErrDeviceBusy) {
 			if _, managed := m.devices.UserByDevice(domain, deviceNumber); !managed {
 				m.logger.Debug("shared device already bound to another call",
-					"device_number", deviceNumber, "domain", domain, "call_id", key.ID, "error", err)
+					"device_number", logger.MaskNumber(deviceNumber), "domain", domain, "call_id", key.ID, "error", err)
 				return ""
 			}
 			fault = "device_bind_conflict"
 		}
 		m.logger.Warn("device binding rejected",
-			"device_number", deviceNumber, "domain", domain, "call_id", key.ID,
+			"device_number", logger.MaskNumber(deviceNumber), "domain", domain, "call_id", key.ID,
 			"node", key.Node, "leg_id", legID, "error", err)
 	}
 	return fault
@@ -739,20 +765,20 @@ func (m *Manager) handleRegistrationEventLocked(event *esl.Event, kind string) {
 	if deviceNumber == "" || !types.DeviceNumberPattern.MatchString(deviceNumber) {
 		m.logger.Debug("registration event without valid device number",
 			"event", event.Name(), "subclass", event.Subclass(), "node", event.Node,
-			"device_number", deviceNumber, "domain", domain)
+			"device_number", logger.MaskNumber(deviceNumber), "domain", domain)
 		return
 	}
 	if kind == "unregister" || kind == "expire" {
 		m.devices.ClearRegistration(domain, deviceNumber)
 		m.logger.Info("device unregistered", "node", event.Node, "domain", domain,
-			"device_number", deviceNumber, "event", kind)
+			"device_number", logger.MaskNumber(deviceNumber), "event", kind)
 		return
 	}
 	expires, hasExpires := registrationExpires(event)
 	if hasExpires && expires <= 0 {
 		m.devices.ClearRegistration(domain, deviceNumber)
 		m.logger.Info("device unregistered", "node", event.Node, "domain", domain,
-			"device_number", deviceNumber, "event", "expires=0")
+			"device_number", logger.MaskNumber(deviceNumber), "event", "expires=0")
 		return
 	}
 	registeredAt := event.Timestamp()
@@ -771,7 +797,7 @@ func (m *Manager) handleRegistrationEventLocked(event *esl.Event, kind string) {
 	}
 	m.devices.SetRegistration(domain, deviceNumber, reg)
 	m.logger.Info("device registered", "node", event.Node, "domain", domain,
-		"device_number", deviceNumber, "contact", reg.Contact, "expires", expires)
+		"device_number", logger.MaskNumber(deviceNumber), "contact", reg.Contact, "expires", expires)
 }
 
 func registrationDeviceNumber(event *esl.Event) string {

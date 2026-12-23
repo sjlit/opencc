@@ -21,7 +21,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 			LegID:        id,
 			State:        string(telephony.LegEnded),
 			Direction:    direction,
-			Domain:       "ssa.dialme.cn",
+			Domain:       "test.local",
 			DeviceNumber: extension,
 			LegRole:      role,
 			StartedAt:    start,
@@ -47,7 +47,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "inbound ivr to queue agent answered",
 			info: telephony.CallInfo{
-				CallID: "call-normal", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-normal", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
@@ -65,7 +65,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "agent does not answer",
 			info: telephony.CallInfo{
-				CallID: "call-no-answer", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-no-answer", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, HangupAt: &timeout, EndReason: "no_answer",
@@ -83,7 +83,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "queue timeout without agent",
 			info: telephony.CallInfo{
-				CallID: "call-queue-timeout", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-queue-timeout", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
@@ -100,7 +100,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "caller hangs up in ivr",
 			info: telephony.CallInfo{
-				CallID: "call-ivr-hangup", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-ivr-hangup", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
@@ -117,7 +117,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "agent transfer to second extension",
 			info: telephony.CallInfo{
-				CallID: "call-transfer", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-transfer", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
@@ -136,7 +136,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "caller abandons while waiting",
 			info: telephony.CallInfo{
-				CallID: "call-canceled", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-canceled", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
@@ -153,7 +153,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		{
 			name: "agent rejects the call",
 			info: telephony.CallInfo{
-				CallID: "call-agent-busy", Node: "fs1", Domain: "ssa.dialme.cn",
+				CallID: "call-agent-busy", Node: "fs1", Domain: "test.local",
 				State: telephony.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,

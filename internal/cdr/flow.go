@@ -2,7 +2,6 @@ package cdr
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -12,7 +11,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 
-	"github.com/sjlit/opencc/internal/spool"
+	"github.com/sjlit/opencc/internal/delivery"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 const (
@@ -53,7 +53,7 @@ type FlowWriterOptions struct {
 type FlowWriter struct {
 	repo   FlowRepository
 	logger *slog.Logger
-	spool  *spool.Disk
+	spool  *delivery.Spool[FlowRecord]
 
 	mu       sync.Mutex
 	inbox    []FlowRecord
@@ -80,7 +80,7 @@ func NewFlowWriter(repo FlowRepository, logger *slog.Logger, options ...FlowWrit
 		attempts: make(map[string]int),
 	}
 	if len(options) > 0 {
-		w.spool = spool.New(options[0].SpoolDir, logger)
+		w.spool = delivery.OpenSpool[FlowRecord](options[0].SpoolDir, "flow_steps", logger)
 	}
 	return w
 }
@@ -94,10 +94,8 @@ func (w *FlowWriter) Enqueue(record FlowRecord) {
 	}
 	// Flow node execution records are final facts; keep them in an unbounded
 	// in-memory inbox rather than dropping them when the write side is slow.
-	if w.spool != nil {
-		if err := w.spool.Put(flowRecordKey(record), record); err != nil {
-			w.logger.Error("write flow cdr spool failed", "call_id", record.CallID, "flow_node_id", record.FlowNodeID, "error", err)
-		}
+	if err := w.spool.Save(flowRecordKey(record), record); err != nil {
+		w.logger.Error("write flow cdr spool failed", "call_id", record.CallID, "flow_node_id", record.FlowNodeID, "error", err)
 	}
 	w.mu.Lock()
 	w.inbox = append(w.inbox, record)
@@ -118,16 +116,10 @@ func (w *FlowWriter) Start() {
 func (w *FlowWriter) run() {
 	defer close(w.done)
 	pending := make([]FlowRecord, 0, 64)
-	if w.spool != nil {
-		for _, raw := range w.spool.Load() {
-			var record FlowRecord
-			if err := json.Unmarshal(raw, &record); err != nil {
-				w.logger.Warn("decode flow cdr spool record failed", "error", err)
-				continue
-			}
-			pending = append(pending, record)
-		}
-	}
+	w.spool.Replay(func(record FlowRecord) error {
+		pending = append(pending, record)
+		return nil
+	})
 	ticker := time.NewTicker(flowFlushInterval)
 	defer ticker.Stop()
 	drainInbox := func() {
@@ -174,6 +166,13 @@ func (w *FlowWriter) run() {
 // one write fails. A failed record is rotated to the back so one poison row
 // cannot block every later flow CDR write; it is retried on the next tick.
 func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
+	if len(pending) == 0 {
+		return pending, true
+	}
+	started := time.Now()
+	defer func() {
+		metrics.ObserveDuration("cdr_flush_duration_seconds", map[string]string{"kind": "flow_steps"}, time.Since(started))
+	}()
 	total := len(pending)
 	for processed := 0; processed < total && len(pending) > 0; processed++ {
 		record := pending[0]
@@ -188,7 +187,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 					"error", err,
 				)
 				delete(w.attempts, flowRecordKey(record))
-				w.spool.Remove(flowRecordKey(record))
+				w.spool.Forget(flowRecordKey(record))
 				pending = pending[1:]
 				continue
 			}
@@ -214,7 +213,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 			return pending, false
 		}
 		delete(w.attempts, flowRecordKey(record))
-		w.spool.Remove(flowRecordKey(record))
+		w.spool.Forget(flowRecordKey(record))
 		pending = pending[1:]
 	}
 	return pending, true

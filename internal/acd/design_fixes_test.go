@@ -16,7 +16,7 @@ func TestFlowCancelIsNotCountedAsAbandoned(t *testing.T) {
 	handle, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-cancel-stat"},
 		CallerLegID: "caller-cancel-stat",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	})
@@ -25,10 +25,10 @@ func TestFlowCancelIsNotCountedAsAbandoned(t *testing.T) {
 	}
 	handle.Cancel(CancelByFlow)
 	waitFor(t, 2*time.Second, func() bool {
-		state, err := h.acd.QueueState(context.Background(), "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(context.Background(), "test.local", "support")
 		return err == nil && state.Stats.Canceled == 1
 	})
-	state, err := h.acd.QueueState(context.Background(), "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(context.Background(), "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestFlowCancelIsNotCountedAsAbandoned(t *testing.T) {
 
 func TestRequeueKeepsArrivalOrder(t *testing.T) {
 	s := newActorState(&manager{})
-	qs := s.queue(queueKey{Domain: "ssa.dialme.cn", Name: "support"})
+	qs := s.queue(queueKey{Domain: "test.local", Name: "support"})
 	older := &waiter{id: 1, seq: 1}
 	newer := &waiter{id: 2, seq: 2}
 	s.attach(older, qs)
@@ -71,7 +71,7 @@ func TestSharedAgentGoesToQueueWithOldestWaitingCaller(t *testing.T) {
 		h.reloadAll(t)
 	}
 	h.login(t, "1001")
-	if _, err := h.calls.Devices().AgentPause("ssa.dialme.cn", userIDFor("1001"), "test"); err != nil {
+	if _, err := h.calls.Devices().AgentPause("test.local", userIDFor("1001"), "test"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -82,18 +82,18 @@ func TestSharedAgentGoesToQueueWithOldestWaitingCaller(t *testing.T) {
 	for _, req := range []Request{
 		{
 			CallKey: telephony.CallKey{Node: "fs1", ID: "call-oldest"}, CallerLegID: "caller-oldest",
-			Domain: "ssa.dialme.cn", QueueName: "support", OnDone: func(error) {},
+			Domain: "test.local", QueueName: "support", OnDone: func(error) {},
 		},
 		{
 			CallKey: telephony.CallKey{Node: "fs1", ID: "call-newer"}, CallerLegID: "caller-newer",
-			Domain: "ssa.dialme.cn", QueueName: "sales", OnDone: func(error) {},
+			Domain: "test.local", QueueName: "sales", OnDone: func(error) {},
 		},
 	} {
 		if _, err := h.acd.Enqueue(h.ctx, req); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := h.calls.Devices().AgentResume("ssa.dialme.cn", userIDFor("1001")); err != nil {
+	if _, err := h.calls.Devices().AgentResume("test.local", userIDFor("1001")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 2*time.Second, func() bool { return h.bgapi() != "" })
@@ -114,7 +114,7 @@ func TestSharedAgentsGlobalFIFOAcrossQueues(t *testing.T) {
 	}
 	h.login(t, "1001", "1002")
 	for _, ext := range []string{"1001", "1002"} {
-		if _, err := h.calls.Devices().AgentPause("ssa.dialme.cn", userIDFor(ext), "test"); err != nil {
+		if _, err := h.calls.Devices().AgentPause("test.local", userIDFor(ext), "test"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +134,7 @@ func TestSharedAgentsGlobalFIFOAcrossQueues(t *testing.T) {
 		if _, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: c.id},
 			CallerLegID: "caller-" + c.id,
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   c.queue,
 			OnDone:      func(error) {},
 		}); err != nil {
@@ -142,14 +142,14 @@ func TestSharedAgentsGlobalFIFOAcrossQueues(t *testing.T) {
 		}
 	}
 	for _, ext := range []string{"1001", "1002"} {
-		if _, err := h.calls.Devices().AgentResume("ssa.dialme.cn", userIDFor(ext)); err != nil {
+		if _, err := h.calls.Devices().AgentResume("test.local", userIDFor(ext)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	assigned := func() map[string]bool {
 		out := make(map[string]bool)
 		for _, ext := range []string{"1001", "1002"} {
-			info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(ext))
+			info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor(ext))
 			if ok && info.Assignment != nil {
 				out[info.Assignment.CallID] = true
 			}
@@ -176,7 +176,7 @@ func TestBlockedOnDoneDoesNotStallActor(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-blocked-done"},
 		CallerLegID: "caller-blocked-done",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone: func(error) {
 			close(started)
@@ -192,7 +192,7 @@ func TestBlockedOnDoneDoesNotStallActor(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := h.acd.QueueState(context.Background(), "ssa.dialme.cn", "support")
+		_, err := h.acd.QueueState(context.Background(), "test.local", "support")
 		result <- err
 	}()
 	select {

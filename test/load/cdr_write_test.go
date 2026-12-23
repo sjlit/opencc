@@ -83,7 +83,7 @@ func TestP316CDRWrite(t *testing.T) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	startEpoch := time.Now().Unix()
+	startedAt := time.Now().Truncate(time.Second)
 	for i := 0; i < count; i++ {
 		<-ticker.C
 		callUUID := fmt.Sprintf("cdr-%08d", i)
@@ -97,34 +97,34 @@ func TestP316CDRWrite(t *testing.T) {
 				Callee:             "9999",
 				CallerDeviceNumber: "2000",
 				State:              "ended",
-				StartedEpoch:       startEpoch,
-				AnsweredEpoch:      startEpoch + 1,
-				HangupEpoch:        startEpoch + 10,
+				StartedAt:          startedAt,
+				AnsweredAt:         startedAt.Add(time.Second),
+				HangupAt:           startedAt.Add(10 * time.Second),
 				BillSeconds:        9,
 			},
 			Legs: []cdr.LegRecord{
 				{
-					Node:          node,
-					CallID:        callUUID,
-					LegID:         callUUID + "-a",
-					Domain:        domain,
-					Direction:     "inbound",
-					State:         "ended",
-					StartedEpoch:  startEpoch,
-					AnsweredEpoch: startEpoch + 1,
-					HangupEpoch:   startEpoch + 10,
+					Node:       node,
+					CallID:     callUUID,
+					LegID:      callUUID + "-a",
+					Domain:     domain,
+					Direction:  "inbound",
+					State:      "ended",
+					StartedAt:  startedAt,
+					AnsweredAt: startedAt.Add(time.Second),
+					HangupAt:   startedAt.Add(10 * time.Second),
 				},
 				{
-					Node:          node,
-					CallID:        callUUID,
-					LegID:         callUUID + "-b",
-					Domain:        domain,
-					DeviceNumber:  "2000",
-					Direction:     "outbound",
-					State:         "ended",
-					StartedEpoch:  startEpoch,
-					AnsweredEpoch: startEpoch + 1,
-					HangupEpoch:   startEpoch + 10,
+					Node:         node,
+					CallID:       callUUID,
+					LegID:        callUUID + "-b",
+					Domain:       domain,
+					DeviceNumber: "2000",
+					Direction:    "outbound",
+					State:        "ended",
+					StartedAt:    startedAt,
+					AnsweredAt:   startedAt.Add(time.Second),
+					HangupAt:     startedAt.Add(10 * time.Second),
 				},
 			},
 		})

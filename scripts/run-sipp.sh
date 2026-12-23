@@ -9,7 +9,7 @@
 #   SIPP_TARGET         FreeSWITCH SIP address (default: 192.168.9.199:5060)
 #   SIPP_LOCAL_IP       local source address (default: 192.168.6.76)
 #   SIPP_LOCAL_PORT     local SIP port (default: 5070)
-#   SIPP_USER           SIP account / auth username (default: 15626585645)
+#   SIPP_USER           SIP account / auth username (default: 1001)
 #   SIPP_CALLS          total calls (default: 50)
 #   SIPP_CONCURRENCY    max concurrent calls (default: 50)
 #   SIPP_RATE           calls per second (default: 10)
@@ -23,7 +23,7 @@ SIPP_BIN="${SIPP_BIN:-sipp}"
 SIPP_TARGET="${SIPP_TARGET:-192.168.9.199:5060}"
 SIPP_LOCAL_IP="${SIPP_LOCAL_IP:-192.168.6.76}"
 SIPP_LOCAL_PORT="${SIPP_LOCAL_PORT:-5070}"
-SIPP_USER="${SIPP_USER:-15626585645}"
+SIPP_USER="${SIPP_USER:-1001}"
 SIPP_CALLS="${SIPP_CALLS:-50}"
 SIPP_CONCURRENCY="${SIPP_CONCURRENCY:-50}"
 SIPP_RATE="${SIPP_RATE:-10}"

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/logger"
 )
 
 // Device returns the current state of one device. An unknown or idle device
@@ -99,7 +100,7 @@ func (s *Service) AnswerDevice(ctx context.Context, domain, number string) (Devi
 			return fmt.Errorf("answer: %w", err)
 		}
 		s.logger.Info("answer requested",
-			"device_number", binding.DeviceNumber,
+			"device_number", logger.MaskNumber(binding.DeviceNumber),
 			"domain", binding.Domain,
 			"call_id", binding.CallKey.ID,
 			"node", binding.CallKey.Node,
@@ -126,7 +127,7 @@ func (s *Service) HangupDevice(ctx context.Context, domain, number, cause string
 			return err
 		}
 		s.logger.Info("device hangup requested",
-			"device_number", binding.DeviceNumber,
+			"device_number", logger.MaskNumber(binding.DeviceNumber),
 			"domain", binding.Domain,
 			"call_id", binding.CallKey.ID,
 			"node", binding.CallKey.Node,

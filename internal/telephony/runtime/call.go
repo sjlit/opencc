@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 type leg struct {
@@ -52,6 +53,7 @@ type callState struct {
 	createdAt   time.Time
 	startedAt   time.Time
 	answeredAt  time.Time
+	bridgedAt   time.Time
 	hangupAt    time.Time
 	hangupCause string
 
@@ -246,6 +248,10 @@ func (c *callState) handle(event *esl.Event) bool {
 		}
 		if paired {
 			c.setBridge(a, b)
+			if c.bridgedAt.IsZero() {
+				c.bridgedAt = event.Timestamp()
+				observeSetupDuration("bridge", c.domain, c.direction, c.answeredAt, c.bridgedAt)
+			}
 		}
 	case "CHANNEL_UNBRIDGE":
 		a, b, paired := bridgePair(event)
@@ -625,7 +631,29 @@ func (c *callState) updateMeta(event *esl.Event) {
 func (c *callState) markAnswered(at time.Time) {
 	if c.answeredAt.IsZero() {
 		c.answeredAt = at
+		observeSetupDuration("answer", c.domain, c.direction, c.startedAt, at)
 	}
+}
+
+func observeSetupDuration(stage, domain, direction string, started, ended time.Time) {
+	if started.IsZero() || ended.IsZero() {
+		return
+	}
+	elapsed := ended.Sub(started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if domain == "" {
+		domain = "unknown"
+	}
+	if direction == "" {
+		direction = "unknown"
+	}
+	metrics.ObserveDuration("call_setup_duration_seconds", map[string]string{
+		"stage":     stage,
+		"domain":    domain,
+		"direction": direction,
+	}, elapsed)
 }
 
 func (c *callState) markHangup(at time.Time, cause string) {

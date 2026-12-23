@@ -257,6 +257,9 @@ func (w *RollupWorker) runOnce(ctx context.Context) {
 		return
 	}
 	started := time.Now()
+	defer func() {
+		metrics.ObserveDuration("report_rollup_duration_seconds", nil, time.Since(started))
+	}()
 	now := timebase.Now()
 	closedBoundary := timebase.StartOfHour(now)
 

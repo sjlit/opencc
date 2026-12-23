@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,5 +84,22 @@ func TestCloseHangsUpCallsBeforeNodes(t *testing.T) {
 	a.close()
 	if !connected.Load() {
 		t.Fatal("force hangup ran after the ESL nodes were closed")
+	}
+}
+
+func TestValidateSpoolDirs(t *testing.T) {
+	if err := validateSpoolDirs(""); err != nil {
+		t.Fatalf("empty spool dir should be disabled: %v", err)
+	}
+	base := t.TempDir()
+	if err := validateSpoolDirs(base); err != nil {
+		t.Fatalf("valid spool dir rejected: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSpoolDirs(file); err == nil {
+		t.Fatal("expected invalid spool dir to fail startup validation")
 	}
 }

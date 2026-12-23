@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -125,5 +126,38 @@ func TestFlowWriterDropsPermanentDataError(t *testing.T) {
 	defer repo.mutex.Unlock()
 	if len(repo.records) != 1 || repo.records[0].FlowNodeID != "good" {
 		t.Fatalf("records = %+v", repo.records)
+	}
+}
+
+func TestFlowWriterReplaysSpoolAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	first := NewFlowWriter(&fakeFlowRepo{}, logger, FlowWriterOptions{SpoolDir: dir})
+	record := FlowRecord{
+		CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu",
+		ExecID: "exec-1", Node: "fs1", StartedAt: time.Now(),
+	}
+	first.Enqueue(record)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("spool entries = %d err=%v, want 1", len(entries), err)
+	}
+
+	repo := &fakeFlowRepo{}
+	second := NewFlowWriter(repo, logger, FlowWriterOptions{SpoolDir: dir})
+	second.Start()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := second.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repo.mutex.Lock()
+	if len(repo.records) != 1 || repo.records[0].ExecID != "exec-1" {
+		t.Fatalf("replayed records = %+v", repo.records)
+	}
+	repo.mutex.Unlock()
+	entries, err = os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("spool entries after commit = %d err=%v, want 0", len(entries), err)
 	}
 }

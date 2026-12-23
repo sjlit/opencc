@@ -228,8 +228,8 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 
 func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 	trunks := newFakeTrunkStore()
-	trunks.trunks["ssa.dialme.cn/peer-a"] = store.Trunk{
-		Domain: "ssa.dialme.cn", Name: "peer-a", TrunkMode: store.TrunkModePeer,
+	trunks.trunks["test.local/peer-a"] = store.Trunk{
+		Domain: "test.local", Name: "peer-a", TrunkMode: store.TrunkModePeer,
 		GatewayName: "cc_peer-a", Proxy: "192.0.2.10:5060", Enabled: true, Revision: 1,
 	}
 	routes := newFakeOutboundRouteStore()

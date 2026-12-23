@@ -2,14 +2,14 @@ package ivr
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/sjlit/opencc/internal/delivery"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
@@ -27,7 +27,7 @@ var (
 type runWriter struct {
 	store  FlowRunStore
 	logger *slog.Logger
-	spool  *spool.Disk
+	spool  *delivery.Spool[FlowRun]
 
 	mutex   sync.Mutex
 	runs    map[string]*FlowRun
@@ -51,7 +51,7 @@ func newRunWriter(store FlowRunStore, logger *slog.Logger, spoolDir ...string) *
 		done:   make(chan struct{}),
 	}
 	if len(spoolDir) > 0 {
-		w.spool = spool.New(spoolDir[0], logger)
+		w.spool = delivery.OpenSpool[FlowRun](spoolDir[0], "flow_runs", logger)
 	}
 	return w
 }
@@ -62,7 +62,7 @@ func (r *runWriter) enqueueRun(run *FlowRun) {
 	}
 	copied := cloneRun(run)
 	if copied.Status.IsTerminal() {
-		if err := r.spool.Put("run:"+copied.ID, copied); err != nil {
+		if err := r.spool.Save("run:"+copied.ID, *copied); err != nil {
 			r.logger.Error("flow run summary spool failed", "run_id", copied.ID, "error", err)
 		}
 	}
@@ -111,27 +111,24 @@ func (r *runWriter) updatePendingLocked() {
 
 func (r *runWriter) run() {
 	defer close(r.done)
-	if raw := r.spool.Load(); len(raw) > 0 {
-		loaded := make(map[string]*FlowRun, len(raw))
-		for _, data := range raw {
-			var run FlowRun
-			if err := json.Unmarshal(data, &run); err != nil || run.ID == "" {
-				r.logger.Warn("decode flow run spool record failed", "error", err)
-				continue
-			}
-			loaded[run.ID] = cloneRun(&run)
+	var loaded []*FlowRun
+	r.spool.Replay(func(run FlowRun) error {
+		if run.ID == "" {
+			return fmt.Errorf("spooled flow run has no id")
 		}
-		if len(loaded) > 0 {
-			r.mutex.Lock()
-			for id, run := range loaded {
-				if _, exists := r.runs[id]; !exists {
-					r.runs[id] = run
-				}
+		loaded = append(loaded, cloneRun(&run))
+		return nil
+	})
+	if len(loaded) > 0 {
+		r.mutex.Lock()
+		for _, run := range loaded {
+			if _, exists := r.runs[run.ID]; !exists {
+				r.runs[run.ID] = run
 			}
-			r.updatePendingLocked()
-			r.mutex.Unlock()
-			r.signal()
 		}
+		r.updatePendingLocked()
+		r.mutex.Unlock()
+		r.signal()
 	}
 	backoff := runRetryInitialBackoff
 	for {
@@ -213,6 +210,7 @@ func runRetryContext(deadline time.Time) (context.Context, context.CancelFunc) {
 // succeeded. When deadline is non-zero every store call is bounded by the
 // time left.
 func (r *runWriter) flushOnce(deadline time.Time) bool {
+	startedFlush := time.Now()
 	r.mutex.Lock()
 	runs := make(map[string]*FlowRun, len(r.runs))
 	for id, run := range r.runs {
@@ -220,6 +218,11 @@ func (r *runWriter) flushOnce(deadline time.Time) bool {
 	}
 	r.mutex.Unlock()
 
+	if len(runs) > 0 {
+		defer func() {
+			metrics.ObserveDuration("cdr_flush_duration_seconds", map[string]string{"kind": "flow_runs"}, time.Since(startedFlush))
+		}()
+	}
 	ok := true
 	for id, run := range runs {
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
@@ -235,7 +238,7 @@ func (r *runWriter) flushOnce(deadline time.Time) bool {
 			continue
 		}
 		if run.Status.IsTerminal() {
-			r.spool.Remove("run:" + id)
+			r.spool.Forget("run:" + id)
 		}
 		r.mutex.Lock()
 		if pending := r.runs[id]; pending != nil && sameRunState(pending, run) {

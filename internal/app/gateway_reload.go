@@ -345,6 +345,10 @@ func (r *GatewayReloader) reconcile(
 	gen uint64,
 	desired map[gatewayKey]store.Trunk,
 ) (bool, error) {
+	started := time.Now()
+	defer func() {
+		metrics.ObserveDuration("gateway_reload_duration_seconds", nil, time.Since(started))
+	}()
 	stats := r.nodes.Stats()
 	if len(stats) == 0 {
 		return false, errors.New("no configured FreeSWITCH node available for gateway reconcile")

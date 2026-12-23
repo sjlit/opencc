@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/logger"
 	"github.com/sjlit/opencc/internal/metrics"
 )
 
@@ -22,6 +23,7 @@ func (s *Server) requestIDMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-ID", id)
 		r.Header.Set("X-Request-ID", id)
 		ctx := withRequestID(r.Context(), id)
+		ctx = logger.WithFields(ctx, "request_id", id)
 		// Attach a mutable principal holder so outer logging/audit middleware
 		// can see the identity filled in by auth or the login handler.
 		if _, ok := auth.PrincipalFromContext(ctx); !ok {
@@ -44,21 +46,23 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 		if route == "" {
 			route = "unmatched"
 		}
+		elapsed := time.Since(start)
 		metrics.Counter("http_requests_total", map[string]string{
 			"method": r.Method,
 			"route":  route,
 			"status": strconv.Itoa(status),
 		}).Add(1)
+		s.requestDurationHistogram(r.Method, route, strconv.Itoa(status)).ObserveDuration(elapsed)
 		principal, _ := auth.PrincipalFromContext(r.Context())
-		logAt := s.logger.Info
+		log := logger.From(r.Context(), s.logger)
+		logAt := log.Info
 		switch route {
 		case "GET /metrics", "GET /healthz", "GET /readyz":
 			// Probes and Prometheus scrapes are periodic; keep them out of the
 			// normal access log unless debug logging is enabled.
-			logAt = s.logger.Debug
+			logAt = log.Debug
 		}
 		logAt("http request",
-			"request_id", requestID(r.Context()),
 			"user_id", principal.UserID,
 			"username", principal.Username,
 			"domain", principal.Domain,
@@ -66,18 +70,31 @@ func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
 			"path", r.URL.Path,
 			"status", status,
 			"bytes", sw.bytes,
-			"duration", time.Since(start),
+			"duration", elapsed,
 			"remote", r.RemoteAddr,
 		)
 	})
+}
+
+func (s *Server) requestDurationHistogram(method, route, status string) *metrics.Histogram {
+	key := method + "\x00" + route + "\x00" + status
+	if cached, ok := s.durationHistograms.Load(key); ok {
+		return cached.(*metrics.Histogram)
+	}
+	h := metrics.HistogramSeries("http_request_duration_seconds", map[string]string{
+		"method": method,
+		"route":  route,
+		"status": status,
+	}, nil)
+	actual, _ := s.durationHistograms.LoadOrStore(key, h)
+	return actual.(*metrics.Histogram)
 }
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if value := recover(); value != nil {
-				s.logger.Error("http panic",
-					"request_id", requestID(r.Context()),
+				logger.From(r.Context(), s.logger).Error("http panic",
 					"method", r.Method,
 					"path", r.URL.Path,
 					"panic", value,

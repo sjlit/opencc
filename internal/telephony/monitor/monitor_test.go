@@ -59,10 +59,10 @@ func newMonitorHarness(t *testing.T) *monitorHarness {
 		nodes.Close()
 		server.Close()
 	})
-	h.calls = NewManager(h.ctx, testLogger(), ManagerOptions{DefaultDomain: "ssa.dialme.cn"})
+	h.calls = NewManager(h.ctx, testLogger(), ManagerOptions{DefaultDomain: "test.local"})
 	t.Cleanup(h.calls.Close)
 	h.monitors = NewMonitorManager(h.calls, nodes,
-		NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}), testLogger())
+		NewDomainRouter("test.local", nil, []string{"fs1"}), testLogger())
 	h.calls.SetEventSink(h.monitors)
 	return h
 }
@@ -86,7 +86,7 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 
 	a := eventOnNode("CHANNEL_CREATE", callerLeg, callID, "fs1")
 	a.Set("variable_cc_call_id", callID)
-	a.Set("variable_cc_domain", "ssa.dialme.cn")
+	a.Set("variable_cc_domain", "test.local")
 	a.Set("variable_cc_device_number", "2000")
 	a.Set("variable_cc_leg_role", "caller")
 	a.Set("variable_cc_primary", "true")
@@ -97,7 +97,7 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 
 	b := eventOnNode("CHANNEL_CREATE", agentLeg, callID, "fs1")
 	b.Set("variable_cc_call_id", callID)
-	b.Set("variable_cc_domain", "ssa.dialme.cn")
+	b.Set("variable_cc_domain", "test.local")
 	b.Set("variable_cc_device_number", agent)
 	b.Set("variable_cc_leg_role", "agent")
 	b.Set("Call-Direction", "outbound")
@@ -107,7 +107,7 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 
 	answer := eventOnNode("CHANNEL_ANSWER", agentLeg, callID, "fs1")
 	answer.Set("variable_cc_call_id", callID)
-	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_domain", "test.local")
 	answer.Set("variable_cc_device_number", agent)
 	answer.Set("variable_cc_leg_role", "agent")
 	h.calls.HandleEvent(answer)
@@ -115,7 +115,7 @@ func (h *monitorHarness) createBridgedCall(t *testing.T, callID, agent string) {
 	bridge := bridgeEvent(callerLeg, callID, callerLeg, agentLeg)
 	bridge.Node = "fs1"
 	bridge.Set("variable_cc_call_id", callID)
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 
 	waitFor(t, time.Second, func() bool {
@@ -128,7 +128,7 @@ func (h *monitorHarness) createUnbridgedCall(t *testing.T, callID string) {
 	t.Helper()
 	e := eventOnNode("CHANNEL_CREATE", "leg-"+callID, callID, "fs1")
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_primary", "true")
 	h.calls.HandleEvent(e)
 	waitFor(t, time.Second, func() bool {
@@ -163,7 +163,7 @@ func (h *monitorHarness) activateMonitor(t *testing.T, state MonitorState) {
 
 func testMonitorRequest(agent string) MonitorRequest {
 	return MonitorRequest{
-		Domain:                 "ssa.dialme.cn",
+		Domain:                 "test.local",
 		SupervisorDeviceNumber: "1001",
 		TargetDeviceNumber:     agent,
 		Mode:                   MonitorWhisper,
@@ -199,7 +199,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 		"eavesdrop_bridge_bleg=true",
 		"eavesdrop_whisper_aleg=false",
 		"eavesdrop_whisper_bleg=true",
-		"}user/1001@ssa.dialme.cn &eavesdrop(leg-target-call-agent)",
+		"}user/1001@test.local &eavesdrop(leg-target-call-agent)",
 	} {
 		if !strings.Contains(command, want) {
 			t.Fatalf("command missing %q:\n%s", want, command)
@@ -207,7 +207,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 	}
 
 	h.activateMonitor(t, state)
-	current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+	current, err := h.monitors.Get(h.ctx, "test.local", state.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 		t.Fatalf("unexpected active state: %+v", current)
 	}
 
-	updated, err := h.monitors.SetMode(h.ctx, "ssa.dialme.cn", state.ID, MonitorBarge, "")
+	updated, err := h.monitors.SetMode(h.ctx, "test.local", state.ID, MonitorBarge, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 		t.Fatalf("unexpected api commands: %v", cmds)
 	}
 
-	if err := h.monitors.Stop(h.ctx, "ssa.dialme.cn", state.ID); err != nil {
+	if err := h.monitors.Stop(h.ctx, "test.local", state.ID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
@@ -238,7 +238,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 		}
 		return false
 	})
-	current, _ = h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+	current, _ = h.monitors.Get(h.ctx, "test.local", state.ID)
 	if current.State != monitorStateEnding {
 		t.Fatalf("state after stop = %q", current.State)
 	}
@@ -247,7 +247,7 @@ func TestMonitorOriginateWhisperTarget(t *testing.T) {
 	hangup.Set("Hangup-Cause", "NORMAL_CLEARING")
 	h.calls.HandleEvent(hangup)
 	waitFor(t, time.Second, func() bool {
-		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		current, err := h.monitors.Get(h.ctx, "test.local", state.ID)
 		return err == nil && current.State == monitorStateEnded && current.EndReason == "stopped"
 	})
 }
@@ -295,7 +295,7 @@ func TestMonitorTargetHangupStopsSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.activateMonitor(t, state)
-	current, _ := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+	current, _ := h.monitors.Get(h.ctx, "test.local", state.ID)
 
 	hangup := eventOnNode("CHANNEL_HANGUP_COMPLETE", "leg-target-call-agent", "target-call", "fs1")
 	hangup.Set("Hangup-Cause", "NORMAL_CLEARING")
@@ -309,7 +309,7 @@ func TestMonitorTargetHangupStopsSupervisor(t *testing.T) {
 		return false
 	})
 	waitFor(t, time.Second, func() bool {
-		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		current, err := h.monitors.Get(h.ctx, "test.local", state.ID)
 		return err == nil && current.State == monitorStateEnding && current.EndReason == "target_ended"
 	})
 }
@@ -367,7 +367,7 @@ func TestMonitorRejectsInvalidTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.activateMonitor(t, state)
-		_, err = h.monitors.SetMode(h.ctx, "ssa.dialme.cn", state.ID, MonitorBarge, "")
+		_, err = h.monitors.SetMode(h.ctx, "test.local", state.ID, MonitorBarge, "")
 		if !errors.Is(err, ErrMonitorDTMFDisabled) {
 			t.Fatalf("err = %v", err)
 		}
@@ -380,13 +380,13 @@ func TestMonitorSupervisorBusy(t *testing.T) {
 
 	busy := eventOnNode("CHANNEL_CREATE", "leg-supervisor", "supervisor-call", "fs1")
 	busy.Set("variable_cc_call_id", "supervisor-call")
-	busy.Set("variable_cc_domain", "ssa.dialme.cn")
+	busy.Set("variable_cc_domain", "test.local")
 	busy.Set("variable_cc_device_number", "1001")
 	busy.Set("variable_cc_leg_role", "callee")
 	busy.Set("Call-Direction", "outbound")
 	h.calls.HandleEvent(busy)
 	waitFor(t, time.Second, func() bool {
-		binding, ok := h.calls.DeviceBinding("ssa.dialme.cn", "1001")
+		binding, ok := h.calls.DeviceBinding("test.local", "1001")
 		return ok && binding.CallKey.ID == "supervisor-call"
 	})
 
@@ -398,8 +398,8 @@ func TestMonitorSupervisorBusy(t *testing.T) {
 func TestMonitorCrossNodeRejected(t *testing.T) {
 	h := newMonitorHarness(t)
 	h.createBridgedCall(t, "target-call", "1002")
-	h.monitors.domains = NewDomainRouter("ssa.dialme.cn", []DomainRoute{
-		{Name: "ssa.dialme.cn", Nodes: []string{"fs2"}},
+	h.monitors.domains = NewDomainRouter("test.local", []DomainRoute{
+		{Name: "test.local", Nodes: []string{"fs2"}},
 	}, []string{"fs1", "fs2"})
 
 	if _, err := h.monitors.Start(h.ctx, testMonitorRequest("1002")); !errors.Is(err, ErrMonitorCrossNode) {
@@ -415,7 +415,7 @@ func TestMonitorStarDTMFEndsNormally(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.activateMonitor(t, state)
-	current, _ := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+	current, _ := h.monitors.Get(h.ctx, "test.local", state.ID)
 
 	dtmf := esl.NewEvent()
 	dtmf.Node = "fs1"
@@ -425,7 +425,7 @@ func TestMonitorStarDTMFEndsNormally(t *testing.T) {
 	h.calls.HandleEvent(dtmf)
 
 	waitFor(t, time.Second, func() bool {
-		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		current, err := h.monitors.Get(h.ctx, "test.local", state.ID)
 		return err == nil && current.State == monitorStateEnding && current.EndReason == "supervisor_ended"
 	})
 
@@ -433,7 +433,7 @@ func TestMonitorStarDTMFEndsNormally(t *testing.T) {
 	hangup.Set("Hangup-Cause", "NORMAL_CLEARING")
 	h.calls.HandleEvent(hangup)
 	waitFor(t, time.Second, func() bool {
-		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		current, err := h.monitors.Get(h.ctx, "test.local", state.ID)
 		return err == nil && current.State == monitorStateEnded && current.EndReason == "supervisor_ended"
 	})
 }
@@ -444,7 +444,7 @@ func TestMonitorSupervisorRegisteredOnAnotherRegistrar(t *testing.T) {
 	// With an external registrar the registration source is not a FreeSWITCH
 	// node. Monitoring only requires the supervisor leg to be created on the
 	// target's node, which checkNode already enforces.
-	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", Registration{Registrar: "kamailio-1"})
+	h.calls.Devices().SetRegistration("test.local", "1001", Registration{Registrar: "kamailio-1"})
 
 	state, err := h.monitors.Start(h.ctx, testMonitorRequest("1002"))
 	if err != nil {
@@ -463,7 +463,7 @@ func TestMonitorPeerUnbridgeStopsSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.activateMonitor(t, state)
-	current, _ := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+	current, _ := h.monitors.Get(h.ctx, "test.local", state.ID)
 
 	unbridge := eventOnNode("CHANNEL_UNBRIDGE", "leg-target-call-caller", "target-call", "fs1")
 	unbridge.Set("variable_cc_call_id", "target-call")
@@ -477,7 +477,7 @@ func TestMonitorPeerUnbridgeStopsSupervisor(t *testing.T) {
 		return false
 	})
 	waitFor(t, time.Second, func() bool {
-		current, err := h.monitors.Get(h.ctx, "ssa.dialme.cn", state.ID)
+		current, err := h.monitors.Get(h.ctx, "test.local", state.ID)
 		return err == nil && current.State == monitorStateEnding && current.EndReason == "target_unbridged"
 	})
 }
@@ -492,7 +492,7 @@ func TestMonitorCloseFinalizesAndHangsUp(t *testing.T) {
 
 	h.monitors.Close()
 
-	got, err := h.monitors.Get(context.Background(), "ssa.dialme.cn", state.ID)
+	got, err := h.monitors.Get(context.Background(), "test.local", state.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestMonitorCloseFinalizesAndHangsUp(t *testing.T) {
 	if !found {
 		t.Fatalf("supervisor was not hung up: %v", h.apiCommands())
 	}
-	if h.calls.IsDeviceBusy("ssa.dialme.cn", "1001") {
+	if h.calls.IsDeviceBusy("test.local", "1001") {
 		t.Fatal("supervisor reservation was not released")
 	}
 }

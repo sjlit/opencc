@@ -31,7 +31,7 @@ func newFakeMonitorService() *fakeMonitorService {
 	return &fakeMonitorService{
 		state: telephony.MonitorState{
 			ID:                     "monitor-1",
-			Domain:                 "ssa.dialme.cn",
+			Domain:                 "test.local",
 			Node:                   "fs1",
 			SupervisorDeviceNumber: "1001",
 			TargetCallID:           "call-1",
@@ -109,8 +109,8 @@ func monitorTestRequest(method, path, body string) *http.Request {
 
 func TestMonitorCreateAPI(t *testing.T) {
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-		Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
+	devices.devices[deviceKey("test.local", "1001")] = store.Device{
+		Domain: "test.local", Number: "1001", Enabled: true,
 	}
 	monitors := newFakeMonitorService()
 	server := newMonitorTestServer(devices, monitors)
@@ -126,7 +126,7 @@ func TestMonitorCreateAPI(t *testing.T) {
 		t.Fatalf("body = %s", recorder.Body.String())
 	}
 	req := monitors.startReq
-	if req.Domain != "ssa.dialme.cn" || req.SupervisorDeviceNumber != "1001" || req.TargetDeviceNumber != "1002" {
+	if req.Domain != "test.local" || req.SupervisorDeviceNumber != "1001" || req.TargetDeviceNumber != "1002" {
 		t.Fatalf("unexpected request: %+v", req)
 	}
 	if req.Mode != telephony.MonitorWhisper || req.WhisperTo != telephony.WhisperTarget("target") {
@@ -139,8 +139,8 @@ func TestMonitorCreateAPI(t *testing.T) {
 
 func TestMonitorCreateRejectsInvalidInput(t *testing.T) {
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-		Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
+	devices.devices[deviceKey("test.local", "1001")] = store.Device{
+		Domain: "test.local", Number: "1001", Enabled: true,
 	}
 	monitors := newFakeMonitorService()
 	server := newMonitorTestServer(devices, monitors)
@@ -177,8 +177,8 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 
 	t.Run("disabled", func(t *testing.T) {
 		devices := newFakeDeviceStore()
-		devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-			Domain: "ssa.dialme.cn", Number: "1001", Enabled: false,
+		devices.devices[deviceKey("test.local", "1001")] = store.Device{
+			Domain: "test.local", Number: "1001", Enabled: false,
 		}
 		server := newMonitorTestServer(devices, newFakeMonitorService())
 		recorder := httptest.NewRecorder()
@@ -192,8 +192,8 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 
 	t.Run("busy", func(t *testing.T) {
 		devices := newFakeDeviceStore()
-		devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-			Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
+		devices.devices[deviceKey("test.local", "1001")] = store.Device{
+			Domain: "test.local", Number: "1001", Enabled: true,
 		}
 		monitors := newFakeMonitorService()
 		monitors.err = telephony.ErrMonitorSupervisorBusy
@@ -255,8 +255,8 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 
 func TestMonitorErrorMapping(t *testing.T) {
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey("ssa.dialme.cn", "1001")] = store.Device{
-		Domain: "ssa.dialme.cn", Number: "1001", Enabled: true,
+	devices.devices[deviceKey("test.local", "1001")] = store.Device{
+		Domain: "test.local", Number: "1001", Enabled: true,
 	}
 	for _, tc := range []struct {
 		err    error

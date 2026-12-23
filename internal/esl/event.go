@@ -17,7 +17,10 @@ const (
 type Event struct {
 	Node        string
 	ContentType string
-	values      map[string]string
+	// ReceivedAt is the local receive time set by the reader. It is used for
+	// dispatch-delay metrics and is zero for synthetic events in tests.
+	ReceivedAt time.Time
+	values     map[string]string
 }
 
 func newEvent(contentType string) *Event {

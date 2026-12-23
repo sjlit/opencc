@@ -1,14 +1,17 @@
 package esl_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
+	"github.com/sjlit/opencc/internal/metrics"
 )
 
 func testLogger() *slog.Logger {
@@ -198,5 +201,20 @@ func TestClientExecuteAndHangup(t *testing.T) {
 	}
 	if err := client.Hangup(ctx, "uuid-1", "NORMAL_CLEARING"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClientCommandDurationMetricRecordsError(t *testing.T) {
+	client := esl.NewClient(esl.Options{Name: "esl-metric-test-node"})
+	if _, err := client.API(context.Background(), "show channels"); err == nil {
+		t.Fatal("expected unstarted client API to fail")
+	}
+	var buf bytes.Buffer
+	if err := metrics.WritePrometheus(&buf); err != nil {
+		t.Fatal(err)
+	}
+	want := `esl_command_duration_seconds_count{command="api:show",node="esl-metric-test-node",result="error"} 1`
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("missing %q in metrics:\n%s", want, buf.String())
 	}
 }

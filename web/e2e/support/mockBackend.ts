@@ -39,7 +39,7 @@ const nowISO = () => new Date().toISOString()
 
 export const adminUser: MockUser = {
   id: 1,
-  domain: 'ssa.dialme.cn',
+  domain: 'test.local',
   username: 'admin',
   display_name: '管理员',
   role: 'admin',
@@ -52,7 +52,7 @@ export const adminUser: MockUser = {
 
 export const supervisorUser: MockUser = {
   id: 2,
-  domain: 'ssa.dialme.cn',
+  domain: 'test.local',
   username: 'supervisor',
   display_name: '值班主管',
   role: 'supervisor',
@@ -64,7 +64,7 @@ export const supervisorUser: MockUser = {
 
 export const agentUser: MockUser = {
   id: 3,
-  domain: 'ssa.dialme.cn',
+  domain: 'test.local',
   username: 'agent1',
   display_name: '客服小王',
   role: 'agent',
@@ -83,7 +83,7 @@ export const defaultPasswords: Record<string, string> = {
 export function makeAgent(overrides: Record<string, unknown> = {}) {
   return {
     user_id: 3,
-    domain: 'ssa.dialme.cn',
+    domain: 'test.local',
     username: 'agent1',
     display_name: '客服小王',
     acd_state: 'available',
@@ -99,7 +99,7 @@ export function makeAgent(overrides: Record<string, unknown> = {}) {
 
 export function makeQueue(overrides: Record<string, unknown> = {}) {
   return {
-    domain: 'ssa.dialme.cn',
+    domain: 'test.local',
     name: 'sales',
     strategy: 'longest_idle_agent',
     max_wait_seconds: 300,
@@ -151,7 +151,7 @@ export function makeCall(overrides: Record<string, unknown> = {}) {
   return {
     call_id: 'call-1',
     node: 'fs1',
-    domain: 'ssa.dialme.cn',
+    domain: 'test.local',
     direction: 'inbound',
     state: 'bridged',
     caller: '13800000001',
@@ -187,7 +187,7 @@ export class MockBackend {
   passwords: Record<string, string> = { ...defaultPasswords }
   devices: any[] = [
     {
-      domain: 'ssa.dialme.cn',
+      domain: 'test.local',
       number: '1002',
       display_name: '客服小王',
       enabled: true,

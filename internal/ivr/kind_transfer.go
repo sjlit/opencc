@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/logger"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -84,7 +85,7 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		return Step{Result: ResultError}, nil
 	}
 	if err := patterns["device"](target); err != nil {
-		run.Warn("transfer target is not a device number", "target", target, "error", err)
+		run.Warn("transfer target is not a device number", "target", logger.MaskNumber(target), "error", err)
 		return Step{Result: ResultError}, nil
 	}
 	domain, err := run.Expand(args.TargetDomain)
@@ -101,13 +102,13 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 
 	exported, err := run.ExportedVars()
 	if err != nil {
-		run.Warn("transfer export failed", "target", target, "error", err)
+		run.Warn("transfer export failed", "target", logger.MaskNumber(target), "error", err)
 		return Step{Result: ResultError}, nil
 	}
 	postBridge := run.ContinuesAfterBridge()
 	if postBridge {
 		if err := armParkAfterBridge(run); err != nil {
-			run.Warn("transfer park after bridge setup failed", "target", target, "error", err)
+			run.Warn("transfer park after bridge setup failed", "target", logger.MaskNumber(target), "error", err)
 			return Step{Result: ResultError}, nil
 		}
 	}
@@ -134,7 +135,7 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		},
 	})
 	if err != nil {
-		run.Warn("transfer connect failed", "target", target, "target_domain", domain, "error", err)
+		run.Warn("transfer connect failed", "target", logger.MaskNumber(target), "target_domain", domain, "error", err)
 		return Step{Result: ResultError}, nil
 	}
 	completion, err := await(run, done, args.TimeoutS.Duration()+connectWaitMargin)
@@ -144,7 +145,7 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 			clearPark = false
 		}
 		if errors.Is(err, ErrWatchdog) {
-			run.Warn("transfer node timed out", "target", target)
+			run.Warn("transfer node timed out", "target", logger.MaskNumber(target))
 			return Step{Result: ResultNoAnswer}, nil
 		}
 		return Step{}, err
@@ -154,17 +155,17 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		// Keep the marker armed: wait_bridge_end will clear it after the
 		// bridge ends.
 		clearPark = false
-		run.Info("flow connect", "target", target, "target_domain", domain)
+		run.Info("flow connect", "target", logger.MaskNumber(target), "target_domain", domain)
 		return Step{Result: ResultSuccess}, nil
 	case errors.Is(completion, telephony.ErrConnectTargetBusy):
-		run.Info("transfer target busy", "target", target)
+		run.Info("transfer target busy", "target", logger.MaskNumber(target))
 		return Step{Result: ResultBusy}, nil
 	case errors.Is(completion, telephony.ErrConnectTimeout),
 		errors.Is(completion, telephony.ErrConnectTargetNoAnswer):
-		run.Info("transfer target did not answer", "target", target)
+		run.Info("transfer target did not answer", "target", logger.MaskNumber(target))
 		return Step{Result: ResultNoAnswer}, nil
 	}
-	run.Warn("transfer connect failed", "target", target, "error", completion)
+	run.Warn("transfer connect failed", "target", logger.MaskNumber(target), "error", completion)
 	return Step{Result: ResultError}, nil
 }
 
@@ -181,12 +182,12 @@ func transferDialplan(run *Run, args *transferArgs, target string) (Step, error)
 	}
 	exported, err := run.ExportedVars()
 	if err != nil {
-		run.Warn("transfer export failed", "target", target, "error", err)
+		run.Warn("transfer export failed", "target", logger.MaskNumber(target), "error", err)
 		return Step{Result: ResultError}, nil
 	}
 	for name, value := range exported {
 		if err := run.Session().SetVar(run, name, value); err != nil {
-			run.Warn("transfer export setvar failed", "target", target, "variable", name, "error", err)
+			run.Warn("transfer export setvar failed", "target", logger.MaskNumber(target), "variable", name, "error", err)
 			return Step{Result: ResultError}, nil
 		}
 	}
@@ -198,9 +199,9 @@ func transferDialplan(run *Run, args *transferArgs, target string) (Step, error)
 		run.Warn("clear flow marker failed", "error", err)
 	}
 	if err := run.Session().DialplanTransfer(run, target, contextName); err != nil {
-		run.Warn("transfer node failed", "target", target, "context", contextName, "error", err)
+		run.Warn("transfer node failed", "target", logger.MaskNumber(target), "context", contextName, "error", err)
 		return Step{Result: ResultError}, nil
 	}
-	run.Info("flow transfer", "target", target, "context", contextName)
+	run.Info("flow transfer", "target", logger.MaskNumber(target), "context", contextName)
 	return Step{Result: ResultSuccess}, nil
 }

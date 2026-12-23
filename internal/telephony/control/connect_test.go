@@ -61,9 +61,9 @@ func newConnectHarness(t *testing.T) *connectHarness {
 		nodes.Close()
 		server.Close()
 	})
-	h.calls = NewManager(h.ctx, testLogger(), ManagerOptions{DefaultDomain: "ssa.dialme.cn"})
+	h.calls = NewManager(h.ctx, testLogger(), ManagerOptions{DefaultDomain: "test.local"})
 	t.Cleanup(h.calls.Close)
-	h.connect = NewConnectManager(h.ctx, h.calls, nodes, NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}), testLogger())
+	h.connect = NewConnectManager(h.ctx, h.calls, nodes, NewDomainRouter("test.local", nil, []string{"fs1"}), testLogger())
 	t.Cleanup(h.connect.Close)
 	h.calls.SetEventSink(h.connect)
 	return h
@@ -90,7 +90,7 @@ func (h *connectHarness) pendingCount() int {
 func (h *connectHarness) createSource(t *testing.T, callID string) {
 	t.Helper()
 	e := eventOnNode("CHANNEL_CREATE", "leg-a", callID, "fs1")
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", "1001")
 	e.Set("variable_cc_leg_role", "caller")
 	e.Set("variable_cc_primary_leg", "true")
@@ -105,12 +105,12 @@ func TestServiceTransferDeviceUsesConnect(t *testing.T) {
 	h := newConnectHarness(t)
 	h.createSource(t, "call-service-connect")
 	svc := NewService(h.calls, h.nodes, testLogger(), ServiceOptions{
-		Domains: NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}),
+		Domains: NewDomainRouter("test.local", nil, []string{"fs1"}),
 		Connect: h.connect,
 	})
-	result, err := svc.TransferDevice(h.ctx, "ssa.dialme.cn", "1001", TransferRequest{
+	result, err := svc.TransferDevice(h.ctx, "test.local", "1001", TransferRequest{
 		Target:       "1002",
-		TargetDomain: "ssa.dialme.cn",
+		TargetDomain: "test.local",
 		TransferMode: "device",
 	})
 	if err != nil {
@@ -119,7 +119,7 @@ func TestServiceTransferDeviceUsesConnect(t *testing.T) {
 	if result.ConnectID == "" {
 		t.Fatal("missing connect id")
 	}
-	if !strings.Contains(h.bgapi(), "user/1002@ssa.dialme.cn") {
+	if !strings.Contains(h.bgapi(), "user/1002@test.local") {
 		t.Fatalf("unexpected originate command: %s", h.bgapi())
 	}
 }
@@ -128,7 +128,7 @@ func TestConnectUsesEdgeGateway(t *testing.T) {
 	h := newConnectHarness(t)
 	h.connect.Close()
 	h.connect = NewConnectManager(h.ctx, h.calls, h.nodes,
-		NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"}), testLogger(),
+		NewDomainRouter("test.local", nil, []string{"fs1"}), testLogger(),
 		WithConnectEdge(edge.Config{Gateway: "edge"}))
 	t.Cleanup(h.connect.Close)
 	h.calls.SetEventSink(h.connect)
@@ -137,7 +137,7 @@ func TestConnectUsesEdgeGateway(t *testing.T) {
 	if _, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-edge"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1002",
 	}); err != nil {
 		t.Fatal(err)
@@ -145,8 +145,8 @@ func TestConnectUsesEdgeGateway(t *testing.T) {
 	command := h.bgapi()
 	for _, fragment := range []string{
 		"sofia/gateway/edge/1002",
-		"sip_invite_domain=ssa.dialme.cn",
-		"sip_h_X-CC-Domain=ssa.dialme.cn",
+		"sip_invite_domain=test.local",
+		"sip_h_X-CC-Domain=test.local",
 		"sip_h_X-CC-Device-Number=1002",
 		"sip_h_X-CC-Call-ID=call-edge",
 	} {
@@ -163,7 +163,7 @@ func TestConnectOriginateAnswerBridge(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-connect"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1002",
 	})
 	if err != nil {
@@ -175,10 +175,10 @@ func TestConnectOriginateAnswerBridge(t *testing.T) {
 	command := h.bgapi()
 	for _, fragment := range []string{
 		"cc_call_id=call-connect",
-		"cc_domain=ssa.dialme.cn",
+		"cc_domain=test.local",
 		"cc_device_number=1002",
 		"cc_connect_id=" + result.ConnectID,
-		"user/1002@ssa.dialme.cn",
+		"user/1002@test.local",
 		"&park()",
 	} {
 		if !strings.Contains(command, fragment) {
@@ -188,14 +188,14 @@ func TestConnectOriginateAnswerBridge(t *testing.T) {
 
 	target := eventOnNode("CHANNEL_CREATE", "leg-b", "call-connect", "fs1")
 	target.Set("variable_cc_call_id", "call-connect")
-	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_domain", "test.local")
 	target.Set("variable_cc_device_number", "1002")
 	target.Set("variable_cc_leg_role", "callee")
 	target.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(target)
 	answer := eventOnNode("CHANNEL_ANSWER", "leg-b", "call-connect", "fs1")
 	answer.Set("variable_cc_call_id", "call-connect")
-	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_domain", "test.local")
 	answer.Set("variable_cc_device_number", "1002")
 	answer.Set("variable_cc_leg_role", "callee")
 	answer.Set("variable_cc_connect_id", result.ConnectID)
@@ -207,11 +207,11 @@ func TestConnectOriginateAnswerBridge(t *testing.T) {
 
 	bridge := bridgeEvent("leg-a", "call-connect", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 	waitFor(t, time.Second, func() bool { return h.pendingCount() == 0 })
 
-	binding, ok := h.calls.DeviceBinding("ssa.dialme.cn", "1002")
+	binding, ok := h.calls.DeviceBinding("test.local", "1002")
 	if !ok || binding.LegID != "leg-b" || binding.CallKey.ID != "call-connect" {
 		t.Fatalf("target extension binding = %+v, ok=%v", binding, ok)
 	}
@@ -224,18 +224,18 @@ func TestConnectTimeoutReleasesReservation(t *testing.T) {
 	_, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-timeout"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1003",
 		Timeout:            50 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.calls.IsDeviceBusy("ssa.dialme.cn", "1003") {
+	if !h.calls.IsDeviceBusy("test.local", "1003") {
 		t.Fatal("target should be reserved")
 	}
 	waitFor(t, time.Second, func() bool {
-		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("ssa.dialme.cn", "1003")
+		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("test.local", "1003")
 	})
 }
 
@@ -251,7 +251,7 @@ func TestConnectBridgeTimeoutUsesCallSnapshot(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-bridge-timeout"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1006",
 		Timeout:            200 * time.Millisecond,
 		OnComplete:         func(_ ConnectResult, err error) { done <- err },
@@ -261,14 +261,14 @@ func TestConnectBridgeTimeoutUsesCallSnapshot(t *testing.T) {
 	}
 	target := eventOnNode("CHANNEL_CREATE", "leg-b", "call-bridge-timeout", "fs1")
 	target.Set("variable_cc_call_id", "call-bridge-timeout")
-	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_domain", "test.local")
 	target.Set("variable_cc_device_number", "1006")
 	target.Set("variable_cc_leg_role", "callee")
 	target.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(target)
 	answer := eventOnNode("CHANNEL_ANSWER", "leg-b", "call-bridge-timeout", "fs1")
 	answer.Set("variable_cc_call_id", "call-bridge-timeout")
-	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_domain", "test.local")
 	answer.Set("variable_cc_device_number", "1006")
 	answer.Set("variable_cc_leg_role", "callee")
 	answer.Set("variable_cc_connect_id", result.ConnectID)
@@ -282,7 +282,7 @@ func TestConnectBridgeTimeoutUsesCallSnapshot(t *testing.T) {
 	h.calls.SetEventSink(nil)
 	bridge := bridgeEvent("leg-a", "call-bridge-timeout", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 
 	select {
@@ -303,7 +303,7 @@ func TestConnectRejectsSecondPendingForCall(t *testing.T) {
 	request := ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-busy"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1004",
 	}
 	if _, err := h.connect.Connect(h.ctx, request); err != nil {
@@ -313,7 +313,7 @@ func TestConnectRejectsSecondPendingForCall(t *testing.T) {
 	if _, err := h.connect.Connect(h.ctx, request); !errors.Is(err, ErrConnectBusy) {
 		t.Fatalf("expected ErrConnectBusy, got %v", err)
 	}
-	if h.calls.IsDeviceBusy("ssa.dialme.cn", "1005") {
+	if h.calls.IsDeviceBusy("test.local", "1005") {
 		t.Fatal("rejected connect must not reserve the second target")
 	}
 }
@@ -324,17 +324,17 @@ func TestConnectTimeoutDoesNotTrustExistingCallBridge(t *testing.T) {
 	defer func() { answerBridgeTimeout = oldTimeout }()
 	h := newConnectHarness(t)
 	createA := eventOnNode("CHANNEL_CREATE", "leg-a", "call-two-leg", "fs1")
-	createA.Set("variable_cc_domain", "ssa.dialme.cn")
+	createA.Set("variable_cc_domain", "test.local")
 	createA.Set("variable_cc_device_number", "1000")
 	createA.Set("variable_cc_primary_leg", "true")
 	h.calls.HandleEvent(createA)
 	createB := eventOnNode("CHANNEL_CREATE", "leg-b", "call-two-leg", "fs1")
-	createB.Set("variable_cc_domain", "ssa.dialme.cn")
+	createB.Set("variable_cc_domain", "test.local")
 	createB.Set("variable_cc_device_number", "1001")
 	h.calls.HandleEvent(createB)
 	bridge := bridgeEvent("leg-a", "call-two-leg", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 	waitFor(t, time.Second, func() bool {
 		call, ok := h.calls.Get(CallKey{Node: "fs1", ID: "call-two-leg"})
@@ -345,7 +345,7 @@ func TestConnectTimeoutDoesNotTrustExistingCallBridge(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-two-leg"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1006",
 		Timeout:            200 * time.Millisecond,
 		OnComplete:         func(_ ConnectResult, err error) { done <- err },
@@ -355,13 +355,13 @@ func TestConnectTimeoutDoesNotTrustExistingCallBridge(t *testing.T) {
 	}
 	target := eventOnNode("CHANNEL_CREATE", "leg-c", "call-two-leg", "fs1")
 	target.Set("variable_cc_call_id", "call-two-leg")
-	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_domain", "test.local")
 	target.Set("variable_cc_device_number", "1006")
 	target.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(target)
 	answer := eventOnNode("CHANNEL_ANSWER", "leg-c", "call-two-leg", "fs1")
 	answer.Set("variable_cc_call_id", "call-two-leg")
-	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_domain", "test.local")
 	answer.Set("variable_cc_device_number", "1006")
 	answer.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(answer)
@@ -386,7 +386,7 @@ func TestConnectWaitsForTargetParkBeforeBridge(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-park"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1002",
 		Timeout:            time.Second,
 	})
@@ -396,7 +396,7 @@ func TestConnectWaitsForTargetParkBeforeBridge(t *testing.T) {
 
 	target := eventOnNode("CHANNEL_CREATE", "leg-b", "call-park", "fs1")
 	target.Set("variable_cc_call_id", "call-park")
-	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_domain", "test.local")
 	target.Set("variable_cc_device_number", "1002")
 	target.Set("variable_cc_leg_role", "callee")
 	target.Set("variable_cc_connect_id", result.ConnectID)
@@ -404,7 +404,7 @@ func TestConnectWaitsForTargetParkBeforeBridge(t *testing.T) {
 
 	answer := eventOnNode("CHANNEL_ANSWER", "leg-b", "call-park", "fs1")
 	answer.Set("variable_cc_call_id", "call-park")
-	answer.Set("variable_cc_domain", "ssa.dialme.cn")
+	answer.Set("variable_cc_domain", "test.local")
 	answer.Set("variable_cc_device_number", "1002")
 	answer.Set("variable_cc_leg_role", "callee")
 	answer.Set("variable_cc_connect_id", result.ConnectID)
@@ -419,7 +419,7 @@ func TestConnectWaitsForTargetParkBeforeBridge(t *testing.T) {
 
 	park := eventOnNode("CHANNEL_PARK", "leg-b", "call-park", "fs1")
 	park.Set("variable_cc_call_id", "call-park")
-	park.Set("variable_cc_domain", "ssa.dialme.cn")
+	park.Set("variable_cc_domain", "test.local")
 	park.Set("variable_cc_connect_id", result.ConnectID)
 	h.calls.HandleEvent(park)
 
@@ -431,7 +431,7 @@ func TestConnectWaitsForTargetParkBeforeBridge(t *testing.T) {
 func targetLegEvent(name, leg, callID, target, connectID string) *esl.Event {
 	e := eventOnNode(name, leg, callID, "fs1")
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", target)
 	e.Set("variable_cc_leg_role", "callee")
 	e.Set("variable_cc_connect_id", connectID)
@@ -445,7 +445,7 @@ func TestPrepareBridgeFailureStillBridges(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-prepare"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1004",
 		Timeout:            2 * time.Second,
 		PrepareBridge: func(context.Context, ConnectResult) error {
@@ -465,7 +465,7 @@ func TestPrepareBridgeFailureStillBridges(t *testing.T) {
 	})
 	bridge := bridgeEvent("leg-a", "call-prepare", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 	select {
 	case err := <-done:
@@ -484,7 +484,7 @@ func TestAnswerNearRingDeadlineIsNotTornDown(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-late-answer"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1005",
 		Timeout:            300 * time.Millisecond,
 		OnComplete:         func(_ ConnectResult, err error) { done <- err },
@@ -511,7 +511,7 @@ func TestAnswerNearRingDeadlineIsNotTornDown(t *testing.T) {
 	}
 	bridge := bridgeEvent("leg-a", "call-late-answer", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 	select {
 	case err := <-done:
@@ -539,7 +539,7 @@ func TestHandleTimeoutAfterAnswerWaitsForBridgeConfirmation(t *testing.T) {
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: "call-handle-timeout-race"},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1006",
 		Timeout:            2 * time.Second,
 		OnComplete:         func(_ ConnectResult, err error) { done <- err },
@@ -568,7 +568,7 @@ func TestHandleTimeoutAfterAnswerWaitsForBridgeConfirmation(t *testing.T) {
 	})
 	bridge := bridgeEvent("leg-a", "call-handle-timeout-race", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 	select {
 	case err := <-done:
@@ -593,7 +593,7 @@ func TestOriginateTimeoutRoundsUp(t *testing.T) {
 		if _, err := h.connect.Connect(h.ctx, ConnectRequest{
 			CallKey:            CallKey{Node: "fs1", ID: "call-timeout-var"},
 			SourceLegID:        "leg-a",
-			TargetDomain:       "ssa.dialme.cn",
+			TargetDomain:       "test.local",
 			TargetDeviceNumber: "1007",
 			Timeout:            tc.timeout,
 		}); err != nil {
@@ -626,7 +626,7 @@ func TestAnswerBeforeBGAPIReturnArmsAnswerTimer(t *testing.T) {
 		result, err := h.connect.Connect(h.ctx, ConnectRequest{
 			CallKey:            CallKey{Node: "fs1", ID: "call-fast-answer"},
 			SourceLegID:        "leg-a",
-			TargetDomain:       "ssa.dialme.cn",
+			TargetDomain:       "test.local",
 			TargetDeviceNumber: "1008",
 			Timeout:            5 * time.Second,
 			OnComplete:         func(_ ConnectResult, err error) { done <- err },
@@ -666,7 +666,7 @@ func TestAnswerBeforeBGAPIReturnArmsAnswerTimer(t *testing.T) {
 	})
 	bridge := bridgeEvent("leg-a", "call-fast-answer", "leg-a", "leg-b")
 	bridge.Node = "fs1"
-	bridge.Set("variable_cc_domain", "ssa.dialme.cn")
+	bridge.Set("variable_cc_domain", "test.local")
 	h.calls.HandleEvent(bridge)
 	select {
 	case err := <-done:

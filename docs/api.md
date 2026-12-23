@@ -117,7 +117,7 @@ Content-Type: application/json
   "refresh_expires_in": 604800,
   "user": {
     "id": 1,
-    "domain": "ssa.dialme.cn",
+    "domain": "test.local",
     "username": "admin",
     "display_name": "Administrator",
     "role": "admin",
@@ -389,13 +389,13 @@ DELETE /api/v1/devices/{number}
 ```json
 POST /api/v1/devices
 {
-  "number": "15626585645",
+  "number": "1001",
   "display_name": "pjsua A",
-  "password": "Pwd#15626585645",
+  "password": "Pwd#1001",
   "call_timeout": 30,
   "user_context": "default",
   "caller_id_name": "pjsua A",
-  "caller_id_number": "15626585645",
+  "caller_id_number": "1001",
   "enabled": true
 }
 ```
@@ -758,7 +758,7 @@ GET /api/v1/queues/{name}/state
 
 ```json
 {
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "name": "support",
   "enabled": true,
   "strategy": "longest_idle_agent",
@@ -878,7 +878,7 @@ GET /api/v1/devices/1001
 ```json
 {
   "number": "1001",
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "state": "idle",
   "registration": {
     "registered": true,
@@ -901,7 +901,7 @@ GET /api/v1/devices/1001
 ```json
 {
   "number": "1001",
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "state": "idle",
   "registration": {"registered": false}
 }
@@ -912,7 +912,7 @@ GET /api/v1/devices/1001
 ```json
 {
   "number": "1001",
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "state": "talking",
   "registration": {"registered": true},
   "call": {
@@ -938,7 +938,7 @@ GET /api/v1/devices/1001
 ```json
 {
   "number": "1001",
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "state": "idle",
   "current_user": {"user_id": 1, "acd_state": "available"}
 }
@@ -985,7 +985,7 @@ POST /api/v1/me/agent/resume
   "result": "agent_paused",
   "agent": {
     "user_id": 1,
-    "domain": "ssa.dialme.cn",
+    "domain": "test.local",
     "acd_state": "paused",
     "pause_reason": "break",
     "state_since": "2026-12-08T10:05:00+08:00",
@@ -1010,7 +1010,7 @@ Content-Type: application/json
 
 {
   "target": "1002",
-  "target_domain": "ssa.dialme.cn",
+  "target_domain": "test.local",
   "transfer_mode": "device"
 }
 ```
@@ -1066,7 +1066,7 @@ POST /api/v1/devices/1001/unmute
 {
   "result": "hangup_requested",
   "device_number": "1001",
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "call_id": "2f1c...",
   "node": "fs1"
 }
@@ -1195,7 +1195,7 @@ Content-Type: application/json
 ```json
 {
   "result": "originate_submitted",
-  "domain": "ssa.dialme.cn",
+  "domain": "test.local",
   "node": "fs1",
   "call_id": "内部 Call ID",
   "job_id": "FreeSWITCH Job-UUID"
@@ -1222,7 +1222,7 @@ Content-Type: application/json
 
 {
   "target": "2000",
-  "target_domain": "ssa.dialme.cn",
+  "target_domain": "test.local",
   "context": "default",
   "transfer_mode": "dialplan",
   "source_leg_id": "leg-a"
@@ -1309,7 +1309,7 @@ Content-Type: application/json
 ```json
 {
   "supervisor_device_number": "1001",
-  "target_device_number": "15625229038",
+  "target_device_number": "1002",
   "mode": "whisper",
   "whisper_side": "target",
   "dtmf_control": true,
@@ -1353,12 +1353,12 @@ Content-Type: application/json
   "result": "monitor_requested",
   "monitor": {
     "id": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
-    "domain": "ssa.dialme.cn",
+    "domain": "test.local",
     "node": "fs1",
     "supervisor_device_number": "1001",
     "supervisor_leg_id": "f81fd8e0-82c5-43f3-8c8f-7a14e519b596",
     "target_call_id": "7caaf25f-6737-4185-9965-6bfc71bdb620",
-    "target_device_number": "15625229038",
+    "target_device_number": "1002",
     "target_leg_id": "9abf2f8e-4d50-4e0a-abde-8e6c28e04ecc",
     "mode": "whisper",
     "whisper_side": "target",
@@ -1495,14 +1495,14 @@ GET /api/v1/cdr/queue-attempts
     {
       "node": "fs1",
       "call_id": "17cb513b-c770-4b9a-beae-77f5e4ae3160",
-      "domain": "ssa.dialme.cn",
+      "domain": "test.local",
       "direction": "inbound",
-      "caller": "15626585645",
+      "caller": "1001",
       "callee": "9999",
       "caller_device_number": "",
       "last_agent_user_id": 1,
       "last_agent_username": "pjsua-b",
-      "last_agent_device_number": "15625229038",
+      "last_agent_device_number": "1002",
       "last_queue_name": "support",
       "state": "ended",
       "end_reason": "normal",

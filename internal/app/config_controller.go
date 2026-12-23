@@ -220,6 +220,10 @@ func (c *ConfigController) Run(ctx context.Context) {
 }
 
 func (c *ConfigController) reconcileOnce(ctx context.Context) error {
+	started := time.Now()
+	defer func() {
+		metrics.ObserveDuration("config_reconcile_duration_seconds", nil, time.Since(started))
+	}()
 	now := time.Now()
 	c.mu.Lock()
 	seqBefore := c.notifySeq

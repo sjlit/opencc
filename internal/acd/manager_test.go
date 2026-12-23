@@ -34,7 +34,7 @@ func (p *fakeQueueProvider) set(t *testing.T, def QueueDefinition) {
 	t.Helper()
 	def.Domain = telephony.NormalizeDomain(def.Domain)
 	if def.Domain == "" {
-		def.Domain = "ssa.dialme.cn"
+		def.Domain = "test.local"
 	}
 	if def.Name == "" {
 		def.Name = "support"
@@ -133,8 +133,8 @@ func newQueueHarness(t *testing.T, extra ...Option) *queueHarness {
 	if err := nodes.Start(h.ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.calls = telephony.NewManager(h.ctx, logger, telephony.ManagerOptions{DefaultDomain: "ssa.dialme.cn"})
-	domains := telephony.NewDomainRouter("ssa.dialme.cn", nil, []string{"fs1"})
+	h.calls = telephony.NewManager(h.ctx, logger, telephony.ManagerOptions{DefaultDomain: "test.local"})
+	domains := telephony.NewDomainRouter("test.local", nil, []string{"fs1"})
 	h.connect = telephony.NewConnectManager(h.ctx, h.calls, nodes, domains, logger)
 	h.provider = newFakeQueueProvider()
 	h.attemptSink = &collectingQueueAttemptSink{}
@@ -193,7 +193,7 @@ func enabledMembers(extensions ...string) []QueueMember {
 
 func (h *queueHarness) setQueue(t *testing.T, def QueueDefinition) {
 	t.Helper()
-	def.Domain = "ssa.dialme.cn"
+	def.Domain = "test.local"
 	def.Name = "support"
 	def.Enabled = true
 	h.provider.set(t, def)
@@ -203,7 +203,7 @@ func (h *queueHarness) setQueue(t *testing.T, def QueueDefinition) {
 func (h *queueHarness) login(t *testing.T, extensions ...string) {
 	t.Helper()
 	for _, extension := range extensions {
-		if _, err := h.calls.Devices().AgentLogin("ssa.dialme.cn", userIDFor(extension), extension); err != nil {
+		if _, err := h.calls.Devices().AgentLogin("test.local", userIDFor(extension), extension); err != nil {
 			t.Fatalf("login %s: %v", extension, err)
 		}
 	}
@@ -217,7 +217,7 @@ func (h *queueHarness) createCaller(t *testing.T, callID, leg string) {
 	e.Set("Unique-ID", leg)
 	e.Set("variable_cc_call_id", callID)
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", "1000")
 	e.Set("variable_cc_primary_leg", "true")
 	e.Set("Caller-Caller-ID-Number", "1000")
@@ -239,7 +239,7 @@ func (h *queueHarness) answerAgent(t *testing.T, callID, leg, extension, connect
 		e.Set("Unique-ID", leg)
 		e.Set("variable_cc_call_id", callID)
 		e.Set("variable_cc_call_id", callID)
-		e.Set("variable_cc_domain", "ssa.dialme.cn")
+		e.Set("variable_cc_domain", "test.local")
 		e.Set("variable_cc_device_number", extension)
 		e.Set("variable_cc_leg_role", "agent")
 		e.Set("variable_cc_connect_id", connectID)
@@ -256,7 +256,7 @@ func (h *queueHarness) bridge(callID, callerLeg, agentLeg string) {
 	e.Set("Event-Name", "CHANNEL_BRIDGE")
 	e.Set("Unique-ID", callerLeg)
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("Bridge-A-Unique-ID", callerLeg)
 	e.Set("Bridge-B-Unique-ID", agentLeg)
 	h.calls.HandleEvent(e)
@@ -287,14 +287,14 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-queue"},
 		CallerLegID: "caller-leg",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_device_number=1001") })
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,19 +319,19 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queue OnDone not called")
 	}
-	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err = h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if state.Stats.Enqueued != 1 || state.Stats.Answered != 1 || state.Stats.Timeout != 0 {
 		t.Fatalf("unexpected queue stats: %+v", state.Stats)
 	}
-	if binding, ok := h.calls.DeviceBinding("ssa.dialme.cn", "1001"); !ok || binding.LegID != "agent-leg" {
+	if binding, ok := h.calls.DeviceBinding("test.local", "1001"); !ok || binding.LegID != "agent-leg" {
 		t.Fatalf("agent binding = %+v, ok=%v", binding, ok)
 	}
 	// The agent is bridged now: still assigned to the queue until the call ends.
 	waitFor(t, time.Second, func() bool {
-		st, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		st, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && st.WaitingCalls == 0 && st.AssignedAgents == 1 && st.Agents.Busy == 1
 	})
 }
@@ -349,7 +349,7 @@ func TestQueueAttemptLifecycle(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-attempt"},
 		CallerLegID: "caller-leg",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -406,7 +406,7 @@ func TestQueueStateSnapshot(t *testing.T) {
 	handle, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-state"},
 		CallerLegID: "caller-state",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	})
@@ -415,7 +415,7 @@ func TestQueueStateSnapshot(t *testing.T) {
 	}
 	defer handle.Cancel(CancelByFlow)
 
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestQueueStateCountsAcdStates(t *testing.T) {
 	})
 	h.login(t, "1001")
 
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,10 +450,10 @@ func TestQueueStateCountsAcdStates(t *testing.T) {
 		t.Fatalf("unexpected available state: %+v", state.Agents)
 	}
 
-	if _, err := h.calls.Devices().AgentPause("ssa.dialme.cn", userIDFor("1001"), "break"); err != nil {
+	if _, err := h.calls.Devices().AgentPause("test.local", userIDFor("1001"), "break"); err != nil {
 		t.Fatal(err)
 	}
-	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err = h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,10 +461,10 @@ func TestQueueStateCountsAcdStates(t *testing.T) {
 		t.Fatalf("unexpected paused state: %+v", state.Agents)
 	}
 
-	if _, err := h.calls.Devices().AgentResume("ssa.dialme.cn", userIDFor("1001")); err != nil {
+	if _, err := h.calls.Devices().AgentResume("test.local", userIDFor("1001")); err != nil {
 		t.Fatal(err)
 	}
-	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err = h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestQueueStateCountsNotReadyAgents(t *testing.T) {
 	})
 	h.login(t, "1001")
 
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,11 +492,11 @@ func TestQueueStateCountsNotReadyAgents(t *testing.T) {
 	}
 
 	expires := time.Now().Add(time.Minute)
-	h.calls.Devices().SetRegistration("ssa.dialme.cn", "1001", telephony.Registration{
+	h.calls.Devices().SetRegistration("test.local", "1001", telephony.Registration{
 		Registrar: "kamailio-1",
 		ExpiresAt: &expires,
 	})
-	state, err = h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err = h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,7 @@ func TestQueueStateCountsNotReadyAgents(t *testing.T) {
 
 func TestQueueStateReturnsNotFound(t *testing.T) {
 	h := newQueueHarness(t)
-	if _, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "missing"); !errors.Is(err, ErrQueueNotFound) {
+	if _, err := h.acd.QueueState(h.ctx, "test.local", "missing"); !errors.Is(err, ErrQueueNotFound) {
 		t.Fatalf("expected queue not found, got %v", err)
 	}
 }
@@ -524,7 +524,7 @@ func TestQueueMOHStartsAndStops(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-moh"},
 		CallerLegID: "caller-moh",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -562,7 +562,7 @@ func TestQueueTTSAnnouncementRestartsMOH(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-tts"},
 		CallerLegID: "caller-tts",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -610,7 +610,7 @@ func TestQueueTimeoutReleasesAgent(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-timeout"},
 		CallerLegID: "caller-timeout",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -624,14 +624,14 @@ func TestQueueTimeoutReleasesAgent(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queue timeout not delivered")
 	}
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if state.Stats.Enqueued != 1 || state.Stats.Timeout != 1 || state.Stats.Answered != 0 {
 		t.Fatalf("unexpected queue stats: %+v", state.Stats)
 	}
-	if h.calls.IsDeviceBusy("ssa.dialme.cn", "1003") {
+	if h.calls.IsDeviceBusy("test.local", "1003") {
 		t.Fatal("agent reservation leaked after timeout")
 	}
 }
@@ -644,14 +644,14 @@ func TestQueueSkipsBusyDevice(t *testing.T) {
 		Members:     enabledMembers("1001", "1002"),
 	})
 	h.login(t, "1001", "1002")
-	if err := h.calls.TryReserveDevice("ssa.dialme.cn", "1001", "direct-call", "fs1"); err != nil {
+	if err := h.calls.TryReserveDevice("test.local", "1001", "direct-call", "fs1"); err != nil {
 		t.Fatal(err)
 	}
 	h.createCaller(t, "call-busy", "caller-busy")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-busy"},
 		CallerLegID: "caller-busy",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -678,7 +678,7 @@ func TestQueuePenaltyChoosesLowerGroup(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-penalty"},
 		CallerLegID: "caller-penalty",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -698,7 +698,7 @@ func TestQueuePausedAgentStaysQueued(t *testing.T) {
 		Members:     enabledMembers("1001"),
 	})
 	h.login(t, "1001")
-	if _, err := h.calls.Devices().AgentPause("ssa.dialme.cn", userIDFor("1001"), "break"); err != nil {
+	if _, err := h.calls.Devices().AgentPause("test.local", userIDFor("1001"), "break"); err != nil {
 		t.Fatal(err)
 	}
 	h.createCaller(t, "call-paused", "caller-paused")
@@ -706,7 +706,7 @@ func TestQueuePausedAgentStaysQueued(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-paused"},
 		CallerLegID: "caller-paused",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -733,14 +733,14 @@ func TestQueueTickerWakesAfterDirectCall(t *testing.T) {
 		Members:     enabledMembers("1001"),
 	})
 	h.login(t, "1001")
-	if err := h.calls.TryReserveDevice("ssa.dialme.cn", "1001", "direct-call", "fs1"); err != nil {
+	if err := h.calls.TryReserveDevice("test.local", "1001", "direct-call", "fs1"); err != nil {
 		t.Fatal(err)
 	}
 	h.createCaller(t, "call-wake", "caller-wake")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-wake"},
 		CallerLegID: "caller-wake",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -750,7 +750,7 @@ func TestQueueTickerWakesAfterDirectCall(t *testing.T) {
 	if h.bgapi() != "" {
 		t.Fatalf("busy agent was offered: %s", h.bgapi())
 	}
-	h.calls.ReleaseDeviceReservation("ssa.dialme.cn", "1001", "direct-call")
+	h.calls.ReleaseDeviceReservation("test.local", "1001", "direct-call")
 	waitFor(t, 2*time.Second, func() bool { return strings.Contains(h.bgapi(), "cc_device_number=1001") })
 }
 
@@ -759,7 +759,7 @@ func TestQueueNotFound(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-missing"},
 		CallerLegID: "caller-missing",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "missing",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueNotFound) {
@@ -770,7 +770,7 @@ func TestQueueNotFound(t *testing.T) {
 func TestQueueDisabled(t *testing.T) {
 	h := newQueueHarness(t)
 	h.provider.set(t, QueueDefinition{
-		Domain:  "ssa.dialme.cn",
+		Domain:  "test.local",
 		Name:    "disabled",
 		Enabled: false,
 	})
@@ -778,7 +778,7 @@ func TestQueueDisabled(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-disabled"},
 		CallerLegID: "caller-disabled",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "disabled",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueUnavailable) {
@@ -796,7 +796,7 @@ func TestQueueFull(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-full-1"},
 		CallerLegID: "caller-full-1",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -805,7 +805,7 @@ func TestQueueFull(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-full-2"},
 		CallerLegID: "caller-full-2",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueFull) {
@@ -825,7 +825,7 @@ func TestQueueReloadAddsMember(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-reload"},
 		CallerLegID: "caller-reload",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -836,7 +836,7 @@ func TestQueueReloadAddsMember(t *testing.T) {
 		t.Fatalf("queue with no members should not offer: %s", h.bgapi())
 	}
 	h.provider.set(t, QueueDefinition{
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		Name:        "support",
 		MaxWait:     2 * time.Second,
 		RingTimeout: time.Second,
@@ -859,14 +859,14 @@ func TestQueueReloadDisabledCancelsWaiter(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-disable"},
 		CallerLegID: "caller-disable",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	h.provider.set(t, QueueDefinition{
-		Domain:  "ssa.dialme.cn",
+		Domain:  "test.local",
 		Name:    "support",
 		Enabled: false,
 	})
@@ -892,7 +892,7 @@ func TestQueueDomainIsolation(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain"},
 		CallerLegID: "caller-domain",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueNotFound) {
@@ -913,7 +913,7 @@ func TestQueueRetriesNextAgent(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-retry"},
 		CallerLegID: "caller-retry",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -930,7 +930,7 @@ func TestQueueRetriesNextAgent(t *testing.T) {
 	target.Set("Event-Name", "CHANNEL_CREATE")
 	target.Set("Unique-ID", "agent-leg-1")
 	target.Set("variable_cc_call_id", "call-retry")
-	target.Set("variable_cc_domain", "ssa.dialme.cn")
+	target.Set("variable_cc_domain", "test.local")
 	target.Set("variable_cc_device_number", "1001")
 	target.Set("variable_cc_connect_id", match[1])
 	h.calls.HandleEvent(target)
@@ -939,7 +939,7 @@ func TestQueueRetriesNextAgent(t *testing.T) {
 	hangup.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
 	hangup.Set("Unique-ID", "agent-leg-1")
 	hangup.Set("variable_cc_call_id", "call-retry")
-	hangup.Set("variable_cc_domain", "ssa.dialme.cn")
+	hangup.Set("variable_cc_domain", "test.local")
 	hangup.Set("variable_cc_device_number", "1001")
 	hangup.Set("variable_cc_connect_id", match[1])
 	hangup.Set("Hangup-Cause", "NO_ANSWER")
@@ -981,7 +981,7 @@ func TestQueueStopsTTSOnAgentAnswer(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-tts-answer"},
 		CallerLegID: "caller-tts-answer",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -1043,7 +1043,7 @@ func TestQueueTTSFailureRestoresMOH(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-tts-fail"},
 		CallerLegID: "caller-tts-fail",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -1067,7 +1067,7 @@ func (h *queueHarness) hangupCaller(t *testing.T, callID, leg string) {
 	e.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
 	e.Set("Unique-ID", leg)
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("Hangup-Cause", "NORMAL_CLEARING")
 	h.calls.HandleEvent(e)
 }
@@ -1084,14 +1084,14 @@ func TestQueueCancelsWaiterWhenCallerHangsUp(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-abandon"},
 		CallerLegID: "caller-abandon",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && state.WaitingCalls == 1
 	})
 
@@ -1105,7 +1105,7 @@ func TestQueueCancelsWaiterWhenCallerHangsUp(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("waiter was not canceled after caller hangup")
 	}
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1127,7 +1127,7 @@ func TestQueueReleasesAgentWhenCallerHangsUpWhileRinging(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-abandon-ring"},
 		CallerLegID: "caller-abandon-ring",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -1146,7 +1146,7 @@ func TestQueueReleasesAgentWhenCallerHangsUpWhileRinging(t *testing.T) {
 		t.Fatal("waiter was not canceled after caller hangup")
 	}
 	waitFor(t, time.Second, func() bool {
-		info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor("1001"))
+		info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor("1001"))
 		return ok && info.Assignment == nil
 	})
 }
@@ -1164,7 +1164,7 @@ func TestQueueCountsOverflowWhenFull(t *testing.T) {
 	first, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-overflow-1"},
 		CallerLegID: "caller-overflow-1",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	})
@@ -1175,13 +1175,13 @@ func TestQueueCountsOverflowWhenFull(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-overflow-2"},
 		CallerLegID: "caller-overflow-2",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("second enqueue error = %v, want ErrQueueFull", err)
 	}
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1228,7 +1228,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 		Members:     enabledMembers("1001"),
 	})
 	h.provider.set(t, QueueDefinition{
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		Name:        "sales",
 		MaxWait:     5 * time.Second,
 		RingTimeout: time.Second,
@@ -1244,7 +1244,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 	first, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain-1"},
 		CallerLegID: "caller-domain-1",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	})
@@ -1255,7 +1255,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 	second, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain-2"},
 		CallerLegID: "caller-domain-2",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "sales",
 		OnDone:      func(error) {},
 	})
@@ -1266,14 +1266,14 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain-3"},
 		CallerLegID: "caller-domain-3",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("third enqueue error = %v, want ErrQueueFull", err)
 	}
 
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1296,14 +1296,14 @@ func TestQueueNodeReconnectMarksAttemptNodeRestart(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-node-restart"},
 		CallerLegID: "leg-node-restart",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && state.WaitingCalls == 1
 	})
 
@@ -1316,7 +1316,7 @@ func TestQueueNodeReconnectMarksAttemptNodeRestart(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("waiter was not canceled after node restart")
 	}
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1344,7 +1344,7 @@ func TestQueueNodeRestartMarkerSurvivesHandleCancel(t *testing.T) {
 	handle, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-node-cancel"},
 		CallerLegID: "leg-node-cancel",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	})
@@ -1357,10 +1357,10 @@ func TestQueueNodeRestartMarkerSurvivesHandleCancel(t *testing.T) {
 	handle.Cancel(CancelByFlow)
 
 	waitFor(t, time.Second, func() bool {
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && state.WaitingCalls == 0
 	})
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1376,7 +1376,7 @@ func (h *queueHarness) hangupAgentLeg(t *testing.T, callID, leg, extension strin
 	e.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
 	e.Set("Unique-ID", leg)
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", extension)
 	e.Set("variable_cc_leg_role", "agent")
 	e.Set("Hangup-Cause", "NORMAL_CLEARING")
@@ -1392,14 +1392,14 @@ func (h *queueHarness) connectCaller(t *testing.T, callID, callerLeg, agentLeg, 
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
 		CallerLegID: callerLeg,
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Second, func() bool {
-		info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(extension))
+		info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor(extension))
 		return ok && info.Assignment != nil && strings.Contains(h.bgapi(), "cc_device_number="+extension)
 	})
 	match := connectIDPattern.FindStringSubmatch(h.bgapi())
@@ -1427,7 +1427,7 @@ func (h *queueHarness) enqueueCaller(t *testing.T, callID, callerLeg string) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
 		CallerLegID: callerLeg,
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); err != nil {
@@ -1438,7 +1438,7 @@ func (h *queueHarness) enqueueCaller(t *testing.T, callID, callerLeg string) {
 func (h *queueHarness) waitAssignment(t *testing.T, extension string, assigned bool) {
 	t.Helper()
 	waitFor(t, time.Second, func() bool {
-		info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(extension))
+		info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor(extension))
 		return ok && (info.Assignment != nil) == assigned
 	})
 }
@@ -1464,7 +1464,7 @@ func TestQueueLongestIdlePrefersLongerIdleAgent(t *testing.T) {
 
 	h.enqueueCaller(t, "call-3", "caller-3")
 	h.waitAssignment(t, "1002", true)
-	if info, _ := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor("1001")); info.Assignment != nil {
+	if info, _ := h.calls.Devices().AgentInfo("test.local", userIDFor("1001")); info.Assignment != nil {
 		t.Fatalf("third caller went to 1001, want longest-idle 1002")
 	}
 }
@@ -1488,7 +1488,7 @@ func TestQueueRoundRobinKeepsMemberOrder(t *testing.T) {
 	h.waitAssignment(t, "1001", false)
 	h.enqueueCaller(t, "call-3", "caller-3")
 	h.waitAssignment(t, "1003", true)
-	if info, _ := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor("1001")); info.Assignment != nil {
+	if info, _ := h.calls.Devices().AgentInfo("test.local", userIDFor("1001")); info.Assignment != nil {
 		t.Fatalf("third caller went to 1001, want round-robin 1003")
 	}
 }
@@ -1532,7 +1532,7 @@ func TestQueueCancelReasonSelectsResult(t *testing.T) {
 		handle, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: tc.callID},
 			CallerLegID: tc.callID + "-leg",
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   "support",
 			OnDone:      func(err error) { done <- err },
 		})
@@ -1577,7 +1577,7 @@ func TestQueueHangupResultIsAlwaysAbandoned(t *testing.T) {
 		handle, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
 			CallerLegID: leg,
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   "support",
 			OnDone:      func(error) {},
 		})
@@ -1620,7 +1620,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 		if _, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
 			CallerLegID: leg,
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   "support",
 			OnDone:      func(err error) { done <- err },
 		}); err != nil {
@@ -1647,7 +1647,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 			return false
 		})
 		if checkStats {
-			state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+			state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1665,7 +1665,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 			Members:     enabledMembers("1001"),
 		})
 		done := enqueueWaiting(t, h, "call-disable", "leg-disable")
-		h.provider.set(t, QueueDefinition{Domain: "ssa.dialme.cn", Name: "support", Enabled: false})
+		h.provider.set(t, QueueDefinition{Domain: "test.local", Name: "support", Enabled: false})
 		h.reloadAll(t)
 		assertUnavailable(t, h, "call-disable", done, true)
 	})
@@ -1677,7 +1677,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 			Members:     enabledMembers("1001"),
 		})
 		done := enqueueWaiting(t, h, "call-delete", "leg-delete")
-		h.provider.remove("ssa.dialme.cn", "support")
+		h.provider.remove("test.local", "support")
 		h.reloadAll(t)
 		assertUnavailable(t, h, "call-delete", done, false)
 	})
@@ -1706,7 +1706,7 @@ func TestOnDoneWaitsForMediaStop(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-media-stop"},
 		CallerLegID: "caller-media-stop",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -1746,7 +1746,7 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		handle, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: "call-platform"},
 			CallerLegID: "caller-platform",
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   "support",
 			OnDone:      func(err error) { done <- err },
 		})
@@ -1755,14 +1755,14 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		}
 		defer handle.Cancel(CancelByFlow)
 		waitFor(t, 2*time.Second, func() bool {
-			info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor("1001"))
+			info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor("1001"))
 			return ok && info.Assignment == nil && info.NextEligibleAt != nil
 		})
-		info, _ := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor("1001"))
+		info, _ := h.calls.Devices().AgentInfo("test.local", userIDFor("1001"))
 		if info.Stats.Missed != 0 {
 			t.Fatalf("platform failure counted as missed: %d", info.Stats.Missed)
 		}
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1784,7 +1784,7 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		handle, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: "call-noanswer"},
 			CallerLegID: "caller-noanswer",
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   "support",
 			OnDone:      func(error) {},
 		})
@@ -1802,7 +1802,7 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		create.Set("Event-Name", "CHANNEL_CREATE")
 		create.Set("Unique-ID", "agent-noanswer")
 		create.Set("variable_cc_call_id", "call-noanswer")
-		create.Set("variable_cc_domain", "ssa.dialme.cn")
+		create.Set("variable_cc_domain", "test.local")
 		create.Set("variable_cc_device_number", "1001")
 		create.Set("variable_cc_leg_role", "agent")
 		create.Set("variable_cc_connect_id", match[1])
@@ -1812,14 +1812,14 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		hangup.Set("Event-Name", "CHANNEL_HANGUP_COMPLETE")
 		hangup.Set("Unique-ID", "agent-noanswer")
 		hangup.Set("variable_cc_call_id", "call-noanswer")
-		hangup.Set("variable_cc_domain", "ssa.dialme.cn")
+		hangup.Set("variable_cc_domain", "test.local")
 		hangup.Set("variable_cc_device_number", "1001")
 		hangup.Set("variable_cc_leg_role", "agent")
 		hangup.Set("variable_cc_connect_id", match[1])
 		hangup.Set("Hangup-Cause", "NO_ANSWER")
 		h.calls.HandleEvent(hangup)
 		waitFor(t, 2*time.Second, func() bool {
-			info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor("1001"))
+			info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor("1001"))
 			return ok && info.Stats.Missed == 1
 		})
 	})
@@ -1828,12 +1828,12 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 func TestStaleReloadIsIgnored(t *testing.T) {
 	h := newQueueHarness(t)
 	h.provider.set(t, QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: false, Revision: 2,
+		Domain: "test.local", Name: "support", Enabled: false, Revision: 2,
 		Members: enabledMembers("1001"),
 	})
 	h.reloadAll(t)
 	h.provider.set(t, QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: true, Revision: 1,
+		Domain: "test.local", Name: "support", Enabled: true, Revision: 1,
 		Members: enabledMembers("1001"),
 	})
 	h.reloadAll(t)
@@ -1841,7 +1841,7 @@ func TestStaleReloadIsIgnored(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-stale"},
 		CallerLegID: "caller-stale",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	}); !errors.Is(err, ErrQueueUnavailable) {
@@ -1849,14 +1849,14 @@ func TestStaleReloadIsIgnored(t *testing.T) {
 	}
 	// A newer revision still applies.
 	h.provider.set(t, QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: true, Revision: 3,
+		Domain: "test.local", Name: "support", Enabled: true, Revision: 3,
 		Members: enabledMembers("1001"),
 	})
 	h.reloadAll(t)
 	handle, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-stale"},
 		CallerLegID: "caller-stale",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(error) {},
 	})
@@ -1878,7 +1878,7 @@ func TestCloseCancelsWaitersAndStopsMedia(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-close"},
 		CallerLegID: "caller-close",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -1901,7 +1901,7 @@ func TestCloseCancelsWaitersAndStopsMedia(t *testing.T) {
 func TestStaleReloadAllDoesNotResurrectQueue(t *testing.T) {
 	h := newQueueHarness(t)
 	def := QueueDefinition{
-		Domain: "ssa.dialme.cn", Name: "support", Enabled: true,
+		Domain: "test.local", Name: "support", Enabled: true,
 		MaxWait: 5 * time.Second, RingTimeout: time.Second,
 		Members: enabledMembers("1001"),
 	}
@@ -1911,7 +1911,7 @@ func TestStaleReloadAllDoesNotResurrectQueue(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-gen"},
 		CallerLegID: "caller-gen",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 		OnDone:      func(err error) { done <- err },
 	}); err != nil {
@@ -1935,7 +1935,7 @@ func TestStaleReloadAllDoesNotResurrectQueue(t *testing.T) {
 		handle, err := h.acd.Enqueue(h.ctx, Request{
 			CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
 			CallerLegID: leg,
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			QueueName:   "support",
 			OnDone:      func(error) {},
 		})

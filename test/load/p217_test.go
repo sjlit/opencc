@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -109,6 +111,24 @@ func runSimpleLoad(t *testing.T, ctx context.Context, client *apiClient, cfg con
 	client.waitForCDR(ctx, t, cfg, "p217simple", start, accepted)
 }
 
+func loadTestAgents() []string {
+	raw := strings.TrimSpace(os.Getenv("OPENCC_LOADTEST_AGENTS"))
+	if raw == "" {
+		return []string{"1001", "1002"}
+	}
+	parts := strings.Split(raw, ",")
+	agents := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			agents = append(agents, trimmed)
+		}
+	}
+	if len(agents) == 0 {
+		return []string{"1001", "1002"}
+	}
+	return agents
+}
+
 func TestP217QueueAgentBusy(t *testing.T) {
 	cfg := loadConfig(t)
 	client := newAPIClient(cfg)
@@ -121,7 +141,7 @@ func TestP217QueueAgentBusy(t *testing.T) {
 		t.Skip("debug ESL API is required for queue cleanup")
 	}
 
-	agents := []string{"15625229038", "15626585645"}
+	agents := loadTestAgents()
 	closed := false
 	defer func() {
 		if closed {
@@ -283,7 +303,9 @@ func overrideRoute(t *testing.T, ctx context.Context, client *apiClient, cfg con
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if previous != nil {
-			if err := client.setRouteVersion(cleanupCtx, cfg.domain, *previous); err != nil {
+			restoreRoute := *previous
+			restoreRoute.Revision = 0 // re-read the current revision after the override
+			if err := client.setRouteVersion(cleanupCtx, cfg.domain, restoreRoute); err != nil {
 				t.Logf("restore route 9999: %v", err)
 			}
 			return

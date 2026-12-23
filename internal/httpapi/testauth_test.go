@@ -8,7 +8,7 @@ import (
 
 const (
 	testDomain    = "example.com"
-	testDomainAlt = "ssa.dialme.cn"
+	testDomainAlt = "test.local"
 )
 
 // authorizeTestRequest injects a Principal so handler tests do not need to

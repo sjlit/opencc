@@ -349,7 +349,7 @@ func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
 	if len(pending) != 2 {
 		t.Fatalf("pending = %d, want 2", len(pending))
 	}
-	if got := w.dropped.Load(); got != 1 {
+	if got := w.stats.Dropped.Load(); got != 1 {
 		t.Fatalf("dropped = %d, want 1", got)
 	}
 
@@ -440,5 +440,38 @@ func TestWriterIgnoresLateNonFinalAfterFinalFlushed(t *testing.T) {
 	got, ok := repo.get(key)
 	if !ok || got.Call.State != "ended" {
 		t.Fatalf("late snapshot regressed final CDR: %+v", got.Call)
+	}
+}
+
+func TestWriterKeepsSpoolAcrossFailedFlushAndRetries(t *testing.T) {
+	dir := t.TempDir()
+	repo := newFakeRepository()
+	repo.fail = 1
+	w := NewWriter(repo, testLogger(), WriterOptions{
+		SpoolDir:      dir,
+		FlushInterval: 5 * time.Millisecond,
+		BatchSize:     1,
+		WriteTimeout:  time.Second,
+	})
+	w.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = w.Close(ctx)
+	}()
+	record := testRecord("ended")
+	record.Final = true
+	w.Enqueue(record)
+	waitFor(t, 2*time.Second, func() bool {
+		got, ok := repo.get(recordKey(record))
+		if !ok || got.Call.State != "ended" {
+			return false
+		}
+		entries, err := os.ReadDir(dir)
+		return err == nil && len(entries) == 0
+	})
+	stats := w.Stats()
+	if stats.Failed == 0 || stats.Written == 0 {
+		t.Fatalf("stats = %+v, want failed retry then written", stats)
 	}
 }

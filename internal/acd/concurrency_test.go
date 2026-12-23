@@ -18,7 +18,7 @@ func (h *queueHarness) createCallerWithExtension(t *testing.T, callID, leg, exte
 	e.Set("Unique-ID", leg)
 	e.Set("variable_cc_call_id", callID)
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", extension)
 	e.Set("variable_cc_primary_leg", "true")
 	e.Set("Caller-Caller-ID-Number", extension)
@@ -63,7 +63,7 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 			handle, err := h.acd.Enqueue(h.ctx, Request{
 				CallKey:     telephony.CallKey{Node: "fs1", ID: fmt.Sprintf("queue-concurrent-call-%d", i)},
 				CallerLegID: fmt.Sprintf("queue-concurrent-leg-%d", i),
-				Domain:      "ssa.dialme.cn",
+				Domain:      "test.local",
 				QueueName:   "support",
 				OnDone:      func(error) {},
 			})
@@ -82,11 +82,11 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 	}
 
 	waitFor(t, 2*time.Second, func() bool {
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && state.AssignedAgents == 2 && state.WaitingCalls == callers-2 && state.Agents.Busy == 2
 	})
 
-	state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+	state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,12 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 		}
 	}
 	waitFor(t, 2*time.Second, func() bool {
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && state.WaitingCalls == 0 && state.AssignedAgents == 0
 	})
 
 	for _, extension := range []string{"1001", "1002"} {
-		if info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(extension)); ok && info.Assignment != nil {
+		if info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor(extension)); ok && info.Assignment != nil {
 			t.Fatalf("agent %s leaked assignment: %+v", extension, info.Assignment)
 		}
 	}
@@ -147,7 +147,7 @@ func TestActorConcurrentMessages(t *testing.T) {
 			handle, err := h.acd.Enqueue(h.ctx, Request{
 				CallKey:     telephony.CallKey{Node: "fs1", ID: fmt.Sprintf("actor-call-%d", i)},
 				CallerLegID: fmt.Sprintf("actor-leg-%d", i),
-				Domain:      "ssa.dialme.cn",
+				Domain:      "test.local",
 				QueueName:   "support",
 				OnDone:      func(err error) { dones[i] <- err },
 			})
@@ -177,11 +177,11 @@ func TestActorConcurrentMessages(t *testing.T) {
 	}
 
 	waitFor(t, 2*time.Second, func() bool {
-		state, err := h.acd.QueueState(h.ctx, "ssa.dialme.cn", "support")
+		state, err := h.acd.QueueState(h.ctx, "test.local", "support")
 		return err == nil && state.WaitingCalls == 0 && state.AssignedAgents == 0
 	})
 	for _, extension := range []string{"1001", "1002"} {
-		if info, ok := h.calls.Devices().AgentInfo("ssa.dialme.cn", userIDFor(extension)); ok && info.Assignment != nil {
+		if info, ok := h.calls.Devices().AgentInfo("test.local", userIDFor(extension)); ok && info.Assignment != nil {
 			t.Fatalf("agent %s leaked assignment: %+v", extension, info.Assignment)
 		}
 	}

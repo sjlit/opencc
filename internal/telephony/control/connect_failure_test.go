@@ -16,7 +16,7 @@ func startConnect(t *testing.T, callID string, timeout time.Duration) (*connectH
 	result, err := h.connect.Connect(h.ctx, ConnectRequest{
 		CallKey:            CallKey{Node: "fs1", ID: callID},
 		SourceLegID:        "leg-a",
-		TargetDomain:       "ssa.dialme.cn",
+		TargetDomain:       "test.local",
 		TargetDeviceNumber: "1002",
 		Timeout:            timeout,
 		OnComplete: func(_ ConnectResult, err error) {
@@ -33,7 +33,7 @@ func startConnect(t *testing.T, callID string, timeout time.Duration) (*connectH
 func addTargetLeg(h *connectHarness, callID, connectID string) {
 	e := eventOnNode("CHANNEL_CREATE", "leg-b", callID, "fs1")
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", "1002")
 	e.Set("variable_cc_leg_role", "callee")
 	e.Set("variable_cc_connect_id", connectID)
@@ -44,7 +44,7 @@ func addTargetLeg(h *connectHarness, callID, connectID string) {
 func hangUpTarget(h *connectHarness, callID, connectID, cause string) {
 	e := eventOnNode("CHANNEL_HANGUP_COMPLETE", "leg-b", callID, "fs1")
 	e.Set("variable_cc_call_id", callID)
-	e.Set("variable_cc_domain", "ssa.dialme.cn")
+	e.Set("variable_cc_domain", "test.local")
 	e.Set("variable_cc_device_number", "1002")
 	e.Set("variable_cc_leg_role", "callee")
 	e.Set("variable_cc_connect_id", connectID)
@@ -102,7 +102,7 @@ func TestConnectTimeoutIsTheTimeoutItWasGiven(t *testing.T) {
 	}
 	// Giving up releases the target for the next caller.
 	waitFor(t, time.Second, func() bool {
-		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("ssa.dialme.cn", "1002")
+		return h.pendingCount() == 0 && !h.calls.IsDeviceBusy("test.local", "1002")
 	})
 }
 

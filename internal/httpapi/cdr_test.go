@@ -78,7 +78,7 @@ func TestCDRListAPI(t *testing.T) {
 		calls: []store.CDRCall{{
 			Node:               "fs1",
 			CallID:             "call-1",
-			Domain:             "ssa.dialme.cn",
+			Domain:             "test.local",
 			Direction:          "inbound",
 			Caller:             "15626585645",
 			Callee:             "9999",
@@ -126,7 +126,7 @@ func TestCDRListAPI(t *testing.T) {
 		t.Fatalf("unexpected call fields: %+v", body.Items[0])
 	}
 	filter := storeFake.lastFilter
-	if filter.Domain != "ssa.dialme.cn" || filter.Caller != "15626585645" ||
+	if filter.Domain != "test.local" || filter.Caller != "15626585645" ||
 		filter.Node != "fs1" || filter.State != "ended" {
 		t.Fatalf("unexpected filter: %+v", filter)
 	}
@@ -140,7 +140,7 @@ func TestCDRQueueAttemptsAPI(t *testing.T) {
 		attemptsTotal: 1,
 		attempts: []store.CDRQueueAttempt{{
 			ID:          "attempt-1",
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			Node:        "fs1",
 			CallID:      "call-1",
 			QueueName:   "support",
@@ -168,7 +168,7 @@ func TestCDRQueueAttemptsAPI(t *testing.T) {
 	if body.Total != 1 || len(body.Items) != 1 || body.Items[0].WaitSeconds != 10 {
 		t.Fatalf("unexpected body: %+v", body)
 	}
-	if storeFake.lastQueueFilter.Domain != "ssa.dialme.cn" ||
+	if storeFake.lastQueueFilter.Domain != "test.local" ||
 		storeFake.lastQueueFilter.QueueName != "support" ||
 		storeFake.lastQueueFilter.Result != "answered" {
 		t.Fatalf("unexpected filter: %+v", storeFake.lastQueueFilter)
@@ -200,7 +200,7 @@ func TestCDRDetailAPI(t *testing.T) {
 		Call: store.CDRCall{
 			Node:      "fs1",
 			CallID:    "call-1",
-			Domain:    "ssa.dialme.cn",
+			Domain:    "test.local",
 			State:     "ended",
 			StartedAt: time.Unix(1700000000, 0),
 			CreatedAt: created,
@@ -219,7 +219,7 @@ func TestCDRDetailAPI(t *testing.T) {
 		}},
 		QueueAttempts: []store.CDRQueueAttempt{{
 			ID:          "attempt-1",
-			Domain:      "ssa.dialme.cn",
+			Domain:      "test.local",
 			Node:        "fs1",
 			CallID:      "call-1",
 			QueueName:   "support",

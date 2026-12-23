@@ -212,7 +212,7 @@ async function submit(): Promise<void> {
       <el-form-item label="Endpoint" required>
         <el-input
           v-model="form.endpoint"
-          placeholder="例如 user/1001@ssa.dialme.cn 或 sofia/gateway/gw1/13800138000"
+          placeholder="例如 user/1001@test.local 或 sofia/gateway/gw1/13800138000"
         />
         <div class="field-hint">FreeSWITCH origination endpoint 语法</div>
       </el-form-item>

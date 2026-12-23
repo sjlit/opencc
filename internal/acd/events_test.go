@@ -52,12 +52,12 @@ func TestWaitingCallsReturnsQueuedDetails(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-waiting"},
 		CallerLegID: "caller-leg",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	waiting, err := h.acd.WaitingCalls(context.Background(), "ssa.dialme.cn")
+	waiting, err := h.acd.WaitingCalls(context.Background(), "test.local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestOfferSuccessEmitsAssignedCall(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-assigned"},
 		CallerLegID: "caller-leg",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 	}); err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestOfferSuccessEmitsAssignedCall(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return len(sink.all()) == 1 })
 	assigned := sink.all()[0]
 	if assigned.CallID != "call-assigned" || assigned.Node != "fs1" ||
-		assigned.Domain != "ssa.dialme.cn" || assigned.QueueName != "support" ||
+		assigned.Domain != "test.local" || assigned.QueueName != "support" ||
 		assigned.UserID != 1001 || assigned.DeviceNumber != "1001" ||
 		assigned.QueueAttemptID == "" || assigned.ConnectID == "" ||
 		assigned.Caller != "1000" || assigned.Callee != "9999" ||
@@ -120,7 +120,7 @@ func TestOfferFailureEmitsAssignedThenEnded(t *testing.T) {
 	if _, err := h.acd.Enqueue(h.ctx, Request{
 		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-fail"},
 		CallerLegID: "caller-leg",
-		Domain:      "ssa.dialme.cn",
+		Domain:      "test.local",
 		QueueName:   "support",
 	}); err != nil {
 		t.Fatal(err)

@@ -7,7 +7,7 @@
     <![CDATA[
       INVITE sip:9998@[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>
       Call-ID: [call_id]
       CSeq: 1 INVITE
@@ -36,7 +36,7 @@
     <![CDATA[
       ACK sip:9998@[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>[peer_tag_param]
       Call-ID: [call_id]
       CSeq: 1 ACK
@@ -50,7 +50,7 @@
     <![CDATA[
       INFO sip:9998@[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>[peer_tag_param]
       Call-ID: [call_id]
       CSeq: 3 INFO
@@ -84,7 +84,7 @@
     <![CDATA[
       ACK sip:9998@[remote_ip]:[remote_port] SIP/2.0
       [last_Via:]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>[peer_tag_param]
       Call-ID: [call_id]
       CSeq: 1 ACK
@@ -97,7 +97,7 @@
     <![CDATA[
       INVITE sip:9998@[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>
       Call-ID: [call_id]
       CSeq: 2 INVITE
@@ -125,7 +125,7 @@
     <![CDATA[
       ACK sip:9998@[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>[peer_tag_param]
       Call-ID: [call_id]
       CSeq: 2 ACK
@@ -139,7 +139,7 @@
     <![CDATA[
       INFO sip:9998@[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:[service]@ssa.dialme.cn>;tag=[call_number]
+      From: <sip:[service]@test.local>;tag=[call_number]
       To: <sip:9998@[remote_ip]:[remote_port]>[peer_tag_param]
       Call-ID: [call_id]
       CSeq: 3 INFO

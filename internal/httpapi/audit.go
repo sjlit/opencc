@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -45,12 +46,14 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 		select {
 		case s.auditCh <- entry:
 		case <-s.auditStop:
+			metrics.Counter("audit_dropped_total", map[string]string{"reason": "stopped"}).Add(1)
 			s.logger.Warn("audit writer stopped; dropping entry",
 				"request_id", entry.RequestID,
 				"method", entry.Method,
 				"path", entry.Path,
 			)
 		default:
+			metrics.Counter("audit_dropped_total", map[string]string{"reason": "queue_full"}).Add(1)
 			s.logger.Error("audit queue full; dropping entry",
 				"request_id", entry.RequestID,
 				"method", entry.Method,

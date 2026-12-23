@@ -2,14 +2,13 @@ package cdr
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjlit/opencc/internal/delivery"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/spool"
 )
 
 const (
@@ -45,7 +44,7 @@ type WriterOptions struct {
 type Writer struct {
 	repo   Repository
 	logger *slog.Logger
-	spool  *spool.Disk
+	spool  *delivery.Spool[Record]
 
 	queue      chan Record
 	finalQueue chan Record
@@ -56,16 +55,7 @@ type Writer struct {
 	started  atomic.Bool
 	closed   atomic.Bool
 
-	enqueued atomic.Uint64
-	written  atomic.Uint64
-	dropped  atomic.Uint64
-	failed   atomic.Uint64
-	pending  atomic.Int64
-
-	enqueuedMetric *atomic.Uint64
-	writtenMetric  *atomic.Uint64
-	droppedMetric  *atomic.Uint64
-	failedMetric   *atomic.Uint64
+	stats *delivery.Stats
 
 	batchSize     int
 	flushInterval time.Duration
@@ -88,15 +78,16 @@ type WriterStats struct {
 }
 
 func (w *Writer) Stats() WriterStats {
-	if w == nil {
+	if w == nil || w.stats == nil {
 		return WriterStats{}
 	}
+	snap := w.stats.Snapshot()
 	return WriterStats{
-		Enqueued: w.enqueued.Load(),
-		Written:  w.written.Load(),
-		Dropped:  w.dropped.Load(),
-		Failed:   w.failed.Load(),
-		Pending:  w.pending.Load(),
+		Enqueued: snap.Enqueued,
+		Written:  snap.Written,
+		Dropped:  snap.Dropped,
+		Failed:   snap.Failed,
+		Pending:  snap.Pending,
 	}
 }
 
@@ -139,13 +130,13 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 		maxPending:    opts.MaxPendingRecords,
 		maxFlush:      opts.MaxFlushRecords,
 	}
-	w.spool = spool.New(opts.SpoolDir, logger)
-	w.enqueuedMetric = metrics.Counter("cdr_enqueued_total", nil)
-	w.writtenMetric = metrics.Counter("cdr_written_total", nil)
-	w.droppedMetric = metrics.Counter("cdr_dropped_total", nil)
-	w.failedMetric = metrics.Counter("cdr_failed_total", nil)
-	metrics.GaugeFunc("cdr_pending", nil, func() int64 {
-		return w.pending.Load()
+	w.spool = delivery.OpenSpool[Record](opts.SpoolDir, "calls", logger)
+	w.stats = delivery.NewStats(delivery.MetricNames{
+		Enqueued: "cdr_enqueued_total",
+		Written:  "cdr_written_total",
+		Dropped:  "cdr_dropped_total",
+		Failed:   "cdr_failed_total",
+		Pending:  "cdr_pending",
 	})
 	return w
 }
@@ -161,19 +152,16 @@ func (w *Writer) Enqueue(record Record) {
 	if record.Final {
 		// Persist a replayable copy before accepting the final record. The
 		// spool file is removed only after the database upsert succeeds.
-		if w.spool != nil {
-			if err := w.spool.Put(recordKey(record), record); err != nil {
-				w.logger.Error("write cdr spool failed",
-					"node", record.Call.Node, "call_id", record.Call.CallID, "error", err)
-			}
+		if err := w.spool.Save(recordKey(record), record); err != nil {
+			w.logger.Error("write cdr spool failed",
+				"node", record.Call.Node, "call_id", record.Call.CallID, "error", err)
 		}
 		// Final records are never discarded. If the ingress buffer is full,
 		// apply backpressure instead of dropping one; closing calls may wait
 		// briefly while the writer drains.
 		select {
 		case w.finalQueue <- record:
-			w.enqueued.Add(1)
-			w.enqueuedMetric.Add(1)
+			w.stats.AddEnqueued(1)
 			return
 		case <-w.stop:
 			return
@@ -181,11 +169,9 @@ func (w *Writer) Enqueue(record Record) {
 	}
 	select {
 	case w.queue <- record:
-		w.enqueued.Add(1)
-		w.enqueuedMetric.Add(1)
+		w.stats.AddEnqueued(1)
 	default:
-		w.dropped.Add(1)
-		w.droppedMetric.Add(1)
+		w.stats.AddDropped(1)
 		w.logger.Warn("cdr queue full, record dropped",
 			"node", record.Call.Node, "call_id", record.Call.CallID, "finished", record.Final)
 	}
@@ -206,42 +192,33 @@ func (w *Writer) run() {
 	defer close(w.done)
 
 	pending := make(map[string]Record)
-	if w.spool != nil {
-		for _, raw := range w.spool.Load() {
-			var record Record
-			if err := json.Unmarshal(raw, &record); err != nil {
-				w.logger.Warn("decode cdr spool record failed", "error", err)
-				continue
-			}
-			record.Final = true
-			w.storePending(pending, record)
-		}
-	}
+	w.spool.Replay(func(record Record) error {
+		record.Final = true
+		w.storePending(pending, record)
+		return nil
+	})
 	ticker := time.NewTicker(w.flushInterval)
 	defer ticker.Stop()
 
-	backoff := w.flushInterval
-	var lastAttempt time.Time
+	pacer := delivery.NewBackoff(w.flushInterval, maxCDRBackoff)
 	flush := func(force bool) bool {
 		if len(pending) == 0 {
 			return true
 		}
-		if !force && time.Since(lastAttempt) < backoff {
+		now := time.Now()
+		if !pacer.Allowed(force, now) {
 			return false
 		}
-		lastAttempt = time.Now()
+		pacer.Attempt(now)
 		if err := w.flush(pending); err != nil {
+			wait := pacer.Failure()
 			w.logger.Warn("cdr flush failed",
-				"records", len(pending), "backoff", backoff, "error", err)
-			backoff *= 2
-			if backoff > maxCDRBackoff {
-				backoff = maxCDRBackoff
-			}
+				"records", len(pending), "backoff", wait, "error", err)
 			return false
 		}
 		// flush deletes only the records it wrote. A capped flush may leave
 		// more than maxFlushRecords pending; continue below.
-		backoff = w.flushInterval
+		pacer.Success()
 		return true
 	}
 
@@ -329,8 +306,7 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 	}
 	if !exists && len(pending) >= maxPending {
 		if !record.Final {
-			w.dropped.Add(1)
-			w.droppedMetric.Add(1)
+			w.stats.AddDropped(1)
 			w.logger.Warn("cdr pending buffer full, record dropped",
 				"node", record.Call.Node, "call_id", record.Call.CallID, "pending", len(pending))
 			return
@@ -345,8 +321,7 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 			break
 		}
 		if evicted {
-			w.dropped.Add(1)
-			w.droppedMetric.Add(1)
+			w.stats.AddDropped(1)
 		} else {
 			// Never drop a final record even when every buffered entry is
 			// already final; the buffer is allowed to grow temporarily.
@@ -358,7 +333,7 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 	if record.Final {
 		w.markFinalized(key, now)
 	}
-	w.pending.Store(int64(len(pending)))
+	w.stats.SetPending(int64(len(pending)))
 }
 
 func (w *Writer) drain(pending map[string]Record) {
@@ -385,7 +360,11 @@ func (w *Writer) flush(pending map[string]Record) error {
 	if len(pending) == 0 {
 		return nil
 	}
-	defer w.pending.Store(int64(len(pending)))
+	started := time.Now()
+	defer func() {
+		metrics.ObserveDuration("cdr_flush_duration_seconds", map[string]string{"kind": "calls"}, time.Since(started))
+	}()
+	defer w.stats.SetPending(int64(len(pending)))
 	ctx, cancel := context.WithTimeout(context.Background(), w.writeTimeout)
 	defer cancel()
 
@@ -406,12 +385,11 @@ func (w *Writer) flush(pending map[string]Record) error {
 	}
 	if batch, ok := w.repo.(BatchRepository); ok {
 		if err := batch.UpsertCalls(ctx, records); err == nil {
-			w.written.Add(uint64(len(records)))
-			w.writtenMetric.Add(uint64(len(records)))
+			w.stats.AddWritten(uint64(len(records)))
 			for i, key := range keys {
 				delete(pending, key)
 				if records[i].Final {
-					w.spool.Remove(key)
+					w.spool.Forget(key)
 				}
 			}
 			return nil
@@ -422,8 +400,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 	for _, key := range keys {
 		record := pending[key]
 		if err := w.repo.UpsertCall(ctx, record.Call, record.Legs); err != nil {
-			w.failed.Add(1)
-			w.failedMetric.Add(1)
+			w.stats.AddFailed(1)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -431,11 +408,10 @@ func (w *Writer) flush(pending map[string]Record) error {
 		}
 		// Keep only failed records for the next attempt. One bad row must not
 		// block every other call's CDR.
-		w.written.Add(1)
-		w.writtenMetric.Add(1)
+		w.stats.AddWritten(1)
 		delete(pending, key)
 		if record.Final {
-			w.spool.Remove(key)
+			w.spool.Forget(key)
 		}
 	}
 	return firstErr

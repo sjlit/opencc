@@ -191,7 +191,7 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:32180/api/v1/system/stat
 
 ```bash
 OPENCC_LOADTEST_USERNAME=admin OPENCC_LOADTEST_PASSWORD=admin12345 \
-OPENCC_LOADTEST_DOMAIN=ssa.dialme.cn make loadtest
+OPENCC_LOADTEST_DOMAIN=test.local make loadtest
 ```
 
 参数、场景和清理说明见 `test/load/README.md`。

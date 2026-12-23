@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	testDomain = "ssa.dialme.cn"
+	testDomain = "test.local"
 	testCallID = "call-1"
 	testLeg    = "leg-1"
 	testCaller = "15626585645"

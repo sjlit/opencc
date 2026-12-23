@@ -68,6 +68,7 @@ type Client struct {
 	disconnectedAt            atomic.Int64
 	reconnectCount            atomic.Int64
 	writerCount               atomic.Int32
+	durationHistograms        sync.Map
 
 	reconnectMutex sync.Mutex
 	reconnecting   bool
@@ -291,7 +292,8 @@ func (c *Client) readLoop(conn *connection) {
 		case ContentTypeEventPlain:
 			event := parsePlainEvent(msg.body)
 			event.Node = c.opts.Name
-			now := time.Now().UnixNano()
+			event.ReceivedAt = time.Now()
+			now := event.ReceivedAt.UnixNano()
 			c.lastEvent.Store(now)
 			if event.Name() == "HEARTBEAT" {
 				c.lastHeartbeat.Store(now)
@@ -570,7 +572,9 @@ func (c *Client) APIWithTimeout(ctx context.Context, timeout time.Duration, comm
 	return c.apiWithTimeout(ctx, timeout, command)
 }
 
-func (c *Client) apiWithTimeout(ctx context.Context, timeout time.Duration, command string) (string, error) {
+func (c *Client) apiWithTimeout(ctx context.Context, timeout time.Duration, command string) (result string, retErr error) {
+	started := time.Now()
+	defer func() { c.observeCommand("api:"+commandVerb(command), started, retErr) }()
 	if c.ctx == nil {
 		return "", errors.New("esl client not started")
 	}
@@ -605,7 +609,9 @@ func (c *Client) apiWithTimeout(ctx context.Context, timeout time.Duration, comm
 }
 
 // BGAPI 执行 FreeSWITCH bgapi 命令，返回 Job-UUID（如果有）或回复文本。
-func (c *Client) BGAPI(ctx context.Context, command string) (string, error) {
+func (c *Client) BGAPI(ctx context.Context, command string) (result string, retErr error) {
+	started := time.Now()
+	defer func() { c.observeCommand("bgapi:"+commandVerb(command), started, retErr) }()
 	if c.ctx == nil {
 		return "", errors.New("esl client not started")
 	}
@@ -644,7 +650,9 @@ func (c *Client) BGAPI(ctx context.Context, command string) (string, error) {
 	return msg.header.Get("Reply-Text"), nil
 }
 
-func (c *Client) Execute(ctx context.Context, uuid, application, args string) error {
+func (c *Client) Execute(ctx context.Context, uuid, application, args string) (retErr error) {
+	started := time.Now()
+	defer func() { c.observeCommand("execute:"+commandVerb(application), started, retErr) }()
 	if c.ctx == nil {
 		return errors.New("esl client not started")
 	}
@@ -678,7 +686,9 @@ func (c *Client) Execute(ctx context.Context, uuid, application, args string) er
 	return nil
 }
 
-func (c *Client) Hangup(ctx context.Context, uuid, cause string) error {
+func (c *Client) Hangup(ctx context.Context, uuid, cause string) (retErr error) {
+	started := time.Now()
+	defer func() { c.observeCommand("hangup", started, retErr) }()
 	if c.ctx == nil {
 		return errors.New("esl client not started")
 	}
@@ -707,6 +717,43 @@ func (c *Client) Hangup(ctx context.Context, uuid, cause string) error {
 		return msg.replyError()
 	}
 	return nil
+}
+
+func (c *Client) observeCommand(command string, started time.Time, err error) {
+	result := "ok"
+	if err != nil {
+		result = "error"
+		if errors.Is(err, context.DeadlineExceeded) {
+			result = "timeout"
+		}
+	}
+	c.commandHistogram(command, result).ObserveDuration(time.Since(started))
+}
+
+func (c *Client) commandHistogram(command, result string) *metrics.Histogram {
+	key := command + "\x00" + result
+	if cached, ok := c.durationHistograms.Load(key); ok {
+		return cached.(*metrics.Histogram)
+	}
+	h := metrics.HistogramSeries("esl_command_duration_seconds", map[string]string{
+		"node":    c.opts.Name,
+		"command": command,
+		"result":  result,
+	}, nil)
+	actual, _ := c.durationHistograms.LoadOrStore(key, h)
+	return actual.(*metrics.Histogram)
+}
+
+func commandVerb(raw string) string {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return "unknown"
+	}
+	verb := strings.ToLower(fields[0])
+	if len(verb) > 32 {
+		verb = verb[:32]
+	}
+	return verb
 }
 
 func (c *Client) closeConnections() {

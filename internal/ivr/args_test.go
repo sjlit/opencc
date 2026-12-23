@@ -238,7 +238,7 @@ func TestPatternsRejectWhatFreeSWITCHWouldMisread(t *testing.T) {
 		"queue":      {`support`, `team.vip-1`},
 		"terminator": {`#`, `1234`, `*#`},
 		"target":     {`9999`, `1001*1`},
-		"domain":     {`ssa.dialme.cn`, `default`},
+		"domain":     {`test.local`, `default`},
 		"context":    {`default`, `opencc`},
 	}
 	for name, values := range good {
