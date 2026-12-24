@@ -11,8 +11,8 @@ test.describe('认证与会话', () => {
 
   test('未登录访问受保护页面会跳转登录并保留 redirect', async ({ page }) => {
     backend.install(page)
-    await page.goto('/console/realtime')
-    await expect(page).toHaveURL(/\/console\/login\?redirect=\/realtime/)
+    await page.goto('/console/monitor/realtime')
+    await expect(page).toHaveURL(/\/console\/login\?redirect=\/monitor\/realtime/)
     await expect(page.getByText('opencc 控制台')).toBeVisible()
   })
 
@@ -49,10 +49,10 @@ test.describe('认证与会话', () => {
     backend.install(page)
     await backend.login(page, 'admin', 'admin12345')
 
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
     await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible()
-    await page.getByRole('menuitem', { name: '资源配置' }).click()
+    await page.getByRole('menuitem', { name: '组织机构' }).click()
     await expect(page.getByRole('menuitem', { name: '用户管理' })).toBeVisible()
 
     const storage = await page.evaluate(() => ({
@@ -81,7 +81,7 @@ test.describe('认证与会话', () => {
   test('侧栏分组可展开收起，整体侧栏可折叠', async ({ page }) => {
     backend.install(page)
     await backend.login(page, 'admin', 'admin12345')
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
 
     const routing = page.getByRole('menuitem', { name: '路由与流程' })
     const routingTitle = page.getByText('路由与流程', { exact: true })
@@ -104,7 +104,7 @@ test.describe('认证与会话', () => {
   test('主题切换在浅色、深色间生效且刷新后保持', async ({ page }) => {
     backend.install(page)
     await backend.login(page, 'admin', 'admin12345')
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
 
     await page.getByRole('button', { name: '切换主题' }).click()
     await page.locator('.el-dropdown-menu__item').filter({ hasText: '深色' }).click()
@@ -123,14 +123,14 @@ test.describe('认证与会话', () => {
   test('刷新失败时回到登录页，重新登录后回到原目标页', async ({ page }) => {
     backend.install(page)
     backend.refreshFails = true
-    await page.goto('/console/realtime')
-    await expect(page).toHaveURL(/\/console\/login\?redirect=\/realtime/)
+    await page.goto('/console/monitor/realtime')
+    await expect(page).toHaveURL(/\/console\/login\?redirect=\/monitor\/realtime/)
 
     backend.refreshFails = false
     await page.getByPlaceholder('请输入用户名').fill('admin')
     await page.getByPlaceholder('请输入密码').fill('admin12345')
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
     await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
   })
 
@@ -140,13 +140,13 @@ test.describe('认证与会话', () => {
     test('主管没有配置中心与审计菜单，直接访问配置页进入 403', async ({ page }) => {
       backend.install(page)
       await backend.login(page, 'supervisor', 'supervisor12345')
-      await expect(page).toHaveURL(/\/console\/realtime$/)
-      await page.getByRole('menuitem', { name: '记录与报表' }).click()
+      await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
+      await page.getByRole('menuitem', { name: '历史记录' }).click()
       await expect(page.getByRole('menuitem', { name: '通话记录' })).toBeVisible()
-      await expect(page.getByRole('menuitem', { name: '资源配置' })).toHaveCount(0)
+      await expect(page.getByRole('menuitem', { name: '组织机构' })).toHaveCount(0)
       await expect(page.getByRole('menuitem', { name: '审计日志' })).toHaveCount(0)
 
-      await page.goto('/console/config/users')
+      await page.goto('/console/organize/user')
       await expect(page).toHaveURL(/\/console\/403$/)
       await expect(page.getByText('当前账号没有访问该页面的权限')).toBeVisible()
       expect(backend.hasRequest('GET', '/users')).toBe(false)
@@ -155,7 +155,7 @@ test.describe('认证与会话', () => {
     test('坐席进入系统状态页，不启动实时通道且不能访问运营页', async ({ page }) => {
       backend.install(page)
       await backend.login(page, 'agent1', 'agent12345')
-      await expect(page).toHaveURL(/\/console\/dashboard$/)
+      await expect(page).toHaveURL(/\/console\/system\/status$/)
       await expect(page.getByRole('heading', { name: '系统状态' })).toBeVisible()
       await expect(page.getByRole('menuitem', { name: '运营总览' })).toHaveCount(0)
       await expect(page.getByRole('menuitem', { name: '用户管理' })).toHaveCount(0)
@@ -163,15 +163,15 @@ test.describe('认证与会话', () => {
       expect(backend.hasRequest('GET', '/system/status')).toBe(false)
       expect(backend.hasRequest('GET', '/version')).toBe(true)
 
-      await page.goto('/console/realtime')
-      await expect(page).toHaveURL(/\/console\/dashboard$/)
+      await page.goto('/console/monitor/realtime')
+      await expect(page).toHaveURL(/\/console\/403$/)
     })
   })
 
   test('管理员修改密码调用密码接口并提示成功', async ({ page }) => {
     backend.install(page)
     backend.currentUser = adminUser
-    await page.goto('/console/realtime')
+    await page.goto('/console/monitor/realtime')
     await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
 
     await page.locator('.user-trigger').click()

@@ -72,12 +72,12 @@ test.describe('流程可视化编辑', () => {
 
   test('流程列表进入画布，展示节点并支持 JSON 切换', async ({ page }) => {
     backend.install(page)
-    await page.goto('/console/config/flows')
+    await page.goto('/console/route/flow')
     await expect(page.getByRole('heading', { name: '呼叫流程' })).toBeVisible()
     await expect(page.getByText('support ivr')).toBeVisible()
 
     await page.getByRole('button', { name: '画布编辑' }).click()
-    await expect(page).toHaveURL(/\/console\/config\/flows\/support$/)
+    await expect(page).toHaveURL(/\/console\/route\/flow\/support$/)
     await expect(page.getByRole('heading', { name: '流程编辑：support' })).toBeVisible()
     await expect(page.getByText('当前发布版本')).toBeVisible()
     await expect(page.getByText('2 / 500 个节点')).toBeVisible()
@@ -100,7 +100,7 @@ test.describe('流程可视化编辑', () => {
     const v1 = { ...flowVersion, version: 1, active: false }
     backend.flowVersions.support = { active: 2, versions: [v1, v2] }
     backend.install(page)
-    await page.goto('/console/config/flows/support')
+    await page.goto('/console/route/flow/support')
     await expect(page.getByText('2 / 500 个节点')).toBeVisible()
 
     await page.getByRole('button', { name: '整理布局' }).click()
@@ -142,7 +142,7 @@ test.describe('流程可视化编辑', () => {
       return undefined
     }
     backend.install(page)
-    await page.goto('/console/config/flows/support')
+    await page.goto('/console/route/flow/support')
     await expect(page.getByText('2 / 500 个节点')).toBeVisible()
 
     await page.getByRole('button', { name: '校验', exact: true }).first().click()

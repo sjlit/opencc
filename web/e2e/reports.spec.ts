@@ -126,7 +126,7 @@ test.describe('运营报表', () => {
       if (req.path === '/reports/agents') return { status: 200, body: agentsReport() }
       return undefined
     }
-    await page.goto('/console/reports')
+    await page.goto('/console/report/operation')
     await expect(page.getByRole('heading', { name: '运营报表' })).toBeVisible()
     await expect(page.getByText('话务趋势')).toBeVisible()
     await expect(page.getByText('通话总量')).toBeVisible()
@@ -174,7 +174,7 @@ test.describe('运营报表', () => {
       }
       return undefined
     }
-    await page.goto('/console/reports')
+    await page.goto('/console/report/operation')
     await expect(page.getByText('报表历史数据正在重算，请稍后刷新')).toBeVisible()
     await expect(page.getByText('通话总量')).toHaveCount(0)
 
@@ -203,7 +203,7 @@ test.describe('运营报表', () => {
       }
       return undefined
     }
-    await page.goto('/console/reports')
+    await page.goto('/console/report/operation')
     await expect(page.getByText('通话总量')).toBeVisible()
     const downloadPromise = page.waitForEvent('download')
     await page.getByRole('button', { name: '导出 CSV' }).click()

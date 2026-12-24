@@ -65,17 +65,6 @@ export function formatUptime(totalSeconds: number): string {
   return parts.join(' ')
 }
 
-const ROLE_LABELS: Record<string, string> = {
-  admin: '管理员',
-  supervisor: '主管',
-  agent: '坐席',
-}
-
-export function roleLabel(role?: string): string {
-  if (!role) return '-'
-  return ROLE_LABELS[role] ?? role
-}
-
 export function formatDurationMs(ms?: number | null): string {
   if (ms == null || !Number.isFinite(ms)) return '-'
   const value = Math.max(0, Math.round(ms))

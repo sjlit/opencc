@@ -12,16 +12,16 @@ test.describe('页签保活与溢出', () => {
   })
 
   test('保活页切走再切回保留筛选，刷新与关闭后重新打开回到初始状态', async ({ page }) => {
-    await page.goto('/console/cdr')
+    await page.goto('/console/record/cdr')
     await expect(page.getByRole('heading', { name: '通话记录' })).toBeVisible()
     const callerInput = page.getByPlaceholder('主叫号码')
     await callerInput.fill('1380000')
 
     // 切到固定页签再切回：筛选条件应保留（KeepAlive）。
     await page.locator('.tabs-bar .tab-item', { hasText: '运营总览' }).click()
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
     await page.locator('.tabs-bar .tab-item', { hasText: '通话记录' }).click()
-    await expect(page).toHaveURL(/\/console\/cdr$/)
+    await expect(page).toHaveURL(/\/console\/record\/cdr$/)
     await expect(callerInput).toHaveValue('1380000')
 
     // 右键刷新：缓存被修剪重挂载，筛选条件清空。
@@ -32,33 +32,33 @@ test.describe('页签保活与溢出', () => {
     // 关闭页签后从菜单重新打开：同样是全新状态，不应恢复旧筛选。
     await callerInput.fill('1391111')
     await page.locator('.tabs-bar .tab-item', { hasText: '通话记录' }).locator('.tab-close').click()
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
 
     const menuItem = page.locator('.layout-menu .el-menu-item', { hasText: '通话记录' })
     if (!(await menuItem.isVisible())) {
-      await page.locator('.el-sub-menu__title', { hasText: '记录与报表' }).click()
+      await page.locator('.el-sub-menu__title', { hasText: '历史记录' }).click()
     }
     await menuItem.click()
-    await expect(page).toHaveURL(/\/console\/cdr$/)
+    await expect(page).toHaveURL(/\/console\/record\/cdr$/)
     await expect(page.getByPlaceholder('主叫号码')).toHaveValue('')
   })
 
   test('页签过多溢出时出现左右箭头且激活页签自动滚入可见', async ({ page }) => {
     await page.setViewportSize({ width: 560, height: 720 })
     const paths = [
-      '/console/realtime',
-      '/console/agents',
-      '/console/queues',
-      '/console/calls',
-      '/console/monitors',
-      '/console/cdr',
-      '/console/cdr/queue-attempts',
-      '/console/flow-runs',
-      '/console/reports',
-      '/console/dashboard',
-      '/console/audit-logs',
-      '/console/config/users',
-      '/console/config/trunks',
+      '/console/monitor/realtime',
+      '/console/monitor/agent',
+      '/console/monitor/queue',
+      '/console/monitor/call',
+      '/console/organize/department',
+      '/console/record/cdr',
+      '/console/record/queue-attempt',
+      '/console/record/flow-run',
+      '/console/report/operation',
+      '/console/system/status',
+      '/console/system/audit-log',
+      '/console/organize/user',
+      '/console/setting/trunk',
     ]
     for (const path of paths) {
       await page.goto(path, { waitUntil: 'domcontentloaded' })
@@ -132,15 +132,15 @@ test.describe('页签保活与溢出', () => {
       await page.waitForTimeout(100)
     }
 
-    await page.goto('/console/cdr')
+    await page.goto('/console/record/cdr')
     await expect(page.getByRole('heading', { name: '通话记录' })).toBeVisible()
     await scrollTo600()
 
     // 切走再切回：滚动位置恢复到 600。
     await page.locator('.tabs-bar .tab-item', { hasText: '运营总览' }).click()
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
     await page.locator('.tabs-bar .tab-item', { hasText: '通话记录' }).click()
-    await expect(page).toHaveURL(/\/console\/cdr$/)
+    await expect(page).toHaveURL(/\/console\/record\/cdr$/)
     await expect.poll(scrollTop).toBe(600)
 
     // 右键刷新（当前页）：回到顶部。
@@ -151,13 +151,13 @@ test.describe('页签保活与溢出', () => {
     // 关闭页签再从菜单重开：同样回到顶部，不带上次的深度。
     await scrollTo600()
     await page.locator('.tabs-bar .tab-item', { hasText: '通话记录' }).locator('.tab-close').click()
-    await expect(page).toHaveURL(/\/console\/realtime$/)
+    await expect(page).toHaveURL(/\/console\/monitor\/realtime$/)
     const menuItem = page.locator('.layout-menu .el-menu-item', { hasText: '通话记录' })
     if (!(await menuItem.isVisible())) {
-      await page.locator('.el-sub-menu__title', { hasText: '记录与报表' }).click()
+      await page.locator('.el-sub-menu__title', { hasText: '历史记录' }).click()
     }
     await menuItem.click()
-    await expect(page).toHaveURL(/\/console\/cdr$/)
+    await expect(page).toHaveURL(/\/console\/record\/cdr$/)
     await expect.poll(scrollTop).toBe(0)
   })
 })

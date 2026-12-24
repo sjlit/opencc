@@ -16,7 +16,11 @@ export async function listMonitors(includeFinished = false): Promise<MonitorsRes
 }
 
 export function createMonitor(body: CreateMonitorRequest): Promise<MonitorCreateResponse> {
-  return http.post<MonitorCreateResponse>('/monitors', body)
+  const mode = body.mode === 'whisper' || body.mode === 'barge' ? body.mode : 'listen'
+  const payload = { ...body }
+  delete payload.mode
+  if (mode !== 'whisper') delete payload.whisper_side
+  return http.post<MonitorCreateResponse>(`/monitors/${mode}`, payload)
 }
 
 export function stopMonitor(id: string): Promise<MonitorStopResponse> {
@@ -27,5 +31,11 @@ export function changeMonitorMode(
   id: string,
   body: MonitorModeRequest,
 ): Promise<MonitorModeResponse> {
-  return http.put<MonitorModeResponse>(`/monitors/${encodeURIComponent(id)}/mode`, body)
+  const mode = body.mode === 'whisper' || body.mode === 'barge' ? body.mode : 'listen'
+  const payload: MonitorModeRequest = { mode }
+  if (mode === 'whisper') payload.whisper_side = body.whisper_side ?? 'target'
+  return http.put<MonitorModeResponse>(
+    `/monitors/${encodeURIComponent(id)}/mode/${mode}`,
+    payload,
+  )
 }

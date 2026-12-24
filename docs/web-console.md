@@ -3,43 +3,60 @@
 opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下，构建产物通过
 `go:embed` 内嵌进 opencc 二进制，由 opencc 自己在 `/console/` 提供。
 
+当前路由/菜单分组与权限约定（以 `internal/authz/catalog.yaml` 为准）：
+
+| 菜单组 | 路径前缀 | 页面 |
+|---|---|---|
+| 运营监控 | `/monitor` | 运营总览、坐席状态（含监听会话）、排队等待、实时通话/详情、监控大屏 |
+| 历史记录 | `/record` | 通话记录/详情、排队记录、流程记录/详情 |
+| 报表管理 | `/report` | 运营报表 |
+| 组织机构 | `/organize` | 用户、部门、角色 |
+| 资源配置 | `/setting` | 分机、队列、中继 |
+| 路由与流程 | `/route` | 呼入路由、呼出路由、呼叫流程/画布编辑 |
+| 系统管理 | `/system` | 系统状态、审计日志 |
+
+- 页面 `view` 由路径推导（如 `/monitor/agent` → `monitor.agent.view`）；详情/编辑页继承父页面权限；
+- 操作权限逐动作声明，一个操作接口绑定一个权限码；共享操作（监听/耳语/强插/停止监听）只定义一个权限码，角色编辑页只显示一次并标注适用页面；
+- 角色和权限全部通过角色管理界面配置，代码中没有内置默认权限矩阵或角色名特权；
+- 角色编辑页勾选操作自动勾选其适用页面 `view`，至少保留一个页面 `view`；`organize.role.edit` 必须至少保留一个启用用户。
+
 当前已包含（阶段 0–5）：
 
 - 基础设施：登录 / 登出 / 刷新 token / 修改密码，角色感知布局与路由守卫，
   系统状态页，开发、单测、CI、单二进制构建链路；
 - 运营监控：
-  - `/realtime` 运营总览：坐席/队列/等待/通话/监听摘要，队列实时统计，
+  - `/monitor/realtime` 运营总览：坐席/队列/等待/通话/监听摘要，队列实时统计，
     排队等待，最近 `call.*` 事件流；
-  - `/agents` 坐席状态：WS 实时坐席状态、分机注册、当前分配、统计、详情抽屉；
-  - `/agents` 坐席操作：登录（选择分机）、暂停（原因）、恢复、登出；活跃通话可
+  - `/monitor/agent` 坐席状态：WS 实时坐席状态、分机注册、当前分配、统计、详情抽屉；
+  - `/monitor/agent` 坐席操作：登录（选择分机）、暂停（原因）、恢复、登出；活跃通话可
     直接发起监听；
-  - `/queues` 排队等待：各队列状态卡片 + 等待明细（本地计时、最大等待进度）；
-  - `/calls` 通话列表：筛选（节点/分机/用户）、分页、发起呼叫、挂断；
-  - `/calls/:node/:callId` 通话详情：leg 明细、保持/静音/转接/挂断、
+  - `/monitor/queue` 排队等待：各队列状态卡片 + 等待明细（本地计时、最大等待进度）；
+  - `/monitor/call` 通话列表：筛选（节点/分机/用户）、分页、发起呼叫、挂断；
+  - `/monitor/call/:node/:callId` 通话详情：leg 明细、保持/静音/转接/挂断、
     监听会话状态与停止入口；
-  - `/monitors` 通话监听：创建（按分机或 Call ID）、模式切换
-    （listen / whisper / barge）、停止、包含最近结束会话。
+  - 监听会话管理合并到 `/monitor/agent` 页面下方：创建（按分机或 Call ID）、按权限切换
+    监听/耳语/强插模式、停止、包含最近结束会话。
 
 阶段 2 新增：
 
 - 记录查询（admin / supervisor）：
-  - `/cdr` 通话记录：默认最近 24 小时，节点/方向/状态/号码/坐席等筛选与分页；
-  - `/cdr/:node/:callId` 通话记录详情：主单、leg、排队尝试、流程执行；
-  - `/cdr/queue-attempts` 排队记录：默认最近 24 小时，节点/队列/结果/接听分机筛选与分页；
-  - `/flow-runs` 流程记录：默认最近 7 天，列表与运行统计共用时间窗；
-  - `/flow-runs/:runId` 流程记录详情：状态、节点执行步骤（不展示流程变量）；
+  - `/record/cdr` 通话记录：默认最近 24 小时，节点/方向/状态/号码/坐席等筛选与分页；
+  - `/record/cdr/:node/:callId` 通话记录详情：主单、leg、排队尝试、流程执行；
+  - `/record/queue-attempt` 排队记录：默认最近 24 小时，节点/队列/结果/接听分机筛选与分页；
+  - `/record/flow-run` 流程记录：默认最近 7 天，列表与运行统计共用时间窗；
+  - `/record/flow-run/:runId` 流程记录详情：状态、节点执行步骤（不展示流程变量）；
 - 配置中心（仅 admin）：
-  - `/config/users` 用户管理：CRUD、角色、绑定分机、ACD/启用状态、改密；
-  - `/config/devices` 分机管理：CRUD、SIP 密码（编辑留空保留）、注册状态；
-  - `/config/queues` 队列管理：完整参数与成员/Penalty 编辑（保存时提交完整定义）；
-  - `/config/trunks` 中继管理：peer/register/remote_register 动态表单、状态查询；
-  - `/config/inbound-routes` 呼入路由：destination + 流程/版本 + enabled；
-  - `/config/outbound-routes` 呼出路由：前缀/位数/trunk/主叫模式配置；
-  - `/config/flows`、`/config/flows/:flowId` 呼叫流程（阶段 3 起为画布可视化编排）：
+  - `/organize/user` 用户管理：CRUD、角色、绑定分机、ACD/启用状态、改密；
+  - `/setting/device` 分机管理：CRUD、SIP 密码（编辑留空保留）、注册状态；
+  - `/setting/queue` 队列管理：完整参数与成员/Penalty 编辑（保存时提交完整定义）；
+  - `/setting/trunk` 中继管理：peer/register/remote_register 动态表单、状态查询；
+  - `/route/inbound` 呼入路由：destination + 流程/版本 + enabled；
+  - `/route/outbound` 呼出路由：前缀/位数/trunk/主叫模式配置；
+  - `/route/flow`、`/route/flow/:flowId` 呼叫流程（阶段 3 起为画布可视化编排）：
     节点面板/画布拖拽连线、按节点类型动态渲染参数表单、结果出线口与分支、
     变量/导出/入口/兜底设置、自动布局、撤销重做、校验错误定位到节点/字段/连线、
     画布与 JSON 双向切换、保存新版本、发布/回滚；
-- 系统：`/audit-logs` 审计日志筛选、分页与详情抽屉（仅 admin），默认最近 7 天。
+- 系统：`/system/audit-log` 审计日志筛选、分页与详情抽屉（仅 admin），默认最近 7 天。
 
 阶段 4 新增：
 
@@ -50,7 +67,7 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     “下载”获取 attachment 票据；错误状态给出明确提示，不自动播放；
   - 前端 API 在 `src/apis/recordings.ts`，组件在
     `src/components/RecordingPlayer.vue`；
-- 运营报表 `/reports`（admin / supervisor）：
+- 运营报表 `/report/operation`（admin / supervisor）：
   - Tab：话务报表 / 队列报表 / 坐席报表；时间范围支持今天/昨天/近 7 天/
     近 30 天和自定义 datetimerange；支持按小时/天分桶、方向/队列/坐席筛选；
   - KPI 卡片 + ECharts 柱状/折线/堆叠图 + Element Plus 明细表；CSV 导出
@@ -58,9 +75,9 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
   - 坐席报表“状态时间线”抽屉展示单用户状态区间，最多查询 7 天，超出自动
     截取范围末尾 7 天并提示；
   - 前端 API/类型在 `src/apis/reports.ts`，图表封装
-    `src/components/ReportChart.vue`，页面 `src/views/reports/ReportsView.vue`；
+    `src/components/ReportChart.vue`，页面 `src/views/report/operation/Index.vue`；
   - 口径与后端接口见 `docs/api.md` 的“报表”；
-- 监控大屏 `/wallboard`（admin / supervisor，独立全屏页面，不在默认布局内）：
+- 监控大屏 `/monitor/wallboard`（admin / supervisor，独立全屏页面，不在默认布局内）：
   展示当前等待、最长等待、活跃通话、在线/空闲/占用/暂停/话后坐席数、今日人工
   应答/队列进入/SLA/放弃率、排队等待进度、坐席状态墙、活跃通话列表；支持
   `?queues=sales,support` 过滤排队等待；`全屏` 按钮调用浏览器 Fullscreen API；
@@ -95,8 +112,8 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     `'self'` 资源、`ws: wss:`、`blob:` 媒体/图片、`data:` 字体）以及
     `Permissions-Policy`；
 
-默认落地页：admin / supervisor 进入 `/realtime`，agent 进入 `/dashboard`
-（运营页面仅 admin 和 supervisor 可见；配置中心和审计日志仅 admin 可见）。
+默认落地页：登录后进入当前用户第一个拥有页面 `view` 权限的菜单页（按菜单组/页面顺序），
+没有任何页面权限时进入 `/403`。具体能力完全由角色权限码决定，不再按角色名判断。
 
 范围说明：流程配置中心（含画布）当前仅 admin 可访问，不提供 supervisor 只读模式；
 流程版本暂不提供可视化 diff；agent 控制台仅展示系统状态/版本页，不包含坐席自助
@@ -269,7 +286,10 @@ frame 嵌入）与 `Permissions-Policy`，详见 `internal/httpapi/console.go`�
 - 路由守卫在进入受保护页面前调用 `auth.restore()`：先静默调用
   `/auth/console/refresh`，成功后再请求 `/auth/me`；首次打开公开页面（如 `/login`）
   且没有同标签页会话提示时不会发 refresh 请求，避免无会话访问消耗刷新限流；
-- 角色通过 `route.meta.roles` 控制，权限不足跳 `/403`；后端仍是最终权威；
+- 路由不写角色列表；`route.meta.page` 指向权限清单页面，守卫按生成清单检查页面 `view`，
+  无权限跳 `/403`；按钮通过 `auth.canAction(code)` 检查操作权限；后端仍是最终权威；
+  权限字段来自 `/auth/me` 的 `permissions`；遇到权限相关 403 会刷新一次权限并在当前
+  页面已无权限时跳 `/403`；
 - 登出调用 `POST /api/v1/auth/console/logout`，即使请求失败也会清理本地会话。
 
 ## 实时事件（WebSocket）
@@ -310,7 +330,7 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 
 | 数据 | 来源 | 刷新方式 |
 |---|---|---|
-| 坐席状态 | WS `device.state.changed` | snapshot + delta（1s 聚合）；初始化前或断线时回退 `/agents` 5s 轮询 |
+| 坐席状态 | WS `device.state.changed` | snapshot + delta（1s 聚合）；初始化前或断线时回退 `/monitor/agent` 5s 轮询 |
 | 排队明细 | WS `queue.waiting.changed` | snapshot + delta（1s 聚合）；初始化前或断线时回退 `GET /queues/waiting` 5s 轮询 |
 | 队列实时统计 | `GET /queues/{name}/state` | 进入页面拉取 + 约 3s 轮询 |
 | 活跃通话列表 | WS `call.state.changed` | snapshot + delta（500ms 聚合）；未初始化或断线时回退 `GET /calls` 5s 轮询 |
@@ -343,10 +363,11 @@ web/src/
 ├─ realtime/      # WS 协议解析、重连客户端、状态归并纯函数、订阅频道常量
 ├─ composables/   # usePolling、useNow 等组合式工具
 ├─ stores/        # Pinia store（auth、realtime、configStatus）
-├─ router/        # 路由表 + 守卫 + meta.title / meta.roles
+├─ router/        # 按菜单组模块化的路由表 + 守卫 + 生成清单权限判断
 ├─ layouts/       # DefaultLayout（侧边栏分组、WS 状态徽标、断线提示、改密、退出）
-├─ views/         # 页面，按功能域分目录（realtime/agents/queues/calls/monitors/
-│                 #   cdr/flow-runs/config/audit/...；config/flow-editor 为流程画布组件）
+├─ generated/     # Go authz 清单生成的 TS 权限目录
+├─ views/         # 页面目录镜像 URL：monitor/record/report/organize/setting/route/system；
+│                 #   每个页面 Index.vue，私有组件在页面目录 components/
 ├─ components/    # 可跨页面复用的组件（MonitorCreateDialog、JsonEditor、
 │                 #   ConfigReloadBanner）
 ├─ utils/         # 格式化、状态标签、错误码文案、时间范围、配置写入/错误分类等纯函数
@@ -359,7 +380,8 @@ web/src/
 2. 新建 `web/src/apis/<domain>.ts`，使用 `http.get/post/put/delete`；
 3. 在 `web/src/views/<domain>/` 新建页面组件；
 4. 在 `web/src/router/index.ts` 注册路由，填写 `meta.title`，必要时填写
-   `meta.roles`（如 `['admin']` 或 `['admin', 'supervisor']`）；
+   在 `web/src/router/modules/<group>.ts` 注册路径/组件/keepAlive，并在
+   `internal/authz/catalog.yaml` 声明页面 view 与操作权限；
 5. 在 `web/src/layouts/DefaultLayout.vue` 的菜单中增加入口；
 6. 需要实时数据时优先复用 `useRealtimeStore` + `realtime/channels.ts` 的频道
    约定；新增订阅 id 时同时在 `stores/realtime.ts` 处理对应帧类型；
@@ -389,7 +411,8 @@ web/src/
 - 流程画布位置通过 `flow definition.layout` 随版本保存；打开旧版本没有 layout 时自动布局；
 - 流程节点参数元数据由后端 `GET /api/v1/flow-kinds` 提供，校验以服务端 `validate` 为准；
 - 流程版本管理提供查看/发布/回滚，不提供版本内容可视化 diff；刷新当前版本前会确认
-  未保存修改；非 active 版本只有一个“发布/回滚到此版本”动作（后端语义一致）；
+  未保存修改；非 active 版本只有一个“发布/回滚到此版本”动作，后端同样按目标版本
+  相对 active 的方向校验 `route.flow.publish` / `route.flow.rollback` 权限；
 - 报表文本单元格导出 CSV 时会中和以 `= + - @`（含前导空白/换行）开头的公式前缀；
 - 队列列表响应不包含更新时间；配置冲突加载最新数据会覆盖当前表单未保存内容；
 - CDR 列表筛选不包含队列名，队列维度请使用排队记录页；CDR 详情路由需要带

@@ -24,6 +24,7 @@ func TestQueueDeleteCascadesMembers(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, "DELETE FROM users WHERE domain = ?", domain)
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain = ?", domain)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 	def := acd.QueueDefinition{
@@ -85,6 +86,7 @@ func TestQueueRepositoryCRUD(t *testing.T) {
 		defer cleanupCancel()
 		_ = repo.DeleteQueue(cleanupCtx, domain, name)
 		testExec(t, st, cleanupCtx, "DELETE FROM users WHERE domain = ?", domain)
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain = ?", domain)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 

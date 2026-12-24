@@ -92,8 +92,16 @@ web-dev:
 web-build:
 	cd web && npm ci && npm run build && npm run check:bundle
 
+.PHONY: generate
+generate:
+	go generate ./internal/authz
+
+.PHONY: generate-check
+generate-check:
+	./scripts/check-authz-generated.sh
+
 .PHONY: web-check
-web-check:
+web-check: generate-check
 	cd web && npm run lint && npm run type-check && npm run test:unit
 
 .PHONY: web-e2e

@@ -4,6 +4,8 @@ import { defineStore } from 'pinia'
 import * as authApi from '@/apis/auth'
 import { clearSession, refreshAccessToken, setSession } from '@/apis/session'
 import type { User } from '@/apis/types'
+import { resolveAuthzPage, viewCodeForPage } from '@/generated/authzCatalog'
+import { firstAccessiblePath } from '@/utils/authz'
 
 const SESSION_HINT_KEY = 'opencc_session_hint'
 
@@ -19,8 +21,7 @@ function writeSessionHint(): void {
   try {
     if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(SESSION_HINT_KEY, '1')
   } catch {
-    // Session storage can be unavailable in restricted browser contexts; the
-    // cookie-based restore still works for protected routes.
+    // ignore restricted storage
   }
 }
 
@@ -28,23 +29,48 @@ function clearSessionHint(): void {
   try {
     if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(SESSION_HINT_KEY)
   } catch {
-    // Ignore restricted storage.
+    // ignore restricted storage
   }
 }
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const initialized = ref(false)
+  const refreshCounter = ref(0)
 
   const isAuthenticated = computed(() => user.value !== null)
-  const isAdmin = computed(() => user.value?.role === 'admin')
+  const permissions = computed(() => new Set(user.value?.permissions ?? []))
+
+  function can(code: string): boolean {
+    if (!code) return true
+    return permissions.value.has(code)
+  }
+
+  function canView(pagePath: string): boolean {
+    const code = viewCodeForPage(pagePath)
+    return code !== '' && can(code)
+  }
+
+  function canAction(code: string): boolean {
+    return can(code)
+  }
+
+  function canRoute(path: string): boolean {
+    const page = resolveAuthzPage(path)
+    return page !== undefined && can(page.view)
+  }
+
   const canOperate = computed(
-    () => user.value?.role === 'admin' || user.value?.role === 'supervisor',
+    () =>
+      can('monitor.realtime.view') ||
+      can('monitor.agent.view') ||
+      can('monitor.queue.view') ||
+      can('monitor.call.view') ||
+      can('monitor.wallboard.view'),
   )
 
-  function hasRole(roles?: readonly string[]): boolean {
-    if (!roles || roles.length === 0) return true
-    return user.value !== null && roles.includes(user.value.role)
+  function landingPath(): string {
+    return firstAccessiblePath(can)
   }
 
   function hasSessionHint(): boolean {
@@ -78,6 +104,12 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function refreshMe(): Promise<void> {
+    if (!isAuthenticated.value && !readSessionHint()) return
+    user.value = await authApi.me()
+    refreshCounter.value += 1
+  }
+
   function clearLocalSession(): void {
     clearSession()
     clearSessionHint()
@@ -89,7 +121,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       await authApi.logout()
     } catch {
-      // Local session is always cleared even if revoke fails.
+      // local session always cleared
     } finally {
       clearLocalSession()
     }
@@ -102,12 +134,18 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     user,
     initialized,
+    refreshCounter,
     isAuthenticated,
-    isAdmin,
+    permissions,
+    can,
+    canView,
+    canAction,
+    canRoute,
     canOperate,
-    hasRole,
+    landingPath,
     login,
     restore,
+    refreshMe,
     logout,
     clearLocalSession,
     hasSessionHint,

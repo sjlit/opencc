@@ -229,9 +229,46 @@ func (f *fakeSessions) RevokeUserSessions(_ context.Context, userID uint64, exce
 
 func (f *fakeSessions) DeleteExpiredSessions(context.Context, time.Time) error { return nil }
 
+type fakeRoles struct {
+	mu     sync.Mutex
+	nextID uint64
+	byID   map[uint64]store.Role
+	byCode map[string]uint64
+	perms  map[uint64][]string
+}
+
+func newFakeRoles() *fakeRoles {
+	return &fakeRoles{nextID: 1, byID: map[uint64]store.Role{}, byCode: map[string]uint64{}, perms: map[uint64][]string{}}
+}
+
+func (f *fakeRoles) PermissionsForRole(_ context.Context, roleID uint64) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.perms[roleID]...), nil
+}
+
+func (f *fakeRoles) EnsureBootstrapRole(_ context.Context, domain, code, name string, permissions []string) (*store.Role, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := domain + "/" + code
+	if id, ok := f.byCode[key]; ok {
+		role := f.byID[id]
+		return &role, nil
+	}
+	id := f.nextID
+	f.nextID++
+	role := store.Role{ID: id, Domain: domain, Code: code, Name: name, Permissions: append([]string(nil), permissions...)}
+	f.byID[id] = role
+	f.byCode[key] = id
+	f.perms[id] = append([]string(nil), permissions...)
+	return &role, nil
+}
+
 func testService(t *testing.T) (*Service, *fakeUsers, *fakeSessions, *store.User) {
 	t.Helper()
 	users := newFakeUsers()
+	roles := newFakeRoles()
+	roles.perms[1] = []string{"monitor.agent.view"}
 	sessions := newFakeSessions(users)
 	hash, err := HashPassword("Pwd#12345")
 	if err != nil {
@@ -242,12 +279,12 @@ func testService(t *testing.T) (*Service, *fakeUsers, *fakeSessions, *store.User
 		Username:            "alice",
 		DisplayName:         "Alice",
 		PasswordHash:        hash,
-		Role:                store.UserRoleAgent,
+		RoleID:              1,
 		PrimaryDeviceNumber: "1001",
 		Enabled:             true,
 	})
 	tokens := NewTokens("test-secret-at-least-32-bytes-long!!", "opencc", "opencc-api", time.Minute)
-	service := NewService(tokens, users, sessions, time.Hour)
+	service := NewService(tokens, users, roles, sessions, time.Hour)
 	return service, users, sessions, user
 }
 
@@ -278,7 +315,7 @@ func TestPasswordHashAndVerify(t *testing.T) {
 
 func TestJWTIssueAndParse(t *testing.T) {
 	tokens := NewTokens("test-secret-at-least-32-bytes-long!!", "opencc", "opencc-api", time.Minute)
-	user := store.User{ID: 7, Domain: "example.com", Username: "alice", Role: "agent", PrimaryDeviceNumber: "1001"}
+	user := store.User{ID: 7, Domain: "example.com", Username: "alice", RoleCode: "agent", PrimaryDeviceNumber: "1001"}
 	raw, expiresAt, err := tokens.Issue(user, "session-1")
 	if err != nil {
 		t.Fatal(err)
@@ -363,6 +400,32 @@ func TestLoginRefreshLogout(t *testing.T) {
 	}
 	if _, err := service.Authenticate(ctx, pair2.AccessToken); err == nil {
 		t.Fatal("access token still valid after logout")
+	}
+}
+
+func TestPrincipalBySessionReloadsCurrentPermissions(t *testing.T) {
+	service, _, _, _ := testService(t)
+	ctx := context.Background()
+	_, pair, err := service.Login(ctx, "alice", "Pwd#12345", SessionMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := service.Authenticate(ctx, pair.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := service.PrincipalBySession(ctx, principal.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.UserID != principal.UserID || reloaded.Username != "alice" || !reloaded.HasPermission("monitor.agent.view") {
+		t.Fatalf("reloaded principal = %+v", reloaded)
+	}
+	if err := service.Logout(ctx, principal.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PrincipalBySession(ctx, principal.SessionID); err == nil {
+		t.Fatal("revoked session principal must be rejected")
 	}
 }
 
@@ -458,20 +521,24 @@ func TestMiddleware(t *testing.T) {
 
 func TestBootstrapCreatesOnlyFirstAdmin(t *testing.T) {
 	users := newFakeUsers()
+	roles := newFakeRoles()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := config.Bootstrap{Domain: "example.com", Username: "admin", Password: "admin12345"}
-	if err := Bootstrap(context.Background(), users, cfg, logger); err != nil {
+	cfg := config.Bootstrap{
+		Domain: "example.com", Username: "admin", Password: "admin12345",
+		RoleCode: "admin", RoleName: "Administrator", Permissions: []string{"*"},
+	}
+	if err := Bootstrap(context.Background(), users, roles, cfg, logger); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := users.GetUserByUsername(context.Background(), "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Role != store.UserRoleAdmin || !stored.Enabled {
+	if stored.RoleID == 0 || !stored.Enabled {
 		t.Fatalf("unexpected bootstrap user: %+v", stored)
 	}
 	cfg.Password = "different123"
-	if err := Bootstrap(context.Background(), users, cfg, logger); err != nil {
+	if err := Bootstrap(context.Background(), users, roles, cfg, logger); err != nil {
 		t.Fatal(err)
 	}
 	stored, _ = users.GetUserByUsername(context.Background(), "admin")

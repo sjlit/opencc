@@ -37,6 +37,7 @@ func TestInboundRouteCRUD(t *testing.T) {
 		testExec(t, st, cleanupCtx, "DELETE FROM inbound_routes WHERE domain = ? AND destination = ?", domain, "bad")
 		testExec(t, st, cleanupCtx, "DELETE FROM flow_releases WHERE domain = ?", domain)
 		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ?", domain)
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain = ?", domain)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 

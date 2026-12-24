@@ -17,7 +17,7 @@ import { useQueryPolicyStore } from '@/stores/queryPolicy'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useThemeStore } from '@/stores/theme'
 import { cachedNamesForTabs, useVisitedTabsStore, type VisitedTab } from '@/stores/visitedTabs'
-import { formatDateTime, roleLabel } from '@/utils/format'
+import { formatDateTime } from '@/utils/format'
 import type { ThemeMode } from '@/utils/theme'
 import { activeMenuGroupKey, menuEntries, visibleMenuGroups } from './menu'
 
@@ -54,9 +54,11 @@ const cachedViews = computed(() =>
 )
 
 const affixTab = computed<VisitedTab>(() =>
-  auth.canOperate
-    ? { fullPath: '/realtime', title: '运营总览', name: 'realtime', affix: true }
-    : { fullPath: '/dashboard', title: '系统状态', name: 'dashboard', affix: true },
+  auth.canView('/monitor/realtime')
+    ? { fullPath: '/monitor/realtime', title: '运营总览', name: 'monitor-realtime', affix: true }
+    : auth.canView('/system/status')
+      ? { fullPath: '/system/status', title: '系统状态', name: 'system-status', affix: true }
+      : { fullPath: auth.landingPath(), title: '工作台', name: 'home', affix: true },
 )
 
 const tabsStorageKey = computed(() =>
@@ -315,7 +317,7 @@ watch(
 )
 
 const activeMenu = computed(() => route.meta.menu ?? route.path)
-const visibleGroups = computed(() => visibleMenuGroups(auth.user?.role))
+const visibleGroups = computed(() => visibleMenuGroups((permission) => auth.can(permission)))
 const menuItems = computed(() => menuEntries(visibleGroups.value))
 const activeGroupKey = computed(() => activeMenuGroupKey(visibleGroups.value, activeMenu.value))
 
@@ -329,10 +331,10 @@ const breadcrumb = computed<[string, string]>(() => {
 })
 
 function menuBadge(path: string): number | null {
-  if (path === '/queues' && realtime.waitingInitialized && realtime.connected) {
+  if (path === '/monitor/queue' && realtime.waitingInitialized && realtime.connected) {
     return realtime.waitingList.length
   }
-  if (path === '/monitors' && realtime.monitorsInitialized && realtime.connected) {
+  if (path === '/monitor/agent' && realtime.monitorsInitialized && realtime.connected) {
     return realtime.monitorList.filter((item) =>
       ['starting', 'originating', 'active', 'ending'].includes(item.state),
     ).length
@@ -674,7 +676,7 @@ async function handleLogout(): Promise<void> {
                 <span class="user-menu-text">
                   <span class="user-menu-name-row">
                     <span class="user-menu-name">{{ displayName }}</span>
-                    <el-tag size="small" type="info">{{ roleLabel(auth.user?.role) }}</el-tag>
+                    <el-tag size="small" type="info">{{ auth.user?.role.name || auth.user?.role.code }}</el-tag>
                   </span>
                   <span class="user-menu-account">{{ auth.user?.username }}@{{ auth.user?.domain }}</span>
                 </span>

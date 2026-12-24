@@ -106,9 +106,6 @@ func (f *fakeUserStore) UpdateUser(_ context.Context, user store.User) error {
 	if f.extensionTakenLocked(user.Domain, user.PrimaryDeviceNumber, user.ID) {
 		return store.ErrUserPrimaryDeviceTaken
 	}
-	if isActiveAdmin(existing) && !isActiveAdmin(user) && f.adminCountLocked(existing.Domain, user.ID) == 0 {
-		return store.ErrLastAdmin
-	}
 	user.Revision = existing.Revision + 1
 	user.CreatedAt = existing.CreatedAt
 	user.UpdatedAt = time.Now()
@@ -122,9 +119,6 @@ func (f *fakeUserStore) DeleteUser(_ context.Context, id uint64) error {
 	user, ok := f.byID[id]
 	if !ok {
 		return store.ErrUserNotFound
-	}
-	if isActiveAdmin(user) && f.adminCountLocked(user.Domain, id) == 0 {
-		return store.ErrLastAdmin
 	}
 	delete(f.byName, user.Username)
 	delete(f.byID, id)
@@ -143,32 +137,6 @@ func (f *fakeUserStore) extensionTakenLocked(domain, extension string, excludeID
 	return false
 }
 
-func (f *fakeUserStore) adminCountLocked(domain string, excludeID uint64) int64 {
-	var count int64
-	for _, user := range f.byID {
-		if user.Domain == domain && user.Role == store.UserRoleAdmin && user.Enabled && user.ID != excludeID {
-			count++
-		}
-	}
-	return count
-}
-
-func isActiveAdmin(user store.User) bool {
-	return user.Role == store.UserRoleAdmin && user.Enabled
-}
-
-func (f *fakeUserStore) CountEnabledAdmins(_ context.Context, domain string, excludeID uint64) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var count int64
-	for _, user := range f.byID {
-		if user.Domain == domain && user.Role == store.UserRoleAdmin && user.Enabled && user.ID != excludeID {
-			count++
-		}
-	}
-	return count, nil
-}
-
 func newUserTestServer(users UserStore) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -185,7 +153,7 @@ func userRequest(method, path, body string, domain, role string) *http.Request {
 func TestUserCRUD(t *testing.T) {
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomain, Username: "admin", PasswordHash: "x", Role: store.UserRoleAdmin, Enabled: true,
+		Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +161,7 @@ func TestUserCRUD(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPost, "/api/v1/users",
-		`{"username":"alice","password":"Pwd#12345","display_name":"Alice","role":"agent","primary_device_number":"1001"}`,
+		`{"username":"alice","password":"Pwd#12345","display_name":"Alice","role_id":1,"primary_device_number":"1001"}`,
 		testDomain, "admin"))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
@@ -249,7 +217,7 @@ func TestUserStoreRequiresAdmin(t *testing.T) {
 func TestUserDomainIsolation(t *testing.T) {
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomainAlt, Username: "bob", PasswordHash: "x", Role: store.UserRoleAdmin, Enabled: true,
+		Domain: testDomainAlt, Username: "bob", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +232,7 @@ func TestUserDomainIsolation(t *testing.T) {
 func TestUserSelfProtectionAndLastAdmin(t *testing.T) {
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomain, Username: "admin", PasswordHash: "x", Role: store.UserRoleAdmin, Enabled: true,
+		Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,12 +252,6 @@ func TestUserSelfProtectionAndLastAdmin(t *testing.T) {
 		t.Fatalf("self disable status = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, userRequest(http.MethodPut, "/api/v1/users/1",
-		`{"role":"agent","revision":1}`, testDomain, "admin"))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "LAST_ADMIN") {
-		t.Fatalf("last admin demotion status = %d: %s", rec.Code, rec.Body.String())
-	}
 }
 
 func TestUserExtensionValidation(t *testing.T) {
@@ -310,16 +272,16 @@ func TestUserExtensionValidation(t *testing.T) {
 		return rec
 	}
 
-	if rec := create(`{"username":"missing-ext","password":"Pwd#12345","primary_device_number":"9999"}`); rec.Code != http.StatusBadRequest {
+	if rec := create(`{"username":"missing-ext","password":"Pwd#12345","role_id":1,"primary_device_number":"9999"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing extension status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := create(`{"username":"disabled-ext","password":"Pwd#12345","primary_device_number":"1002"}`); rec.Code != http.StatusBadRequest {
+	if rec := create(`{"username":"disabled-ext","password":"Pwd#12345","role_id":1,"primary_device_number":"1002"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("disabled extension status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := create(`{"username":"alice","password":"Pwd#12345","primary_device_number":"1001"}`); rec.Code != http.StatusCreated {
+	if rec := create(`{"username":"alice","password":"Pwd#12345","role_id":1,"primary_device_number":"1001"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("valid extension status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := create(`{"username":"bob","password":"Pwd#12345","primary_device_number":"1001"}`); rec.Code != http.StatusConflict {
+	if rec := create(`{"username":"bob","password":"Pwd#12345","role_id":1,"primary_device_number":"1001"}`); rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate extension status = %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -327,14 +289,14 @@ func TestUserExtensionValidation(t *testing.T) {
 func TestUserDuplicate(t *testing.T) {
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomain, Username: "alice", PasswordHash: "x", Role: store.UserRoleAgent, Enabled: true,
+		Domain: testDomain, Username: "alice", PasswordHash: "x", RoleID: 1, RoleCode: "agent", RoleName: "agent", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	s := newUserTestServer(users)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, userRequest(http.MethodPost, "/api/v1/users",
-		`{"username":"alice","password":"Pwd#12345"}`, testDomain, "admin"))
+		`{"username":"alice","password":"Pwd#12345","role_id":1}`, testDomain, "admin"))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -354,12 +316,12 @@ func newAgentACDTestServer(t *testing.T) (*Server, *telephony.Manager, uint64, *
 	t.Helper()
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomain, Username: "admin", PasswordHash: "x", Role: store.UserRoleAdmin, Enabled: true,
+		Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomain, Username: "agent1", PasswordHash: "x", Role: store.UserRoleAgent,
+		Domain: testDomain, Username: "agent1", PasswordHash: "x", RoleID: 1, RoleCode: "agent", RoleName: "agent",
 		Enabled: true, ACDEnabled: true, PrimaryDeviceNumber: "1001",
 	}); err != nil {
 		t.Fatal(err)
@@ -442,7 +404,10 @@ func (f *fakeUserStore) ListUsersPage(_ context.Context, filter store.UserListFi
 	}
 	result := make([]store.User, 0, len(users))
 	for _, user := range users {
-		if filter.Role != "" && user.Role != filter.Role {
+		if filter.RoleID > 0 && user.RoleID != filter.RoleID {
+			continue
+		}
+		if filter.DepartmentID > 0 && (user.DepartmentID == nil || *user.DepartmentID != filter.DepartmentID) {
 			continue
 		}
 		if filter.Enabled != nil && user.Enabled != *filter.Enabled {

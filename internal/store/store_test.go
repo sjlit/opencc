@@ -85,11 +85,12 @@ func createTestUser(t *testing.T, st *Store, domain string) uint64 {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	username := fmt.Sprintf("test-user-%d-%d", time.Now().UnixNano(), testUserSequence.Add(1))
+	roleID := defaultTestRoleID(t, st, domain)
 	user := User{
 		Domain:       domain,
 		Username:     username,
 		PasswordHash: "x",
-		Role:         UserRoleAgent,
+		RoleID:       roleID,
 		ACDEnabled:   true,
 		Enabled:      true,
 	}
@@ -101,6 +102,27 @@ func createTestUser(t *testing.T, st *Store, domain string) uint64 {
 		t.Fatalf("load test user: %v", err)
 	}
 	return created.ID
+}
+
+func ensureTestRole(t *testing.T, st *Store, domain, code string, permissions ...string) uint64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	role, err := st.Roles().EnsureBootstrapRole(ctx, domain, code, code, permissions)
+	if err != nil {
+		t.Fatalf("ensure test role %s: %v", code, err)
+	}
+	return role.ID
+}
+
+func defaultTestRoleID(t *testing.T, st *Store, domain string) uint64 {
+	t.Helper()
+	return ensureTestRole(t, st, domain, "test-default", "monitor.agent.view")
+}
+
+func managerTestRoleID(t *testing.T, st *Store, domain string) uint64 {
+	t.Helper()
+	return ensureTestRole(t, st, domain, "test-manager", "organize.role.edit")
 }
 
 // testExec runs raw cleanup SQL through GORM so the placeholder syntax is

@@ -31,6 +31,13 @@ func (s *Server) disconnectPushSession(sessionID, reason string) {
 	s.push.DisconnectSession(sessionID, reason)
 }
 
+func (s *Server) disconnectPushRole(roleID uint64, reason string) {
+	if s == nil || s.push == nil {
+		return
+	}
+	s.push.DisconnectRole(roleID, reason)
+}
+
 func (s *Server) disconnectPushUser(userID uint64, exceptSessionID, reason string) {
 	if s == nil || s.push == nil {
 		return

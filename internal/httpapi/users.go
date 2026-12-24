@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -15,47 +18,106 @@ import (
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_.@+-]{1,64}$`)
 
+type optionalUint64 struct {
+	Set   bool
+	Value *uint64
+}
+
+func (o *optionalUint64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(trimmed, &raw); err == nil {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			o.Value = nil
+			return nil
+		}
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			return errors.New("invalid id")
+		}
+		o.Value = &n
+		return nil
+	}
+	var n uint64
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return errors.New("invalid id")
+	}
+	o.Value = &n
+	return nil
+}
+
+func uintFromQuery(r *http.Request, key string) (uint64, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return value, nil
+}
+
+type roleRefResponse struct {
+	ID   uint64 `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type departmentRefResponse struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+}
+
 type userCreateBody struct {
-	Username            string `json:"username"`
-	Password            string `json:"password"`
-	DisplayName         string `json:"display_name"`
-	Role                string `json:"role"`
-	PrimaryDeviceNumber string `json:"primary_device_number"`
-	ACDEnabled          *bool  `json:"acd_enabled"`
-	Enabled             *bool  `json:"enabled"`
+	Username            string  `json:"username"`
+	Password            string  `json:"password"`
+	DisplayName         string  `json:"display_name"`
+	RoleID              uint64  `json:"role_id"`
+	DepartmentID        *uint64 `json:"department_id"`
+	PrimaryDeviceNumber string  `json:"primary_device_number"`
+	ACDEnabled          *bool   `json:"acd_enabled"`
+	Enabled             *bool   `json:"enabled"`
 }
 
 type userUpdateBody struct {
-	DisplayName         *string `json:"display_name"`
-	Password            *string `json:"password"`
-	Role                *string `json:"role"`
-	PrimaryDeviceNumber *string `json:"primary_device_number"`
-	ACDEnabled          *bool   `json:"acd_enabled"`
-	Enabled             *bool   `json:"enabled"`
-	Revision            *uint64 `json:"revision"`
+	DisplayName         *string        `json:"display_name"`
+	Password            *string        `json:"password"`
+	RoleID              *uint64        `json:"role_id"`
+	DepartmentID        optionalUint64 `json:"department_id"`
+	PrimaryDeviceNumber *string        `json:"primary_device_number"`
+	ACDEnabled          *bool          `json:"acd_enabled"`
+	Enabled             *bool          `json:"enabled"`
+	Revision            *uint64        `json:"revision"`
 }
 
 type userResponse struct {
-	ID                  uint64     `json:"id"`
-	Domain              string     `json:"domain"`
-	Username            string     `json:"username"`
-	DisplayName         string     `json:"display_name,omitempty"`
-	Role                string     `json:"role"`
-	PrimaryDeviceNumber string     `json:"primary_device_number,omitempty"`
-	ACDEnabled          bool       `json:"acd_enabled"`
-	Enabled             bool       `json:"enabled"`
-	Revision            uint64     `json:"revision"`
-	LastLoginAt         *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	ID                  uint64                 `json:"id"`
+	Domain              string                 `json:"domain"`
+	Username            string                 `json:"username"`
+	DisplayName         string                 `json:"display_name,omitempty"`
+	RoleID              uint64                 `json:"role_id"`
+	Role                roleRefResponse        `json:"role"`
+	DepartmentID        *uint64                `json:"department_id,omitempty"`
+	Department          *departmentRefResponse `json:"department,omitempty"`
+	PrimaryDeviceNumber string                 `json:"primary_device_number,omitempty"`
+	ACDEnabled          bool                   `json:"acd_enabled"`
+	Enabled             bool                   `json:"enabled"`
+	Revision            uint64                 `json:"revision"`
+	LastLoginAt         *time.Time             `json:"last_login_at,omitempty"`
+	CreatedAt           time.Time              `json:"created_at"`
+	UpdatedAt           time.Time              `json:"updated_at"`
 }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	if s.users == nil {
 		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
-		return
-	}
-	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
 	domain, ok := s.requestDomain(w, r)
@@ -72,13 +134,30 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
+	roleID, err := uintFromQuery(r, "role_id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	departmentID, err := uintFromQuery(r, "department_id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	includeChildren, err := queryBool(r, "include_children")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
 	users, total, err := s.users.ListUsersPage(r.Context(), store.UserListFilter{
-		Domain:  domain,
-		Query:   queryString(r, "q"),
-		Role:    queryString(r, "role"),
-		Enabled: enabled,
-		Limit:   limit,
-		Offset:  offset,
+		Domain:          domain,
+		Query:           queryString(r, "q"),
+		RoleID:          roleID,
+		DepartmentID:    departmentID,
+		IncludeChildren: includeChildren != nil && *includeChildren,
+		Enabled:         enabled,
+		Limit:           limit,
+		Offset:          offset,
 	})
 	if err != nil {
 		s.writeUserError(w, r, err)
@@ -96,9 +175,6 @@ func (s *Server) handleUserOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
-		return
-	}
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
@@ -113,9 +189,13 @@ func (s *Server) handleUserOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	role := queryString(r, "role")
+	roleID, err := uintFromQuery(r, "role_id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
 	users, total, err := s.users.ListUsersPage(r.Context(), store.UserListFilter{
-		Domain: domain, Query: queryString(r, "q"), Role: role, Enabled: enabled, Limit: limit, Offset: offset,
+		Domain: domain, Query: queryString(r, "q"), RoleID: roleID, Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {
 		s.writeUserError(w, r, err)
@@ -130,10 +210,7 @@ func (s *Server) handleUserOptions(w http.ResponseWriter, r *http.Request) {
 		if user.DisplayName != "" {
 			label = user.DisplayName + " (" + user.Username + ")"
 		}
-		items = append(items, userOptionItem{
-			Value: user.ID, Label: label, Enabled: user.Enabled, ACDEnabled: user.ACDEnabled,
-			Role: user.Role, Username: user.Username, DisplayName: user.DisplayName,
-		})
+		items = append(items, userOptionItemFromUser(user, label))
 	}
 	writeOptions(w, r, limit, offset, items, total)
 }
@@ -141,9 +218,6 @@ func (s *Server) handleUserOptions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 	if s.users == nil {
 		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
-		return
-	}
-	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
 	domain, ok := s.requestDomain(w, r)
@@ -162,9 +236,6 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
-		return
-	}
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
 		return
@@ -179,10 +250,14 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid username", requestID(r.Context()))
 		return
 	}
-	role, err := normalizeUserRole(body.Role, store.UserRoleAgent)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+	if body.RoleID == 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "role_id is required", requestID(r.Context()))
 		return
+	}
+	var departmentID *uint64
+	if body.DepartmentID != nil && *body.DepartmentID > 0 {
+		value := *body.DepartmentID
+		departmentID = &value
 	}
 	primaryDeviceNumber := strings.TrimSpace(body.PrimaryDeviceNumber)
 	if primaryDeviceNumber != "" && !deviceNumberPattern.MatchString(primaryDeviceNumber) {
@@ -209,15 +284,14 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	acdEnabled := false
 	if body.ACDEnabled != nil {
 		acdEnabled = *body.ACDEnabled
-	} else {
-		acdEnabled = role == store.UserRoleAgent
 	}
 	user := store.User{
 		Domain:              domain,
 		Username:            username,
 		DisplayName:         displayName,
 		PasswordHash:        hash,
-		Role:                role,
+		RoleID:              body.RoleID,
+		DepartmentID:        departmentID,
 		PrimaryDeviceNumber: primaryDeviceNumber,
 		ACDEnabled:          acdEnabled,
 		Enabled:             enabled,
@@ -240,7 +314,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
 		return
 	}
-	principal, ok := s.requireAdmin(w, r)
+	principal, ok := s.requestPrincipal(w, r)
 	if !ok {
 		return
 	}
@@ -263,7 +337,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	passwordChanged := false
 	wasACDEnabled := user.ACDEnabled
-	wasRole := user.Role
+	wasRoleID := user.RoleID
 	wasEnabled := user.Enabled
 	if body.DisplayName != nil {
 		user.DisplayName = strings.TrimSpace(*body.DisplayName)
@@ -272,13 +346,20 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.Role != nil {
-		role, err := normalizeUserRole(*body.Role, user.Role)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+	if body.RoleID != nil {
+		if *body.RoleID == 0 {
+			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "role_id is required", requestID(r.Context()))
 			return
 		}
-		user.Role = role
+		user.RoleID = *body.RoleID
+	}
+	if body.DepartmentID.Set {
+		if body.DepartmentID.Value == nil || *body.DepartmentID.Value == 0 {
+			user.DepartmentID = nil
+		} else {
+			value := *body.DepartmentID.Value
+			user.DepartmentID = &value
+		}
 	}
 	if body.PrimaryDeviceNumber != nil {
 		number := strings.TrimSpace(*body.PrimaryDeviceNumber)
@@ -303,9 +384,6 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		user.PasswordHash = hash
 		passwordChanged = true
 	}
-	// Everything above validates without side effects. From here, a request
-	// that strips ACD eligibility must be rejected while an assignment is
-	// active, before anything is written.
 	wantsDisable := body.Enabled != nil && !*body.Enabled
 	acdDisable := body.ACDEnabled != nil && !*body.ACDEnabled && wasACDEnabled
 	revokesACD := wantsDisable || acdDisable
@@ -326,9 +404,6 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		user.Enabled = *body.Enabled
 	}
-	// Revoke ACD eligibility in the registry before committing, so no new
-	// assignment can start in the window before the post-write logout.
-	// Rolled back if the write below fails.
 	acdRevoked := false
 	if revokesACD && s.calls != nil && s.calls.Devices() != nil {
 		if !s.calls.Devices().DisableAgentACD(domain, user.ID) {
@@ -342,13 +417,6 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 			s.calls.Devices().RestoreAgentACD(domain, user.ID)
 		}
 	}
-	// Password changes must revoke other sessions before mutating the hash.
-	// If revocation fails we abort, so an old session can never survive a
-	// password reset. Disable does not need this ordering because the auth
-	// middleware checks enabled=1 on every request.
-	// NOTE: this is the one side effect that deliberately stays before the
-	// database write (security): if UpdateUser then fails, sessions are gone
-	// but the password itself is unchanged.
 	exceptSession := ""
 	if user.ID == principal.UserID {
 		exceptSession = principal.SessionID
@@ -367,7 +435,6 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeUserError(w, r, err)
 		return
 	}
-	// The write committed: apply agent side effects now.
 	if revokesACD {
 		s.logoutAgent(r, domain, user.ID)
 	} else if user.Enabled && user.ACDEnabled && s.calls != nil && s.calls.Devices() != nil {
@@ -379,7 +446,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.notifyDirectoryChanged(domain)
-	roleChanged := user.Role != wasRole
+	roleChanged := user.RoleID != wasRoleID
 	enabledChanged := user.Enabled != wasEnabled
 	switch {
 	case roleChanged || (wasEnabled && !user.Enabled):
@@ -401,10 +468,6 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, userResponseFrom(*updated))
 }
 
-// logoutAgent ends the agent runtime session after a user update revoked ACD
-// eligibility. Eligibility was already revoked in the registry before the
-// write, so a busy result here can only come from a call that predates the
-// revocation; the update itself has committed either way.
 func (s *Server) logoutAgent(r *http.Request, domain string, userID uint64) {
 	if s.calls == nil || s.deviceControl == nil {
 		return
@@ -424,7 +487,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "USER_STORE_UNAVAILABLE", "user store is not configured", requestID(r.Context()))
 		return
 	}
-	principal, ok := s.requireAdmin(w, r)
+	principal, ok := s.requestPrincipal(w, r)
 	if !ok {
 		return
 	}
@@ -486,10 +549,14 @@ func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusConflict, "USER_EXISTS", "username already exists", requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "USER_REVISION_CONFLICT", "user was modified by another request", requestID(r.Context()))
-	case errors.Is(err, store.ErrLastAdmin):
-		writeError(w, http.StatusConflict, "LAST_ADMIN", "at least one enabled administrator is required", requestID(r.Context()))
+	case errors.Is(err, store.ErrLastRoleManager):
+		writeError(w, http.StatusConflict, "LAST_ROLE_MANAGER", "at least one enabled user must retain organize.role.edit", requestID(r.Context()))
 	case errors.Is(err, store.ErrUserPrimaryDeviceTaken):
 		writeError(w, http.StatusConflict, "PRIMARY_DEVICE_IN_USE", "primary device is already bound to another user", requestID(r.Context()))
+	case errors.Is(err, store.ErrRoleNotFound):
+		writeError(w, http.StatusBadRequest, "ROLE_NOT_FOUND", "role not found in domain", requestID(r.Context()))
+	case errors.Is(err, store.ErrDepartmentNotFound):
+		writeError(w, http.StatusBadRequest, "DEPARTMENT_NOT_FOUND", "department not found in domain", requestID(r.Context()))
 	case errors.Is(err, store.ErrDomainNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrDeviceNotFound):
@@ -520,26 +587,15 @@ func (s *Server) validatePrimaryDevice(w http.ResponseWriter, r *http.Request, d
 	return true
 }
 
-func normalizeUserRole(raw, fallback string) (string, error) {
-	role := strings.ToLower(strings.TrimSpace(raw))
-	if role == "" {
-		role = fallback
-	}
-	switch role {
-	case store.UserRoleAdmin, store.UserRoleSupervisor, store.UserRoleAgent:
-		return role, nil
-	default:
-		return "", errors.New("role must be admin, supervisor or agent")
-	}
-}
-
 func userResponseFrom(user store.User) userResponse {
-	return userResponse{
+	resp := userResponse{
 		ID:                  user.ID,
 		Domain:              user.Domain,
 		Username:            user.Username,
 		DisplayName:         user.DisplayName,
-		Role:                user.Role,
+		RoleID:              user.RoleID,
+		Role:                roleRefResponse{ID: user.RoleID, Code: user.RoleCode, Name: user.RoleName},
+		DepartmentID:        user.DepartmentID,
 		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
 		ACDEnabled:          user.ACDEnabled,
 		Enabled:             user.Enabled,
@@ -548,4 +604,22 @@ func userResponseFrom(user store.User) userResponse {
 		CreatedAt:           user.CreatedAt,
 		UpdatedAt:           user.UpdatedAt,
 	}
+	if user.DepartmentID != nil {
+		id := *user.DepartmentID
+		resp.Department = &departmentRefResponse{ID: id, Name: user.DepartmentName}
+	}
+	return resp
+}
+
+func userOptionItemFromUser(user store.User, label string) userOptionItem {
+	item := userOptionItem{
+		Value: user.ID, Label: label, Enabled: user.Enabled, ACDEnabled: user.ACDEnabled,
+		RoleID: user.RoleID, Role: roleRefResponse{ID: user.RoleID, Code: user.RoleCode, Name: user.RoleName},
+		DepartmentID: user.DepartmentID, Username: user.Username, DisplayName: user.DisplayName,
+	}
+	if user.DepartmentID != nil {
+		id := *user.DepartmentID
+		item.Department = &departmentRefResponse{ID: id, Name: user.DepartmentName}
+	}
+	return item
 }

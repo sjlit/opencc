@@ -86,11 +86,12 @@ describe('phase 2 API modules', () => {
 
   it('sends user create/update/delete payloads and revisions', async () => {
     postMock.mockResolvedValueOnce({ id: 1 })
-    await createUser({ username: 'alice', password: 'secret123', role: 'agent' })
+    await createUser({ username: 'alice', password: 'secret123', role_id: 2, department_id: 3 })
     expect(postMock).toHaveBeenCalledWith('/users', {
       username: 'alice',
       password: 'secret123',
-      role: 'agent',
+      role_id: 2,
+      department_id: 3,
     })
 
     putMock.mockResolvedValueOnce({ id: 1 })

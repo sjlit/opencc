@@ -155,7 +155,7 @@ curl -fsS http://127.0.0.1:32180/metrics   # 需启用 metrics 且来源在 allo
 - 前端构建产物预算（`npm run check:bundle`）：所有 JS/CSS gzip 合计 ≤ 1100 KB，
   单个 chunk gzip ≤ 320 KB。当前基线约 946 KB（最大 chunk `vendor` 约 282 KB）；
   新增依赖后如果超预算，应拆包或按路由懒加载；
-- 控制台关键页面：登录后 `/realtime`、`/agents`、`/calls`、`/reports`、`/config/flows`
+- 控制台关键页面：登录后 `/monitor/realtime`、`/monitor/agent`、`/monitor/call`、`/report/operation`、`/route/flow`
   首屏在本地构建上应在秒级完成；大快照渲染和长列表分页应避免一次性渲染全量数据；
 - 冒烟：每次发布前后运行 `scripts/run-console-smoke.sh`；完整人工验收见
   [console-acceptance.md](console-acceptance.md)。

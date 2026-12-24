@@ -20,6 +20,7 @@ func TestDeviceRepositoryCRUD(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		_ = repo.DeleteDevice(cleanupCtx, domain, extension)
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 

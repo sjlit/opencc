@@ -95,7 +95,7 @@ test.describe('运营查询与坐席操作', () => {
       }
       return undefined
     }
-    await page.goto('/console/cdr')
+    await page.goto('/console/record/cdr')
     await expect(page.getByRole('heading', { name: '通话记录' })).toBeVisible()
     await expect
       .poll(
@@ -117,7 +117,7 @@ test.describe('运营查询与坐席操作', () => {
     await expect(page.getByText('1002')).toBeVisible()
 
     await page.getByRole('button', { name: '详情' }).click()
-    await expect(page).toHaveURL(/\/console\/cdr\/fs1\/cdr-call-1$/)
+    await expect(page).toHaveURL(/\/console\/record\/cdr\/fs1\/cdr-call-1$/)
     await expect(page.getByRole('heading', { name: '通话记录详情' })).toBeVisible()
     await expect(page.getByText('Leg 明细（2）')).toBeVisible()
     await expect(page.getByText('排队尝试（1）')).toBeVisible()
@@ -155,7 +155,7 @@ test.describe('运营查询与坐席操作', () => {
       }
       return undefined
     }
-    await page.goto('/console/agents')
+    await page.goto('/console/monitor/agent')
     await expect(page.getByRole('heading', { name: '坐席状态' })).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
     const row = page.locator('.el-table__row', { hasText: '客服小王' })
@@ -178,7 +178,7 @@ test.describe('运营查询与坐席操作', () => {
   })
 
   test('系统状态页展示版本/节点/数据保留，并触发配置重载', async ({ page }) => {
-    await page.goto('/console/dashboard')
+    await page.goto('/console/system/status')
     await expect(page.getByRole('heading', { name: '系统状态' })).toBeVisible()
     await expect(page.getByText('test-version')).toBeVisible()
     await expect(page.getByText('fs1')).toBeVisible()
@@ -213,11 +213,11 @@ test.describe('运营查询与坐席操作', () => {
       }
       return undefined
     }
-    await page.goto('/console/audit-logs')
+    await page.goto('/console/system/audit-log')
     await expect(page.getByRole('heading', { name: '审计日志' })).toBeVisible()
     await expect(page.getByText('/api/v1/users')).toBeVisible()
 
-    await page.goto('/console/reports')
+    await page.goto('/console/report/operation')
     await expect(page.getByRole('heading', { name: '运营报表' })).toBeVisible()
     await expect(page.getByText('话务报表').first()).toBeVisible()
     await expect(page.getByText('通话总量')).toBeVisible()

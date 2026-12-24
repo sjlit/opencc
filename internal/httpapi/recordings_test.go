@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/store"
 )
@@ -57,7 +58,7 @@ func newRecordingsTestServer(t *testing.T, root string, records []*store.Recordi
 	server := New(Deps{
 		Config:     cfg,
 		Logger:     logger,
-		Auth:       &fakeAuthService{},
+		Auth:       &fakeAuthService{principal: testPrincipal("example.com", "admin", "1001")},
 		Recordings: fake,
 	})
 	return server, fake
@@ -279,5 +280,57 @@ func TestRecordingStorageErrorsDoNotMarkMissing(t *testing.T) {
 	}
 	if len(fake.missing) != 0 {
 		t.Fatalf("symlink escape must not mark missing: %v", fake.missing)
+	}
+}
+
+func TestRecordingTicketRevalidatesCurrentPermissionAndSession(t *testing.T) {
+	root := t.TempDir()
+	rel := "example.com/fs1/20261221/call-1/rec-1.wav"
+	writeRecordingFixture(t, root, rel)
+	rec := &store.Recording{
+		RecordingID: "rec-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
+		LegID: "leg-1", FilePath: rel, Status: store.RecordingStatusCompleted,
+		StartedAt: time.Now().Add(-time.Minute), SizeBytes: 16,
+	}
+	server, _ := newRecordingsTestServer(t, root, []*store.Recording{rec})
+	authSvc := server.authService.(*fakeAuthService)
+
+	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/recordings/rec-1/ticket", strings.NewReader(`{}`)), "example.com")
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("ticket status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var ticket recordingTicketResponse
+	if err := decodeAPIData(t, recorder, &ticket); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoking the recording permission must invalidate an already-issued ticket.
+	authSvc.principal = testPrincipal("example.com", "agent", "1001")
+	req = httptest.NewRequest(http.MethodGet, ticket.StreamURL, nil)
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "FORBIDDEN") {
+		t.Fatalf("revoked ticket stream: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// A revoked session/disabled account must also invalidate the ticket.
+	authSvc.principal = testPrincipal("example.com", "admin", "1001")
+	authSvc.principalErr = auth.ErrTokenInvalid
+	req = httptest.NewRequest(http.MethodGet, ticket.StreamURL, nil)
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusUnauthorized || !strings.Contains(recorder.Body.String(), "UNAUTHORIZED") {
+		t.Fatalf("invalid session ticket stream: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// Restoring the session still works (ticket stays reusable for seeking).
+	authSvc.principalErr = nil
+	req = httptest.NewRequest(http.MethodGet, ticket.StreamURL, nil)
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("restored ticket stream: %d %s", recorder.Code, recorder.Body.String())
 	}
 }

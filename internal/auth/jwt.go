@@ -51,7 +51,7 @@ func (t *Tokens) Issue(user store.User, sessionID string) (string, time.Time, er
 	claims := Claims{
 		Domain:              user.Domain,
 		Username:            user.Username,
-		Role:                user.Role,
+		Role:                user.RoleCode,
 		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
 		SessionID:           sessionID,
 		Issuer:              t.issuer,

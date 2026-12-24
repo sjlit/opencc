@@ -60,9 +60,9 @@ func (f *fakeUsers) set(domain string, users ...store.User) {
 func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	users := &fakeUsers{}
 	users.set("example.com",
-		store.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Role: store.UserRoleAgent, Enabled: true, ACDEnabled: true},
-		store.User{ID: 2, Domain: "example.com", Username: "a2", DisplayName: "Agent 2", Role: store.UserRoleAgent, Enabled: true, ACDEnabled: true},
-		store.User{ID: 3, Domain: "example.com", Username: "sup", Role: store.UserRoleSupervisor, Enabled: true, ACDEnabled: true},
+		store.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Enabled: true, ACDEnabled: true},
+		store.User{ID: 2, Domain: "example.com", Username: "a2", DisplayName: "Agent 2", Enabled: true, ACDEnabled: true},
+		store.User{ID: 3, Domain: "example.com", Username: "sup", Enabled: true, ACDEnabled: false},
 	)
 	views := &fakeViews{}
 	views.set("example.com", telephony.AgentView{
@@ -102,7 +102,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 
 	// Directory change removes agent 2.
 	users.set("example.com",
-		store.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Role: store.UserRoleAgent, Enabled: true, ACDEnabled: true},
+		store.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Enabled: true, ACDEnabled: true},
 	)
 	projector.NotifyDirectoryChanged("example.com")
 	batch = waitForBatch(t, sink, time.Second)
@@ -135,7 +135,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 func TestAgentStateProjectorRegistrationExpiryDeadline(t *testing.T) {
 	users := &fakeUsers{}
 	users.set("example.com", store.User{
-		ID: 1, Domain: "example.com", Username: "a1", Role: store.UserRoleAgent, Enabled: true, ACDEnabled: true,
+		ID: 1, Domain: "example.com", Username: "a1", Enabled: true, ACDEnabled: true,
 	})
 	expires := time.Now().UTC().Add(60 * time.Millisecond)
 	views := &fakeViews{}
@@ -196,7 +196,7 @@ func TestAgentStateProjectorDirectoryLoadDoesNotBlockRuntimeRefresh(t *testing.T
 		started: make(chan struct{}, 1),
 		release: make(chan struct{}),
 		users: []store.User{{
-			ID: 1, Domain: "example.com", Username: "a1", Role: store.UserRoleAgent, Enabled: true, ACDEnabled: true,
+			ID: 1, Domain: "example.com", Username: "a1", Enabled: true, ACDEnabled: true,
 		}},
 	}
 	views := &fakeViews{}

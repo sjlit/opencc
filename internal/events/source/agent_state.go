@@ -216,7 +216,7 @@ func (w *AgentStateProjector) fetchDirectory(ctx context.Context, domain string)
 	}
 	byID := make(map[uint64]store.User, len(users))
 	for _, user := range users {
-		if !user.Enabled || !user.ACDEnabled || user.Role != store.UserRoleAgent {
+		if !user.Enabled || !user.ACDEnabled {
 			continue
 		}
 		byID[user.ID] = user

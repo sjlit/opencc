@@ -5,7 +5,9 @@ import type {
   FlowVersionOptionItem,
   OptionQueryBase,
   OptionResult,
+  DepartmentOptionItem,
   QueueOptionItem,
+  RoleOptionItem,
   TrunkOptionItem,
   UserOptionItem,
 } from './types'
@@ -16,7 +18,7 @@ export interface OptionQuery extends OptionQueryBase {
 }
 
 export interface UserOptionQuery extends OptionQuery {
-  role?: string
+  role_id?: number
 }
 
 const OPTION_PAGE_SIZE = 200
@@ -82,6 +84,14 @@ export function listFlowVersionOptions(
 
 export function listUserOptions(query: UserOptionQuery = {}): Promise<UserOptionItem[]> {
   const extra: Record<string, string | number | boolean> = {}
-  if (query.role) extra.role = query.role
+  if (query.role_id) extra.role_id = query.role_id
   return fetchAllOptions<UserOptionItem>('/users/options', query, extra)
+}
+
+export function listRoleOptions(query: OptionQuery = {}): Promise<RoleOptionItem[]> {
+  return fetchAllOptions<RoleOptionItem>('/roles/options', query)
+}
+
+export function listDepartmentOptions(query: OptionQuery = {}): Promise<DepartmentOptionItem[]> {
+  return fetchAllOptions<DepartmentOptionItem>('/departments/options', query)
 }

@@ -152,6 +152,25 @@ func (f *fakeFlowStore) PublishFlowVersion(_ context.Context, domain, flowID str
 	return nil
 }
 
+func (f *fakeFlowStore) PublishFlowVersionChecked(_ context.Context, domain, flowID string, version int, rollback bool) error {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	key := flowStoreKey(domain, flowID)
+	if _, ok := f.flows[key][version]; !ok {
+		return store.ErrFlowVersionNotFound
+	}
+	active := f.active[key]
+	if rollback {
+		if active == 0 || version >= active {
+			return store.ErrFlowVersionActionMismatch
+		}
+	} else if active > 0 && version < active {
+		return store.ErrFlowVersionActionMismatch
+	}
+	f.active[key] = version
+	return nil
+}
+
 func maxVersion(versions map[int]store.FlowVersion) int {
 	max := 0
 	for version := range versions {
@@ -604,4 +623,68 @@ func (f *fakeFlowStore) ListFlowVersionsPage(_ context.Context, domain, flowID s
 	}
 	items, total := fakePage(versions, limit, offset)
 	return items, total, nil
+}
+
+func TestFlowPublishRollbackDirectionAndPermissions(t *testing.T) {
+	flowStore := newFakeFlowStore()
+	s := newFlowTestServer(flowStore)
+
+	// v1 active; create v2 and v3, then publish v2 (active=2).
+	if rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows", testFlowBody); rec.Code != http.StatusCreated {
+		t.Fatalf("create flow status %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, version := range []string{
+		`{"name":"v2","start":"hangup","nodes":[{"id":"hangup","runnable":"hangup"}]}`,
+		`{"name":"v3","start":"hangup","nodes":[{"id":"hangup","runnable":"hangup"}]}`,
+	} {
+		if rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/versions", version); rec.Code != http.StatusCreated {
+			t.Fatalf("create version status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if rec := flowRequest(t, s, http.MethodPost, "/api/v1/flows/support/publish", `{"version":2}`); rec.Code != http.StatusOK {
+		t.Fatalf("publish v2 status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	do := func(method, path, body string, perms map[string]struct{}) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req = authorizeTestRequestWithPermissions(req, testDomain, perms, "custom", "")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	publishOnly := map[string]struct{}{"route.flow.publish": {}}
+	rollbackOnly := map[string]struct{}{"route.flow.rollback": {}}
+
+	// Publish endpoint cannot move the active pointer backwards.
+	rec := do(http.MethodPost, "/api/v1/flows/support/publish", `{"version":1}`, publishOnly)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "FLOW_VERSION_ACTION_MISMATCH") {
+		t.Fatalf("publish older status %d: %s", rec.Code, rec.Body.String())
+	}
+	// Rollback endpoint requires rollback permission.
+	rec = do(http.MethodPost, "/api/v1/flows/support/rollback", `{"version":1}`, publishOnly)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("rollback without permission status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Rollback endpoint cannot move the active pointer forwards.
+	rec = do(http.MethodPost, "/api/v1/flows/support/rollback", `{"version":3}`, rollbackOnly)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "FLOW_VERSION_ACTION_MISMATCH") {
+		t.Fatalf("rollback newer status %d: %s", rec.Code, rec.Body.String())
+	}
+	// Publish endpoint requires publish permission.
+	rec = do(http.MethodPost, "/api/v1/flows/support/publish", `{"version":3}`, rollbackOnly)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("publish without permission status %d: %s", rec.Code, rec.Body.String())
+	}
+	// Rollback to an older version works with rollback permission.
+	rec = do(http.MethodPost, "/api/v1/flows/support/rollback", `{"version":1}`, rollbackOnly)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":true`) {
+		t.Fatalf("rollback status %d: %s", rec.Code, rec.Body.String())
+	}
+	// And publishing a newer version works with publish permission.
+	rec = do(http.MethodPost, "/api/v1/flows/support/publish", `{"version":2}`, publishOnly)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"active":true`) {
+		t.Fatalf("publish newer status %d: %s", rec.Code, rec.Body.String())
+	}
 }

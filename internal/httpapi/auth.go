@@ -26,14 +26,18 @@ type passwordChangeBody struct {
 }
 
 type authUserResponse struct {
-	ID                  uint64     `json:"id"`
-	Domain              string     `json:"domain"`
-	Username            string     `json:"username"`
-	DisplayName         string     `json:"display_name,omitempty"`
-	Role                string     `json:"role"`
-	PrimaryDeviceNumber string     `json:"primary_device_number,omitempty"`
-	Enabled             bool       `json:"enabled"`
-	LastLoginAt         *time.Time `json:"last_login_at,omitempty"`
+	ID                  uint64                 `json:"id"`
+	Domain              string                 `json:"domain"`
+	Username            string                 `json:"username"`
+	DisplayName         string                 `json:"display_name,omitempty"`
+	RoleID              uint64                 `json:"role_id"`
+	Role                roleRefResponse        `json:"role"`
+	DepartmentID        *uint64                `json:"department_id,omitempty"`
+	Department          *departmentRefResponse `json:"department,omitempty"`
+	Permissions         []string               `json:"permissions"`
+	PrimaryDeviceNumber string                 `json:"primary_device_number,omitempty"`
+	Enabled             bool                   `json:"enabled"`
+	LastLoginAt         *time.Time             `json:"last_login_at,omitempty"`
 }
 
 type tokenResponse struct {
@@ -151,15 +155,22 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, authUserResponse{
+	resp := authUserResponse{
 		ID:                  principal.UserID,
 		Domain:              principal.Domain,
 		Username:            principal.Username,
 		DisplayName:         principal.DisplayName,
-		Role:                principal.Role,
+		RoleID:              principal.RoleID,
+		Role:                roleRefResponse{ID: principal.RoleID, Code: principal.RoleCode, Name: principal.RoleName},
+		DepartmentID:        principal.DepartmentID,
+		Permissions:         principal.PermissionCodes(),
 		PrimaryDeviceNumber: principal.PrimaryDeviceNumber,
 		Enabled:             principal.Enabled,
-	})
+	}
+	if principal.DepartmentID != nil {
+		resp.Department = &departmentRefResponse{ID: *principal.DepartmentID, Name: principal.DepartmentName}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -220,17 +231,36 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nil)
 }
 
+func permissionSet(codes []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(codes))
+	for _, code := range codes {
+		set[code] = struct{}{}
+	}
+	return set
+}
+
 func authUserFromStore(user store.User) authUserResponse {
-	return authUserResponse{
+	permissions := user.Permissions
+	if permissions == nil {
+		permissions = []string{}
+	}
+	resp := authUserResponse{
 		ID:                  user.ID,
 		Domain:              user.Domain,
 		Username:            user.Username,
 		DisplayName:         user.DisplayName,
-		Role:                user.Role,
+		RoleID:              user.RoleID,
+		Role:                roleRefResponse{ID: user.RoleID, Code: user.RoleCode, Name: user.RoleName},
+		DepartmentID:        user.DepartmentID,
+		Permissions:         permissions,
 		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
 		Enabled:             user.Enabled,
 		LastLoginAt:         user.LastLoginAt,
 	}
+	if user.DepartmentID != nil {
+		resp.Department = &departmentRefResponse{ID: *user.DepartmentID, Name: user.DepartmentName}
+	}
+	return resp
 }
 
 func setAuditPrincipal(r *http.Request, user store.User) {
@@ -239,7 +269,12 @@ func setAuditPrincipal(r *http.Request, user store.User) {
 		Username:            user.Username,
 		DisplayName:         user.DisplayName,
 		Domain:              user.Domain,
-		Role:                user.Role,
+		RoleID:              user.RoleID,
+		RoleCode:            user.RoleCode,
+		RoleName:            user.RoleName,
+		DepartmentID:        user.DepartmentID,
+		DepartmentName:      user.DepartmentName,
+		Permissions:         permissionSet(user.Permissions),
 		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
 		Enabled:             user.Enabled,
 	})

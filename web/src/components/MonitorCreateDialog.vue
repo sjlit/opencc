@@ -37,6 +37,13 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 
+const modes: Array<{ value: MonitorMode; label: string; permission: string }> = [
+  { value: 'listen', label: '监听', permission: 'monitor.listen' },
+  { value: 'whisper', label: '耳语', permission: 'monitor.whisper' },
+  { value: 'barge', label: '强插', permission: 'monitor.barge' },
+]
+const allowedModes = computed(() => modes.filter((item) => auth.canAction(item.permission)))
+
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
@@ -74,7 +81,7 @@ function resetForm(): void {
   form.target_device_number = props.targetDeviceNumber
   form.target_call_id = props.targetCallId
   form.node = props.node
-  form.mode = 'listen'
+  form.mode = allowedModes.value[0]?.value ?? 'listen'
   form.whisper_side = 'target'
   form.dtmf_control = true
   form.timeout_seconds = 30
@@ -103,6 +110,11 @@ watch(
 )
 
 async function submit(): Promise<void> {
+  const selectedMode = modes.find((item) => item.value === form.mode)
+  if (!selectedMode || !auth.canAction(selectedMode.permission)) {
+    ElMessage.warning('当前账号没有该监听操作权限')
+    return
+  }
   const supervisor = form.supervisor_device_number.trim()
   if (!supervisor) {
     ElMessage.warning('请选择或输入班长分机号')
@@ -218,10 +230,21 @@ async function submit(): Promise<void> {
       </el-form-item>
 
       <el-form-item label="初始模式">
-        <el-radio-group v-model="form.mode">
-          <el-radio-button value="listen">监听</el-radio-button>
-          <el-radio-button value="whisper">耳语</el-radio-button>
-          <el-radio-button value="barge">强插</el-radio-button>
+        <el-alert
+          v-if="allowedModes.length === 0"
+          title="当前账号没有监听、耳语或强插权限"
+          type="warning"
+          show-icon
+          :closable="false"
+        />
+        <el-radio-group v-else v-model="form.mode">
+          <el-radio-button
+            v-for="item in allowedModes"
+            :key="item.value"
+            :value="item.value"
+          >
+            {{ item.label }}
+          </el-radio-button>
         </el-radio-group>
       </el-form-item>
 
@@ -245,7 +268,7 @@ async function submit(): Promise<void> {
 
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
+      <el-button type="primary" :loading="submitting" :disabled="allowedModes.length === 0" @click="submit">提交</el-button>
     </template>
   </el-dialog>
 </template>

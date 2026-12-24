@@ -18,9 +18,10 @@ import (
 )
 
 var (
-	ErrFlowExists          = errors.New("flow already exists")
-	ErrFlowVersionNotFound = errors.New("flow version not found")
-	ErrFlowInvalid         = errors.New("flow is invalid")
+	ErrFlowExists                = errors.New("flow already exists")
+	ErrFlowVersionNotFound       = errors.New("flow version not found")
+	ErrFlowVersionActionMismatch = errors.New("flow version action does not match the active version")
+	ErrFlowInvalid               = errors.New("flow is invalid")
 )
 
 type FlowSummary struct {
@@ -562,26 +563,69 @@ func (r *FlowRepository) PublishFlowVersion(ctx context.Context, domain, flowID 
 		if count == 0 {
 			return ErrFlowVersionNotFound
 		}
-		now := time.Now()
-		release := model.FlowRelease{
-			Domain:        domain,
-			FlowID:        flowID,
-			ActiveVersion: version,
-			Revision:      1,
-			UpdatedAt:     now,
-		}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "domain"}, {Name: "flow_id"}},
-			DoUpdates: clause.Assignments(map[string]any{
-				"active_version": version,
-				"revision":       gorm.Expr("revision + 1"),
-				"updated_at":     now,
-			}),
-		}).Create(&release).Error; err != nil {
-			return fmt.Errorf("publish flow %s/%s/%d: %w", domain, flowID, version, err)
-		}
-		return nil
+		return upsertFlowRelease(tx, domain, flowID, version)
 	})
+}
+
+// PublishFlowVersionChecked enforces the direction of the release pointer
+// change in addition to activating an existing version. A rollback must target
+// a strictly older version; a publish must not move the pointer backwards.
+func (r *FlowRepository) PublishFlowVersionChecked(ctx context.Context, domain, flowID string, version int, rollback bool) error {
+	domain = normalizeFlowDomain(domain)
+	if flowID == "" || version <= 0 {
+		return ErrFlowVersionNotFound
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.Flow{}).
+			Where("domain = ? AND flow_id = ? AND version = ?", domain, flowID, version).
+			Count(&count).Error; err != nil {
+			return fmt.Errorf("check flow %s/%s/%d: %w", domain, flowID, version, err)
+		}
+		if count == 0 {
+			return ErrFlowVersionNotFound
+		}
+		var release model.FlowRelease
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("domain = ? AND flow_id = ?", domain, flowID).
+			First(&release).Error
+		active := 0
+		if err == nil {
+			active = release.ActiveVersion
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("load flow release %s/%s: %w", domain, flowID, err)
+		}
+		if rollback {
+			if active == 0 || version >= active {
+				return ErrFlowVersionActionMismatch
+			}
+		} else if active > 0 && version < active {
+			return ErrFlowVersionActionMismatch
+		}
+		return upsertFlowRelease(tx, domain, flowID, version)
+	})
+}
+
+func upsertFlowRelease(tx *gorm.DB, domain, flowID string, version int) error {
+	now := time.Now()
+	release := model.FlowRelease{
+		Domain:        domain,
+		FlowID:        flowID,
+		ActiveVersion: version,
+		Revision:      1,
+		UpdatedAt:     now,
+	}
+	if err := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "domain"}, {Name: "flow_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"active_version": version,
+			"revision":       gorm.Expr("revision + 1"),
+			"updated_at":     now,
+		}),
+	}).Create(&release).Error; err != nil {
+		return fmt.Errorf("publish flow %s/%s/%d: %w", domain, flowID, version, err)
+	}
+	return nil
 }
 
 func normalizeFlowDomain(domain string) string {

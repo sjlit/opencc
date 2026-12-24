@@ -17,7 +17,7 @@ import (
 func TestConsoleCookieLoginRefreshLogout(t *testing.T) {
 	user := &store.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
-		Role: store.UserRoleAdmin, PrimaryDeviceNumber: "1001", Enabled: true,
+		RoleID: 1, RoleCode: "admin", RoleName: "admin", PrimaryDeviceNumber: "1001", Enabled: true,
 	}
 	svc := &fakeAuthService{
 		user: user,
@@ -175,7 +175,7 @@ func TestConsoleCookieLoginRefreshLogout(t *testing.T) {
 func TestConsoleAllowedOriginsAndTrustedForwardedHost(t *testing.T) {
 	user := &store.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
-		Role: store.UserRoleAdmin, Enabled: true,
+		RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}
 	svc := &fakeAuthService{
 		user: user,
@@ -250,7 +250,7 @@ func TestConsoleSecurityHeadersCSP(t *testing.T) {
 
 func TestConsoleRefreshMissingCookieDoesNotConsumeRateLimit(t *testing.T) {
 	user := &store.User{
-		ID: 1, Domain: testDomain, Username: "alice", Role: store.UserRoleAdmin, Enabled: true,
+		ID: 1, Domain: testDomain, Username: "alice", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}
 	svc := &fakeAuthService{
 		user: user,

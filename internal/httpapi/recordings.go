@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/authz"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -418,14 +419,24 @@ func (s *Server) authenticateRecordingStream(r *http.Request, recordingID string
 		if !ok {
 			return auth.Principal{}, "", http.StatusUnauthorized, "RECORDING_TICKET_INVALID", "invalid or expired recording ticket"
 		}
-		if item.principal.Role != store.UserRoleAdmin && item.principal.Role != store.UserRoleSupervisor {
-			return auth.Principal{}, "", http.StatusForbidden, "FORBIDDEN", "insufficient role"
+		if s.authService == nil {
+			return auth.Principal{}, "", http.StatusUnauthorized, "UNAUTHORIZED", "authentication is not configured"
+		}
+		principal, err := s.authService.PrincipalBySession(r.Context(), item.principal.SessionID)
+		if err != nil {
+			return auth.Principal{}, "", http.StatusUnauthorized, "UNAUTHORIZED", "recording session is no longer valid"
+		}
+		if principal.Domain != item.domain {
+			return auth.Principal{}, "", http.StatusForbidden, "FORBIDDEN", "recording ticket domain mismatch"
+		}
+		if !principal.HasPermission(authz.PermRecordCdrRecording) {
+			return auth.Principal{}, "", http.StatusForbidden, "FORBIDDEN", "permission required"
 		}
 		download = ""
 		if item.download || wantDownload(r) {
 			download = "1"
 		}
-		return item.principal, download, 0, "", ""
+		return principal, download, 0, "", ""
 	}
 	if s.authService == nil {
 		return auth.Principal{}, "", http.StatusUnauthorized, "UNAUTHORIZED", "authentication required"
@@ -439,8 +450,8 @@ func (s *Server) authenticateRecordingStream(r *http.Request, recordingID string
 	if err != nil {
 		return auth.Principal{}, "", http.StatusUnauthorized, "UNAUTHORIZED", "invalid access token"
 	}
-	if principal.Role != store.UserRoleAdmin && principal.Role != store.UserRoleSupervisor {
-		return auth.Principal{}, "", http.StatusForbidden, "FORBIDDEN", "insufficient role"
+	if !principal.HasPermission(authz.PermRecordCdrRecording) {
+		return auth.Principal{}, "", http.StatusForbidden, "FORBIDDEN", "permission required"
 	}
 	if wantDownload(r) {
 		download = "1"

@@ -492,6 +492,14 @@ func (s *Server) handleFlowVersionCreate(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleFlowPublish(w http.ResponseWriter, r *http.Request) {
+	s.handleFlowRelease(w, r, false)
+}
+
+func (s *Server) handleFlowRollback(w http.ResponseWriter, r *http.Request) {
+	s.handleFlowRelease(w, r, true)
+}
+
+func (s *Server) handleFlowRelease(w http.ResponseWriter, r *http.Request, rollback bool) {
 	if s.flows == nil {
 		writeFlowUnavailable(w, r)
 		return
@@ -514,7 +522,7 @@ func (s *Server) handleFlowPublish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "version is required", requestID(r.Context()))
 		return
 	}
-	if err := s.flows.PublishFlowVersion(r.Context(), domain, flowID, body.Version); err != nil {
+	if err := s.flows.PublishFlowVersionChecked(r.Context(), domain, flowID, body.Version, rollback); err != nil {
 		s.writeFlowError(w, r, err)
 		return
 	}
@@ -696,6 +704,8 @@ func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusNotFound, "FLOW_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrFlowVersionNotFound):
 		writeError(w, http.StatusNotFound, "FLOW_VERSION_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, store.ErrFlowVersionActionMismatch):
+		writeError(w, http.StatusConflict, "FLOW_VERSION_ACTION_MISMATCH", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrFlowExists):
 		writeError(w, http.StatusConflict, "FLOW_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrDomainNotFound):

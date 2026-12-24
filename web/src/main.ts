@@ -11,7 +11,7 @@ import './styles/main.css'
 import { initThemeEarly } from './utils/theme'
 import App from './App.vue'
 import router from './router'
-import { setAuthExpiredHandler } from './apis/request'
+import { setAuthExpiredHandler, setPermissionDeniedHandler } from './apis/request'
 import { useAuthStore } from './stores/auth'
 
 initThemeEarly()
@@ -31,6 +31,19 @@ setAuthExpiredHandler(() => {
       name: 'login',
       query: { redirect: router.currentRoute.value.fullPath },
     })
+  }
+})
+
+setPermissionDeniedHandler(async () => {
+  try {
+    await auth.refreshMe()
+  } catch {
+    return
+  }
+  const current = router.currentRoute.value
+  const page = typeof current.meta.page === 'string' ? current.meta.page : ''
+  if (page && !auth.canView(page) && current.name !== 'forbidden') {
+    await router.replace({ name: 'forbidden' })
   }
 })
 

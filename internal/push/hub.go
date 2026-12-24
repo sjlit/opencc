@@ -608,6 +608,25 @@ func (h *Hub) DisconnectUser(userID uint64, exceptSessionID, reason string) {
 	}
 }
 
+// DisconnectRole closes every connection whose principal belongs to roleID.
+// It is called after role permissions change so clients reconnect with fresh
+// subscriptions under the new permission set.
+func (h *Hub) DisconnectRole(roleID uint64, reason string) {
+	if h == nil || roleID == 0 {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "role permissions changed"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if client.principal.RoleID == roleID {
+			h.dropClientLocked(client, ClosePolicyViolation, reason)
+		}
+	}
+}
+
 func (h *Hub) handleSubscribe(client *Client, req validatedSubscribe) {
 	if err := authorizeSubscribe(client.principal, req); err != nil {
 		h.sendError(client, req.id, err)
@@ -789,23 +808,32 @@ func entryMatches(eventType string, entry stateEntry, filter events.Filter) bool
 	}
 }
 
-// authorizeSubscribe enforces the same role boundary as the REST API. Agents
-// may only observe their own device/agent state; call, queue and monitor
-// streams are reserved for supervisors and administrators.
+// authorizeSubscribe enforces the same permission boundary as the REST API.
+// A principal without monitoring view permissions may still subscribe to its
+// own device state for self-service; broader streams require the catalog view
+// permissions declared here.
 func authorizeSubscribe(principal auth.Principal, req validatedSubscribe) error {
-	role := strings.ToLower(strings.TrimSpace(principal.Role))
-	if role == "admin" || role == "supervisor" {
+	if hasAny(principal, "monitor.agent.view", "monitor.realtime.view", "monitor.wallboard.view", "monitor.queue.view", "monitor.call.view") {
+		for _, pattern := range req.types {
+			pattern = strings.TrimSpace(pattern)
+			if pattern == "" {
+				return newProtocolError(CodeForbidden, "empty subscription type")
+			}
+			if err := authorizePrivilegedPattern(principal, pattern); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	for _, pattern := range req.types {
 		pattern = strings.TrimSpace(pattern)
 		if pattern != events.TypeDeviceState && pattern != "device.*" && pattern != "device.state.*" {
-			return newProtocolError(CodeForbidden, "role %s cannot subscribe to %s", role, pattern)
+			return newProtocolError(CodeForbidden, "permission required to subscribe to %s", pattern)
 		}
 	}
 	filter := req.filter
 	if len(filter.QueueNames) > 0 || len(filter.CallIDs) > 0 {
-		return newProtocolError(CodeForbidden, "queue_names and call_ids filters are not allowed for this role")
+		return newProtocolError(CodeForbidden, "queue_names and call_ids filters require monitoring permissions")
 	}
 	scoped := false
 	for _, id := range filter.UserIDs {
@@ -822,6 +850,44 @@ func authorizeSubscribe(principal auth.Principal, req validatedSubscribe) error 
 	}
 	if !scoped {
 		return newProtocolError(CodeForbidden, "a subscription must be scoped to your user or primary device")
+	}
+	return nil
+}
+
+func hasAny(principal auth.Principal, codes ...string) bool {
+	for _, code := range codes {
+		if principal.HasPermission(code) {
+			return true
+		}
+	}
+	return false
+}
+
+func authorizePrivilegedPattern(principal auth.Principal, pattern string) error {
+	checks := []struct {
+		typeName string
+		codes    []string
+	}{
+		{events.TypeDeviceState, []string{"monitor.agent.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{events.TypeQueueWaiting, []string{"monitor.queue.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{events.TypeCallState, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{events.TypeCallAssigned, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{events.TypeCallAnswered, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{events.TypeCallHungup, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{events.TypeMonitorState, []string{"monitor.agent.view", "monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+	}
+	matched := false
+	for _, check := range checks {
+		if !events.MatchType(pattern, check.typeName) {
+			continue
+		}
+		matched = true
+		if !hasAny(principal, check.codes...) {
+			return newProtocolError(CodeForbidden, "permission required to subscribe to %s", pattern)
+		}
+	}
+	if !matched {
+		return newProtocolError(CodeForbidden, "unknown subscription type %s", pattern)
 	}
 	return nil
 }

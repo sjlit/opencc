@@ -117,8 +117,8 @@ func TestMonitorCreateAPI(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
-		"/api/v1/monitors",
-		`{"supervisor_device_number":"1001","target_device_number":"1002","mode":"whisper","whisper_side":"target","timeout_seconds":15}`))
+		"/api/v1/monitors/whisper",
+		`{"supervisor_device_number":"1001","target_device_number":"1002","whisper_side":"target","timeout_seconds":15}`))
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -148,15 +148,13 @@ func TestMonitorCreateRejectsInvalidInput(t *testing.T) {
 	cases := []string{
 		`{"supervisor_device_number":"1001"}`,
 		`{"supervisor_device_number":"1001","target_device_number":"1002","target_call_id":"call-1"}`,
-		`{"supervisor_device_number":"1001","target_device_number":"1002","mode":"invalid"}`,
-		`{"supervisor_device_number":"1001","target_device_number":"1002","mode":"listen","whisper_side":"peer"}`,
 		`{"supervisor_device_number":"1001","target_device_number":"1002","timeout_seconds":2}`,
 		`{"supervisor_device_number":"1001","target_device_number":"1002","node":"fs1"}`,
 	}
 	for _, body := range cases {
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
-			"/api/v1/monitors", body))
+			"/api/v1/monitors/listen", body))
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("body %s: status = %d response=%s", body, recorder.Code, recorder.Body.String())
 		}
@@ -168,7 +166,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 		server := newMonitorTestServer(newFakeDeviceStore(), newFakeMonitorService())
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
-			"/api/v1/monitors",
+			"/api/v1/monitors/listen",
 			`{"supervisor_device_number":"9999","target_device_number":"1002"}`))
 		if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "SUPERVISOR_NOT_FOUND") {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
@@ -183,7 +181,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 		server := newMonitorTestServer(devices, newFakeMonitorService())
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
-			"/api/v1/monitors",
+			"/api/v1/monitors/listen",
 			`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
 		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "SUPERVISOR_DISABLED") {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
@@ -200,7 +198,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 		server := newMonitorTestServer(devices, monitors)
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
-			"/api/v1/monitors",
+			"/api/v1/monitors/listen",
 			`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
 		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "SUPERVISOR_BUSY") {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
@@ -239,18 +237,12 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 
 	recorder = httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPut,
-		"/api/v1/monitors/monitor-1/mode",
-		`{"mode":"whisper","whisper_side":"peer"}`))
+		"/api/v1/monitors/monitor-1/mode/whisper",
+		`{"whisper_side":"peer"}`))
 	if recorder.Code != http.StatusOK || monitors.mode != telephony.MonitorWhisper || monitors.whisper != telephony.WhisperTargetPeer {
 		t.Fatalf("status = %d body=%s mode=%q whisper=%q", recorder.Code, recorder.Body.String(), monitors.mode, monitors.whisper)
 	}
 
-	recorder = httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPut,
-		"/api/v1/monitors/monitor-1/mode", `{}`))
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("empty mode status = %d body=%s", recorder.Code, recorder.Body.String())
-	}
 }
 
 func TestMonitorErrorMapping(t *testing.T) {
@@ -273,7 +265,7 @@ func TestMonitorErrorMapping(t *testing.T) {
 		server := newMonitorTestServer(devices, monitors)
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
-			"/api/v1/monitors",
+			"/api/v1/monitors/listen",
 			`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
 		if recorder.Code != tc.status || !strings.Contains(recorder.Body.String(), tc.code) {
 			t.Fatalf("%v: status = %d body=%s", tc.err, recorder.Code, recorder.Body.String())

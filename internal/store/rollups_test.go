@@ -24,6 +24,7 @@ func cleanupReportTest(t *testing.T, st *Store, ctx context.Context, domain, nod
 	}
 	cleanupCDRTest(t, st, node)
 	_ = st.GORM().WithContext(ctx).Where("domain = ?", domain).Delete(&model.AgentStateInterval{}).Error
+	testExec(t, st, ctx, "DELETE FROM roles WHERE domain = ?", domain)
 	testExec(t, st, ctx, "DELETE FROM domains WHERE name = ?", domain)
 }
 

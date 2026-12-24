@@ -50,14 +50,14 @@ func newTestPush(t *testing.T, opts HubOptions) *Hub {
 func testClient(t *testing.T, hub *Hub, domain string, userID uint64) *Client {
 	t.Helper()
 	return testPrincipalClient(t, hub, auth.Principal{
-		UserID: userID, Username: "tester", Domain: domain, Role: "supervisor", Enabled: true,
+		UserID: userID, Username: "tester", Domain: domain, Permissions: map[string]struct{}{"monitor.agent.view": {}, "monitor.realtime.view": {}, "monitor.wallboard.view": {}, "monitor.queue.view": {}, "monitor.call.view": {}}, Enabled: true,
 	})
 }
 
 func testAgentClient(t *testing.T, hub *Hub, domain string, userID uint64, device string) *Client {
 	t.Helper()
 	return testPrincipalClient(t, hub, auth.Principal{
-		UserID: userID, Username: "agent", Domain: domain, Role: "agent",
+		UserID: userID, Username: "agent", Domain: domain, Permissions: map[string]struct{}{},
 		PrimaryDeviceNumber: device, Enabled: true,
 	})
 }
@@ -421,10 +421,10 @@ func TestHubProtocolErrorsAndRoleAuthorization(t *testing.T) {
 func TestHubDisconnectsRevokedSessions(t *testing.T) {
 	hub := newTestPush(t, HubOptions{})
 	alice := testPrincipalClient(t, hub, auth.Principal{
-		UserID: 1, Username: "alice", Domain: "example.com", Role: "supervisor", SessionID: "sess-a", Enabled: true,
+		UserID: 1, Username: "alice", Domain: "example.com", Permissions: map[string]struct{}{"monitor.agent.view": {}, "monitor.realtime.view": {}, "monitor.wallboard.view": {}, "monitor.queue.view": {}, "monitor.call.view": {}}, SessionID: "sess-a", Enabled: true,
 	})
 	bob := testPrincipalClient(t, hub, auth.Principal{
-		UserID: 2, Username: "bob", Domain: "example.com", Role: "supervisor", SessionID: "sess-b", Enabled: true,
+		UserID: 2, Username: "bob", Domain: "example.com", Permissions: map[string]struct{}{"monitor.agent.view": {}, "monitor.realtime.view": {}, "monitor.wallboard.view": {}, "monitor.queue.view": {}, "monitor.call.view": {}}, SessionID: "sess-b", Enabled: true,
 	})
 	hub.DisconnectSession("sess-a", "logout")
 	select {
@@ -457,17 +457,17 @@ func TestHubSessionValidatorRejectsAndClosesInvalidConnections(t *testing.T) {
 		},
 	})
 	if _, err := hub.Connect(context.Background(), auth.Principal{
-		UserID: 3, Username: "bad", Domain: "example.com", Role: "supervisor", SessionID: "revoked", Enabled: true,
+		UserID: 3, Username: "bad", Domain: "example.com", Permissions: map[string]struct{}{"monitor.agent.view": {}, "monitor.realtime.view": {}, "monitor.wallboard.view": {}, "monitor.queue.view": {}, "monitor.call.view": {}}, SessionID: "revoked", Enabled: true,
 	}); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("Connect invalid session error = %v", err)
 	}
 	if _, err := hub.Connect(context.Background(), auth.Principal{
-		UserID: 4, Username: "empty", Domain: "example.com", Role: "supervisor", Enabled: true,
+		UserID: 4, Username: "empty", Domain: "example.com", Permissions: map[string]struct{}{"monitor.agent.view": {}, "monitor.realtime.view": {}, "monitor.wallboard.view": {}, "monitor.queue.view": {}, "monitor.call.view": {}}, Enabled: true,
 	}); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("Connect empty session error = %v", err)
 	}
 	client := testPrincipalClient(t, hub, auth.Principal{
-		UserID: 1, Username: "a", Domain: "example.com", Role: "supervisor", SessionID: "ok", Enabled: true,
+		UserID: 1, Username: "a", Domain: "example.com", Permissions: map[string]struct{}{"monitor.agent.view": {}, "monitor.realtime.view": {}, "monitor.wallboard.view": {}, "monitor.queue.view": {}, "monitor.call.view": {}}, SessionID: "ok", Enabled: true,
 	})
 	select {
 	case <-client.Done():

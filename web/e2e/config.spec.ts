@@ -12,7 +12,7 @@ test.describe('配置管理交互', () => {
   })
 
   test('创建用户并提交完整字段', async ({ page }) => {
-    await page.goto('/console/config/users')
+    await page.goto('/console/organize/user')
     await expect(page.getByRole('heading', { name: '用户管理' })).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
 
@@ -26,6 +26,12 @@ test.describe('配置管理交互', () => {
       .filter({ hasText: '显示名' })
       .locator('input')
       .fill('新坐席')
+    await dialog
+      .locator('.el-form-item')
+      .filter({ hasText: '角色' })
+      .locator('.el-select')
+      .click()
+    await page.locator('.el-select-dropdown__item:visible', { hasText: '坐席' }).first().click()
     await dialog.getByRole('button', { name: '保存' }).click()
 
     await expect(page.getByText('用户已创建')).toBeVisible()
@@ -36,7 +42,8 @@ test.describe('配置管理交互', () => {
       username: 'newagent',
       password: 'newpass12345',
       display_name: '新坐席',
-      role: 'agent',
+      role_id: 3,
+      department_id: null,
       enabled: true,
     })
   })
@@ -55,7 +62,7 @@ test.describe('配置管理交互', () => {
       }
       return undefined
     }
-    await page.goto('/console/config/users')
+    await page.goto('/console/organize/user')
     await expect(page.getByText('客服小王')).toBeVisible()
     const row = page.locator('.el-table__row', { hasText: '客服小王' })
     await row.getByRole('button', { name: '编辑' }).click()
@@ -102,7 +109,7 @@ test.describe('配置管理交互', () => {
       }
       return undefined
     }
-    await page.goto('/console/config/users')
+    await page.goto('/console/organize/user')
     await expect(page.getByText('客服小王')).toBeVisible()
     const row = page.locator('.el-table__row', { hasText: '客服小王' })
     await row.getByRole('button', { name: '编辑' }).click()

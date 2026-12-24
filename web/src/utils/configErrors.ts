@@ -6,6 +6,8 @@ const REVISION_CONFLICT_CODES = new Set([
   'CONFIG_REVISION_CONFLICT',
   'CONFIG_VERSION_CONFLICT',
   'USER_REVISION_CONFLICT',
+  'ROLE_REVISION_CONFLICT',
+  'DEPARTMENT_REVISION_CONFLICT',
 ])
 
 export function classifyConfigError(error: unknown): ConfigErrorKind {

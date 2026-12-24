@@ -57,13 +57,16 @@ type flowVersionOptionItem struct {
 }
 
 type userOptionItem struct {
-	Value       uint64 `json:"value"`
-	Label       string `json:"label"`
-	Enabled     bool   `json:"enabled"`
-	ACDEnabled  bool   `json:"acd_enabled"`
-	Role        string `json:"role"`
-	Username    string `json:"username"`
-	DisplayName string `json:"display_name,omitempty"`
+	Value        uint64                 `json:"value"`
+	Label        string                 `json:"label"`
+	Enabled      bool                   `json:"enabled"`
+	ACDEnabled   bool                   `json:"acd_enabled"`
+	RoleID       uint64                 `json:"role_id"`
+	Role         roleRefResponse        `json:"role"`
+	DepartmentID *uint64                `json:"department_id,omitempty"`
+	Department   *departmentRefResponse `json:"department,omitempty"`
+	Username     string                 `json:"username"`
+	DisplayName  string                 `json:"display_name,omitempty"`
 }
 
 func parsePageQuery(r *http.Request) (int, int, error) {

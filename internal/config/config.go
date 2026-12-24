@@ -23,6 +23,8 @@ var (
 	edgeHeaderPattern  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 )
 
+var roleCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
+
 func normalizeDomain(raw string) string {
 	return tenantdomain.Normalize(raw)
 }
@@ -186,6 +188,11 @@ type Bootstrap struct {
 	Password            string `yaml:"password"`
 	DisplayName         string `yaml:"display_name"`
 	PrimaryDeviceNumber string `yaml:"primary_device_number"`
+	// RoleCode/RoleName/Permissions explicitly configure the initial role when
+	// the users table is empty. No built-in role defaults exist in code.
+	RoleCode    string   `yaml:"role_code"`
+	RoleName    string   `yaml:"role_name"`
+	Permissions []string `yaml:"permissions"`
 }
 
 type Debug struct {
@@ -793,13 +800,30 @@ func validateBootstrap(b *Bootstrap) error {
 	b.Password = strings.TrimSpace(b.Password)
 	b.DisplayName = strings.TrimSpace(b.DisplayName)
 	b.PrimaryDeviceNumber = strings.TrimSpace(b.PrimaryDeviceNumber)
+	b.RoleCode = strings.ToLower(strings.TrimSpace(b.RoleCode))
+	b.RoleName = strings.TrimSpace(b.RoleName)
 
-	empty := b.Domain == "" && b.Username == "" && b.Password == "" && b.DisplayName == "" && b.PrimaryDeviceNumber == ""
+	empty := b.Domain == "" && b.Username == "" && b.Password == "" && b.DisplayName == "" && b.PrimaryDeviceNumber == "" && b.RoleCode == "" && b.RoleName == "" && len(b.Permissions) == 0
 	if empty {
 		return nil
 	}
 	if b.Domain == "" || b.Username == "" || b.Password == "" {
 		return fmt.Errorf("auth.bootstrap.domain, username and password must be configured together")
+	}
+	if b.RoleCode == "" || b.RoleName == "" || len(b.Permissions) == 0 {
+		return fmt.Errorf("auth.bootstrap.role_code, role_name and permissions must be configured")
+	}
+	if !roleCodePattern.MatchString(b.RoleCode) {
+		return fmt.Errorf("auth.bootstrap.role_code must match %s", roleCodePattern.String())
+	}
+	if len(b.RoleName) > 128 {
+		return fmt.Errorf("auth.bootstrap.role_name must be at most 128 bytes")
+	}
+	for i, code := range b.Permissions {
+		b.Permissions[i] = strings.TrimSpace(code)
+		if b.Permissions[i] == "" {
+			return fmt.Errorf("auth.bootstrap.permissions[%d] must not be empty", i)
+		}
 	}
 	bootDomain, err := tenantdomain.Validate(b.Domain)
 	if err != nil {

@@ -55,6 +55,7 @@ func TestFlowCRUD(t *testing.T) {
 		defer cancel()
 		testExec(t, st, cleanupCtx, "DELETE FROM flow_releases WHERE domain = ? AND flow_id = ?", domain, flowID)
 		testExec(t, st, cleanupCtx, "DELETE FROM flows WHERE domain = ? AND flow_id = ?", domain, flowID)
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain = ?", domain)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 

@@ -32,6 +32,11 @@ type UserRepository interface {
 	UpdateLastLogin(ctx context.Context, id uint64) error
 }
 
+// PermissionsRepository loads the granted permission codes for a role.
+type PermissionsRepository interface {
+	PermissionsForRole(ctx context.Context, roleID uint64) ([]string, error)
+}
+
 type SessionRepository interface {
 	CreateSession(ctx context.Context, session store.AuthSession) error
 	ValidateSession(ctx context.Context, id string) (*store.AuthSession, *store.User, error)
@@ -59,14 +64,16 @@ type SessionMeta struct {
 type Service struct {
 	tokens     *Tokens
 	users      UserRepository
+	roles      PermissionsRepository
 	sessions   SessionRepository
 	refreshTTL time.Duration
 }
 
-func NewService(tokens *Tokens, users UserRepository, sessions SessionRepository, refreshTTL time.Duration) *Service {
+func NewService(tokens *Tokens, users UserRepository, roles PermissionsRepository, sessions SessionRepository, refreshTTL time.Duration) *Service {
 	return &Service{
 		tokens:     tokens,
 		users:      users,
+		roles:      roles,
 		sessions:   sessions,
 		refreshTTL: refreshTTL,
 	}
@@ -108,6 +115,9 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Ses
 		return nil, TokenPair{}, err
 	}
 	_ = s.users.UpdateLastLogin(ctx, user.ID)
+	if err := s.withPermissions(ctx, user); err != nil {
+		return nil, TokenPair{}, err
+	}
 
 	return user, TokenPair{
 		AccessToken:      accessToken,
@@ -142,6 +152,9 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User
 		_ = s.sessions.RevokeSession(ctx, session.ID)
 		return nil, TokenPair{}, err
 	}
+	if err := s.withPermissions(ctx, user); err != nil {
+		return nil, TokenPair{}, err
+	}
 	return user, TokenPair{
 		AccessToken:      accessToken,
 		TokenType:        "Bearer",
@@ -166,26 +179,70 @@ func (s *Service) Authenticate(ctx context.Context, rawToken string) (Principal,
 	if err != nil {
 		return Principal{}, err
 	}
-	session, user, err := s.sessions.ValidateSession(ctx, claims.SessionID)
+	principal, err := s.principalForSession(ctx, claims.SessionID)
 	if err != nil {
-		if errors.Is(err, store.ErrSessionNotFound) {
+		return Principal{}, err
+	}
+	if strconv.FormatUint(principal.UserID, 10) != claims.Subject {
+		return Principal{}, ErrTokenInvalid
+	}
+	return principal, nil
+}
+
+// PrincipalBySession reloads the current principal for an active session.
+// Media endpoints authenticated by ticket use it to re-check current role
+// permissions and account state without an access token in the URL.
+func (s *Service) PrincipalBySession(ctx context.Context, sessionID string) (Principal, error) {
+	return s.principalForSession(ctx, sessionID)
+}
+
+func (s *Service) principalForSession(ctx context.Context, sessionID string) (Principal, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return Principal{}, ErrTokenInvalid
+	}
+	session, user, err := s.sessions.ValidateSession(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrUserNotFound) {
 			return Principal{}, ErrTokenInvalid
 		}
 		return Principal{}, err
 	}
-	if strconv.FormatUint(user.ID, 10) != claims.Subject {
-		return Principal{}, ErrTokenInvalid
+	if err := s.withPermissions(ctx, user); err != nil {
+		return Principal{}, err
+	}
+	permissions := make(map[string]struct{}, len(user.Permissions))
+	for _, code := range user.Permissions {
+		permissions[code] = struct{}{}
 	}
 	return Principal{
 		UserID:              user.ID,
 		Username:            user.Username,
 		DisplayName:         user.DisplayName,
 		Domain:              user.Domain,
-		Role:                user.Role,
+		RoleID:              user.RoleID,
+		RoleCode:            user.RoleCode,
+		RoleName:            user.RoleName,
+		DepartmentID:        user.DepartmentID,
+		DepartmentName:      user.DepartmentName,
+		Permissions:         permissions,
 		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
 		Enabled:             user.Enabled,
 		SessionID:           session.ID,
 	}, nil
+}
+
+func (s *Service) withPermissions(ctx context.Context, user *store.User) error {
+	user.Permissions = []string{}
+	if s.roles == nil {
+		return nil
+	}
+	codes, err := s.roles.PermissionsForRole(ctx, user.RoleID)
+	if err != nil {
+		return err
+	}
+	user.Permissions = codes
+	return nil
 }
 
 func (s *Service) Logout(ctx context.Context, sessionID string) error {

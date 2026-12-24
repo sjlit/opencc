@@ -412,7 +412,7 @@ func (r *ReportRepository) ForEachAgentInterval(
 func (r *ReportRepository) ReportAgentUsers(ctx context.Context, domain string) ([]reports.UserRow, error) {
 	var rows []model.User
 	if err := r.db.WithContext(ctx).
-		Where("domain = ? AND role = ?", normalizeFlowDomain(domain), UserRoleAgent).
+		Where("domain = ? AND acd_enabled = ?", normalizeFlowDomain(domain), true).
 		Order("id").
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("report agent users: %w", err)

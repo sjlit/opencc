@@ -17,6 +17,8 @@ import (
 type fakeAuthService struct {
 	user               *store.User
 	pair               auth.TokenPair
+	principal          auth.Principal
+	principalErr       error
 	loginErr           error
 	refreshErr         error
 	logoutID           string
@@ -39,6 +41,13 @@ func (f *fakeAuthService) Refresh(context.Context, string) (*store.User, auth.To
 
 func (f *fakeAuthService) Authenticate(context.Context, string) (auth.Principal, error) {
 	return auth.Principal{}, nil
+}
+
+func (f *fakeAuthService) PrincipalBySession(context.Context, string) (auth.Principal, error) {
+	if f.principalErr != nil {
+		return auth.Principal{}, f.principalErr
+	}
+	return f.principal, nil
 }
 
 func (f *fakeAuthService) Logout(_ context.Context, sessionID string) error {
@@ -71,7 +80,7 @@ func newAuthTestServer(svc AuthService) *Server {
 func TestLoginHandler(t *testing.T) {
 	user := &store.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
-		Role: store.UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true,
+		RoleID: 1, RoleCode: "agent", RoleName: "agent", PrimaryDeviceNumber: "1001", Enabled: true,
 	}
 	svc := &fakeAuthService{
 		user: user,
@@ -110,7 +119,7 @@ func TestLoginHandler(t *testing.T) {
 
 func TestRefreshHandler(t *testing.T) {
 	svc := &fakeAuthService{
-		user: &store.User{ID: 1, Domain: testDomain, Username: "alice", Role: "agent", Enabled: true},
+		user: &store.User{ID: 1, Domain: testDomain, Username: "alice", RoleID: 3, RoleCode: "agent", RoleName: "agent", Enabled: true},
 		pair: auth.TokenPair{AccessToken: "new-access", TokenType: "Bearer", RefreshToken: "new-refresh"},
 	}
 	s := newAuthTestServer(svc)

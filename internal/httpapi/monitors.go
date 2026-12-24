@@ -54,6 +54,16 @@ func (s *Server) handleMonitors(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
+	s.createMonitor(w, r, "")
+}
+
+func (s *Server) monitorCreateHandler(mode telephony.MonitorMode) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.createMonitor(w, r, mode)
+	}
+}
+
+func (s *Server) createMonitor(w http.ResponseWriter, r *http.Request, forcedMode telephony.MonitorMode) {
 	if s.monitors == nil {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
@@ -68,6 +78,12 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := s.requestPrincipal(w, r)
+	if forcedMode != "" {
+		body.Mode = string(forcedMode)
+		if forcedMode != telephony.MonitorWhisper {
+			body.WhisperSide = ""
+		}
+	}
 	req, err := monitorRequestFromBody(domain, principal.PrimaryDeviceNumber, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
@@ -156,6 +172,16 @@ func (s *Server) handleMonitorStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
+	s.changeMonitorMode(w, r, "")
+}
+
+func (s *Server) monitorModeHandler(mode telephony.MonitorMode) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.changeMonitorMode(w, r, mode)
+	}
+}
+
+func (s *Server) changeMonitorMode(w http.ResponseWriter, r *http.Request, forcedMode telephony.MonitorMode) {
 	if s.monitors == nil {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
@@ -168,6 +194,12 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
+	}
+	if forcedMode != "" {
+		body.Mode = string(forcedMode)
+		if forcedMode != telephony.MonitorWhisper {
+			body.WhisperSide = ""
+		}
 	}
 	if strings.TrimSpace(body.Mode) == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "mode is required", requestID(r.Context()))

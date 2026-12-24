@@ -104,6 +104,11 @@ auth:
     # 可用 OPENCC_BOOTSTRAP_PASSWORD 覆盖
     password: "change-me-now"
     display_name: "Administrator"
+    # 初始角色及其权限码（显式配置；["*"] 仅用于初始化全部目录权限）
+    role_code: "admin"
+    role_name: "管理员"
+    permissions:
+      - "*"
 
 debug:
   enabled: false

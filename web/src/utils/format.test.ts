@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDateTime, formatDurationMs, formatUptime, roleLabel } from './format'
+import { formatDateTime, formatDurationMs, formatUptime } from './format'
 
 describe('format helpers', () => {
   it('formats uptime in days, hours, minutes and seconds', () => {
@@ -16,15 +16,10 @@ describe('format helpers', () => {
     expect(formatUptime(Number.NaN)).toBe('-')
   })
 
-  it('formats dates and labels roles', () => {
+  it('formats dates', () => {
     expect(formatDateTime()).toBe('-')
     expect(formatDateTime('not-a-date')).toBe('-')
     expect(formatDateTime('2026-12-21T10:00:00+08:00')).toBe('2026-12-21 10:00:00')
-    expect(roleLabel('admin')).toBe('管理员')
-    expect(roleLabel('supervisor')).toBe('主管')
-    expect(roleLabel('agent')).toBe('坐席')
-    expect(roleLabel('custom')).toBe('custom')
-    expect(roleLabel()).toBe('-')
   })
 
   it('formats durations in milliseconds', () => {

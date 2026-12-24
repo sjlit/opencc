@@ -1,11 +1,43 @@
 import type { Page, Route, WebSocketRoute } from '@playwright/test'
 
+import { AUTHZ_ACTIONS, AUTHZ_PAGES } from '../../src/generated/authzCatalog'
+
+export interface MockRole {
+  id: number
+  domain: string
+  code: string
+  name: string
+  description: string
+  revision: number
+  user_count: number
+  permissions?: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface MockDepartment {
+  id: number
+  domain: string
+  parent_id?: number
+  name: string
+  path: string
+  sort: number
+  revision: number
+  user_count: number
+  created_at: string
+  updated_at: string
+}
+
 export interface MockUser {
   id: number
   domain: string
   username: string
   display_name?: string
-  role: 'admin' | 'supervisor' | 'agent'
+  role_id: number
+  role: { id: number; code: string; name: string }
+  department_id?: number
+  department?: { id: number; name: string }
+  permissions: string[]
   primary_device_number?: string
   acd_enabled?: boolean
   enabled: boolean
@@ -37,17 +69,109 @@ interface SocketEntry {
 
 const nowISO = () => new Date().toISOString()
 
+const allPermissionCodes = [
+  ...AUTHZ_PAGES.map((page) => page.view),
+  ...AUTHZ_ACTIONS.map((action) => action.code),
+]
+const supervisorPermissionCodes = [
+  'monitor.realtime.view',
+  'monitor.agent.view',
+  'monitor.queue.view',
+  'monitor.call.view',
+  'monitor.wallboard.view',
+  'record.cdr.view',
+  'record.queue-attempt.view',
+  'record.flow-run.view',
+  'report.operation.view',
+  'system.status.view',
+  'system.status.runtime',
+  'system.status.nodes',
+  'monitor.agent.login',
+  'monitor.agent.logout',
+  'monitor.agent.pause',
+  'monitor.agent.resume',
+  'monitor.listen',
+  'monitor.whisper',
+  'monitor.barge',
+  'monitor.stop',
+  'monitor.call.originate',
+  'monitor.call.answer',
+  'monitor.call.hangup',
+  'monitor.call.transfer',
+  'monitor.call.hold',
+  'monitor.call.unhold',
+  'monitor.call.mute',
+  'monitor.call.unmute',
+  'record.cdr.recording',
+]
+const agentPermissionCodes = ['system.status.view']
+
+export const adminRole: MockRole = {
+  id: 1,
+  domain: 'test.local',
+  code: 'admin',
+  name: '管理员',
+  description: '全量权限角色',
+  revision: 1,
+  user_count: 1,
+  permissions: allPermissionCodes,
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
+}
+export const supervisorRole: MockRole = {
+  id: 2,
+  domain: 'test.local',
+  code: 'supervisor',
+  name: '值班主管',
+  description: '运营与记录权限',
+  revision: 1,
+  user_count: 1,
+  permissions: supervisorPermissionCodes,
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
+}
+export const agentRole: MockRole = {
+  id: 3,
+  domain: 'test.local',
+  code: 'agent',
+  name: '坐席',
+  description: '仅系统状态查看',
+  revision: 1,
+  user_count: 1,
+  permissions: agentPermissionCodes,
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
+}
+
+export const rootDepartment: MockDepartment = {
+  id: 1,
+  domain: 'test.local',
+  name: '客服中心',
+  path: '/1/',
+  sort: 0,
+  revision: 1,
+  user_count: 1,
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
+}
+
 export const adminUser: MockUser = {
   id: 1,
   domain: 'test.local',
   username: 'admin',
   display_name: '管理员',
-  role: 'admin',
+  role_id: 1,
+  role: { id: 1, code: 'admin', name: '管理员' },
+  department_id: 1,
+  department: { id: 1, name: '客服中心' },
+  permissions: allPermissionCodes,
   primary_device_number: '',
   acd_enabled: false,
   enabled: true,
   revision: 1,
   last_login_at: '2026-12-21T09:00:00Z',
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
 }
 
 export const supervisorUser: MockUser = {
@@ -55,11 +179,15 @@ export const supervisorUser: MockUser = {
   domain: 'test.local',
   username: 'supervisor',
   display_name: '值班主管',
-  role: 'supervisor',
+  role_id: 2,
+  role: { id: 2, code: 'supervisor', name: '值班主管' },
+  permissions: supervisorPermissionCodes,
   primary_device_number: '1001',
   acd_enabled: false,
   enabled: true,
   revision: 1,
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
 }
 
 export const agentUser: MockUser = {
@@ -67,11 +195,17 @@ export const agentUser: MockUser = {
   domain: 'test.local',
   username: 'agent1',
   display_name: '客服小王',
-  role: 'agent',
+  role_id: 3,
+  role: { id: 3, code: 'agent', name: '坐席' },
+  department_id: 1,
+  department: { id: 1, name: '客服中心' },
+  permissions: agentPermissionCodes,
   primary_device_number: '1002',
   acd_enabled: true,
   enabled: true,
   revision: 1,
+  created_at: '2026-12-21T09:00:00Z',
+  updated_at: '2026-12-21T09:00:00Z',
 }
 
 export const defaultPasswords: Record<string, string> = {
@@ -184,6 +318,8 @@ export function makeMonitor(overrides: Record<string, unknown> = {}) {
 export class MockBackend {
   currentUser: MockUser | null = null
   users: MockUser[] = [adminUser, supervisorUser, agentUser]
+  roles: MockRole[] = [adminRole, supervisorRole, agentRole]
+  departments: MockDepartment[] = [rootDepartment]
   passwords: Record<string, string> = { ...defaultPasswords }
   devices: any[] = [
     {
@@ -485,16 +621,128 @@ export class MockBackend {
       return { status: 200, body: { items, total: items.length, limit: 200 } }
     }
     if (method === 'GET' && path === '/users/options') {
-      const items = this.users.map((u) => ({
-        value: u.id,
-        label: u.display_name ? `${u.display_name} (${u.username})` : u.username,
-        enabled: u.enabled,
-        acd_enabled: Boolean(u.acd_enabled),
-        role: u.role,
-        username: u.username,
-        display_name: u.display_name,
+      const roleId = Number(req.query.get('role_id') || 0)
+      const items = this.users
+        .filter((u) => !roleId || u.role_id === roleId)
+        .map((u) => ({
+          value: u.id,
+          label: u.display_name ? `${u.display_name} (${u.username})` : u.username,
+          enabled: u.enabled,
+          acd_enabled: Boolean(u.acd_enabled),
+          role_id: u.role_id,
+          role: u.role,
+          department_id: u.department_id,
+          department: u.department,
+          username: u.username,
+          display_name: u.display_name,
+        }))
+      return { status: 200, body: { items, total: items.length, limit: 200 } }
+    }
+    if (method === 'GET' && path === '/roles/options') {
+      const items = this.roles.map((role) => ({
+        value: role.id, label: `${role.name} (${role.code})`, enabled: true,
+        id: role.id, code: role.code, name: role.name, description: role.description,
       }))
       return { status: 200, body: { items, total: items.length, limit: 200 } }
+    }
+    if (method === 'GET' && path === '/roles') {
+      const items = this.roles.map((role) => ({
+        ...role,
+        permissions: undefined,
+        user_count: this.users.filter((u) => u.role_id === role.id).length,
+      }))
+      return { status: 200, body: { items, total: items.length, limit: 20, offset: 0 } }
+    }
+    if (method === 'POST' && path === '/roles') {
+      if (this.roles.some((role) => role.code === req.body?.code)) {
+        return { status: 409, body: { code: 'ROLE_CODE_EXISTS', message: '角色标识已存在' } }
+      }
+      const created: MockRole = {
+        id: Math.max(0, ...this.roles.map((role) => role.id)) + 1,
+        domain: 'test.local', code: req.body?.code, name: req.body?.name,
+        description: req.body?.description ?? '', revision: 1, user_count: 0,
+        permissions: req.body?.permissions ?? [], created_at: nowISO(), updated_at: nowISO(),
+      }
+      this.roles.push(created)
+      return { status: 201, body: created }
+    }
+    if (method === 'GET' && path.startsWith('/roles/')) {
+      const id = Number(path.slice('/roles/'.length))
+      const role = this.roles.find((item) => item.id === id)
+      return role ? { status: 200, body: role } : { status: 404, body: { code: 'ROLE_NOT_FOUND', message: '角色不存在' } }
+    }
+    if (method === 'PUT' && path.startsWith('/roles/')) {
+      const id = Number(path.slice('/roles/'.length))
+      const role = this.roles.find((item) => item.id === id)
+      if (!role) return { status: 404, body: { code: 'ROLE_NOT_FOUND', message: '角色不存在' } }
+      if (req.body?.revision !== undefined && req.body.revision !== role.revision) {
+        return { status: 409, body: { code: 'ROLE_REVISION_CONFLICT', message: 'role changed' } }
+      }
+      Object.assign(role, {
+        code: req.body?.code ?? role.code, name: req.body?.name ?? role.name,
+        description: req.body?.description ?? role.description,
+        permissions: req.body?.permissions ?? role.permissions,
+        revision: role.revision + 1, updated_at: nowISO(),
+      })
+      for (const user of this.users) {
+        if (user.role_id === role.id) {
+          user.permissions = [...(role.permissions ?? [])]
+          user.role = { id: role.id, code: role.code, name: role.name }
+        }
+      }
+      if (this.currentUser?.role_id === role.id) {
+        this.currentUser.permissions = [...(role.permissions ?? [])]
+        this.currentUser.role = { id: role.id, code: role.code, name: role.name }
+      }
+      return { status: 200, body: role }
+    }
+    if (method === 'DELETE' && path.startsWith('/roles/')) {
+      const id = Number(path.slice('/roles/'.length))
+      if (this.users.some((u) => u.role_id === id)) {
+        return { status: 409, body: { code: 'ROLE_IN_USE', message: '角色仍分配给用户' } }
+      }
+      this.roles = this.roles.filter((role) => role.id !== id)
+      return { status: 200, body: null }
+    }
+    if (method === 'GET' && path === '/departments')
+      return { status: 200, body: { items: this.departments, total: this.departments.length } }
+    if (method === 'GET' && path === '/departments/options')
+      return { status: 200, body: { items: this.departments.map((d) => ({
+        value: d.id, label: d.name, enabled: true, id: d.id, parent_id: d.parent_id, name: d.name, path: d.path,
+      })), total: this.departments.length, limit: 200 } }
+    if (method === 'POST' && path === '/departments') {
+      const created: MockDepartment = {
+        id: Math.max(0, ...this.departments.map((d) => d.id)) + 1,
+        domain: 'test.local', parent_id: req.body?.parent_id ?? undefined,
+        name: req.body?.name, path: '/', sort: req.body?.sort ?? 0,
+        revision: 1, user_count: 0, created_at: nowISO(), updated_at: nowISO(),
+      }
+      created.path = `${this.departments.find((d) => d.id === created.parent_id)?.path ?? '/'}${created.id}/`
+      this.departments.push(created)
+      return { status: 201, body: created }
+    }
+    if (method === 'GET' && path.startsWith('/departments/')) {
+      const id = Number(path.slice('/departments/'.length))
+      const dept = this.departments.find((item) => item.id === id)
+      return dept ? { status: 200, body: dept } : { status: 404, body: { code: 'DEPARTMENT_NOT_FOUND', message: '部门不存在' } }
+    }
+    if (method === 'PUT' && path.startsWith('/departments/')) {
+      const id = Number(path.slice('/departments/'.length))
+      const dept = this.departments.find((item) => item.id === id)
+      if (!dept) return { status: 404, body: { code: 'DEPARTMENT_NOT_FOUND', message: '部门不存在' } }
+      Object.assign(dept, {
+        parent_id: req.body?.parent_id ?? undefined, name: req.body?.name ?? dept.name,
+        sort: req.body?.sort ?? dept.sort, revision: dept.revision + 1, updated_at: nowISO(),
+      })
+      return { status: 200, body: dept }
+    }
+    if (method === 'DELETE' && path.startsWith('/departments/')) {
+      const id = Number(path.slice('/departments/'.length))
+      if (this.users.some((u) => u.department_id === id)) {
+        return { status: 409, body: { code: 'DEPARTMENT_IN_USE', message: '部门仍有用户' } }
+      }
+      this.departments = this.departments.filter((dept) => dept.id !== id)
+      return { status: 200, body: null }
     }
     if (method === 'GET' && path === '/queues/options') {
       const items = this.queues.map((q: any) => ({
@@ -557,11 +805,16 @@ export class MockBackend {
     if (method === 'GET' && path === '/monitors') {
       return { status: 200, body: { monitors: this.monitors } }
     }
-    if (method === 'POST' && (path.startsWith('/monitors') || path === '/monitors')) {
-      return { status: 200, body: { id: 'monitor-new', state: 'starting', ...req.body } }
+    if (method === 'POST' && path.startsWith('/monitors/') && path.endsWith('/stop')) {
+      return { status: 200, body: { result: 'monitor_stopped', monitor_id: 'monitor-1' } }
     }
-    if (method === 'PUT' && path.startsWith('/monitors/')) {
-      return { status: 200, body: { id: 'monitor-1', state: 'active', mode: req.body?.mode } }
+    if (method === 'POST' && (path === '/monitors/listen' || path === '/monitors/whisper' || path === '/monitors/barge')) {
+      const mode = path.split('/').pop()
+      return { status: 202, body: { result: 'monitor_requested', monitor: { id: 'monitor-new', state: 'starting', mode, ...req.body } } }
+    }
+    if (method === 'PUT' && path.startsWith('/monitors/') && path.includes('/mode/')) {
+      const mode = path.split('/').pop()
+      return { status: 200, body: { result: 'mode_changed', monitor_id: 'monitor-1', mode, monitor: { ...this.monitors[0], mode } } }
     }
     if (method === 'GET' && path === '/users') {
       const items = this.users
@@ -576,12 +829,19 @@ export class MockBackend {
       if (this.users.some((user) => user.username === req.body?.username)) {
         return { status: 409, body: { code: 'USER_EXISTS', message: '用户名已存在' } }
       }
+      const role = this.roles.find((item) => item.id === Number(req.body.role_id))
+      if (!role) return { status: 400, body: { code: 'ROLE_NOT_FOUND', message: '角色不存在' } }
+      const dept = this.departments.find((item) => item.id === Number(req.body.department_id))
       const created: MockUser = {
         id: Math.max(0, ...this.users.map((u) => u.id)) + 1,
         domain: this.currentUser.domain,
         username: req.body.username,
         display_name: req.body.display_name ?? '',
-        role: req.body.role ?? 'agent',
+        role_id: role.id,
+        role: { id: role.id, code: role.code, name: role.name },
+        department_id: dept?.id,
+        department: dept ? { id: dept.id, name: dept.name } : undefined,
+        permissions: [...(role.permissions ?? [])],
         primary_device_number: req.body.primary_device_number ?? '',
         acd_enabled: Boolean(req.body.acd_enabled),
         enabled: req.body.enabled !== false,
@@ -590,15 +850,23 @@ export class MockBackend {
         updated_at: nowISO(),
       }
       this.users.push(created)
-      return { status: 200, body: created }
+      return { status: 201, body: created }
     }
     if (method === 'PUT' && path.startsWith('/users/')) {
       const id = Number(path.slice('/users/'.length).split('/')[0])
       const user = this.users.find((item) => item.id === id)
       if (!user) return { status: 404, body: { code: 'USER_NOT_FOUND', message: '用户不存在' } }
+      const role = req.body?.role_id !== undefined ? this.roles.find((item) => item.id === Number(req.body.role_id)) : this.roles.find((item) => item.id === user.role_id)
+      if (!role) return { status: 400, body: { code: 'ROLE_NOT_FOUND', message: '角色不存在' } }
+      const deptId = req.body?.department_id === undefined ? user.department_id : req.body.department_id
+      const dept = this.departments.find((item) => item.id === Number(deptId))
       Object.assign(user, {
         display_name: req.body?.display_name ?? user.display_name,
-        role: req.body?.role ?? user.role,
+        role_id: role.id,
+        role: { id: role.id, code: role.code, name: role.name },
+        department_id: dept?.id,
+        department: dept ? { id: dept.id, name: dept.name } : undefined,
+        permissions: [...(role.permissions ?? [])],
         primary_device_number: req.body?.primary_device_number ?? user.primary_device_number,
         acd_enabled: req.body?.acd_enabled ?? user.acd_enabled,
         enabled: req.body?.enabled ?? user.enabled,

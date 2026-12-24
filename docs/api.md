@@ -1,7 +1,7 @@
 # HTTP API
 
 > **v2 user/device model.** `extension` is now `device.number`; `agent` is a
-> read-only view of `user.role=agent` plus runtime ACD state. See
+> read-only view of users with `acd_enabled=true` plus runtime ACD state. See
 > `docs/glossary.md` and `docs/migration-user-device.md` for the field map.
 > Examples below use the v2 names; older screenshots or client code may still
 > use `extension`, `call_uuid`, `leg_uuid` or `status`.
@@ -32,7 +32,7 @@
 列表接口统一分页：
 
 ```http
-GET /api/v1/users?limit=20&offset=0&q=alice&role=agent
+GET /api/v1/users?limit=20&offset=0&q=alice&role_id=2&department_id=3&include_children=true
 ```
 
 ```json
@@ -52,8 +52,8 @@ GET /api/v1/users?limit=20&offset=0&q=alice&role=agent
 - `limit` 默认 20，最大 200；`offset >= 0`；非法参数返回 `400 INVALID_ARGUMENT`；
 - 列表筛选全部在服务端完成，`total` 为筛选后的总数；
 - 配置资源提供独立的 `/options` 接口供下拉选择使用；
-- 支持服务端分页和筛选的列表包括：`users`（`q/role/enabled`）、`devices`（`q/enabled`）、`queues`（`q/enabled`）、`trunks`（`q/enabled/trunk_mode`）、`inbound-routes`（`q/enabled/flow_id`）、`outbound-routes`（`q/enabled/trunk_name`）、`flows`（`q`）、`flows/{id}/versions`、`flow-runs`（`call_id/flow_id/status`）、`audit-logs`、`cdr/calls`、`cdr/queue-attempts`、`calls` 和报表状态时间线。
-- 下拉选项接口：`GET /api/v1/{users,devices,queues,trunks,flows}/options` 和 `GET /api/v1/flows/{flow_id}/versions/options`，返回轻量 `data: {items,total,limit,offset}`，支持 `q/limit/offset`（用户选项另支持 `role`）。
+- 支持服务端分页和筛选的列表包括：`users`（`q/role_id/department_id/include_children/enabled`）、`devices`（`q/enabled`）、`queues`（`q/enabled`）、`trunks`（`q/enabled/trunk_mode`）、`inbound-routes`（`q/enabled/flow_id`）、`outbound-routes`（`q/enabled/trunk_name`）、`flows`（`q`）、`flows/{id}/versions`、`flow-runs`（`call_id/flow_id/status`）、`audit-logs`、`cdr/calls`、`cdr/queue-attempts`、`calls` 和报表状态时间线。
+- 下拉选项接口：`GET /api/v1/{users,devices,queues,trunks,flows}/options` 和 `GET /api/v1/flows/{flow_id}/versions/options`，返回轻量 `data: {items,total,limit,offset}`，支持 `q/limit/offset`（用户选项另支持 `role_id`；角色/部门另有 `/roles/options`、`/departments/options`）。
 - 例外：录音流成功响应为 `audio/wav`（支持 Range/206），报表 `format=csv` 成功响应为 `text/csv`，`/api/v1/events/ws` 为 WebSocket 协议，`/healthz`、`/readyz`、`/metrics`、`/fs/xml` 使用各自原始格式；`/internal/sip/registrations` 成功返回 `204`，错误仍返回统一 JSON 错误信封；录音/CSV 的错误路径返回统一 JSON 信封。
 
 ### 时间窗查询约定
@@ -120,7 +120,10 @@ Content-Type: application/json
     "domain": "test.local",
     "username": "admin",
     "display_name": "Administrator",
-    "role": "admin",
+    "role_id": 1,
+    "role": {"id": 1, "code": "admin", "name": "管理员"},
+    "department_id": null,
+    "permissions": ["monitor.realtime.view", "monitor.listen", "organize.role.edit"],
     "primary_device_number": "",
     "acd_enabled": false,
     "enabled": true
@@ -167,11 +170,12 @@ POST /api/v1/auth/password
 
 ### 用户管理
 
-仅 `role=admin` 可访问；domain 自动取当前 token。
+需要对应操作权限（`organize.user.view/create/edit/delete`），domain 自动取当前 token。
 
 ```http
-GET    /api/v1/users
+GET    /api/v1/users?q=&role_id=&department_id=&include_children=&enabled=&limit=&offset=
 POST   /api/v1/users
+GET    /api/v1/users/options?q=&role_id=&enabled=
 GET    /api/v1/users/{id}
 PUT    /api/v1/users/{id}
 DELETE /api/v1/users/{id}
@@ -184,30 +188,50 @@ DELETE /api/v1/users/{id}
   "username": "alice",
   "password": "Pwd#12345",
   "display_name": "Alice",
-  "role": "agent",
+  "role_id": 2,
+  "department_id": 3,
   "primary_device_number": "1001",
   "acd_enabled": true,
   "enabled": true
 }
 ```
 
-- `username` 是全局登录身份，在所有 domain 范围内唯一（大小写规范化后比较），不可修改；登录请求不需要携带 domain；
-- 账号的 `domain` 创建后不可修改；`domain` 必须是启动配置已初始化的 domain；
-- 密码 8–72 字节，使用 bcrypt 存储；
-- `role`：`admin` / `supervisor` / `agent`；
-- `primary_device_number` 可选；必须指向同 domain 下已启用的设备，且非空时不能与其他账号重复；
-- `PUT` 必须带 `revision`，冲突返回 `409 USER_REVISION_CONFLICT`；
-- 密码和密码 hash 不会出现在任何响应中；
-- 禁止删除/禁用自己，也禁止删除或降级最后一个启用的 admin；
-- 并发更新/删除 admin 时会在数据库层锁住本 domain 的启用 admin，避免出现 0 admin。
+- `username` 全局唯一、不可修改；`role_id` 必填且必须属于当前 domain；
+- `department_id` 可选，必须属于当前 domain，一个用户只归属一个部门；部门仅用于归属展示和列表筛选，不参与鉴权和数据范围；
+- `role_id`、`department_id` 通过 `PUT` 修改；`PUT` 必须带 `revision`；清除部门传 `department_id: null`；
+- `acd_enabled` 独立控制坐席资格，创建时省略默认 `false`；
+- 禁止删除/禁用自己；任何操作后必须至少保留一个启用用户拥有 `organize.role.edit`，否则返回 `409 LAST_ROLE_MANAGER`；
+- `409 USER_REVISION_CONFLICT` 版本冲突，`409 USER_EXISTS`、`409 PRIMARY_DEVICE_IN_USE` 等保持原有语义。
 
-用户错误码：
+### 角色与部门管理
 
-- `404 USER_NOT_FOUND`；
-- `409 USER_EXISTS`：username 已存在；
-- `409 PRIMARY_DEVICE_IN_USE`：primary_device_number 已绑定其他账号；
-- `409 USER_REVISION_CONFLICT`：版本冲突；
-- `409 LAST_ADMIN`：操作会导致 domain 没有启用 admin。
+```http
+GET    /api/v1/roles
+POST   /api/v1/roles
+GET    /api/v1/roles/options
+GET    /api/v1/roles/{id}
+PUT    /api/v1/roles/{id}
+DELETE /api/v1/roles/{id}
+
+GET    /api/v1/departments
+POST   /api/v1/departments
+GET    /api/v1/departments/options
+GET    /api/v1/departments/{id}
+PUT    /api/v1/departments/{id}
+DELETE /api/v1/departments/{id}
+```
+
+角色：
+
+- 权限码来自 `internal/authz/catalog.yaml`，页面 `view` 由路径推导；操作权限与接口一一对应，共享操作只有一个权限码；
+- 创建/更新角色提交 `{code,name,description,permissions,revision?}`；后端校验未知权限码并自动补齐页面依赖：操作权限至少需要一个适用页面的 `view`，否则自动补齐该操作所有适用页面的 `view`；
+- 角色必须至少包含一个页面 `view`；`PUT` 必须带 `revision`；错误：`ROLE_NOT_FOUND`、`ROLE_CODE_EXISTS`、`ROLE_REVISION_CONFLICT`、`ROLE_IN_USE`、`LAST_ROLE_MANAGER`；
+- 不提供内置角色特权，角色权限变化后下一次请求生效，服务端同时断开持有该角色的 WebSocket 连接。
+
+部门：
+
+- 单父节点树，`path` 由服务端维护用于树和“包含子部门”筛选；移动部门会事务内更新自身与后代 `path` 并拒绝环；
+- 删除有子部门返回 `DEPARTMENT_HAS_CHILDREN`，有用户返回 `DEPARTMENT_IN_USE`；同级重名返回 `DEPARTMENT_NAME_EXISTS`；`PUT` 必须带 `revision`。
 
 ### 审计日志
 
@@ -215,7 +239,7 @@ DELETE /api/v1/users/{id}
 GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 ```
 
-仅 `role=admin` 可访问；支持 `limit/offset` 分页（默认 20，最大 200），时间窗遵循统一约定（`audit_logs` 策略，按 `created_at` 过滤），响应 `data` 为 `{items,total,limit,offset,window}`。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
+需要 `system.audit-log.view` 权限；支持 `limit/offset` 分页（默认 20，最大 200），时间窗遵循统一约定（`audit_logs` 策略，按 `created_at` 过滤），响应 `data` 为 `{items,total,limit,offset,window}`。记录所有写请求（POST/PUT/PATCH/DELETE）的用户、domain、
 方法、路径、状态码、IP、user-agent、request_id 和耗时；不记录请求体和 token。
 审计写入为异步队列，不阻塞业务响应；队列满或数据库写入失败时记录错误日志。
 当前不自动清理历史记录，生产环境需要按需归档或定期删除。
@@ -231,22 +255,15 @@ GET /api/v1/audit-logs?from=...&to=...&username=...&method=...&limit=50&offset=0
 
 ## 角色与权限
 
-除登录、刷新、健康检查和 `/fs/xml` 外，所有接口都需要 JWT。业务权限按角色限制：
+除登录、刷新、健康检查、`/fs/xml` 外，所有接口都需要 JWT。权限模型：
 
-| 能力 | admin | supervisor | agent |
-|---|---|---|---|
-| `/api/v1/users`、`/api/v1/audit-logs` | ✅ | ❌ | ❌ |
-| devices / trunks / outbound-routes / inbound-routes / flows 全部 | ✅ | ❌ | ❌ |
-| queues 写操作 | ✅ | ❌ | ❌ |
-| system/config/reload、system/config/status、system/status | ✅ | ❌ | ❌ |
-| system/nodes | ✅ | ✅ | ❌ |
-| CDR、flow-runs、calls、monitors、queues、agents 查询 | ✅ | ✅ | ❌ |
-| originate / hangup / transfer / hold / mute | ✅ | ✅ | ❌ |
-| 显式 `/devices/{number}/...` 控制 | ✅ | ✅ | ❌ |
-| 自服务 `/me/device/...`、`/me/agent/...` | ✅ | ✅ | ✅ |
-| `/auth/me`、`/auth/password`、`/api/v1/version` | ✅ | ✅ | ✅ |
-
-agent 只能操作 token 绑定的分机；显式分机控制和全局呼叫控制仅 admin/supervisor。
+- 页面权限：`<页面路径点分>.view`，例如 `/monitor/agent` → `monitor.agent.view`；控制页面/菜单及页面自身读取接口；
+- 操作权限：逐动作定义（如 `monitor.listen`、`monitor.whisper`、`monitor.barge`、`monitor.stop`、`monitor.call.hangup`、`organize.role.edit`），一个操作接口只绑定一个操作权限码；
+- 多个页面共享的操作只定义一个权限码（如监听在坐席状态/实时通话页共用 `monitor.listen`）；
+- 锁定保护基于权限而非角色名：任意写操作完成后至少保留一个启用用户拥有 `organize.role.edit`；
+- 共享读取接口允许显式声明的页面 `view` 任意一个（例如 `/agents` 允许 `monitor.agent.view`、`monitor.realtime.view`、`monitor.wallboard.view`、`report.operation.view`、`monitor.call.view`）；
+- 自服务 `/api/v1/me/*` 只需登录，不需要操作权限；`/api/v1/auth/*`（除登录/刷新）、`/version`、`/query-policies`、`/events/tickets` 登录即可；
+- 管理员由 `auth.bootstrap` 显式配置初始角色与权限；代码不内置默认角色权限表。
 
 ## 健康检查
 
@@ -317,8 +334,10 @@ POST /api/v1/system/config/reload
 POST /api/v1/system/esl/api   # 仅 debug.enabled=true 时注册
 ```
 
-`GET /api/v1/system/nodes` 返回当前配置的节点名称与连接状态，供 supervisor
-在 Originate / 转接中选择 `node`（不暴露节点地址）：
+`GET /api/v1/system/nodes` 返回当前配置的节点名称、连接状态和节点状态，供
+Originate / 转接选择 `node`（不暴露节点地址），也供系统状态页的节点卡片使用。
+拥有 `system.status.nodes` 或 `monitor.call.view` 任一权限即可访问；`/system/status`
+的诊断统计（运行时长、活跃通话、完整节点统计）要求 `system.status.runtime`：
 
 ```json
 {
@@ -612,8 +631,10 @@ POST /api/v1/flows
 
 - 初始版本为 `version=1`，创建流程时自动设为 active；
 - 新版本用 `POST .../versions` 自动递增，只创建 revision，不改变 active；
-- `POST .../publish` 移动 active release 指针，`rollback` 使用同一语义发布旧
-  revision；
+- `POST .../publish` 将 active release 指针移动到不早于当前 active 的版本；
+  `POST .../rollback` 只能移动到严格早于当前 active 的历史版本；方向不匹配返回
+  `409 FLOW_VERSION_ACTION_MISMATCH`（不会改变 active 指针），两个接口分别要求
+  `route.flow.publish` 与 `route.flow.rollback` 权限；
 - `GET /flows/{flow_id}` 默认返回 active 版本，`?version=N` 查指定 revision；
 - `GET /flows` 分页返回每个 flow 的 `latest_version` 和 `active_version`（`q` 按 flow_id/名称过滤）；`GET /flows/{flow_id}/versions` 按版本倒序分页；
 - 发布/回滚后刷新配置快照，新通话使用解析出的具体版本；进行中的 FlowActor
@@ -727,7 +748,8 @@ PUT    /api/v1/queues/{name}/members
 ```
 
 - `PUT` 是完整替换：未提供的字段使用默认值，未提供 `members` 会清空成员；
-  仅更新成员请使用 `PUT .../members`；
+  仅更新成员请使用 `PUT .../members`；两个接口统一要求 `setting.queue.edit` 权限
+  （不再单独提供 `setting.queue.members`）；
 - `PUT` 和 `PUT .../members` 必须带 `revision`（必须大于 0，缺失或 0 返回
   `400 VERSION_REQUIRED`），冲突返回 `409 CONFIG_REVISION_CONFLICT`；
 - 队列成员必须指向同 domain 下已存在、启用且启用了 ACD 的用户账号（HTTP 层校验）；数据库复合外键还会保证队列与用户属于同一 domain；
@@ -1300,31 +1322,31 @@ FreeSWITCH `eavesdrop`，把班长接入一条已经 bridged 的通话。
 ### 创建
 
 ```http
-POST /api/v1/monitors
+POST /api/v1/monitors/listen
+POST /api/v1/monitors/whisper
+POST /api/v1/monitors/barge
 Content-Type: application/json
 ```
 
-按坐席分机：
+按坐席分机（以 `/monitors/whisper` 为例）：
 
 ```json
 {
   "supervisor_device_number": "1001",
   "target_device_number": "1002",
-  "mode": "whisper",
   "whisper_side": "target",
   "dtmf_control": true,
   "timeout_seconds": 30
 }
 ```
 
-按 Call ID：
+按 Call ID（以 `/monitors/listen` 为例）：
 
 ```json
 {
   "supervisor_device_number": "1001",
   "target_call_id": "f00a3838-742e-4a5f-8001-21205268774c",
-  "node": "fs1",
-  "mode": "listen"
+  "node": "fs1"
 }
 ```
 
@@ -1336,8 +1358,8 @@ Content-Type: application/json
 | `target_device_number` | 被监听分机，和 `target_call_id` 二选一 |
 | `target_call_id` | 被监听 Call ID，和 `target_device_number` 二选一 |
 | `node` | 仅 `target_call_id` 时可选；多节点同名时必填 |
-| `mode` | `listen` / `whisper` / `barge`，默认 `listen` |
-| `whisper_side` | `target` / `peer`，仅 `whisper` 有效，默认 `target` |
+| 路径/权限 | `/monitors/listen` → `monitor.listen`；`/monitors/whisper` → `monitor.whisper`；`/monitors/barge` → `monitor.barge` |
+| `whisper_side` | `target` / `peer`，仅 `/monitors/whisper` 有效，默认 `target` |
 | `dtmf_control` | 是否允许班长用 DTMF 切换模式，默认 `true` |
 | `timeout_seconds` | supervisor 振铃超时秒数，默认 30，范围 5～120 |
 
@@ -1415,19 +1437,18 @@ POST /api/v1/monitors/{id}/stop
 ### 切换模式
 
 ```http
-PUT /api/v1/monitors/{id}/mode
+PUT /api/v1/monitors/{id}/mode/listen
+PUT /api/v1/monitors/{id}/mode/whisper
+PUT /api/v1/monitors/{id}/mode/barge
 Content-Type: application/json
 
-{
-  "mode": "barge"
-}
+{}
 ```
 
-或：
+或（耳语时指定方向）：
 
 ```json
 {
-  "mode": "whisper",
   "whisper_side": "peer"
 }
 ```
@@ -1727,7 +1748,7 @@ curl -s -X POST http://127.0.0.1:32180/api/v1/events/tickets \
 - 连接 `ws(s)://<host>/api/v1/events/ws?ticket=<ticket>`；
 - `GET /api/v1/events/ws` 不走 Bearer 中间件，由 handler 校验 ticket；
 - 每个连接只能收到 ticket 对应用户 domain 的事件；
-- 订阅按角色授权：admin/supervisor 可订阅全部状态与 `call.*`；agent 只能订阅
+- 订阅按页面权限授权：拥有监控相关页面 `view` 的角色可订阅对应状态与 `call.*`；无监控权限的账号只能订阅
   带自身 `user_ids` 或主分机 `device_numbers` 过滤的 `device.state.changed`；
 - 连接绑定 auth session，logout、账号禁用/删除、角色变更、改密或周期 session
   校验失效时服务端关闭连接；

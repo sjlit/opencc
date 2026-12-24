@@ -30,6 +30,7 @@ func TestUserRepositoryCRUD(t *testing.T) {
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM devices WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
@@ -38,7 +39,7 @@ func TestUserRepositoryCRUD(t *testing.T) {
 		Username:            username,
 		DisplayName:         "Auth Test",
 		PasswordHash:        "hash",
-		Role:                UserRoleAgent,
+		RoleID:              defaultTestRoleID(t, st, domain),
 		PrimaryDeviceNumber: "1001",
 		ACDEnabled:          true,
 		Enabled:             true,
@@ -53,7 +54,7 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Role != UserRoleAgent || !stored.Enabled || !stored.ACDEnabled || stored.PrimaryDeviceNumber != "1001" {
+	if stored.RoleID == 0 || !stored.Enabled || !stored.ACDEnabled || stored.PrimaryDeviceNumber != "1001" {
 		t.Fatalf("unexpected user: %+v", stored)
 	}
 	if _, err := repo.GetUserByID(ctx, stored.ID); err != nil {
@@ -65,13 +66,6 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	}
 	if len(list) != 1 {
 		t.Fatalf("list = %d", len(list))
-	}
-	admins, err := repo.CountEnabledAdmins(ctx, domain, stored.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if admins != 0 {
-		t.Fatalf("admins excluding self = %d", admins)
 	}
 
 	stored.DisplayName = "Updated"
@@ -95,54 +89,60 @@ func TestUserRepositoryCRUD(t *testing.T) {
 	}
 }
 
-func TestUserRepositoryLastAdminGuard(t *testing.T) {
+func TestUserRepositoryLastRoleManagerGuard(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Users()
-	domain := fmt.Sprintf("admin-guard-%d.example.com", time.Now().UnixNano())
+	domain := fmt.Sprintf("manager-guard-%d.example.com", time.Now().UnixNano())
 	ensureTestDomain(t, st, domain)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
-	adminA := User{Domain: domain, Username: "admin-a", PasswordHash: "hash", Role: UserRoleAdmin, Enabled: true}
-	adminB := User{Domain: domain, Username: "admin-b", PasswordHash: "hash", Role: UserRoleAdmin, Enabled: true}
-	if err := repo.CreateUser(ctx, adminA); err != nil {
+	managerRole := managerTestRoleID(t, st, domain)
+	agentRole := defaultTestRoleID(t, st, domain)
+	if err := repo.CreateUser(ctx, User{Domain: domain, Username: "manager-a", PasswordHash: "hash", RoleID: managerRole, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.CreateUser(ctx, adminB); err != nil {
+	if err := repo.CreateUser(ctx, User{Domain: domain, Username: "manager-b", PasswordHash: "hash", RoleID: managerRole, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	storedA, err := repo.GetUserByUsername(ctx, "admin-a")
+	storedA, err := repo.GetUserByUsername(ctx, "manager-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	storedB, err := repo.GetUserByUsername(ctx, "admin-b")
+	storedB, err := repo.GetUserByUsername(ctx, "manager-b")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	storedA.Role = UserRoleAgent
+	storedA.RoleID = agentRole
 	if err := repo.UpdateUser(ctx, *storedA); err != nil {
-		t.Fatalf("demote first admin: %v", err)
+		t.Fatalf("demote first manager: %v", err)
 	}
-	storedB, err = repo.GetUserByUsername(ctx, "admin-b")
+	storedB, err = repo.GetUserByUsername(ctx, "manager-b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	storedB.Role = UserRoleAgent
-	if err := repo.UpdateUser(ctx, *storedB); !errors.Is(err, ErrLastAdmin) {
-		t.Fatalf("demote last admin error = %v", err)
+	storedB.RoleID = agentRole
+	if err := repo.UpdateUser(ctx, *storedB); !errors.Is(err, ErrLastRoleManager) {
+		t.Fatalf("demote last manager error = %v", err)
 	}
-	if err := repo.DeleteUser(ctx, storedB.ID); !errors.Is(err, ErrLastAdmin) {
-		t.Fatalf("delete last admin error = %v", err)
+	storedB, err = repo.GetUserByUsername(ctx, "manager-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DeleteUser(ctx, storedB.ID); !errors.Is(err, ErrLastRoleManager) {
+		t.Fatalf("delete last manager error = %v", err)
 	}
 	if err := repo.DeleteUser(ctx, storedA.ID); err != nil {
-		t.Fatalf("delete non-admin: %v", err)
+		t.Fatalf("delete non-manager: %v", err)
 	}
 }
 
@@ -164,11 +164,12 @@ func TestUserRepositoryExtensionUnique(t *testing.T) {
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, `DELETE FROM users WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM devices WHERE domain = ?`, domain)
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
-	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true}
-	second := User{Domain: domain, Username: "ext-b", PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true}
+	first := User{Domain: domain, Username: "ext-a", PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domain), PrimaryDeviceNumber: "1001", Enabled: true}
+	second := User{Domain: domain, Username: "ext-b", PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domain), PrimaryDeviceNumber: "1001", Enabled: true}
 	if err := repo.CreateUser(ctx, first); err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +177,8 @@ func TestUserRepositoryExtensionUnique(t *testing.T) {
 		t.Fatalf("duplicate extension error = %v", err)
 	}
 	// Empty extensions are allowed for multiple accounts.
-	third := User{Domain: domain, Username: "ext-c", PasswordHash: "hash", Role: UserRoleAgent, Enabled: true}
-	fourth := User{Domain: domain, Username: "ext-d", PasswordHash: "hash", Role: UserRoleAgent, Enabled: true}
+	third := User{Domain: domain, Username: "ext-c", PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domain), Enabled: true}
+	fourth := User{Domain: domain, Username: "ext-d", PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domain), Enabled: true}
 	if err := repo.CreateUser(ctx, third); err != nil {
 		t.Fatal(err)
 	}
@@ -201,12 +202,13 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 		if user, err := users.GetUserByUsername(cleanupCtx, username); err == nil {
 			_ = users.DeleteUser(cleanupCtx, user.ID)
 		}
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	if err := users.CreateUser(ctx, User{
 		Domain: domain, Username: username, PasswordHash: "hash",
-		Role: UserRoleAgent, Enabled: true,
+		RoleID: defaultTestRoleID(t, st, domain), Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -274,12 +276,13 @@ func TestUserDeleteCascadesSessions(t *testing.T) {
 		if user != nil {
 			_ = users.DeleteUser(cleanupCtx, user.ID)
 		}
+		testExec(t, st, cleanupCtx, `DELETE FROM roles WHERE domain = ?`, domain)
 		testExec(t, st, cleanupCtx, `DELETE FROM domains WHERE name = ?`, domain)
 	})
 
 	if err := users.CreateUser(ctx, User{
 		Domain: domain, Username: username, PasswordHash: "hash",
-		Role: UserRoleAgent, Enabled: true,
+		RoleID: defaultTestRoleID(t, st, domain), Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

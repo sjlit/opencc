@@ -103,7 +103,7 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "audit store is not configured", requestID(r.Context()))
 		return
 	}
-	principal, ok := s.requireAdmin(w, r)
+	principal, ok := s.requestPrincipal(w, r)
 	if !ok {
 		return
 	}

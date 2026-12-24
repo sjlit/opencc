@@ -18,7 +18,7 @@ func TestOriginateRejectsReservedVarsAndForeignUser(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), store.User{
-		Domain: testDomainAlt, Username: "foreign", PasswordHash: "x", Role: store.UserRoleAgent, Enabled: true,
+		Domain: testDomainAlt, Username: "foreign", PasswordHash: "x", RoleID: 1, RoleCode: "agent", RoleName: "agent", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

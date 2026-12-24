@@ -223,7 +223,7 @@ func (r *SessionRepository) DeleteExpiredSessions(ctx context.Context, before ti
 
 func (r *SessionRepository) loadUser(ctx context.Context, db *gorm.DB, id uint64) (*User, error) {
 	var row model.User
-	if err := db.WithContext(ctx).Where("id = ?", id).First(&row).Error; err != nil {
+	if err := db.WithContext(ctx).Preload("RoleRef").Preload("DepartmentRef").Where("id = ?", id).First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
 		}

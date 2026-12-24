@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/authz"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
@@ -73,6 +74,7 @@ type FlowStore interface {
 	CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*store.FlowVersion, error)
 	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error)
 	PublishFlowVersion(ctx context.Context, domain, flowID string, version int) error
+	PublishFlowVersionChecked(ctx context.Context, domain, flowID string, version int, rollback bool) error
 }
 
 type InboundRouteStore interface {
@@ -120,6 +122,26 @@ type UserStore interface {
 	DeleteUser(ctx context.Context, id uint64) error
 }
 
+// RoleStore is the persistence surface for roles and role permissions.
+type RoleStore interface {
+	ListRoles(ctx context.Context, domain string) ([]store.Role, error)
+	ListRolesPage(ctx context.Context, filter store.RoleListFilter) ([]store.Role, int64, error)
+	GetRole(ctx context.Context, id uint64) (*store.Role, error)
+	GetRoleByCode(ctx context.Context, domain, code string) (*store.Role, error)
+	CreateRole(ctx context.Context, role store.Role) error
+	UpdateRole(ctx context.Context, role store.Role) error
+	DeleteRole(ctx context.Context, id uint64) error
+}
+
+// DepartmentStore is the persistence surface for the department tree.
+type DepartmentStore interface {
+	ListDepartments(ctx context.Context, domain string) ([]store.Department, error)
+	GetDepartment(ctx context.Context, id uint64) (*store.Department, error)
+	CreateDepartment(ctx context.Context, dept store.Department) error
+	UpdateDepartment(ctx context.Context, dept store.Department) error
+	DeleteDepartment(ctx context.Context, id uint64) error
+}
+
 // AuditStore persists and queries API audit records.
 type AuditStore interface {
 	Write(ctx context.Context, entry store.AuditLog) error
@@ -160,6 +182,7 @@ type AuthService interface {
 	Login(ctx context.Context, username, password string, meta auth.SessionMeta) (*store.User, auth.TokenPair, error)
 	Refresh(ctx context.Context, refreshToken string) (*store.User, auth.TokenPair, error)
 	Authenticate(ctx context.Context, rawToken string) (auth.Principal, error)
+	PrincipalBySession(ctx context.Context, sessionID string) (auth.Principal, error)
 	Logout(ctx context.Context, sessionID string) error
 	ChangePassword(ctx context.Context, userID uint64, currentSessionID, oldPassword, newPassword string) error
 	RevokeUserSessions(ctx context.Context, userID uint64, exceptSessionID string) error
@@ -194,6 +217,8 @@ type Deps struct {
 	Store             *store.Store
 	Auth              AuthService
 	Users             UserStore
+	Roles             RoleStore
+	Departments       DepartmentStore
 	Audit             AuditStore
 	Push              *push.Hub
 	Tickets           *push.TicketStore
@@ -232,6 +257,8 @@ type Server struct {
 	store              *store.Store
 	authService        AuthService
 	users              UserStore
+	roles              RoleStore
+	departments        DepartmentStore
 	audit              AuditStore
 	push               *push.Hub
 	tickets            *push.TicketStore
@@ -285,6 +312,8 @@ func New(deps Deps) *Server {
 		store:             deps.Store,
 		authService:       deps.Auth,
 		users:             deps.Users,
+		roles:             deps.Roles,
+		departments:       deps.Departments,
 		audit:             deps.Audit,
 		push:              deps.Push,
 		tickets:           deps.Tickets,
@@ -410,9 +439,8 @@ func (s *Server) routes() http.Handler {
 	}
 
 	api := http.NewServeMux()
-	admin := s.requireRoles(store.UserRoleAdmin)
-	supervisor := s.requireRoles(store.UserRoleAdmin, store.UserRoleSupervisor)
 
+	// Authentication-only endpoints (no permission code).
 	api.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	api.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	api.HandleFunc("POST /api/v1/auth/console/login", s.handleConsoleLogin)
@@ -423,121 +451,10 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/auth/password", s.handlePasswordChange)
 	api.HandleFunc("GET /api/v1/version", s.handleVersion)
 	api.HandleFunc("GET /api/v1/query-policies", s.handleQueryPolicies)
-
-	api.HandleFunc("GET /api/v1/system/status", admin(s.handleSystemStatus))
-	api.HandleFunc("GET /api/v1/system/nodes", supervisor(s.handleSystemNodes))
-	api.HandleFunc("GET /api/v1/system/config/status", admin(s.handleConfigStatus))
-	api.HandleFunc("POST /api/v1/system/config/reload", admin(s.handleConfigReload))
-	api.HandleFunc("GET /api/v1/system/retention/status", admin(s.handleRetentionStatus))
 	api.HandleFunc("POST /api/v1/events/tickets", s.handleEventTicket)
 	api.HandleFunc("GET /api/v1/events/ws", s.handleEventWS)
-	if s.cfg.Debug.Enabled {
-		api.HandleFunc("POST /api/v1/system/esl/api", admin(s.handleESLAPI))
-	}
 
-	// User management and audit queries perform their own admin check.
-	api.HandleFunc("GET /api/v1/users", s.handleUsers)
-	api.HandleFunc("POST /api/v1/users", s.handleUserCreate)
-	api.HandleFunc("GET /api/v1/users/options", s.handleUserOptions)
-	api.HandleFunc("GET /api/v1/users/{id}", s.handleUser)
-	api.HandleFunc("PUT /api/v1/users/{id}", s.handleUserUpdate)
-	api.HandleFunc("DELETE /api/v1/users/{id}", s.handleUserDelete)
-	api.HandleFunc("GET /api/v1/audit-logs", s.handleAuditLogs)
-
-	// Configuration is administrator-only.
-	api.HandleFunc("GET /api/v1/devices", supervisor(s.handleDevices))
-	api.HandleFunc("POST /api/v1/devices", admin(s.handleDeviceCreate))
-	api.HandleFunc("GET /api/v1/devices/options", supervisor(s.handleDeviceOptions))
-	api.HandleFunc("GET /api/v1/devices/{number}", supervisor(s.handleDevice))
-	api.HandleFunc("PUT /api/v1/devices/{number}", admin(s.handleDeviceUpdate))
-	api.HandleFunc("DELETE /api/v1/devices/{number}", admin(s.handleDeviceDelete))
-	api.HandleFunc("GET /api/v1/trunks", admin(s.handleTrunks))
-	api.HandleFunc("POST /api/v1/trunks", admin(s.handleTrunkCreate))
-	api.HandleFunc("GET /api/v1/trunks/options", admin(s.handleTrunkOptions))
-	api.HandleFunc("GET /api/v1/trunks/{name}", admin(s.handleTrunk))
-	api.HandleFunc("GET /api/v1/trunks/{name}/state", admin(s.handleTrunkState))
-	api.HandleFunc("PUT /api/v1/trunks/{name}", admin(s.handleTrunkUpdate))
-	api.HandleFunc("DELETE /api/v1/trunks/{name}", admin(s.handleTrunkDelete))
-	api.HandleFunc("GET /api/v1/outbound-routes", admin(s.handleOutboundRoutes))
-	api.HandleFunc("POST /api/v1/outbound-routes", admin(s.handleOutboundRouteCreate))
-	api.HandleFunc("GET /api/v1/outbound-routes/{name}", admin(s.handleOutboundRoute))
-	api.HandleFunc("PUT /api/v1/outbound-routes/{name}", admin(s.handleOutboundRouteUpdate))
-	api.HandleFunc("DELETE /api/v1/outbound-routes/{name}", admin(s.handleOutboundRouteDelete))
-	api.HandleFunc("GET /api/v1/inbound-routes", admin(s.handleInboundRoutes))
-	api.HandleFunc("POST /api/v1/inbound-routes", admin(s.handleInboundRouteCreate))
-	api.HandleFunc("GET /api/v1/inbound-routes/{destination}", admin(s.handleInboundRoute))
-	api.HandleFunc("PUT /api/v1/inbound-routes/{destination}", admin(s.handleInboundRouteUpdate))
-	api.HandleFunc("DELETE /api/v1/inbound-routes/{destination}", admin(s.handleInboundRouteDelete))
-	api.HandleFunc("GET /api/v1/flow-kinds", admin(s.handleFlowKinds))
-	api.HandleFunc("GET /api/v1/flows", admin(s.handleFlows))
-	api.HandleFunc("POST /api/v1/flows", admin(s.handleFlowCreate))
-	api.HandleFunc("GET /api/v1/flows/options", admin(s.handleFlowOptions))
-	api.HandleFunc("GET /api/v1/flows/{flow_id}", admin(s.handleFlow))
-	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions", admin(s.handleFlowVersions))
-	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/options", admin(s.handleFlowVersionOptions))
-	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/{version}", admin(s.handleFlowVersion))
-	api.HandleFunc("POST /api/v1/flows/{flow_id}/versions", admin(s.handleFlowVersionCreate))
-	api.HandleFunc("POST /api/v1/flows/{flow_id}/publish", admin(s.handleFlowPublish))
-	api.HandleFunc("POST /api/v1/flows/{flow_id}/rollback", admin(s.handleFlowPublish))
-	api.HandleFunc("POST /api/v1/flows/{flow_id}/validate", admin(s.handleFlowValidate))
-	api.HandleFunc("GET /api/v1/flow-runs", supervisor(s.handleFlowRuns))
-	api.HandleFunc("GET /api/v1/flow-runs/stats", supervisor(s.handleFlowRunStats))
-	api.HandleFunc("GET /api/v1/flow-runs/{run_id}", supervisor(s.handleFlowRun))
-	api.HandleFunc("POST /api/v1/queues", admin(s.handleQueueCreate))
-	api.HandleFunc("PUT /api/v1/queues/{name}", admin(s.handleQueueUpdate))
-	api.HandleFunc("DELETE /api/v1/queues/{name}", admin(s.handleQueueDelete))
-	api.HandleFunc("PUT /api/v1/queues/{name}/members", admin(s.handleQueueMembers))
-
-	// Operational reads and call/monitor control are available to supervisors.
-	api.HandleFunc("GET /api/v1/cdr/calls", supervisor(s.handleCDRCalls))
-	api.HandleFunc("GET /api/v1/cdr/calls/{call_id}", supervisor(s.handleCDRCall))
-	api.HandleFunc("GET /api/v1/cdr/queue-attempts", supervisor(s.handleCDRQueueAttempts))
-	api.HandleFunc("GET /api/v1/recordings/{recording_id}", supervisor(s.handleRecordingGet))
-	api.HandleFunc("POST /api/v1/recordings/{recording_id}/ticket", supervisor(s.handleRecordingTicket))
-	api.HandleFunc("GET /api/v1/recordings/{recording_id}/stream", s.handleRecordingStream)
-	api.HandleFunc("GET /api/v1/reports/calls", supervisor(s.handleReportCalls))
-	api.HandleFunc("GET /api/v1/reports/queues", supervisor(s.handleReportQueues))
-	api.HandleFunc("GET /api/v1/reports/agents", supervisor(s.handleReportAgents))
-	api.HandleFunc("GET /api/v1/reports/agents/{user_id}/intervals", supervisor(s.handleReportAgentIntervals))
-	api.HandleFunc("GET /api/v1/queues/waiting", supervisor(s.handleQueueWaiting))
-	api.HandleFunc("GET /api/v1/queues", supervisor(s.handleQueues))
-	api.HandleFunc("GET /api/v1/queues/options", supervisor(s.handleQueueOptions))
-	api.HandleFunc("GET /api/v1/queues/{name}", supervisor(s.handleQueue))
-	api.HandleFunc("GET /api/v1/queues/{name}/state", supervisor(s.handleQueueState))
-	api.HandleFunc("GET /api/v1/monitors", supervisor(s.handleMonitors))
-	api.HandleFunc("POST /api/v1/monitors", supervisor(s.handleMonitorCreate))
-	api.HandleFunc("GET /api/v1/monitors/{id}", supervisor(s.handleMonitor))
-	api.HandleFunc("POST /api/v1/monitors/{id}/stop", supervisor(s.handleMonitorStop))
-	api.HandleFunc("PUT /api/v1/monitors/{id}/mode", supervisor(s.handleMonitorMode))
-	api.HandleFunc("GET /api/v1/calls", supervisor(s.handleCalls))
-	api.HandleFunc("GET /api/v1/calls/{call_id}", supervisor(s.handleCall))
-	api.HandleFunc("POST /api/v1/calls", supervisor(s.handleOriginate))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/hangup", supervisor(s.handleHangup))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/transfer", supervisor(s.handleTransfer))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/hold", supervisor(s.handleLegHold))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unhold", supervisor(s.handleLegUnhold))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/mute", supervisor(s.handleLegMute))
-	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unmute", supervisor(s.handleLegUnmute))
-	api.HandleFunc("GET /api/v1/agents", supervisor(s.handleAgents))
-
-	// Device control is addressed by device number.
-	api.HandleFunc("POST /api/v1/devices/{number}/answer", supervisor(s.handleDeviceAnswer))
-	api.HandleFunc("POST /api/v1/devices/{number}/hangup", supervisor(s.handleDeviceHangup))
-	api.HandleFunc("POST /api/v1/devices/{number}/transfer", supervisor(s.handleDeviceTransfer))
-	api.HandleFunc("POST /api/v1/devices/{number}/hold", supervisor(s.handleDeviceHold))
-	api.HandleFunc("POST /api/v1/devices/{number}/unhold", supervisor(s.handleDeviceUnhold))
-	api.HandleFunc("POST /api/v1/devices/{number}/mute", supervisor(s.handleDeviceMute))
-	api.HandleFunc("POST /api/v1/devices/{number}/unmute", supervisor(s.handleDeviceUnmute))
-	api.HandleFunc("POST /api/v1/users/{id}/agent/login", supervisor(s.handleUserAgentLogin))
-	api.HandleFunc("POST /api/v1/users/{id}/agent/logout", supervisor(s.handleUserAgentLogout))
-	api.HandleFunc("POST /api/v1/users/{id}/agent/pause", supervisor(s.handleUserAgentPause))
-	api.HandleFunc("POST /api/v1/users/{id}/agent/resume", supervisor(s.handleUserAgentResume))
-	api.HandleFunc("POST /api/v1/devices/{number}/agent/login", supervisor(s.handleDeviceAgentLogin))
-	api.HandleFunc("POST /api/v1/devices/{number}/agent/logout", supervisor(s.handleDeviceAgentLogout))
-	api.HandleFunc("POST /api/v1/devices/{number}/agent/pause", supervisor(s.handleDeviceAgentPause))
-	api.HandleFunc("POST /api/v1/devices/{number}/agent/resume", supervisor(s.handleDeviceAgentResume))
-
-	// Self-service routes operate on the token's current/primary device.
+	// Self-service endpoints operate on the token's own account/primary device.
 	api.HandleFunc("GET /api/v1/me/device", s.handleOwnDevice)
 	api.HandleFunc("POST /api/v1/me/device/answer", s.handleOwnDeviceAnswer)
 	api.HandleFunc("POST /api/v1/me/device/hangup", s.handleOwnDeviceHangup)
@@ -551,7 +468,149 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/me/agent/pause", s.handleOwnAgentPause)
 	api.HandleFunc("POST /api/v1/me/agent/resume", s.handleOwnAgentResume)
 
-	// Deprecated aliases retained for one development cycle.
+	// System status: one operation permission per diagnostic/write interface.
+	api.HandleFunc("GET /api/v1/system/status", s.allowAction(authz.PermSystemStatusRuntime)(s.handleSystemStatus))
+	// Node selection is also needed by the live-call page, so monitor.call.view
+	// grants the summary-only /system/nodes response.
+	api.HandleFunc("GET /api/v1/system/nodes", s.allowActionOrView(authz.PermSystemStatusNodes, authz.PageMonitorCall)(s.handleSystemNodes))
+	api.HandleFunc("GET /api/v1/system/config/status", s.allowAction(authz.PermSystemStatusConfig)(s.handleConfigStatus))
+	api.HandleFunc("POST /api/v1/system/config/reload", s.allowAction(authz.PermSystemStatusReload)(s.handleConfigReload))
+	api.HandleFunc("GET /api/v1/system/retention/status", s.allowAction(authz.PermSystemStatusRetention)(s.handleRetentionStatus))
+	if s.cfg.Debug.Enabled {
+		api.HandleFunc("POST /api/v1/system/esl/api", s.allowAction(authz.PermSystemStatusEsl)(s.handleESLAPI))
+	}
+
+	// Organization: roles, departments, users.
+	api.HandleFunc("GET /api/v1/roles", s.allowView(authz.PageOrganizeRole)(s.handleRoles))
+	api.HandleFunc("POST /api/v1/roles", s.allowAction(authz.PermOrganizeRoleCreate)(s.handleRoleCreate))
+	api.HandleFunc("GET /api/v1/roles/options", s.allowView(authz.PageOrganizeRole, authz.PageOrganizeUser)(s.handleRoleOptions))
+	api.HandleFunc("GET /api/v1/roles/{id}", s.allowView(authz.PageOrganizeRole)(s.handleRole))
+	api.HandleFunc("PUT /api/v1/roles/{id}", s.allowAction(authz.PermOrganizeRoleEdit)(s.handleRoleUpdate))
+	api.HandleFunc("DELETE /api/v1/roles/{id}", s.allowAction(authz.PermOrganizeRoleDelete)(s.handleRoleDelete))
+
+	api.HandleFunc("GET /api/v1/departments", s.allowView(authz.PageOrganizeDepartment, authz.PageOrganizeUser)(s.handleDepartments))
+	api.HandleFunc("POST /api/v1/departments", s.allowAction(authz.PermOrganizeDepartmentCreate)(s.handleDepartmentCreate))
+	api.HandleFunc("GET /api/v1/departments/options", s.allowView(authz.PageOrganizeDepartment, authz.PageOrganizeUser)(s.handleDepartmentOptions))
+	api.HandleFunc("GET /api/v1/departments/{id}", s.allowView(authz.PageOrganizeDepartment)(s.handleDepartment))
+	api.HandleFunc("PUT /api/v1/departments/{id}", s.allowAction(authz.PermOrganizeDepartmentEdit)(s.handleDepartmentUpdate))
+	api.HandleFunc("DELETE /api/v1/departments/{id}", s.allowAction(authz.PermOrganizeDepartmentDelete)(s.handleDepartmentDelete))
+
+	api.HandleFunc("GET /api/v1/users", s.allowView(authz.PageOrganizeUser)(s.handleUsers))
+	api.HandleFunc("POST /api/v1/users", s.allowAction(authz.PermOrganizeUserCreate)(s.handleUserCreate))
+	api.HandleFunc("GET /api/v1/users/options", s.allowView(authz.PageOrganizeUser, authz.PageSettingQueue)(s.handleUserOptions))
+	api.HandleFunc("GET /api/v1/users/{id}", s.allowView(authz.PageOrganizeUser)(s.handleUser))
+	api.HandleFunc("PUT /api/v1/users/{id}", s.allowAction(authz.PermOrganizeUserEdit)(s.handleUserUpdate))
+	api.HandleFunc("DELETE /api/v1/users/{id}", s.allowAction(authz.PermOrganizeUserDelete)(s.handleUserDelete))
+
+	// Audit.
+	api.HandleFunc("GET /api/v1/audit-logs", s.allowView(authz.PageSystemAuditLog)(s.handleAuditLogs))
+
+	// Settings: devices, trunks, queues.
+	api.HandleFunc("GET /api/v1/devices", s.allowView(authz.PageSettingDevice)(s.handleDevices))
+	api.HandleFunc("POST /api/v1/devices", s.allowAction(authz.PermSettingDeviceCreate)(s.handleDeviceCreate))
+	api.HandleFunc("GET /api/v1/devices/options", s.allowView(authz.PageSettingDevice, authz.PageOrganizeUser, authz.PageMonitorAgent, authz.PageMonitorCall)(s.handleDeviceOptions))
+	api.HandleFunc("GET /api/v1/devices/{number}", s.allowView(authz.PageSettingDevice)(s.handleDevice))
+	api.HandleFunc("PUT /api/v1/devices/{number}", s.allowAction(authz.PermSettingDeviceEdit)(s.handleDeviceUpdate))
+	api.HandleFunc("DELETE /api/v1/devices/{number}", s.allowAction(authz.PermSettingDeviceDelete)(s.handleDeviceDelete))
+
+	api.HandleFunc("GET /api/v1/trunks", s.allowView(authz.PageSettingTrunk)(s.handleTrunks))
+	api.HandleFunc("POST /api/v1/trunks", s.allowAction(authz.PermSettingTrunkCreate)(s.handleTrunkCreate))
+	api.HandleFunc("GET /api/v1/trunks/options", s.allowView(authz.PageSettingTrunk, authz.PageRouteOutbound, authz.PageRouteFlow)(s.handleTrunkOptions))
+	api.HandleFunc("GET /api/v1/trunks/{name}", s.allowView(authz.PageSettingTrunk)(s.handleTrunk))
+	api.HandleFunc("GET /api/v1/trunks/{name}/state", s.allowView(authz.PageSettingTrunk)(s.handleTrunkState))
+	api.HandleFunc("PUT /api/v1/trunks/{name}", s.allowAction(authz.PermSettingTrunkEdit)(s.handleTrunkUpdate))
+	api.HandleFunc("DELETE /api/v1/trunks/{name}", s.allowAction(authz.PermSettingTrunkDelete)(s.handleTrunkDelete))
+
+	api.HandleFunc("POST /api/v1/queues", s.allowAction(authz.PermSettingQueueCreate)(s.handleQueueCreate))
+	api.HandleFunc("PUT /api/v1/queues/{name}", s.allowAction(authz.PermSettingQueueEdit)(s.handleQueueUpdate))
+	api.HandleFunc("DELETE /api/v1/queues/{name}", s.allowAction(authz.PermSettingQueueDelete)(s.handleQueueDelete))
+	api.HandleFunc("PUT /api/v1/queues/{name}/members", s.allowAction(authz.PermSettingQueueEdit)(s.handleQueueMembers))
+
+	// Routing and flows.
+	api.HandleFunc("GET /api/v1/outbound-routes", s.allowView(authz.PageRouteOutbound)(s.handleOutboundRoutes))
+	api.HandleFunc("POST /api/v1/outbound-routes", s.allowAction(authz.PermRouteOutboundCreate)(s.handleOutboundRouteCreate))
+	api.HandleFunc("GET /api/v1/outbound-routes/{name}", s.allowView(authz.PageRouteOutbound)(s.handleOutboundRoute))
+	api.HandleFunc("PUT /api/v1/outbound-routes/{name}", s.allowAction(authz.PermRouteOutboundEdit)(s.handleOutboundRouteUpdate))
+	api.HandleFunc("DELETE /api/v1/outbound-routes/{name}", s.allowAction(authz.PermRouteOutboundDelete)(s.handleOutboundRouteDelete))
+	api.HandleFunc("GET /api/v1/inbound-routes", s.allowView(authz.PageRouteInbound)(s.handleInboundRoutes))
+	api.HandleFunc("POST /api/v1/inbound-routes", s.allowAction(authz.PermRouteInboundCreate)(s.handleInboundRouteCreate))
+	api.HandleFunc("GET /api/v1/inbound-routes/{destination}", s.allowView(authz.PageRouteInbound)(s.handleInboundRoute))
+	api.HandleFunc("PUT /api/v1/inbound-routes/{destination}", s.allowAction(authz.PermRouteInboundEdit)(s.handleInboundRouteUpdate))
+	api.HandleFunc("DELETE /api/v1/inbound-routes/{destination}", s.allowAction(authz.PermRouteInboundDelete)(s.handleInboundRouteDelete))
+	api.HandleFunc("GET /api/v1/flow-kinds", s.allowView(authz.PageRouteFlow)(s.handleFlowKinds))
+	api.HandleFunc("GET /api/v1/flows", s.allowView(authz.PageRouteFlow)(s.handleFlows))
+	api.HandleFunc("POST /api/v1/flows", s.allowAction(authz.PermRouteFlowCreate)(s.handleFlowCreate))
+	api.HandleFunc("GET /api/v1/flows/options", s.allowView(authz.PageRouteFlow, authz.PageRouteInbound)(s.handleFlowOptions))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}", s.allowView(authz.PageRouteFlow)(s.handleFlow))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions", s.allowView(authz.PageRouteFlow)(s.handleFlowVersions))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/options", s.allowView(authz.PageRouteFlow, authz.PageRouteInbound)(s.handleFlowVersionOptions))
+	api.HandleFunc("GET /api/v1/flows/{flow_id}/versions/{version}", s.allowView(authz.PageRouteFlow)(s.handleFlowVersion))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/versions", s.allowAction(authz.PermRouteFlowEdit)(s.handleFlowVersionCreate))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/publish", s.allowAction(authz.PermRouteFlowPublish)(s.handleFlowPublish))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/rollback", s.allowAction(authz.PermRouteFlowRollback)(s.handleFlowRollback))
+	api.HandleFunc("POST /api/v1/flows/{flow_id}/validate", s.allowView(authz.PageRouteFlow)(s.handleFlowValidate))
+
+	// Records.
+	api.HandleFunc("GET /api/v1/flow-runs", s.allowView(authz.PageRecordFlowRun)(s.handleFlowRuns))
+	api.HandleFunc("GET /api/v1/flow-runs/stats", s.allowView(authz.PageRecordFlowRun)(s.handleFlowRunStats))
+	api.HandleFunc("GET /api/v1/flow-runs/{run_id}", s.allowView(authz.PageRecordFlowRun)(s.handleFlowRun))
+	api.HandleFunc("GET /api/v1/cdr/calls", s.allowView(authz.PageRecordCdr)(s.handleCDRCalls))
+	api.HandleFunc("GET /api/v1/cdr/calls/{call_id}", s.allowView(authz.PageRecordCdr)(s.handleCDRCall))
+	api.HandleFunc("GET /api/v1/cdr/queue-attempts", s.allowView(authz.PageRecordQueueAttempt)(s.handleCDRQueueAttempts))
+	api.HandleFunc("GET /api/v1/recordings/{recording_id}", s.allowAction(authz.PermRecordCdrRecording)(s.handleRecordingGet))
+	api.HandleFunc("POST /api/v1/recordings/{recording_id}/ticket", s.allowAction(authz.PermRecordCdrRecording)(s.handleRecordingTicket))
+	api.HandleFunc("GET /api/v1/recordings/{recording_id}/stream", s.handleRecordingStream)
+
+	// Reports.
+	api.HandleFunc("GET /api/v1/reports/calls", s.allowView(authz.PageReportOperation, authz.PageMonitorWallboard)(s.handleReportCalls))
+	api.HandleFunc("GET /api/v1/reports/queues", s.allowView(authz.PageReportOperation, authz.PageMonitorWallboard)(s.handleReportQueues))
+	api.HandleFunc("GET /api/v1/reports/agents", s.allowView(authz.PageReportOperation, authz.PageMonitorWallboard)(s.handleReportAgents))
+	api.HandleFunc("GET /api/v1/reports/agents/{user_id}/intervals", s.allowView(authz.PageReportOperation, authz.PageMonitorWallboard)(s.handleReportAgentIntervals))
+
+	// Monitoring read paths shared across monitoring pages.
+	api.HandleFunc("GET /api/v1/queues/waiting", s.allowView(authz.PageMonitorQueue, authz.PageMonitorRealtime, authz.PageMonitorWallboard, authz.PageMonitorAgent)(s.handleQueueWaiting))
+	api.HandleFunc("GET /api/v1/queues", s.allowView(authz.PageMonitorQueue, authz.PageMonitorRealtime, authz.PageSettingQueue, authz.PageMonitorCall)(s.handleQueues))
+	api.HandleFunc("GET /api/v1/queues/options", s.allowView(authz.PageMonitorQueue, authz.PageMonitorRealtime, authz.PageMonitorCall, authz.PageMonitorWallboard, authz.PageMonitorAgent, authz.PageSettingQueue, authz.PageReportOperation)(s.handleQueueOptions))
+	api.HandleFunc("GET /api/v1/queues/{name}", s.allowView(authz.PageMonitorQueue, authz.PageMonitorRealtime, authz.PageSettingQueue)(s.handleQueue))
+	api.HandleFunc("GET /api/v1/queues/{name}/state", s.allowView(authz.PageMonitorQueue, authz.PageMonitorRealtime, authz.PageMonitorWallboard, authz.PageSettingQueue)(s.handleQueueState))
+	api.HandleFunc("GET /api/v1/monitors", s.allowView(authz.PageMonitorAgent, authz.PageMonitorCall, authz.PageMonitorRealtime, authz.PageMonitorWallboard)(s.handleMonitors))
+	api.HandleFunc("GET /api/v1/monitors/{id}", s.allowView(authz.PageMonitorAgent, authz.PageMonitorCall)(s.handleMonitor))
+	api.HandleFunc("GET /api/v1/calls", s.allowView(authz.PageMonitorCall, authz.PageMonitorRealtime, authz.PageMonitorWallboard)(s.handleCalls))
+	api.HandleFunc("GET /api/v1/calls/{call_id}", s.allowView(authz.PageMonitorCall, authz.PageMonitorRealtime)(s.handleCall))
+	api.HandleFunc("GET /api/v1/agents", s.allowView(authz.PageMonitorAgent, authz.PageMonitorRealtime, authz.PageMonitorWallboard, authz.PageReportOperation, authz.PageMonitorCall)(s.handleAgents))
+
+	// Monitoring operations: shared monitor actions and per-action call/agent controls.
+	api.HandleFunc("POST /api/v1/monitors/listen", s.allowAction(authz.PermMonitorListen)(s.monitorCreateHandler(telephony.MonitorListen)))
+	api.HandleFunc("POST /api/v1/monitors/whisper", s.allowAction(authz.PermMonitorWhisper)(s.monitorCreateHandler(telephony.MonitorWhisper)))
+	api.HandleFunc("POST /api/v1/monitors/barge", s.allowAction(authz.PermMonitorBarge)(s.monitorCreateHandler(telephony.MonitorBarge)))
+	api.HandleFunc("POST /api/v1/monitors/{id}/stop", s.allowAction(authz.PermMonitorStop)(s.handleMonitorStop))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/listen", s.allowAction(authz.PermMonitorListen)(s.monitorModeHandler(telephony.MonitorListen)))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/whisper", s.allowAction(authz.PermMonitorWhisper)(s.monitorModeHandler(telephony.MonitorWhisper)))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/barge", s.allowAction(authz.PermMonitorBarge)(s.monitorModeHandler(telephony.MonitorBarge)))
+
+	api.HandleFunc("POST /api/v1/calls", s.allowAction(authz.PermMonitorCallOriginate)(s.handleOriginate))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/hangup", s.allowAction(authz.PermMonitorCallHangup)(s.handleHangup))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/transfer", s.allowAction(authz.PermMonitorCallTransfer)(s.handleTransfer))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/hold", s.allowAction(authz.PermMonitorCallHold)(s.handleLegHold))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unhold", s.allowAction(authz.PermMonitorCallUnhold)(s.handleLegUnhold))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/mute", s.allowAction(authz.PermMonitorCallMute)(s.handleLegMute))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unmute", s.allowAction(authz.PermMonitorCallUnmute)(s.handleLegUnmute))
+	api.HandleFunc("POST /api/v1/devices/{number}/answer", s.allowAction(authz.PermMonitorCallAnswer)(s.handleDeviceAnswer))
+	api.HandleFunc("POST /api/v1/devices/{number}/hangup", s.allowAction(authz.PermMonitorCallHangup)(s.handleDeviceHangup))
+	api.HandleFunc("POST /api/v1/devices/{number}/transfer", s.allowAction(authz.PermMonitorCallTransfer)(s.handleDeviceTransfer))
+	api.HandleFunc("POST /api/v1/devices/{number}/hold", s.allowAction(authz.PermMonitorCallHold)(s.handleDeviceHold))
+	api.HandleFunc("POST /api/v1/devices/{number}/unhold", s.allowAction(authz.PermMonitorCallUnhold)(s.handleDeviceUnhold))
+	api.HandleFunc("POST /api/v1/devices/{number}/mute", s.allowAction(authz.PermMonitorCallMute)(s.handleDeviceMute))
+	api.HandleFunc("POST /api/v1/devices/{number}/unmute", s.allowAction(authz.PermMonitorCallUnmute)(s.handleDeviceUnmute))
+
+	api.HandleFunc("POST /api/v1/users/{id}/agent/login", s.allowAction(authz.PermMonitorAgentLogin)(s.handleUserAgentLogin))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/logout", s.allowAction(authz.PermMonitorAgentLogout)(s.handleUserAgentLogout))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/pause", s.allowAction(authz.PermMonitorAgentPause)(s.handleUserAgentPause))
+	api.HandleFunc("POST /api/v1/users/{id}/agent/resume", s.allowAction(authz.PermMonitorAgentResume)(s.handleUserAgentResume))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/login", s.allowAction(authz.PermMonitorAgentLogin)(s.handleDeviceAgentLogin))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/logout", s.allowAction(authz.PermMonitorAgentLogout)(s.handleDeviceAgentLogout))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/pause", s.allowAction(authz.PermMonitorAgentPause)(s.handleDeviceAgentPause))
+	api.HandleFunc("POST /api/v1/devices/{number}/agent/resume", s.allowAction(authz.PermMonitorAgentResume)(s.handleDeviceAgentResume))
 
 	var apiHandler http.Handler
 	if s.authService != nil {

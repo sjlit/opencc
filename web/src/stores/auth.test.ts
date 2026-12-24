@@ -31,8 +31,13 @@ const adminUser = {
   domain: 'default',
   username: 'admin',
   display_name: 'Administrator',
-  role: 'admin',
+  role_id: 1,
+  role: { id: 1, code: 'admin', name: '管理员' },
+  permissions: ['monitor.realtime.view', 'monitor.call.view', 'monitor.call.hangup', 'system.status.view'],
   enabled: true,
+  revision: 1,
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
 }
 
 describe('auth store', () => {
@@ -41,7 +46,7 @@ describe('auth store', () => {
     vi.clearAllMocks()
   })
 
-  it('logs in and stores tokens and user', async () => {
+  it('logs in and exposes permission helpers', async () => {
     mocks.login.mockResolvedValue({
       access_token: 'access',
       user: adminUser,
@@ -55,11 +60,23 @@ describe('auth store', () => {
     )
     expect(auth.user).toEqual(adminUser)
     expect(auth.isAuthenticated).toBe(true)
-    expect(auth.isAdmin).toBe(true)
     expect(auth.initialized).toBe(true)
-    expect(auth.hasRole(['admin'])).toBe(true)
-    expect(auth.hasRole(['supervisor'])).toBe(false)
-    expect(auth.hasRole()).toBe(true)
+    expect(auth.canView('/monitor/realtime')).toBe(true)
+    expect(auth.canView('/organize/user')).toBe(false)
+    expect(auth.canRoute('/monitor/call/fs1/call-1')).toBe(true)
+    expect(auth.canAction('monitor.call.hangup')).toBe(true)
+    expect(auth.canAction('monitor.listen')).toBe(false)
+    expect(auth.landingPath()).toBe('/monitor/realtime')
+  })
+
+  it('falls back to /403 when no page permission is granted', async () => {
+    mocks.login.mockResolvedValue({
+      access_token: 'access',
+      user: { ...adminUser, permissions: [] },
+    })
+    const auth = useAuthStore()
+    await auth.login('admin', 'secret')
+    expect(auth.landingPath()).toBe('/403')
   })
 
   it('restores a session by refreshing and loading /auth/me', async () => {

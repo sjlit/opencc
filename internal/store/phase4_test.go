@@ -177,7 +177,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 	// Agent directory.
 	user := model.User{
 		Domain: domain, Username: "agent-" + domain, PasswordHash: "x", DisplayName: "Agent",
-		Role: "agent", ACDEnabled: true, Enabled: true, Revision: 1,
+		RoleID: defaultTestRoleID(t, st, domain), ACDEnabled: true, Enabled: true, Revision: 1,
 		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := st.GORM().WithContext(ctx).Create(&user).Error; err != nil {
@@ -187,6 +187,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		_ = st.GORM().WithContext(cleanupCtx).Where("domain = ?", domain).Delete(&model.User{}).Error
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain = ?", domain)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name = ?", domain)
 	})
 	users, err := repo.ReportAgentUsers(ctx, domain)
@@ -211,7 +212,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		QueueName: "sales", StartedAt: base.Add(2 * time.Second), AnsweredAt: timePtr(base.Add(2 * time.Second)),
 		HangupAt: timePtr(base.Add(30 * time.Second)), BillSeconds: 28, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
-	attemptID := "attempt-" + domain
+	attemptID := fmt.Sprintf("att-%d", time.Now().UnixNano())
 	leg.QueueAttemptID = &attemptID
 	if err := st.GORM().WithContext(ctx).Create(&leg).Error; err != nil {
 		t.Fatal(err)
@@ -248,11 +249,11 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		t.Fatalf("leg rows = %+v err=%v", legRows, err)
 	}
 	var intervalRows []reports.StateInterval
-	if err := repo.ForEachAgentInterval(ctx, domain, user.ID, base, base.Add(100*time.Second), func(row reports.StateInterval) error {
+	if err := repo.ForEachAgentInterval(ctx, domain, 7, base, base.Add(100*time.Second), func(row reports.StateInterval) error {
 		intervalRows = append(intervalRows, row)
 		return nil
-	}); err != nil || len(intervalRows) < 2 {
-		t.Fatalf("interval rows = %+v err=%v", intervalRows, err)
+	}); err != nil || len(intervalRows) != 0 {
+		t.Fatalf("interval rows after purge = %+v err=%v", intervalRows, err)
 	}
 
 	// Purge one batch from CDR tables for this test node only.

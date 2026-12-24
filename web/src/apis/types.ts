@@ -62,12 +62,26 @@ export interface OptionResult<T = OptionItem> {
   offset?: number
 }
 
+export interface RoleRef {
+  id: number
+  code: string
+  name: string
+}
+
+export interface DepartmentRef {
+  id: number
+  name: string
+}
+
 export interface UserOptionItem {
   value: number
   label: string
   enabled: boolean
   acd_enabled: boolean
-  role: string
+  role_id: number
+  role: RoleRef
+  department_id?: number
+  department?: DepartmentRef
   username: string
   display_name?: string
 }
@@ -115,14 +129,18 @@ export interface User {
   domain: string
   username: string
   display_name?: string
-  role: string
+  role_id: number
+  role: RoleRef
+  department_id?: number
+  department?: DepartmentRef
+  permissions?: string[]
   primary_device_number?: string
   acd_enabled?: boolean
   enabled: boolean
-  revision?: number
+  revision: number
   last_login_at?: string
-  created_at?: string
-  updated_at?: string
+  created_at: string
+  updated_at: string
 }
 
 export interface UsersResponse {
@@ -133,7 +151,8 @@ export interface CreateUserRequest {
   username: string
   password: string
   display_name?: string
-  role: string
+  role_id: number
+  department_id?: number | null
   primary_device_number?: string
   acd_enabled?: boolean
   enabled?: boolean
@@ -142,10 +161,81 @@ export interface CreateUserRequest {
 export interface UpdateUserRequest {
   display_name?: string
   password?: string
-  role?: string
+  role_id?: number
+  department_id?: number | null
   primary_device_number?: string
   acd_enabled?: boolean
   enabled?: boolean
+  revision: number
+}
+
+export interface Role {
+  id: number
+  domain: string
+  code: string
+  name: string
+  description: string
+  revision: number
+  permissions?: string[]
+  user_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface RoleOptionItem {
+  value: number
+  label: string
+  enabled: boolean
+  id: number
+  code: string
+  name: string
+  description: string
+}
+
+export interface CreateRoleRequest {
+  code: string
+  name: string
+  description?: string
+  permissions: string[]
+}
+
+export interface UpdateRoleRequest extends CreateRoleRequest {
+  revision: number
+}
+
+export interface Department {
+  id: number
+  domain: string
+  parent_id?: number
+  name: string
+  path: string
+  sort: number
+  revision: number
+  user_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface DepartmentOptionItem {
+  value: number
+  label: string
+  enabled: boolean
+  id: number
+  parent_id?: number
+  name: string
+  path: string
+}
+
+export interface CreateDepartmentRequest {
+  parent_id?: number | null
+  name: string
+  sort: number
+}
+
+export interface UpdateDepartmentRequest {
+  parent_id?: number | null
+  name: string
+  sort: number
   revision: number
 }
 
@@ -209,6 +299,7 @@ export interface NodeStat {
 export interface NodeSummary {
   name: string
   connected: boolean
+  state?: string
 }
 
 export interface SystemNodesResponse {

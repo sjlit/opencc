@@ -61,7 +61,8 @@ The schema change is intentionally breaking; there is no compatibility layer.
    `X-CC-Device-Number`, and registration push fields to `device_number`,
    `sip_call_id`, `expires_in_seconds`.
 7. Update pjsua test users: every ACD agent needs a `users` row with
-   `role=agent`, `acd_enabled=true`, and `primary_device_number`.
+   `acd_enabled=true` (and optionally `primary_device_number` as the default
+   device). ACD eligibility no longer depends on a role code.
 
 ## ACD state
 

@@ -12,7 +12,7 @@ test.describe('实时事件与运营总览', () => {
   })
 
   test('快照渲染坐席/排队/通话/监听，增量更新且忽略过期 revision', async ({ page }) => {
-    await page.goto('/console/realtime')
+    await page.goto('/console/monitor/realtime')
     await expect(page.getByRole('heading', { name: '运营总览' })).toBeVisible()
     await expect(page.getByText('实时已连接')).toBeVisible()
 
@@ -94,7 +94,7 @@ test.describe('实时事件与运营总览', () => {
   })
 
   test('断线后提示重连，恢复后重新订阅并应用新快照', async ({ page }) => {
-    await page.goto('/console/realtime')
+    await page.goto('/console/monitor/realtime')
     await expect(page.getByText('实时已连接')).toBeVisible()
     await expect
       .poll(() => backend.wsSubscriptions.length)
@@ -130,7 +130,7 @@ test.describe('实时事件与运营总览', () => {
   })
 
   test('WS 断线且重连受阻时运营页面回退 REST 轮询', async ({ page }) => {
-    await page.goto('/console/agents')
+    await page.goto('/console/monitor/agent')
     await expect(page.getByText('实时已连接')).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
 
@@ -183,7 +183,7 @@ test.describe('实时事件与运营总览', () => {
         revision: 2,
       }),
     ]
-    await page.goto('/console/wallboard')
+    await page.goto('/console/monitor/wallboard')
     await expect(page.getByRole('heading', { name: '监控大屏' })).toBeVisible()
     await expect(page.getByText('客服小王')).toBeVisible()
     const readyHero = page.locator('.wb-hero', { hasText: '可用坐席' })
@@ -214,12 +214,13 @@ test.describe('实时事件与运营总览', () => {
   })
 
   test('通话列表使用 WS 活跃通话快照，监听页展示会话', async ({ page }) => {
-    await page.goto('/console/calls')
-    await expect(page.getByRole('heading', { name: '通话' })).toBeVisible()
+    await page.goto('/console/monitor/call')
+    await expect(page.getByRole('heading', { name: '实时通话' })).toBeVisible()
     await expect(page.getByText('13800000001')).toBeVisible()
 
-    await page.getByRole('menuitem', { name: '通话监听' }).click()
-    await expect(page).toHaveURL(/\/console\/monitors$/)
+    await page.getByRole('menuitem', { name: '坐席状态' }).click()
+    await expect(page).toHaveURL(/\/console\/monitor\/agent$/)
+    await expect(page.getByRole('heading', { name: '坐席状态' })).toBeVisible()
     await expect(page.getByRole('heading', { name: '通话监听' })).toBeVisible()
     await expect(page.getByText('1002').first()).toBeVisible()
   })

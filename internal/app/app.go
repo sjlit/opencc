@@ -162,10 +162,11 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			cfg.Auth.JWT.AccessTTL.Duration,
 		),
 		st.Users(),
+		st.Roles(),
 		st.Sessions(),
 		cfg.Auth.JWT.RefreshTTL.Duration,
 	)
-	if err = auth.Bootstrap(ctx, st.Users(), cfg.Auth.Bootstrap, logger); err != nil {
+	if err = auth.Bootstrap(ctx, st.Users(), st.Roles(), cfg.Auth.Bootstrap, logger); err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("bootstrap auth: %w", err)
 	}
@@ -444,6 +445,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Store:             st,
 		Auth:              authService,
 		Users:             st.Users(),
+		Roles:             st.Roles(),
+		Departments:       st.Departments(),
 		Audit:             st.AuditLogs(),
 		Push:              pushHub,
 		Tickets:           pushTickets,

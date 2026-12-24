@@ -9,7 +9,7 @@ const auth = useAuthStore()
 const store = useConfigStatusStore()
 
 onMounted(() => {
-  if (auth.isAdmin) store.start()
+  if (auth.canAction('system.status.config')) store.start()
 })
 
 onBeforeUnmount(() => {
@@ -18,7 +18,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="auth.isAdmin && store.needsAttention" class="config-banner">
+  <div v-if="auth.canAction('system.status.config') && store.needsAttention" class="config-banner">
     <el-alert
       v-if="store.error"
       :title="store.error"

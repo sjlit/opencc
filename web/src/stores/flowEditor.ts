@@ -28,7 +28,7 @@ import {
   validNodeID,
   type EditableFlow,
   type EditableNode,
-} from '@/views/config/flow-editor/graph'
+} from '@/views/route/flow/editor/components/graph'
 import {
   autoLayout,
   copyLayoutNode,
@@ -36,8 +36,8 @@ import {
   removeLayoutNode,
   renameLayoutNode,
   withNodeMoved,
-} from '@/views/config/flow-editor/layout'
-import { mergeIssues, validateDraft } from '@/views/config/flow-editor/validation'
+} from '@/views/route/flow/editor/components/layout'
+import { mergeIssues, validateDraft } from '@/views/route/flow/editor/components/validation'
 
 export interface FlowEdgeSelection {
   nodeId: string

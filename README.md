@@ -16,7 +16,7 @@ Playwright E2E、只读冒烟脚本、发布工作流和部署/验收文档：
 、CDR 异步落库与查询/超时清理、`/fs/xml` opencc entry dialplan 和 MySQL directory、MySQL flows 和 FlowActor
 基础节点、Go 托管的设备 originate+bridge 转接、queue/ACD MVP、统一设备/坐席
 状态已落地。API 只使用 User 和 Device 两个实体：`extension` 不再是独立实体，
-它就是 `device.number`；`agent` 只是 `user.role=agent` + 运行时 ACD 状态。
+它就是 `device.number`；坐席资格由 `user.acd_enabled` + 运行时 ACD 状态决定，不再依赖角色名。
 分机/API/流程/CDR 已按 domain 隔离；业务接口不再在路径中携带
 domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 `/api/v1/devices/{number}/...`，坐席账号绑定 `primary_device_number` 后可使用
@@ -54,8 +54,9 @@ domain 与 node 的关系：
 安全默认值：
 
 - `/api/v1/*` 只接受 Bearer JWT；`auth.jwt.secret` 必填且至少 32 字节；
-- 业务权限按角色限制：admin 管配置/用户/审计，supervisor 管监控和呼叫控制，
-  agent 只能操作自己绑定的分机；
+- 业务权限按权限码控制：页面权限由页面路径推导，操作权限与接口一一对应；
+  共享操作（如监听/耳语/强插/停止监听）只定义一个权限码并在多个页面复用；
+  角色由角色管理界面配置，没有内置默认权限或角色名特权；
 - 首次启动必须通过 `auth.bootstrap` 创建管理员；`users` 表非空后该配置被忽略，创建后可删除整个 bootstrap 段；
 - access token 默认 15 分钟，refresh token 默认 7 天并在服务端可撤销；
 - 登录/刷新默认限流（`auth.login_rate_limit`），超限返回 `429 RATE_LIMITED`；

@@ -292,6 +292,9 @@ func TestValidateBootstrap(t *testing.T) {
 		t.Fatal("short bootstrap password accepted")
 	}
 	cfg.Auth.Bootstrap.Password = "admin12345"
+	cfg.Auth.Bootstrap.RoleCode = "admin"
+	cfg.Auth.Bootstrap.RoleName = "Administrator"
+	cfg.Auth.Bootstrap.Permissions = []string{"*"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid bootstrap rejected: %v", err)
 	}

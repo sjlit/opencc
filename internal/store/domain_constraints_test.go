@@ -24,17 +24,18 @@ func TestDomainUsernameAndPrimaryDeviceConstraints(t *testing.T) {
 		defer cleanupCancel()
 		testExec(t, st, cleanupCtx, "DELETE FROM users WHERE domain IN (?, ?)", domainA, domainB)
 		testExec(t, st, cleanupCtx, "DELETE FROM devices WHERE domain IN (?, ?)", domainA, domainB)
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain IN (?, ?)", domainA, domainB)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name IN (?, ?)", domainA, domainB)
 	})
 
 	users := st.Users()
 	username := fmt.Sprintf("global-%d", time.Now().UnixNano())
-	first := User{Domain: domainA, Username: username, PasswordHash: "hash", Role: UserRoleAgent, Enabled: true}
+	first := User{Domain: domainA, Username: username, PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domainA), Enabled: true}
 	if err := users.CreateUser(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	// The login namespace is global even when domains differ.
-	second := User{Domain: domainB, Username: username, PasswordHash: "hash", Role: UserRoleAgent, Enabled: true}
+	second := User{Domain: domainB, Username: username, PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domainB), Enabled: true}
 	if err := users.CreateUser(ctx, second); !errors.Is(err, ErrUserExists) {
 		t.Fatalf("cross-domain duplicate username error = %v, want ErrUserExists", err)
 	}
@@ -47,14 +48,14 @@ func TestDomainUsernameAndPrimaryDeviceConstraints(t *testing.T) {
 	}
 	cross := User{
 		Domain: domainB, Username: fmt.Sprintf("cross-%d", time.Now().UnixNano()),
-		PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true,
+		PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domainB), PrimaryDeviceNumber: "1001", Enabled: true,
 	}
 	if err := users.CreateUser(ctx, cross); !errors.Is(err, ErrDeviceNotFound) {
 		t.Fatalf("cross-domain primary device error = %v, want ErrDeviceNotFound", err)
 	}
 	bound := User{
 		Domain: domainA, Username: fmt.Sprintf("bound-%d", time.Now().UnixNano()),
-		PasswordHash: "hash", Role: UserRoleAgent, PrimaryDeviceNumber: "1001", Enabled: true,
+		PasswordHash: "hash", RoleID: defaultTestRoleID(t, st, domainA), PrimaryDeviceNumber: "1001", Enabled: true,
 	}
 	if err := users.CreateUser(ctx, bound); err != nil {
 		t.Fatal(err)
@@ -95,6 +96,7 @@ func TestQueueMemberCompositeForeignKey(t *testing.T) {
 		defer cleanupCancel()
 		_ = st.Queues().DeleteQueue(cleanupCtx, domainA, "support")
 		testExec(t, st, cleanupCtx, "DELETE FROM users WHERE domain IN (?, ?)", domainA, domainB)
+		testExec(t, st, cleanupCtx, "DELETE FROM roles WHERE domain IN (?, ?)", domainA, domainB)
 		testExec(t, st, cleanupCtx, "DELETE FROM domains WHERE name IN (?, ?)", domainA, domainB)
 	})
 

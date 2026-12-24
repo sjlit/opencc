@@ -17,12 +17,17 @@ export class ApiError extends Error {
   }
 }
 
-type RetryableConfig = InternalAxiosRequestConfig & { _retried?: boolean }
+type RetryableConfig = InternalAxiosRequestConfig & { _retried?: boolean; _permissionChecked?: boolean }
 
 let authExpiredHandler: (() => void) | null = null
+let permissionDeniedHandler: (() => void | Promise<void>) | null = null
 
 export function setAuthExpiredHandler(handler: (() => void) | null): void {
   authExpiredHandler = handler
+}
+
+export function setPermissionDeniedHandler(handler: (() => void | Promise<void>) | null): void {
+  permissionDeniedHandler = handler
 }
 
 const client = axios.create({
@@ -92,6 +97,14 @@ client.interceptors.response.use(
         return client.request(config)
       }
       authExpiredHandler?.()
+    }
+    if (status === 403 && config && !config._permissionChecked && url !== '/auth/me') {
+      config._permissionChecked = true
+      try {
+        await permissionDeniedHandler?.()
+      } catch {
+        // 权限刷新失败时仍把原始 403 交给调用方处理
+      }
     }
     throw toApiError(error)
   },

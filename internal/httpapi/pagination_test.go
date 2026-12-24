@@ -16,9 +16,13 @@ func TestUserListPaginationFiltersAndOptions(t *testing.T) {
 	users := newFakeUserStore()
 	ctx := context.Background()
 	for i, role := range []string{"admin", "agent", "agent"} {
+		roleID := uint64(1)
+		if role == "agent" {
+			roleID = 2
+		}
 		if err := users.CreateUser(ctx, store.User{
 			Domain: testDomain, Username: []string{"admin1", "agent1", "agent2"}[i],
-			DisplayName: "User", Role: role, Enabled: i != 0, ACDEnabled: role == "agent",
+			DisplayName: "User", RoleID: roleID, RoleCode: role, RoleName: role, Enabled: i != 0, ACDEnabled: role == "agent",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -26,7 +30,7 @@ func TestUserListPaginationFiltersAndOptions(t *testing.T) {
 	s := newUserTestServer(users)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/users?role=agent&limit=1&offset=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users?role_id=2&limit=1&offset=1", nil)
 	req = authorizeTestRequest(req, testDomain)
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -44,7 +48,7 @@ func TestUserListPaginationFiltersAndOptions(t *testing.T) {
 	if page.Total != 2 || page.Limit != 1 || page.Offset != 1 || len(page.Items) != 1 {
 		t.Fatalf("unexpected user page: %+v", page)
 	}
-	if page.Items[0].Role != "agent" {
+	if page.Items[0].Role.Code != "agent" {
 		t.Fatalf("unexpected role filter result: %+v", page.Items[0])
 	}
 

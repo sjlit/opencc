@@ -1,0 +1,438 @@
+groups:
+  - key: monitor
+    title: 运营监控
+    order: 10
+  - key: record
+    title: 历史记录
+    order: 20
+  - key: report
+    title: 报表管理
+    order: 30
+  - key: organize
+    title: 组织机构
+    order: 40
+  - key: setting
+    title: 资源配置
+    order: 50
+  - key: route
+    title: 路由与流程
+    order: 60
+  - key: system
+    title: 系统管理
+    order: 70
+
+pages:
+  - path: /monitor/realtime
+    title: 运营总览
+    group: monitor
+    actions: []
+  - path: /monitor/agent
+    title: 坐席状态
+    group: monitor
+    actions:
+      - monitor.agent.login
+      - monitor.agent.logout
+      - monitor.agent.pause
+      - monitor.agent.resume
+      - monitor.listen
+      - monitor.whisper
+      - monitor.barge
+      - monitor.stop
+  - path: /monitor/queue
+    title: 排队等待
+    group: monitor
+    actions: []
+  - path: /monitor/call
+    title: 实时通话
+    group: monitor
+    actions:
+      - monitor.call.originate
+      - monitor.call.answer
+      - monitor.call.hangup
+      - monitor.call.transfer
+      - monitor.call.hold
+      - monitor.call.unhold
+      - monitor.call.mute
+      - monitor.call.unmute
+      - monitor.listen
+      - monitor.whisper
+      - monitor.barge
+      - monitor.stop
+  - path: /monitor/wallboard
+    title: 监控大屏
+    group: monitor
+    actions: []
+
+  - path: /record/cdr
+    title: 通话记录
+    group: record
+    actions:
+      - record.cdr.recording
+  - path: /record/queue-attempt
+    title: 排队记录
+    group: record
+    actions: []
+  - path: /record/flow-run
+    title: 流程记录
+    group: record
+    actions: []
+
+  - path: /report/operation
+    title: 运营报表
+    group: report
+    actions: []
+
+  - path: /organize/user
+    title: 用户管理
+    group: organize
+    actions:
+      - organize.user.create
+      - organize.user.edit
+      - organize.user.delete
+  - path: /organize/department
+    title: 部门管理
+    group: organize
+    actions:
+      - organize.department.create
+      - organize.department.edit
+      - organize.department.delete
+  - path: /organize/role
+    title: 角色管理
+    group: organize
+    actions:
+      - organize.role.create
+      - organize.role.edit
+      - organize.role.delete
+
+  - path: /setting/device
+    title: 分机管理
+    group: setting
+    actions:
+      - setting.device.create
+      - setting.device.edit
+      - setting.device.delete
+  - path: /setting/queue
+    title: 队列管理
+    group: setting
+    actions:
+      - setting.queue.create
+      - setting.queue.edit
+      - setting.queue.delete
+  - path: /setting/trunk
+    title: 中继管理
+    group: setting
+    actions:
+      - setting.trunk.create
+      - setting.trunk.edit
+      - setting.trunk.delete
+
+  - path: /route/inbound
+    title: 呼入路由
+    group: route
+    actions:
+      - route.inbound.create
+      - route.inbound.edit
+      - route.inbound.delete
+  - path: /route/outbound
+    title: 呼出路由
+    group: route
+    actions:
+      - route.outbound.create
+      - route.outbound.edit
+      - route.outbound.delete
+  - path: /route/flow
+    title: 呼叫流程
+    group: route
+    actions:
+      - route.flow.create
+      - route.flow.edit
+      - route.flow.publish
+      - route.flow.rollback
+
+  - path: /system/status
+    title: 系统状态
+    group: system
+    actions:
+      - system.status.runtime
+      - system.status.nodes
+      - system.status.config
+      - system.status.retention
+      - system.status.reload
+      - system.status.esl
+  - path: /system/audit-log
+    title: 审计日志
+    group: system
+    actions: []
+
+actions:
+  - code: monitor.agent.login
+    label: 坐席登录
+    description: 将坐席账号登录到分机并进入可用状态
+    endpoints:
+      - POST /api/v1/users/{id}/agent/login
+      - POST /api/v1/devices/{number}/agent/login
+  - code: monitor.agent.logout
+    label: 坐席登出
+    description: 坐席退出当前 ACD 会话
+    endpoints:
+      - POST /api/v1/users/{id}/agent/logout
+      - POST /api/v1/devices/{number}/agent/logout
+  - code: monitor.agent.pause
+    label: 坐席暂停
+    description: 暂停坐席，不再分配新呼叫
+    endpoints:
+      - POST /api/v1/users/{id}/agent/pause
+      - POST /api/v1/devices/{number}/agent/pause
+  - code: monitor.agent.resume
+    label: 坐席恢复
+    description: 恢复暂停的坐席
+    endpoints:
+      - POST /api/v1/users/{id}/agent/resume
+      - POST /api/v1/devices/{number}/agent/resume
+  - code: monitor.listen
+    label: 监听
+    description: 发起或切换到监听模式
+    endpoints:
+      - POST /api/v1/monitors/listen
+      - PUT /api/v1/monitors/{id}/mode/listen
+  - code: monitor.whisper
+    label: 耳语
+    description: 发起或切换到耳语模式
+    endpoints:
+      - POST /api/v1/monitors/whisper
+      - PUT /api/v1/monitors/{id}/mode/whisper
+  - code: monitor.barge
+    label: 强插
+    description: 发起或切换到强插模式
+    endpoints:
+      - POST /api/v1/monitors/barge
+      - PUT /api/v1/monitors/{id}/mode/barge
+  - code: monitor.stop
+    label: 停止监听
+    description: 停止当前监听会话
+    endpoints:
+      - POST /api/v1/monitors/{id}/stop
+  - code: monitor.call.originate
+    label: 外呼
+    description: 发起新的呼叫
+    endpoints:
+      - POST /api/v1/calls
+  - code: monitor.call.answer
+    label: 接听
+    description: 让分机接听来电
+    endpoints:
+      - POST /api/v1/devices/{number}/answer
+  - code: monitor.call.hangup
+    label: 挂断
+    description: 挂断通话或分机
+    endpoints:
+      - POST /api/v1/calls/{call_id}/hangup
+      - POST /api/v1/devices/{number}/hangup
+  - code: monitor.call.transfer
+    label: 转接
+    description: 转接通话
+    endpoints:
+      - POST /api/v1/calls/{call_id}/transfer
+      - POST /api/v1/devices/{number}/transfer
+  - code: monitor.call.hold
+    label: 保持
+    description: 保持通话或分机
+    endpoints:
+      - POST /api/v1/calls/{call_id}/legs/{leg_id}/hold
+      - POST /api/v1/devices/{number}/hold
+  - code: monitor.call.unhold
+    label: 取消保持
+    description: 恢复被保持的通话或分机
+    endpoints:
+      - POST /api/v1/calls/{call_id}/legs/{leg_id}/unhold
+      - POST /api/v1/devices/{number}/unhold
+  - code: monitor.call.mute
+    label: 静音
+    description: 静音通话腿或分机
+    endpoints:
+      - POST /api/v1/calls/{call_id}/legs/{leg_id}/mute
+      - POST /api/v1/devices/{number}/mute
+  - code: monitor.call.unmute
+    label: 取消静音
+    description: 取消通话腿或分机静音
+    endpoints:
+      - POST /api/v1/calls/{call_id}/legs/{leg_id}/unmute
+      - POST /api/v1/devices/{number}/unmute
+  - code: record.cdr.recording
+    label: 播放录音
+    description: 查看录音信息、获取播放地址和监听录音流
+    endpoints:
+      - GET /api/v1/recordings/{recording_id}
+      - POST /api/v1/recordings/{recording_id}/ticket
+      - GET /api/v1/recordings/{recording_id}/stream
+  - code: organize.user.create
+    label: 新建用户
+    description: 创建控制台用户
+    endpoints:
+      - POST /api/v1/users
+  - code: organize.user.edit
+    label: 编辑用户
+    description: 修改显示名、密码、角色、部门、分机、ACD 或启用状态
+    endpoints:
+      - PUT /api/v1/users/{id}
+  - code: organize.user.delete
+    label: 删除用户
+    description: 删除控制台用户
+    endpoints:
+      - DELETE /api/v1/users/{id}
+  - code: organize.department.create
+    label: 新建部门
+    description: 创建部门
+    endpoints:
+      - POST /api/v1/departments
+  - code: organize.department.edit
+    label: 编辑部门
+    description: 修改名称、上级部门、排序
+    endpoints:
+      - PUT /api/v1/departments/{id}
+  - code: organize.department.delete
+    label: 删除部门
+    description: 删除没有子部门和用户的部门
+    endpoints:
+      - DELETE /api/v1/departments/{id}
+  - code: organize.role.create
+    label: 新建角色
+    description: 创建角色并配置权限
+    endpoints:
+      - POST /api/v1/roles
+  - code: organize.role.edit
+    label: 编辑角色
+    description: 修改角色信息与权限
+    endpoints:
+      - PUT /api/v1/roles/{id}
+  - code: organize.role.delete
+    label: 删除角色
+    description: 删除未被用户使用的角色
+    endpoints:
+      - DELETE /api/v1/roles/{id}
+  - code: setting.device.create
+    label: 新建分机
+    description: 创建分机
+    endpoints:
+      - POST /api/v1/devices
+  - code: setting.device.edit
+    label: 编辑分机
+    description: 修改分机配置
+    endpoints:
+      - PUT /api/v1/devices/{number}
+  - code: setting.device.delete
+    label: 删除分机
+    description: 删除分机
+    endpoints:
+      - DELETE /api/v1/devices/{number}
+  - code: setting.queue.create
+    label: 新建队列
+    description: 创建队列
+    endpoints:
+      - POST /api/v1/queues
+  - code: setting.queue.edit
+    label: 编辑队列
+    description: 修改队列参数、策略与成员（含 Penalty）
+    endpoints:
+      - PUT /api/v1/queues/{name}
+      - PUT /api/v1/queues/{name}/members
+  - code: setting.queue.delete
+    label: 删除队列
+    description: 删除队列
+    endpoints:
+      - DELETE /api/v1/queues/{name}
+  - code: setting.trunk.create
+    label: 新建中继
+    description: 创建 SIP 中继
+    endpoints:
+      - POST /api/v1/trunks
+  - code: setting.trunk.edit
+    label: 编辑中继
+    description: 修改中继配置
+    endpoints:
+      - PUT /api/v1/trunks/{name}
+  - code: setting.trunk.delete
+    label: 删除中继
+    description: 删除中继
+    endpoints:
+      - DELETE /api/v1/trunks/{name}
+  - code: route.inbound.create
+    label: 新建呼入路由
+    description: 创建呼入路由
+    endpoints:
+      - POST /api/v1/inbound-routes
+  - code: route.inbound.edit
+    label: 编辑呼入路由
+    description: 修改呼入路由
+    endpoints:
+      - PUT /api/v1/inbound-routes/{destination}
+  - code: route.inbound.delete
+    label: 删除呼入路由
+    description: 删除呼入路由
+    endpoints:
+      - DELETE /api/v1/inbound-routes/{destination}
+  - code: route.outbound.create
+    label: 新建呼出路由
+    description: 创建呼出路由
+    endpoints:
+      - POST /api/v1/outbound-routes
+  - code: route.outbound.edit
+    label: 编辑呼出路由
+    description: 修改呼出路由
+    endpoints:
+      - PUT /api/v1/outbound-routes/{name}
+  - code: route.outbound.delete
+    label: 删除呼出路由
+    description: 删除呼出路由
+    endpoints:
+      - DELETE /api/v1/outbound-routes/{name}
+  - code: route.flow.create
+    label: 新建流程
+    description: 创建呼叫流程
+    endpoints:
+      - POST /api/v1/flows
+  - code: route.flow.edit
+    label: 编辑流程版本
+    description: 保存新的流程版本
+    endpoints:
+      - POST /api/v1/flows/{flow_id}/versions
+  - code: route.flow.publish
+    label: 发布流程
+    description: 发布指定流程版本
+    endpoints:
+      - POST /api/v1/flows/{flow_id}/publish
+  - code: route.flow.rollback
+    label: 回滚流程
+    description: 回滚流程到指定版本
+    endpoints:
+      - POST /api/v1/flows/{flow_id}/rollback
+  - code: system.status.runtime
+    label: 运行状态
+    description: 查看服务运行状态、活跃通话和节点统计
+    endpoints:
+      - GET /api/v1/system/status
+  - code: system.status.nodes
+    label: 节点状态
+    description: 查看 FreeSWITCH 节点状态
+    endpoints:
+      - GET /api/v1/system/nodes
+  - code: system.status.config
+    label: 配置状态
+    description: 查看配置协调状态
+    endpoints:
+      - GET /api/v1/system/config/status
+  - code: system.status.retention
+    label: 保留策略状态
+    description: 查看数据保留与清理状态
+    endpoints:
+      - GET /api/v1/system/retention/status
+  - code: system.status.reload
+    label: 重载配置
+    description: 触发配置协调重载
+    endpoints:
+      - POST /api/v1/system/config/reload
+  - code: system.status.esl
+    label: ESL 管理与调试
+    description: 调用 FreeSWITCH ESL API
+    endpoints:
+      - POST /api/v1/system/esl/api

@@ -20,6 +20,9 @@ import (
 var autoMigrateModels = []any{
 	&model.Domain{},
 	&model.Device{},
+	&model.Role{},
+	&model.RolePermission{},
+	&model.Department{},
 	&model.User{},
 	&model.AuthSession{},
 	&model.AuditLog{},

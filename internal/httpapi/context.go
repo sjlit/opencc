@@ -3,11 +3,10 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/sjlit/opencc/internal/auth"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/authz"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -88,33 +87,75 @@ func (s *Server) targetDomain(w http.ResponseWriter, r *http.Request, requested 
 	return target, true
 }
 
-func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
+func (s *Server) requirePermission(w http.ResponseWriter, r *http.Request, code string) (auth.Principal, bool) {
 	principal, ok := s.requestPrincipal(w, r)
 	if !ok {
 		return auth.Principal{}, false
 	}
-	if principal.Role != store.UserRoleAdmin {
-		writeError(w, http.StatusForbidden, "FORBIDDEN", "administrator role required", requestID(r.Context()))
+	if !principal.HasPermission(code) {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "permission required: "+code, requestID(r.Context()))
 		return auth.Principal{}, false
 	}
 	return principal, true
 }
 
-// requireRoles wraps a handler with a role check. It is used at route
-// registration for business endpoints that are not restricted inside the
-// handler itself.
-func (s *Server) requireRoles(roles ...string) func(http.HandlerFunc) http.HandlerFunc {
+// allowPermission wraps a handler with a single permission check.
+func (s *Server) allowPermission(code string) func(http.HandlerFunc) http.HandlerFunc {
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := s.requirePermission(w, r, code); !ok {
+				return
+			}
+			next(w, r)
+		}
+	}
+}
+
+// allowView allows any one of the listed page view permissions.
+func (s *Server) allowView(pagePaths ...string) func(http.HandlerFunc) http.HandlerFunc {
+	codes := make([]string, 0, len(pagePaths))
+	for _, path := range pagePaths {
+		if code := authz.ViewCode(path); code != "" {
+			codes = append(codes, code)
+		}
+	}
+	return s.allowAny(codes...)
+}
+
+func (s *Server) allowAction(code string) func(http.HandlerFunc) http.HandlerFunc {
+	return s.allowPermission(code)
+}
+
+// allowActionOrView allows either one operation permission or any of the
+// listed page view permissions. It is used by shared read endpoints whose
+// callers span monitoring and administration pages.
+func (s *Server) allowActionOrView(code string, pagePaths ...string) func(http.HandlerFunc) http.HandlerFunc {
+	codes := make([]string, 0, len(pagePaths)+1)
+	if code != "" {
+		codes = append(codes, code)
+	}
+	for _, path := range pagePaths {
+		if view := authz.ViewCode(path); view != "" {
+			codes = append(codes, view)
+		}
+	}
+	return s.allowAny(codes...)
+}
+
+func (s *Server) allowAny(codes ...string) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			principal, ok := s.requestPrincipal(w, r)
 			if !ok {
 				return
 			}
-			if slices.Contains(roles, principal.Role) {
-				next(w, r)
-				return
+			for _, code := range codes {
+				if principal.HasPermission(code) {
+					next(w, r)
+					return
+				}
 			}
-			writeError(w, http.StatusForbidden, "FORBIDDEN", "insufficient role", requestID(r.Context()))
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "insufficient permission", requestID(r.Context()))
 		}
 	}
 }
