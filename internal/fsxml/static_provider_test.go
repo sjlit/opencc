@@ -442,6 +442,30 @@ func TestStaticProviderConfigurationGateways(t *testing.T) {
 	}
 }
 
+func TestSofiaProfileAllowsMultipleDomains(t *testing.T) {
+	provider := NewStaticProvider()
+	body, err := provider.Configuration(context.Background(), "sofia.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := string(body)
+	if !strings.Contains(xml, `<domain name="all" alias="true" parse="false"/>`) {
+		t.Fatalf("sofia profile does not accept all domains:\n%s", xml)
+	}
+	for _, line := range strings.Split(xml, "\n") {
+		trimmed := strings.TrimSpace(line)
+		for _, name := range []string{
+			"force-register-domain",
+			"force-subscription-domain",
+			"force-register-db-domain",
+		} {
+			if strings.HasPrefix(trimmed, `<param name="`+name+`"`) {
+				t.Fatalf("sofia profile pins all traffic to one domain via %s", name)
+			}
+		}
+	}
+}
+
 type fakeInboundRoutesWithActive struct {
 	fakeInboundRoutes
 	active int
