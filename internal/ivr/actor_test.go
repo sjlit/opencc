@@ -1450,9 +1450,7 @@ func TestWaitBridgeEndArmsParkAfterBridgeForExistingBridge(t *testing.T) {
 		}
 		return false
 	})
-	if !slices.Contains(h.apiCommands(), "uuid_setvar "+testLeg+" "+parkAfterBridgeVariable+" true") {
-		t.Fatal("wait_bridge_end did not arm park_after_bridge")
-	}
+	h.awaitAPI("uuid_setvar " + testLeg + " " + parkAfterBridgeVariable + " true")
 	unbridge := h.event("CHANNEL_UNBRIDGE")
 	unbridge.Set("Bridge-A-Unique-ID", testLeg)
 	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")

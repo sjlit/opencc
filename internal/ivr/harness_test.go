@@ -193,6 +193,9 @@ func (h *flowHarness) api(command string) (string, error) {
 	switch {
 	case strings.HasPrefix(command, "uuid_setvar ") && len(fields) == 4 && fields[2] == execTokenVariable:
 		h.tokens[fields[1]] = fields[3]
+	case strings.HasPrefix(command, "uuid_exists "):
+		h.mutex.Unlock()
+		return "true", nil
 	case strings.HasPrefix(command, "uuid_break ") && len(fields) == 3 && h.running[fields[1]] != "":
 		running, token := h.running[fields[1]], h.tokens[fields[1]]
 		if app := strings.Fields(running)[0]; (app == "playback" || app == "speak") && !h.holdBreak {

@@ -1010,7 +1010,10 @@ POST /api/v1/me/agent/resume
 - 话后处理期间坐席保持 `wrap_up`，到期后自动回到 `available`；
 - `idle_since`（`available` 且无当前 assignment 时返回）是该坐席可再次参与
   ACD 分配的时刻（登录/恢复、通话结束、话后处理到期或冷却结束），
-  `longest_idle_agent` 策略按它排序选择坐席。
+  `longest_idle_agent` 策略按它排序选择坐席；
+- `GET /api/v1/agents` 与坐席动作响应会返回 `wrap_up_call_id`、`wrap_up_queue_name`
+  （当前话后对应的通话与队列）以及 `last_call_id`、`last_call_node`、`last_queue_name`
+  （最近一通已结束通话，供超时后补录结果码）。
 
 响应：
 
@@ -1032,9 +1035,12 @@ POST /api/v1/me/agent/resume
 
 ```http
 POST /api/v1/devices/1001/hangup?cause=USER_BUSY
+POST /api/v1/me/device/hangup?scope=leg&cause=CALL_REJECTED
 ```
 
-MVP 语义是整个 Call 挂断；后续 ACD 可增加“只释放坐席、客户回队列”的策略。
+默认语义是整个 Call 挂断（`scope=call`）；自服务接口支持 `scope=leg` 只挂断当前
+账号分机自己的 leg，例如坐席拒接 ACD offer 时让客户继续留在队列中。需要把客户
+送回流程（而非挂断整个呼叫）时使用 `POST /api/v1/me/device/release`。
 
 ### 转接
 

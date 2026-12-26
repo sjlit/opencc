@@ -48,6 +48,11 @@ type agentResponse struct {
 	Assignment          *telephony.AcdAssignmentInfo `json:"assignment,omitempty"`
 	Stats               telephony.AcdStats           `json:"stats"`
 	Queues              []string                     `json:"queues,omitempty"`
+	WrapUpCallID        string                       `json:"wrap_up_call_id,omitempty"`
+	WrapUpQueueName     string                       `json:"wrap_up_queue_name,omitempty"`
+	LastCallID          string                       `json:"last_call_id,omitempty"`
+	LastCallNode        string                       `json:"last_call_node,omitempty"`
+	LastQueueName       string                       `json:"last_queue_name,omitempty"`
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +108,11 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			Assignment:          agent.Assignment,
 			Stats:               agent.Stats,
 			Queues:              queueNames[agent.UserID],
+			WrapUpCallID:        agent.WrapUpCallID,
+			WrapUpQueueName:     agent.WrapUpQueueName,
+			LastCallID:          agent.LastCallID,
+			LastCallNode:        agent.LastCallNode,
+			LastQueueName:       agent.LastQueueName,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"agents": result})

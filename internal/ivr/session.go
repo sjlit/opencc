@@ -318,8 +318,17 @@ func (eslSession) HasBridge(run *Run) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	value = strings.TrimSpace(value)
-	return value != "" && value != "_undef_", nil
+	peer := strings.TrimSpace(value)
+	if peer == "" || peer == "_undef_" {
+		return false, nil
+	}
+	// FreeSWITCH can leave bridge_uuid behind after the peer leg hangs up;
+	// only a live bridge peer means the caller is still bridged.
+	exists, err := run.API("uuid_exists " + peer)
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(strings.TrimSpace(exists), "true"), nil
 }
 
 func (eslSession) DialplanTransfer(run *Run, target, contextName string) error {

@@ -62,8 +62,13 @@ func (f *fakeDeviceService) Agents(context.Context, string) ([]telephony.AgentVi
 	return []telephony.AgentView{{
 		UserID:              1,
 		Domain:              "example.com",
-		ACDState:            telephony.AcdAvailable,
+		ACDState:            telephony.AcdWrapUp,
 		CurrentDeviceNumber: "1001",
+		WrapUpCallID:        "call-wrap-1",
+		WrapUpQueueName:     "support",
+		LastCallID:          "call-last-1",
+		LastCallNode:        "fs1",
+		LastQueueName:       "support",
 	}}, nil
 }
 
@@ -337,8 +342,20 @@ func TestAgentAPI(t *testing.T) {
 	req = authorizeTestRequestWith(req, testDomain, "supervisor", "")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"user_id":1`) {
-		t.Fatalf("agents status %d: %s", rec.Code, rec.Body.String())
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"user_id":1`) {
+		t.Fatalf("agents status %d: %s", rec.Code, body)
+	}
+	for _, field := range []string{
+		`"wrap_up_call_id":"call-wrap-1"`,
+		`"wrap_up_queue_name":"support"`,
+		`"last_call_id":"call-last-1"`,
+		`"last_call_node":"fs1"`,
+		`"last_queue_name":"support"`,
+	} {
+		if !strings.Contains(body, field) {
+			t.Fatalf("agents response missing %s: %s", field, body)
+		}
 	}
 
 	cases := []struct {

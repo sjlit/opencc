@@ -170,3 +170,19 @@ func TestWaitBridgeEndEndsAfterConsultHoldClearsWithoutBridge(t *testing.T) {
 	h.playbackDone()
 	assertResults(t, h, "wait:@ended survey:@success bye:@hangup")
 }
+
+func TestWaitBridgeEndEndsWhenStaleBridgePeerIsAlreadyGone(t *testing.T) {
+	h := newFlowHarness(t)
+	h.reply("uuid_getvar "+testLeg+" bridge_uuid", "agent-leg")
+	h.reply("uuid_exists agent-leg", "true")
+	h.call(mustCompile(t, waitFlow))
+	h.awaitAPI("uuid_getvar " + testLeg + " bridge_uuid")
+
+	// The agent leg hung up: FreeSWITCH leaves bridge_uuid pointing at the
+	// dead peer, so the settle check must verify the peer still exists.
+	h.reply("uuid_exists agent-leg", "false")
+	h.calls.HandleEvent(unbridgeEvent(h, "agent-leg"))
+	h.awaitApp("playback spec/survey.wav")
+	h.playbackDone()
+	assertResults(t, h, "wait:@ended survey:@success bye:@hangup")
+}

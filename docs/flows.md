@@ -578,8 +578,10 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 ### wait_bridge_end
 
 等待当前桥接结束，返回 `@ended`；超过 `timeout_seconds` 返回 `@timeout`；
-主叫挂断直接结束流程。进入节点时会先查询通道当前的 `bridge_uuid`，桥接已经
-结束就直接返回 `@ended`，不会因为 `CHANNEL_UNBRIDGE` 丢失而等到超时。若流程
+主叫挂断直接结束流程。进入节点时会先查询通道当前的 `bridge_uuid` 并确认对端
+通道仍然存在；桥接已经结束（包括 FreeSWITCH 残留已销毁对端 UUID 的情况）就
+直接返回 `@ended`，不会因为 `CHANNEL_UNBRIDGE` 丢失而等到超时；`CHANNEL_UNBRIDGE`
+后的稳定窗口也用同样方式确认桥接是否真的结束。若流程
 为该节点配置了 `@released` 出边，节点会设置 `cc_release_supported=true`，坐席
 调用释放接口后客户 leg 的下一次拆桥返回 `@released`（而非 `@ended`），用于把
 客户送回队列或主菜单；未配置 `@released` 出边时释放接口返回
