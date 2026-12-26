@@ -345,3 +345,86 @@ func TestDisableAgentACDBlocksAcquire(t *testing.T) {
 		t.Fatal("disable should succeed after offer released")
 	}
 }
+
+func TestFinishWrapUpEndsWrapUpEarlyAndKeepsLastCall(t *testing.T) {
+	reg := NewDeviceRegistry()
+	const userID = 202
+	if _, err := reg.AgentLogin(testDomain, userID, "1002"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.FinishWrapUp(testDomain, userID); !errors.Is(err, ErrAgentNotInWrapUp) {
+		t.Fatalf("idle agent finish error = %v, want ErrAgentNotInWrapUp", err)
+	}
+
+	key := CallKey{Node: "fs1", ID: "acd-call-9"}
+	view, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{
+		QueueName: "support", CallKey: key, WrapUp: time.Hour,
+		Caller: "13800138000", Callee: "9999", Direction: "inbound", EnqueuedAt: time.Now().Add(-15 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The assignment carries what the agent needs for a screen-pop.
+	assignment := view.Assignment
+	if assignment == nil || assignment.Caller != "13800138000" || assignment.Callee != "9999" ||
+		assignment.Direction != "inbound" || assignment.EnqueuedAt == nil || assignment.WaitSeconds < 14 {
+		t.Fatalf("assignment screen-pop info = %+v", assignment)
+	}
+
+	reg.MarkConnected(testDomain, userID, key)
+	reg.ReleaseCall(key)
+	view, ok := reg.AgentInfo(testDomain, userID)
+	if !ok || view.ACDState != AcdStateWrapUp || view.WrapUpCallID != "acd-call-9" || view.WrapUpQueueName != "support" ||
+		view.LastCallID != "acd-call-9" || view.LastCallNode != "fs1" || view.LastQueueName != "support" {
+		t.Fatalf("wrap-up view = %+v", view)
+	}
+	if reg.AgentAvailable(testDomain, userID, "") {
+		t.Fatal("agent in wrap-up must not be available")
+	}
+
+	view, err = reg.FinishWrapUp(testDomain, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.ACDState != AcdStateAvailable || view.WrapUpCallID != "" || view.WrapUpUntil != nil {
+		t.Fatalf("view after finishing wrap-up = %+v", view)
+	}
+	if !reg.AgentAvailable(testDomain, userID, "") {
+		t.Fatal("agent must be available after finishing wrap-up")
+	}
+	// The finished call stays referenceable so a disposition can still be filed.
+	if view.LastCallID != "acd-call-9" || view.LastQueueName != "support" {
+		t.Fatalf("last call after wrap-up = %+v", view)
+	}
+	if _, err := reg.FinishWrapUp(testDomain, userID); !errors.Is(err, ErrAgentNotInWrapUp) {
+		t.Fatalf("second finish error = %v, want ErrAgentNotInWrapUp", err)
+	}
+}
+
+func TestAssignmentWaitSecondsFrozenAtOffer(t *testing.T) {
+	reg := NewDeviceRegistry()
+	const userID = 203
+	if _, err := reg.AgentLogin(testDomain, userID, "1003"); err != nil {
+		t.Fatal(err)
+	}
+	key := CallKey{Node: "fs1", ID: "acd-call-wait-frozen"}
+	view, err := reg.TryAcquireForACD(testDomain, userID, AcquireRequest{
+		QueueName: "support", CallKey: key, WrapUp: time.Minute,
+		EnqueuedAt: time.Now().Add(-10 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := view.Assignment.WaitSeconds
+	if initial < 10 {
+		t.Fatalf("initial wait_seconds = %d, want >= 10", initial)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	later, ok := reg.AgentInfo(testDomain, userID)
+	if !ok || later.Assignment == nil {
+		t.Fatalf("agent info = %+v, ok=%v", later, ok)
+	}
+	if later.Assignment.WaitSeconds != initial {
+		t.Fatalf("wait_seconds changed from %d to %d after offer", initial, later.Assignment.WaitSeconds)
+	}
+}

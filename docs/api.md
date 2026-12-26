@@ -754,7 +754,10 @@ PUT    /api/v1/queues/{name}/members
   `400 VERSION_REQUIRED`），冲突返回 `409 CONFIG_REVISION_CONFLICT`；
 - 队列成员必须指向同 domain 下已存在、启用且启用了 ACD 的用户账号（HTTP 层校验）；数据库复合外键还会保证队列与用户属于同一 domain；
 - 服务写入 `queues`/`queue_members` 后通知 ConfigController，由它用完整队列集合调用 ACD `ReloadAll`；
-- `strategy` 支持 `longest_idle_agent`、`round_robin`；
+- `strategy` 支持 `longest_idle_agent`（最长空闲）、`round_robin`（轮询）、
+  `fewest_calls`（最少已接听）、`least_talk_time`（最短累计通话）、`random`（最低
+  penalty 组内随机）；后三种使用进程内累计的 `stats.answered` / `stats.talk_seconds`，
+  进程重启后归零；
 - `penalty` 越小优先级越高；
 - `max_wait_seconds` 为等待秒数；`ring_timeout_seconds` 最大 55 秒；
   `max_waiting_calls > 0` 为显式等待上限（最大 10000）；`0` 表示按队列 enabled
@@ -885,6 +888,15 @@ POST /api/v1/me/device/hold
 POST /api/v1/me/device/unhold
 POST /api/v1/me/device/mute
 POST /api/v1/me/device/unmute
+POST /api/v1/me/device/dtmf
+POST /api/v1/me/device/consult
+POST /api/v1/me/device/consult/complete
+POST /api/v1/me/device/consult/cancel
+GET  /api/v1/me/device/consult
+POST /api/v1/me/device/release
+POST /api/v1/me/agent/wrap-up
+POST /api/v1/me/agent/wrap-up/done
+GET  /api/v1/me/disposition-codes
 ```
 
 账号没有绑定分机时，自服务接口返回 `400 USER_EXTENSION_REQUIRED`。
@@ -1116,6 +1128,139 @@ POST /api/v1/devices/1001/unmute
 - `503 CONNECT_UNAVAILABLE`：ConnectManager 未配置；
 - `503 ESL_UNAVAILABLE`：节点不可用；
 - `502 ESL_ERROR`：FreeSWITCH 命令执行失败。
+
+### DTMF 发送
+
+```http
+POST /api/v1/me/device/dtmf
+POST /api/v1/devices/{number}/dtmf
+POST /api/v1/calls/{call_id}/legs/{leg_id}/dtmf
+```
+
+```json
+{"digits":"123#","duration_ms":300,"target":"peer"}
+```
+
+- `digits`：1–32 位 `0-9 A-D * #`，字母规范化为大写；
+- `target`：`peer`（默认，分机自己的 leg 发送、对端听到）或 `self`（对端发送、本端听到；要求已桥接）；
+- `duration_ms`：0–5000，省略由 FreeSWITCH 决定；
+- 设备/leg 级接口要求 `monitor.call.dtmf` 权限；`/me/device/dtmf` 为坐席自助；
+- 命令为 `uuid_send_dtmf <senderLeg> <digits>[@duration_ms]`，日志只记录位数不记录内容。
+
+### 咨询转接
+
+坐席与客户通话时可发起咨询：先用 `ConnectManager` 呼起目标分机并让客户进入 `local_stream://default`
+等待音（客户 leg 设置 `cc_consult_hold=true`，`wait_bridge_end` 不会把该拆桥当成通话结束），
+目标应答后完成/取消。
+
+```http
+POST /api/v1/me/device/consult          {"target":"1003","target_domain":"test.local","timeout_seconds":30}
+POST /api/v1/me/device/consult/complete
+POST /api/v1/me/device/consult/cancel
+GET  /api/v1/me/device/consult
+```
+
+响应 `{"result":"consult_started","consult":{...}}`；`GET` 返回 `{"consult":{...}}` 或 `{"consult":null}`。
+`consult.state` 取值：`starting`、`ringing`（目标振铃）、`talking`（坐席与目标通话、客户保持）、
+`completing`、`canceling`。`complete` 仅在 `talking` 可用，`cancel` 在 `ringing/talking` 可用。
+
+- 完成：桥接客户↔目标并释放坐席 leg，清空保持标记与等待音；
+- 取消：目标未应答时取消 originate 并清空保持；目标已应答时桥接客户↔坐席并挂断目标；
+- 目标未接/挂断时自动取消并清理；坐席挂断时目标已应答则自动完成，否则取消；客户挂断时取消并挂断目标；
+- 错误：`409 CONSULT_ACTIVE`、`409 CONSULT_NOT_ACTIVE`、`409 CONSULT_NOT_ANSWERED`、
+  `409 CONSULT_BUSY`、`409 CALL_NOT_BRIDGED`、`503 CONSULT_UNAVAILABLE`、`502 CONSULT_FAILED`。
+
+### 释放坐席回队
+
+流程在 `wait_bridge_end` 上路由了 `@released` 时，坐席可把自己从客户通话中释放，客户保留在
+flow 上继续后续节点（典型为回到队列）：
+
+```http
+POST /api/v1/me/device/release
+```
+
+- 客户 leg 未设置 `cc_release_supported=true`（流程未路由 `@released`）返回 `409 RELEASE_UNSUPPORTED`；
+- 读取/维护 `cc_release_count`，达到 3 次返回 `409 RELEASE_LIMIT`；
+- 设置 `cc_release_count` 与 `cc_release_requested=true` 后只挂断坐席 leg；客户 leg 依靠
+  `park_after_bridge` 继续驻留，`wait_bridge_end` 在下一个 `CHANNEL_UNBRIDGE` 返回 `@released`；
+- 流程通常写成 `queue → @success → wait_bridge_end → @released → queue(priority=true)`。
+
+### 结果码与话后小结
+
+```http
+GET    /api/v1/disposition-codes?queue_name=&enabled=true
+POST   /api/v1/disposition-codes
+PUT    /api/v1/disposition-codes/{id}
+DELETE /api/v1/disposition-codes/{id}
+POST   /api/v1/me/agent/wrap-up            {"code":"sold","note":"...","finish":true}
+POST   /api/v1/me/agent/wrap-up/done
+GET    /api/v1/me/disposition-codes?queue_name=
+```
+
+- 结果码按 `domain` 隔离；`queue_name` 为空表示整个 domain 通用，非空必须是本 domain 队列；
+  `code` 匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`，编辑/删除需携带/校验 `revision`；
+- 队列定义增加 `disposition_required`：为 true 时该队列来的通话必须选择可用结果码并满足
+  `require_note`，否则 `POST /me/agent/wrap-up` 返回 `400 DISPOSITION_REQUIRED`；
+- `(domain,node,call_id)` 唯一，重复提交覆盖结果；话后超时后仍允许补录最近一通；
+- `finish` 默认 true，`finish=false` 只保存小结；`POST /me/agent/wrap-up/done` 可提前结束话后（非话后返回 `409 AGENT_NOT_IN_WRAP_UP`）；
+- CDR 列表/详情返回 `disposition`，列表支持 `disposition_code` 精确筛选。
+
+### 日历与号码名单
+
+```http
+GET    /api/v1/calendars
+POST   /api/v1/calendars
+GET    /api/v1/calendars/{name}
+PUT    /api/v1/calendars/{name}            {"revision":1,...}
+DELETE /api/v1/calendars/{name}
+```
+
+日历名称 `[A-Za-z0-9_.-]{1,64}`，规则 JSON：
+
+```json
+{
+  "weekly": [{"weekday": 1, "start": "09:00", "end": "18:00"}],
+  "exceptions": [
+    {"date": "2026-12-25", "closed": true},
+    {"start_date": "2026-12-28", "end_date": "2026-12-31", "closed": false,
+     "ranges": [{"start": "10:00", "end": "12:00"}]}
+  ]
+}
+```
+
+- `weekday` 为 ISO 编号 1=Monday … 7=Sunday；时间为服务端系统时区 `HH:MM`，结束 `24:00` 可用；
+  `start > end` 表示跨午夜并归属于开始日；区间左闭右开；
+- 例外按顺序匹配，第一条命中生效；`closed=true` 全天关闭；`closed=false` 且 `ranges` 非空时只在这些
+  时段开放；`closed=false` 无 `ranges` 时回落到工作日规则；日历禁用视为关闭；
+- 修改/删除需 `route.calendar.*` 权限；写成功后通知 ConfigController 刷新配置快照。
+
+```http
+GET    /api/v1/caller-lists
+POST   /api/v1/caller-lists                 {"name":"vip","kind":"vip","description":"","entries":[...]}
+GET    /api/v1/caller-lists/{name}
+PUT    /api/v1/caller-lists/{name}          {"kind":"vip","description":"","enabled":true,"revision":1}
+DELETE /api/v1/caller-lists/{name}
+GET    /api/v1/caller-lists/{name}/entries?q=&limit=20&offset=0
+POST   /api/v1/caller-lists/{name}/entries  {"entries":[{"number":"138...","note":"VIP"}]}  # 追加/更新
+PUT    /api/v1/caller-lists/{name}/entries  {"entries":[...]}                              # 全量替换
+DELETE /api/v1/caller-lists/{name}/entries/{number}
+POST   /api/v1/caller-lists/{name}/import?mode=replace|append   CSV 文本或 {"csv":"number,note\n..."}
+GET    /api/v1/caller-lists/{name}/export                       # text/csv attachment
+```
+
+- 号码规范化为去空白后的 `[A-Za-z0-9_+*#.-]{1,64}`；单名单最多 50000 条；CSV 表头可选，重复号码后者覆盖前者；
+- `POST /api/v1/caller-lists` 带 `entries` 时与名单在同一事务创建，非法条目不会留下半成品名单；
+  追加/导入更新已有号码不会重复计入 50000 条上限；
+- 流程表达式 `in_list("vip")` 按 `call.caller_number` 检查成员；名单名必须是
+  `[A-Za-z0-9_.-]{1,64}` 的字面量，否则在表达式编译阶段报错；发布校验名单不存在返回
+  `CALLER_LIST_NOT_FOUND`，运行时名单缺失返回 `@error`，名单禁用视为不命中；
+- 权限 `route.caller-list.create/edit/delete`，页面 `view` 由 `/route/caller-list` 推导。
+
+### 呼叫与坐席错误码补充
+
+- `400 INVALID_ARGUMENT` / `400 CALENDAR_INVALID` / `400 CALLER_LIST_INVALID` / `409 CALENDAR_EXISTS` /
+  `409 CALLER_LIST_EXISTS` / `404 CALENDAR_NOT_FOUND` / `404 CALLER_LIST_NOT_FOUND`；
+- `409 CONFIG_REVISION_CONFLICT`、`400 VERSION_REQUIRED` 同配置写入约定。
 
 ## 呼叫
 
@@ -1499,6 +1644,7 @@ GET /api/v1/cdr/queue-attempts
 列表过滤：
 
 - `node`、`caller`、`callee`、`caller_device_number`、`last_agent_device_number`、`last_agent_user_id`、`state`、`end_reason`、`direction`：精确匹配；
+- `disposition_code`：精确匹配已提交的坐席结果码；
 - `from`、`to`：遵循统一时间窗约定（`cdr_calls` 策略），按 `started_at` 半开区间 `[from,to)` 过滤；
 - 分页参数遵循统一约定：`limit` 默认 20，最大 200；`offset` 默认 0；响应 `data` 为 `{items,total,limit,offset,window}`。
 
@@ -1558,7 +1704,8 @@ GET /api/v1/cdr/queue-attempts
   `bridged_at`、`bill_seconds`；
 - `queue_attempts`：每次排队的等待时长、结果和最终接听 leg；
 - `flows`：IVR 节点执行记录，包含 `run_id`、`flow_id`、`flow_version`、
-  `flow_node_id`、`runnable`、`result`；`arguments` 为 JSON 时返回对象。
+  `flow_node_id`、`runnable`、`result`；`arguments` 为 JSON 时返回对象；
+- `disposition`：坐席话后提交的结果码/备注（`code`、`label`、`note`、`user_id`、`queue_name`），未提交时省略。
 
 `last_agent_user_id` 是最后一次接听坐席的用户 ID，`last_agent_device_number` 是对应设备；
 `last_queue_name` 是最后一次排队队列。`answered_at` 是系统/运营商应答时间，

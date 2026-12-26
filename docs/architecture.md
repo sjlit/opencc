@@ -24,7 +24,7 @@ opencc 是一个单进程、模块化单体的 CTI 核心服务：
 - 暴露 HTTP/JSON API；
 - 为 FreeSWITCH 提供最小 `/fs/xml` 配置接口。
 
-不使用 aeus、gRPC、protobuf、NATS、Redis（MVP）。
+不使用 aeus、gRPC、protobuf、NATS。默认单进程使用内存状态；共享 SIP 注册状态提供 memory/Redis 两套后端（`state.backend`）。
 
 ## 进程模型
 
@@ -157,6 +157,37 @@ Runtime Manager（单状态锁）
   └─ CHANNEL_DESTROY → leg ended; Call ended when all legs end or forced close
 ```
 
+## 共享状态目录
+
+各状态 projector 在推送 WebSocket 的同时，可把状态变更写入 `internal/state` 的
+`DirectoryStore`（`state.backend=memory|redis`）：
+
+- `call.state.changed`、`monitor.state.changed`、`queue.waiting.changed` 按
+  `(kind, domain, key)` 保存不可变快照；
+- 本地 agent 目录由 `LocalAgentDirectoryProjector` 发布，只写本实例有运行时
+  状态的坐席，不会用全库用户默认值覆盖其他实例的坐席；
+- `DirectoryProjector` 实现 `events.StateSink`，只合批入队，由后台 goroutine
+  写存储，失败时保留最新待写变更并退避重试，不阻塞 Runtime/projector；
+- 该目录目前用于跨实例查询和后续路由基础，运行时 Call/ACD 执行状态仍由节点
+  owner 进程持有。
+
+### 节点租约与所有权
+
+`state.ownership` 为每台 FreeSWITCH 节点选出唯一 owner：
+
+- `state.instance_id` 标识实例（留空自动生成，可用 `OPENCC_INSTANCE_ID` 覆盖）；
+- 租约默认 TTL 15s、续租间隔 5s，由 `state.node_lease_ttl` /
+  `state.node_lease_renew_interval` 配置；
+- Redis 后端用每节点 owner key + 单调递增 epoch 实现原子抢占/续租/释放，旧
+  epoch 无法续租或释放新 owner 的租约；
+- `NodeLeaseManager` 驱动租约生命周期，所有权变化回调会更新
+  `telephony.Manager` 和 `nodeRecovery`：
+  - 非 owner 实例不处理该节点的 ESL 事件；
+  - 非 owner 不执行节点 recovery，也不会挂断该节点通道；
+  - 非 owner 节点状态为 `unowned`，不阻塞本实例 `/readyz`；
+  - 获得租约后节点进入 normal recovery 再开放，丢失租约时立即停止事件处理和清理；
+- 命令转发、跨实例 API 路由和监控故障清理仍是后续阶段。
+
 ## 实时事件推送
 
 `internal/events` 定义事件信封、payload、过滤器、状态批次契约和离散事件
@@ -241,7 +272,11 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 
 - `sofia::register` / `sofia::unregister` / `sofia::expire` 在 `Manager` 里先于
   call-id 路由处理，写入 Runtime 状态；分机查询接口返回 `registration`
-  快照，过期注册在读取时惰性清理；
+  快照，过期注册由周期 sweep 清理；
+- 注册状态通过 `RegistrationStore` 抽象：默认 `MemoryRegistrationStore`；
+  `state.backend=redis` 时使用 `RedisRegistrationStore` 跨实例共享，记录带
+  `source`（`fs`/`edge`）、`scope`、`node` 和 SIP 事件身份字段，旧事件不会
+  覆盖较新的注册/注销；
 - ESL 重连后 `App` 会重新执行一次该节点的 `show registrations as json`，补齐
   丢失的注册并按查询结果清理陈旧条目；查询失败时不做任何清理，按
   1s→30s 退避重试，查询期间新到的注册/注销事件也不会被旧查询数据覆盖；
@@ -347,10 +382,14 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   （`uuid_break`）结果确认后才回调 flow。offer 失败按归因计账：坐席未接记
   missed 并冷却一个 `retry_delay`，主叫离开不罚，等待到期/flow 结束/平台
   故障只冷却不计 missed；`longest_idle_agent` 按坐席 `idleSince`（可再次
-  接单时刻）排序，`round_robin` 游标索引固定成员表；
-- 每个队列内部按全局到达序号 FIFO；并发 offer 失败重排时保留原到达序号，
-  不会因为重试而插队。多个队列共享空闲坐席时按各队首 caller 的全局到达
-  顺序仲裁：最早等待且当前可服务的队首先分配，避免 map 遍历顺序决定归属；
+  接单时刻）排序，`round_robin` 游标索引固定成员表；`fewest_calls` 按进程内
+  `stats.answered` 升序、`least_talk_time` 按 `stats.talk_seconds` 升序、
+  `random` 在最低 penalty 组内随机，三者平局依次以 `idleSince`、成员顺序兜底；
+  `AvailableIdle` 同时返回坐席 `idleSince/answered/talk_seconds`；
+- 每个队列内部按优先级（`priority=true` 在前）再按全局到达序号排序；并发 offer
+  失败重排时保留原优先级和到达序号，不会因为重试而插队。多个队列共享空闲坐席
+  时按各队首 caller 的 `(priority, 全局到达序号)` 仲裁：高优先级且最早等待的
+  可服务队首先分配，避免 map 遍历顺序决定归属；
 - 队列定义和成员存数据库 `queues`/`queue_members`，按 `{domain, name}` 严格隔离，
   成员关系有同域复合外键并在删除用户时级联清理；
   flow 节点只引用队列名，修改成员不需要改 flow；ACD 内存中的定义是调度依据，
@@ -368,7 +407,8 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 当前按单 FS/数据库 directory 设计，坐席 endpoint 为 `user/<ext>@<domain>`；
   设备注册在 Kamailio 时的 endpoint 路由后续扩展；多节点不属于当前生产边界
   （见 `docs/deployment-boundaries.md`）；
-- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/canceled/timeout/overflow/unavailable/node_restart）；阶段 4 起基于 CDR 与 `agent_state_intervals` 提供实时聚合报表（话务/队列/坐席），单进程内状态不引入 Redis/NATS。
+- 队列实时统计已接入（waiting/assigned/坐席计数和 offered/answered/abandoned/canceled/timeout/overflow/unavailable/node_restart）；阶段 4 起基于 CDR 与 `agent_state_intervals` 提供实时聚合报表（话务/队列/坐席）；队列/坐席运行态仍在单进程内，仅 SIP 注册状态支持可选 Redis 共享；
+- 策略统计（answered/talk_seconds）是进程内累计，重启归零；需要长期口径时以 CDR/报表为准。
 
 坐席状态与呼叫状态是正交的：`internal/telephony/devices.go` 里
 `AgentState` 只表达 `logged_out/available/paused`，`wrap_up` 由
@@ -380,6 +420,39 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 重启恢复坐席登录状态，应新增 session/audit 表，并以 registry 为实时权威，
 不能反过来让 DB 状态参与路由。
 
+## 咨询转接与释放坐席
+
+- `ConnectManager` 支持 `ConnectRequest.TargetLegID`：目标 leg 已存在时跳过设备预留和
+  originate，直接把 `SourceLegID` 与既有 leg 桥接，复用桥接确认/重试和 `ReleaseLegID`
+  释放逻辑；失败清理不释放或挂断外部既有 leg；
+- `ConsultManager`（`internal/telephony/control/consult.go`）实现 `CallEventSink`，
+  每次 Call 最多一个咨询会话，状态为 `ringing/talking/completing/canceling`；
+- 开始咨询：在客户 leg 设置 `cc_consult_hold=true` 后用 Connect 呼起目标，目标应答并
+  确认桥接后向客户 leg 播放默认 `local_stream://default` 等待音乐；`wait_bridge_end`
+  在 `cc_consult_hold=true` 时忽略拆桥，避免把咨询保持误判为通话结束；
+- 完成咨询：停止音乐，以 `TargetLegID` 将客户↔目标纯桥接并释放坐席 leg，确认后清除
+  `cc_consult_hold`；取消：目标未应答时取消 pending connect 并清空保持标记，已应答时
+  客户↔坐席重桥并释放目标 leg；取消与目标桥接确认竞态时，以取消意图恢复客户↔坐席并释放目标；
+  纯桥接缺少 `CHANNEL_BRIDGE` 确认时由 `answerBridgeTimeout` 兜底清理；
+- 事件兜底：客户挂断取消咨询并挂断目标；坐席挂断时目标已应答则自动完成，否则取消；
+  目标挂断时自动取消并恢复客户↔坐席；客户处于保持后若恢复失败/保持解除且无桥接，
+  `wait_bridge_end` 按 `@ended` 继续流程；`ReleaseDevice` 挂断失败时回滚释放计数/请求标记；
+- 释放回队：`wait_bridge_end` 路由 `@released` 时在客户 leg 设置
+  `cc_release_supported=true`；`control.Service.ReleaseDevice` 校验支持与
+  `cc_release_count < 3`，设置 `cc_release_requested=true` 后只挂断坐席 leg，客户 leg
+  依靠 `park_after_bridge` 驻留，等待节点见 `@released` 继续流程（可回队列且 `priority=true`
+  排到队首）。
+
+## 日历与号码名单
+
+- `calendars` 存 domain 级工作日/例外规则 JSON；`store.EvaluateCalendar` 按
+  `internal/timebase`（系统时区）求值，`ConfigSnapshot` 在同一次只读事务内加载日历，
+  `schedule` 节点通过注入的 `CalendarResolver` 读取当前快照，发布校验 `CALENDAR_NOT_FOUND`；
+- `caller_lists`/`caller_entries` 存号码名单（`(list_id, number)` 唯一）；快照加载
+  名单元数据与成员集合，表达式 `in_list("名单名")` 通过 `CallerListResolver` 按
+  `call.caller_number` 查询；发布校验 `CALLER_LIST_NOT_FOUND`，运行时名单缺失返回
+  `@error`；CSV 导入导出和单名单 50000 条上限由存储层校验。
+
 ## SIP Edge / Kamailio
 
 默认模式下设备直接注册到 FreeSWITCH，`ConnectManager` / 监控使用
@@ -389,14 +462,19 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 - 设备注册到 Kamailio 等 edge，不再出现在 FS 的 `show registrations`；
 - Kamailio 在 `REGISTER` 成功后调用 opencc 的内部接口
   `POST /internal/sip/registrations` 推送注册/注销；
-- opencc 按 `expires` 过期注册；不执行周期性全量同步，因此进程重启后需要等待
-  分机下一次 REGISTER；
+- 注册写为 `source=edge`、`scope=<registrar 或 edge>`、`node=""`，不再把
+  edge 的 `registrar` 当成 FS 节点名；旧 dialog/contact 或较小 CSeq 的 push
+  会被忽略；
+- opencc 按 `expires` 过期注册；不执行周期性全量同步。内存后端重启后需要等待
+  分机下一次 REGISTER，Redis 后端在 `expires_at` 前可跨实例/重启保留；
+- 任意 opencc 实例收到 push 都会写共享 `RegistrationStore`，其他实例的 ACD、
+  设备查询和监控读取同一份注册状态；
 - `ConnectManager`、监控和转接通过 `sofia/gateway/<edge>/<ext>` 或
   `sofia/internal/sip:<ext>@<edge>` 叫醒分机；
 - 监控不再要求“班长注册在 target 所在 FS”。只要班长 leg 在 target 的 FS 上
   创建、且该 FS 能到 edge，`eavesdrop` 就是同节点媒体操作；
-- `AgentAvailable` 在 edge 模式下要求存在未过期的注册；未注册坐席在队列状态中
-  计入 `not_ready`。
+- `AgentAvailable` 在 edge 模式下只要求存在未过期注册，不再比较 registrar 与
+  FS node；未注册坐席在队列状态中计入 `not_ready`。
 
 这个模式把“坐席属于哪个 FS”变成“坐席属于哪个 edge”，ACD 仍然是单实例全局
 调度，不需要给队列成员增加节点亲和。
@@ -404,11 +482,11 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 注意：edge 注册推送 + ACD 当前属于**联调能力**，不是生产承诺
 （见 `docs/deployment-boundaries.md`）：
 
-- opencc 重启后注册状态只存在内存中，需要等待分机下一次 REGISTER；
-- 注册推送里的 `registrar`（例如 `kamailio-1`）与 ACD 分配使用的 FreeSWITCH
-  node 名不是同一命名空间，启用前必须确认节点亲和语义；
-- 多节点方案的正式方向是 Kamailio 前置负责注册与节点选择，opencc 仍只做
-  单节点媒体控制。
+- memory 后端下 opencc 重启后注册状态需要等待分机下一次 REGISTER；Redis
+  后端可保留到过期时间；
+- FS 节点恢复清理只会清理 `source=fs` 的本节点注册，不会清掉 edge 注册；
+- 多节点方案的正式方向仍是 Kamailio 前置负责注册与节点选择，opencc 仍只做
+  单节点媒体控制；当前只完成了注册状态存储/来源抽象，完整多实例调度未开启。
 
 ## 监听 / 耳语 / 强插
 
@@ -645,9 +723,9 @@ Manager
 - 配置协调失败：写操作已提交，controller 记录 pending/last_error 并按退避
   重试；`/fs/xml` 在成功读取快照后立即切换，队列/gateway 未完成前 status 显示
   pending，不会静默假装全部生效；
-- 配置快照在一个只读 `REPEATABLE READ` 事务中读取六张配置表，避免并发写
-  产生“新旧混合”的快照；gateway diff 基于上一次已应用集合，失败后重试同一
-  desired snapshot；
+- 配置快照在一个只读 `REPEATABLE READ` 事务中读取配置表（设备/路由/队列/流程发布/
+  日历/号码名单），避免并发写产生“新旧混合”的快照；gateway diff 基于上一次已应用
+  集合，失败后重试同一 desired snapshot；
 - 登录/刷新限流和 `/metrics` CIDR 使用同一个客户端 IP 解析：默认只看 TCP
   对端地址；配置 `http.trusted_proxies` 后，仅当直接来源是可信代理时才解析
   `X-Forwarded-For`，并从右向左取第一个不可信地址；

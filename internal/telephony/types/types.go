@@ -35,7 +35,13 @@ var (
 	HangupCausePattern  = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	VarKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 	CallerIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_+.\-]+$`)
-	EndpointPattern     = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
+	// CallerNamePattern is the caller name accepted on originate commands. The
+	// name travels inside the comma-separated variable list, so separators,
+	// braces and control characters are rejected.
+	CallerNamePattern = regexp.MustCompile(`^[^\x00-\x1f\x7f,{}=]{1,128}$`)
+	EndpointPattern   = regexp.MustCompile(`^[A-Za-z0-9_./:@+\-*#]+$`)
+	// DTMFDigitsPattern is what uuid_send_dtmf accepts as a digit string.
+	DTMFDigitsPattern = regexp.MustCompile(`^[0-9A-D*#]{1,32}$`)
 )
 
 type State int32

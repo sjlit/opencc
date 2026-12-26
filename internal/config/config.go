@@ -25,6 +25,8 @@ var (
 
 var roleCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
 
+var instanceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
 func normalizeDomain(raw string) string {
 	return tenantdomain.Normalize(raw)
 }
@@ -146,6 +148,28 @@ func (e Edge) Enabled() bool {
 		strings.TrimSpace(e.Address) != "" ||
 		strings.TrimSpace(e.PushToken) != "" ||
 		len(e.AllowedCIDRs) > 0
+}
+
+// State configures shared runtime state backends. Memory is the default and
+// preserves the single-process behavior. Redis is used for multi-instance
+// deployments that share registration state across opencc processes.
+type State struct {
+	Backend                string     `yaml:"backend"`
+	InstanceID             string     `yaml:"instance_id"`
+	NodeLeaseTTL           Duration   `yaml:"node_lease_ttl"`
+	NodeLeaseRenewInterval Duration   `yaml:"node_lease_renew_interval"`
+	Redis                  StateRedis `yaml:"redis"`
+}
+
+type StateRedis struct {
+	Addr         string   `yaml:"addr"`
+	Username     string   `yaml:"username"`
+	Password     string   `yaml:"password"`
+	DB           int      `yaml:"db"`
+	KeyPrefix    string   `yaml:"key_prefix"`
+	DialTimeout  Duration `yaml:"dial_timeout"`
+	ReadTimeout  Duration `yaml:"read_timeout"`
+	WriteTimeout Duration `yaml:"write_timeout"`
 }
 
 type Auth struct {
@@ -271,6 +295,7 @@ type Config struct {
 	HTTP       HTTP       `yaml:"http"`
 	Log        Log        `yaml:"log"`
 	Database   Database   `yaml:"database"`
+	State      State      `yaml:"state"`
 	FreeSWITCH FreeSWITCH `yaml:"freeswitch"`
 	Telephony  Telephony  `yaml:"telephony"`
 	ACD        ACD        `yaml:"acd"`
@@ -311,6 +336,17 @@ func Default() *Config {
 			MaxOpenConns:    20,
 			MaxIdleConns:    5,
 			ConnMaxLifetime: Duration{30 * time.Minute},
+		},
+		State: State{
+			Backend:                "memory",
+			NodeLeaseTTL:           Duration{15 * time.Second},
+			NodeLeaseRenewInterval: Duration{5 * time.Second},
+			Redis: StateRedis{
+				KeyPrefix:    "opencc",
+				DialTimeout:  Duration{2 * time.Second},
+				ReadTimeout:  Duration{2 * time.Second},
+				WriteTimeout: Duration{2 * time.Second},
+			},
 		},
 		FreeSWITCH: FreeSWITCH{
 			EventBuffer:      4096,
@@ -413,6 +449,26 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("OPENCC_LOG_LEVEL"); v != "" {
 		cfg.Log.Level = v
 	}
+	if v := os.Getenv("OPENCC_STATE_BACKEND"); v != "" {
+		cfg.State.Backend = v
+	}
+	if v := os.Getenv("OPENCC_STATE_REDIS_ADDR"); v != "" {
+		cfg.State.Redis.Addr = v
+	}
+	if v := os.Getenv("OPENCC_STATE_REDIS_PASSWORD"); v != "" {
+		cfg.State.Redis.Password = v
+	}
+	if v := os.Getenv("OPENCC_STATE_REDIS_DB"); v != "" {
+		if db, err := strconv.Atoi(v); err == nil && db >= 0 {
+			cfg.State.Redis.DB = db
+		}
+	}
+	if v := os.Getenv("OPENCC_STATE_REDIS_KEY_PREFIX"); v != "" {
+		cfg.State.Redis.KeyPrefix = v
+	}
+	if v := os.Getenv("OPENCC_INSTANCE_ID"); v != "" {
+		cfg.State.InstanceID = v
+	}
 }
 
 func (c *Config) Validate() error {
@@ -457,6 +513,47 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Database.DSN) == "" {
 		return fmt.Errorf("database.dsn is required")
+	}
+	c.State.InstanceID = strings.TrimSpace(c.State.InstanceID)
+	if c.State.InstanceID != "" && !instanceIDPattern.MatchString(c.State.InstanceID) {
+		return fmt.Errorf("state.instance_id must match %s", instanceIDPattern.String())
+	}
+	if c.State.NodeLeaseTTL.Duration <= 0 {
+		c.State.NodeLeaseTTL = Duration{15 * time.Second}
+	}
+	if c.State.NodeLeaseRenewInterval.Duration <= 0 {
+		c.State.NodeLeaseRenewInterval = Duration{5 * time.Second}
+	}
+	if c.State.NodeLeaseRenewInterval.Duration >= c.State.NodeLeaseTTL.Duration {
+		return fmt.Errorf("state.node_lease_renew_interval must be less than state.node_lease_ttl")
+	}
+	switch backend := strings.ToLower(strings.TrimSpace(c.State.Backend)); backend {
+	case "", "memory":
+		c.State.Backend = "memory"
+	case "redis":
+		c.State.Backend = "redis"
+		c.State.Redis.Addr = strings.TrimSpace(c.State.Redis.Addr)
+		if c.State.Redis.Addr == "" {
+			return fmt.Errorf("state.redis.addr is required when state.backend is redis")
+		}
+		if _, _, err := net.SplitHostPort(c.State.Redis.Addr); err != nil {
+			return fmt.Errorf("state.redis.addr must be host:port")
+		}
+		if c.State.Redis.DB < 0 {
+			return fmt.Errorf("state.redis.db must not be negative")
+		}
+		c.State.Redis.KeyPrefix = strings.TrimSpace(c.State.Redis.KeyPrefix)
+		if c.State.Redis.KeyPrefix == "" {
+			c.State.Redis.KeyPrefix = "opencc"
+		}
+		if c.State.Redis.DialTimeout.Duration <= 0 {
+			c.State.Redis.DialTimeout = Duration{2 * time.Second}
+		}
+		if c.State.Redis.ReadTimeout.Duration < 0 || c.State.Redis.WriteTimeout.Duration < 0 {
+			return fmt.Errorf("state.redis timeouts must not be negative")
+		}
+	default:
+		return fmt.Errorf("state.backend must be memory or redis")
 	}
 	c.Auth.JWT.Secret = strings.TrimSpace(c.Auth.JWT.Secret)
 	if len(c.Auth.JWT.Secret) < 32 {

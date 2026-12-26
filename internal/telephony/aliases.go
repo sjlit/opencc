@@ -32,14 +32,17 @@ type (
 	DomainRoute  = domain.DomainRoute
 	DomainRouter = domain.DomainRouter
 
-	DeviceState   = registry.DeviceState
-	DeviceKey     = registry.DeviceKey
-	DeviceCall    = registry.DeviceCall
-	DeviceUser    = registry.DeviceUser
-	Registration  = registry.Registration
-	DeviceInfo    = registry.DeviceInfo
-	DeviceBinding = registry.DeviceBinding
-	DeviceAPI     = runtime.DeviceAPI
+	DeviceState          = registry.DeviceState
+	DeviceKey            = registry.DeviceKey
+	DeviceCall           = registry.DeviceCall
+	DeviceUser           = registry.DeviceUser
+	Registration         = registry.Registration
+	RegistrationSource   = registry.RegistrationSource
+	RegistrationIdentity = registry.RegistrationEventIdentity
+	RegistrationStore    = registry.RegistrationStore
+	DeviceInfo           = registry.DeviceInfo
+	DeviceBinding        = registry.DeviceBinding
+	DeviceAPI            = runtime.DeviceAPI
 
 	AcdState          = registry.AcdState
 	AcdStats          = registry.AcdStats
@@ -47,6 +50,7 @@ type (
 	AgentView         = registry.AgentView
 	AcdAssignment     = registry.AcdAssignment
 	AcquireRequest    = registry.AcquireRequest
+	IdleAgent         = registry.IdleAgent
 
 	QueueMedia = media.QueueMedia
 
@@ -57,19 +61,27 @@ type (
 	ManagerOptions = runtime.ManagerOptions
 	Call           = runtime.Call
 
-	Service          = control.Service
-	ServiceOptions   = control.ServiceOptions
-	ConnectManager   = control.ConnectManager
-	ConnectOption    = control.ConnectOption
-	ConnectRequest   = control.ConnectRequest
-	ConnectResult    = control.ConnectResult
-	OriginateRequest = control.OriginateRequest
-	OriginateResult  = control.OriginateResult
-	DeviceResult     = control.DeviceResult
-	TransferRequest  = control.TransferRequest
-	TransferResult   = control.TransferResult
-	CallService      = control.CallService
-	DeviceService    = control.DeviceService
+	Service             = control.Service
+	ServiceOptions      = control.ServiceOptions
+	ConnectManager      = control.ConnectManager
+	ConnectOption       = control.ConnectOption
+	ConnectRequest      = control.ConnectRequest
+	ConnectResult       = control.ConnectResult
+	OriginateRequest    = control.OriginateRequest
+	OriginateResult     = control.OriginateResult
+	DeviceResult        = control.DeviceResult
+	TransferRequest     = control.TransferRequest
+	TransferResult      = control.TransferResult
+	DTMFRequest         = control.DTMFRequest
+	ConsultRequest      = control.ConsultRequest
+	ConsultStartRequest = control.ConsultStartRequest
+	ConsultView         = control.ConsultView
+	ConsultState        = control.ConsultState
+	ConsultMedia        = control.ConsultMedia
+	ConsultManager      = control.ConsultManager
+	ConsultOption       = control.ConsultOption
+	CallService         = control.CallService
+	DeviceService       = control.DeviceService
 
 	RecordingManager = recording.Manager
 	RecordingOptions = recording.Options
@@ -113,18 +125,31 @@ const (
 	AcdPaused    = registry.AcdStatePaused
 	AcdWrapUp    = registry.AcdStateWrapUp
 
+	RegistrationSourceFS   = registry.RegistrationSourceFS
+	RegistrationSourceEdge = registry.RegistrationSourceEdge
+
 	MonitorListen  = monitor.MonitorListen
 	MonitorWhisper = monitor.MonitorWhisper
 	MonitorBarge   = monitor.MonitorBarge
 
 	WhisperTargetTarget = monitor.WhisperTargetTarget
 	WhisperTargetPeer   = monitor.WhisperTargetPeer
+
+	DTMFTargetPeer = control.DTMFTargetPeer
+	DTMFTargetSelf = control.DTMFTargetSelf
+
+	ConsultRinging    = control.ConsultRinging
+	ConsultTalking    = control.ConsultTalking
+	ConsultCompleting = control.ConsultCompleting
+	ConsultCanceling  = control.ConsultCanceling
 )
 
 var (
 	DomainPattern       = types.DomainPattern
 	IsReservedVar       = control.IsReservedVar
 	DeviceNumberPattern = types.DeviceNumberPattern
+	CallerIDPattern     = types.CallerIDPattern
+	CallerNamePattern   = types.CallerNamePattern
 
 	ErrInvalidArgument    = types.ErrInvalidArgument
 	ErrCallNotFound       = types.ErrCallNotFound
@@ -150,9 +175,13 @@ var (
 	ErrAgentBusy          = registry.ErrAgentBusy
 	ErrAgentCooldown      = registry.ErrAgentCooldown
 	ErrAgentWrapUp        = registry.ErrAgentWrapUp
+	ErrAgentNotInWrapUp   = registry.ErrAgentNotInWrapUp
 	ErrAgentNotRegistered = registry.ErrAgentNotRegistered
 	ErrAgentNodeMismatch  = registry.ErrAgentNodeMismatch
 	ErrAgentDeviceMissing = registry.ErrAgentDeviceMissing
+
+	ErrRegistrationStoreUnavailable = registry.ErrRegistrationStoreUnavailable
+	ErrRegistrationSourceNotAllowed = registry.ErrRegistrationSourceNotAllowed
 
 	ErrConnectUnavailable = control.ErrConnectUnavailable
 	ErrConnectBusy        = control.ErrConnectBusy
@@ -162,6 +191,15 @@ var (
 
 	ErrConnectTargetNoAnswer = control.ErrConnectTargetNoAnswer
 	ErrConnectTargetBusy     = control.ErrConnectTargetBusy
+
+	ErrConsultUnavailable   = control.ErrConsultUnavailable
+	ErrConsultAlreadyActive = control.ErrConsultAlreadyActive
+	ErrConsultNotActive     = control.ErrConsultNotActive
+	ErrConsultNotAnswered   = control.ErrConsultNotAnswered
+	ErrConsultBusy          = control.ErrConsultBusy
+	ErrConsultFailed        = control.ErrConsultFailed
+	ErrReleaseUnsupported   = control.ErrReleaseUnsupported
+	ErrReleaseLimit         = control.ErrReleaseLimit
 
 	ErrMonitorUnavailable      = monitor.ErrMonitorUnavailable
 	ErrMonitorNotFound         = monitor.ErrMonitorNotFound
@@ -212,6 +250,14 @@ func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opt
 
 func NewConnectManager(ctx context.Context, calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...ConnectOption) *ConnectManager {
 	return control.NewConnectManager(ctx, calls, nodes, domains, logger, opts...)
+}
+
+func NewConsultManager(calls *Manager, nodes *esl.NodeManager, connect *ConnectManager, logger *slog.Logger, opts ...ConsultOption) *ConsultManager {
+	return control.NewConsultManager(calls, nodes, connect, logger, opts...)
+}
+
+func WithConsultMedia(media ConsultMedia, sound string) ConsultOption {
+	return control.WithConsultMedia(media, sound)
 }
 
 func NewMonitorManager(calls *Manager, nodes *esl.NodeManager, domains *DomainRouter, logger *slog.Logger, opts ...MonitorOption) *MonitorManager {

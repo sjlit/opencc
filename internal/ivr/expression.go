@@ -351,7 +351,7 @@ func (n *funcNode) collectRefs(refs *[]string) {
 func (n *funcNode) validate() error {
 	arity := map[string]int{
 		"empty": 1, "exists": 1, "len": 1, "length": 1,
-		"starts_with": 2, "ends_with": 2, "contains": 2,
+		"starts_with": 2, "ends_with": 2, "contains": 2, "in_list": 1,
 	}[n.name]
 	if arity == 0 {
 		return fmt.Errorf("unknown function %q", n.name)
@@ -362,6 +362,19 @@ func (n *funcNode) validate() error {
 	for _, arg := range n.args {
 		if err := arg.validate(); err != nil {
 			return err
+		}
+	}
+	if n.name == "in_list" {
+		literal, ok := n.args[0].(*literalNode)
+		if !ok || literal.value.kind != exprString {
+			return errors.New("in_list needs a literal list name")
+		}
+		name := strings.TrimSpace(literal.value.str)
+		if name == "" {
+			return errors.New("in_list needs a non-empty literal list name")
+		}
+		if err := patterns["calendar"](name); err != nil {
+			return fmt.Errorf("in_list list name %q %v", name, err)
 		}
 	}
 	return nil
@@ -388,6 +401,19 @@ func (n *funcNode) eval(scope *Scope) (exprValue, error) {
 		return boolValue(strings.HasSuffix(values[0].text(), values[1].text())), nil
 	case "contains":
 		return boolValue(strings.Contains(values[0].text(), values[1].text())), nil
+	case "in_list":
+		if scope.lists == nil {
+			return exprValue{}, errors.New("caller list resolver is not configured")
+		}
+		name := strings.TrimSpace(values[0].text())
+		member, found, err := scope.lists.InCallerList(scope.call.Domain, name, scope.call.CallerNumber)
+		if err != nil {
+			return exprValue{}, err
+		}
+		if !found {
+			return exprValue{}, fmt.Errorf("caller list %q not found", name)
+		}
+		return boolValue(member), nil
 	default:
 		return exprValue{}, fmt.Errorf("unknown function %q", n.name)
 	}
@@ -395,8 +421,9 @@ func (n *funcNode) eval(scope *Scope) (exprValue, error) {
 
 // ParsedExpression is a validated expression ready for runtime evaluation.
 type ParsedExpression struct {
-	root exprNode
-	refs []string
+	root     exprNode
+	refs     []string
+	listRefs []string
 }
 
 func (p *ParsedExpression) References() []string {
@@ -404,6 +431,47 @@ func (p *ParsedExpression) References() []string {
 		return nil
 	}
 	return append([]string(nil), p.refs...)
+}
+
+// ListRefs lists the caller-list names used by in_list("name") calls.
+func (p *ParsedExpression) ListRefs() []string {
+	if p == nil {
+		return nil
+	}
+	return append([]string(nil), p.listRefs...)
+}
+
+func collectListRefs(node exprNode, refs *[]string) {
+	switch n := node.(type) {
+	case *listNode:
+		for _, item := range n.items {
+			collectListRefs(item, refs)
+		}
+	case *unaryNode:
+		collectListRefs(n.arg, refs)
+	case *binaryNode:
+		collectListRefs(n.left, refs)
+		collectListRefs(n.right, refs)
+	case *funcNode:
+		if n.name == "in_list" && len(n.args) == 1 {
+			if literal, ok := n.args[0].(*literalNode); ok && literal.value.kind == exprString {
+				*refs = append(*refs, strings.TrimSpace(literal.value.str))
+			}
+		}
+		for _, arg := range n.args {
+			collectListRefs(arg, refs)
+		}
+	}
+}
+
+// ExpressionListRefs parses an expression and returns its in_list list names.
+// A malformed expression has no extractable refs; node validation reports it.
+func ExpressionListRefs(text string) []string {
+	parsed, err := ParseExpression(text)
+	if err != nil {
+		return nil
+	}
+	return parsed.ListRefs()
 }
 
 func (p *ParsedExpression) Eval(scope *Scope) (bool, error) {
@@ -437,7 +505,9 @@ func ParseExpression(text string) (*ParsedExpression, error) {
 	}
 	var refs []string
 	root.collectRefs(&refs)
-	return &ParsedExpression{root: root, refs: refs}, nil
+	var listRefs []string
+	collectListRefs(root, &listRefs)
+	return &ParsedExpression{root: root, refs: refs, listRefs: listRefs}, nil
 }
 
 type exprToken struct {

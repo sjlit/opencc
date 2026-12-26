@@ -368,6 +368,9 @@ func TestQueueAttemptLifecycle(t *testing.T) {
 	if !strings.Contains(command, "cc_queue_name=support") {
 		t.Fatalf("queue name missing from originate: %s", command)
 	}
+	if !strings.Contains(command, "origination_caller_id_number=1000") {
+		t.Fatalf("caller id missing from originate: %s", command)
+	}
 	match := connectIDPattern.FindStringSubmatch(command)
 	if len(match) != 2 {
 		t.Fatalf("connect id missing from command: %s", command)

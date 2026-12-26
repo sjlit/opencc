@@ -317,7 +317,8 @@ GET    /api/v1/flow-runs/{run_id}
 | `sleep` | `@success` | | 等待 |
 | `queue` | `@success` `@digit` `@timeout` `@overflow` `@error` | 否 | 进入 ACD 队列；成功后可以继续；开启 dtmf 时按键返回 `@digit` |
 | `transfer` | `@success` `@no_answer` `@busy` `@error` | 否 | 转到分机或 dialplan；成功后可以继续也可以无出边交接通话 |
-| `wait_bridge_end` | `@ended` `@timeout` | 否 | 等待当前桥接结束 |
+| `wait_bridge_end` | `@ended` `@released` `@timeout` | 否 | 等待当前桥接结束；`@released` 需显式出边，表示坐席主动释放、客户回到流程 |
+| `schedule` | `@open` `@closed` `@error` | 否 | 按数据库日历的工作日/例外规则分支 |
 | `hangup` | `@hangup` | 是 | 挂断并结束 |
 
 “可以交接通话”的节点（`queue`、`transfer`）成功结果 `@success` 如果有出边就
@@ -345,7 +346,7 @@ GET    /api/v1/flow-runs/{run_id}
 | | `timeout_seconds` | 否 | 整个节点的上限，1–600；不填时为 `tries × (timeout_ms + digit_timeout_ms + 60s) + 10s` |
 | `condition` | `variable` | 是 | 流程变量名或 `call.<属性>` |
 | | `equals` / `not_equals` / `in` / `matches` / `empty` | 选一个 | 字面量：字符串、数字、布尔；`in` 是非空数组；`matches` 是 Go 正则搜索 |
-| `expression` | `expression` | 是 | 无副作用表达式：`and` / `or` / `not`、`== != < <= > >=`、`matches`、`in [..]`，以及 `empty` / `exists` / `len` / `starts_with` / `ends_with` / `contains` |
+| `expression` | `expression` | 是 | 无副作用表达式：`and` / `or` / `not`、`== != < <= > >=`、`matches`、`in [..]`，以及 `empty` / `exists` / `len` / `starts_with` / `ends_with` / `contains`、`in_list("名单名")`（按 `call.caller_number` 查号码名单） |
 | `subflow` | `flow_id` | 是 | `[a-z0-9][a-z0-9_-]{0,63}` |
 | | `version` | 否 | 具体版本；0 或省略表示 active release |
 | | `inputs` | 否 | 子流程变量名 -> 父流程模板映射 |
@@ -359,6 +360,8 @@ GET    /api/v1/flow-runs/{run_id}
 | | `max_wait_seconds` | 否 | 0–3600，0 用队列配置（上限即 ACD 的最大等待 3600 秒） |
 | | `dtmf` | 否 | 默认 false；为 true 时等待期间监听主叫 DTMF，按键立即取消排队并返回 `@digit`；需要 `@digit` 出边或流程 fallback，否则编译报 `MISSING_DIGIT_EDGE` |
 | | `dtmf_variable` | 否 | 默认 `dtmf_digit`，保存触发的按键；`dtmf=true` 时由 queue 节点写入 |
+| | `priority` | 否 | 默认 false；为 true 时优先于普通呼叫排队和跨队列调度，常用于释放后回队 |
+| `schedule` | `calendar` | 是 | 本 domain 日历名 `[A-Za-z0-9_.-]{1,64}`，可写模板 |
 | `transfer` | `target` | 是 | 不含空白，最长 128，可写模板 |
 | | `transfer_mode` | 是 | `device` 或 `dialplan` |
 | | `target_domain` | 否 | 默认当前 domain，仅 `device` |
@@ -445,6 +448,10 @@ FreeSWITCH `play_and_get_digits`。结果判定：
 }
 ```
 
+`in_list("vip")` 以 `call.caller_number` 判断是否命中该 domain 的号码名单。名单名必须是
+`[A-Za-z0-9_.-]{1,64}` 的字面量；发布流程时校验名单存在（`CALLER_LIST_NOT_FOUND`）；运行时名单被删除或求值失败返回 `@error`。可组合使用，例如
+`in_list("blacklist")` 命中则挂断、`in_list("vip")` 命中则进入 VIP 队列。
+
 ### queue
 
 ```json
@@ -475,7 +482,9 @@ FreeSWITCH `play_and_get_digits`。结果判定：
 - caller 挂断时流程结束，并取消排队；
 - `dtmf=true` 时等待期间收到主叫 `DTMF` 事件会取消排队，把按键存入
   `dtmf_variable` 并返回 `@digit`，可再接 `switch` 节点分支（例如按键 1 退队
-  转满意度/留言，按键 2 继续等待需要流程自行重新入队）。
+  转满意度/留言，按键 2 继续等待需要流程自行重新入队）；
+- `priority=true` 时该呼叫排在同队列普通呼叫之前，并在多个队列竞争空闲坐席时
+  优先获得分配；同优先级仍按到达顺序（重试保留原顺序）。
 
 ### transfer
 
@@ -570,9 +579,12 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 
 等待当前桥接结束，返回 `@ended`；超过 `timeout_seconds` 返回 `@timeout`；
 主叫挂断直接结束流程。进入节点时会先查询通道当前的 `bridge_uuid`，桥接已经
-结束就直接返回 `@ended`，不会因为 `CHANNEL_UNBRIDGE` 丢失而等到超时。典型用法
-是接在 `queue`/`transfer` 的 `@success` 后面，在坐席或转接对象挂断后继续执行
-满意度、回主菜单等节点：
+结束就直接返回 `@ended`，不会因为 `CHANNEL_UNBRIDGE` 丢失而等到超时。若流程
+为该节点配置了 `@released` 出边，节点会设置 `cc_release_supported=true`，坐席
+调用释放接口后客户 leg 的下一次拆桥返回 `@released`（而非 `@ended`），用于把
+客户送回队列或主菜单；未配置 `@released` 出边时释放接口返回
+`RELEASE_UNSUPPORTED`。典型用法是接在 `queue`/`transfer` 的 `@success` 后面，
+在坐席或转接对象挂断后继续执行满意度、回主菜单等节点：
 
 ```json
 {
@@ -596,7 +608,33 @@ dialplan。引擎先清掉通道上的 `cc_flow_id`，dialplan 再 park 这通�
 - `wait_bridge_end` 在桥接结束时清除该变量，避免影响后续流程；
 - 如果 `@success` 没有接 `wait_bridge_end`（直接结束或交接），不会设置该
   变量，主叫仍按原语义随桥接结束；
-- `wait_bridge_end` 也兼容从其他路径进入：节点发现仍有桥接时会补设该变量。
+- `wait_bridge_end` 也兼容从其他路径进入：节点发现仍有桥接时会补设该变量；
+- 咨询转接期间客户 leg 会设置 `cc_consult_hold=true`，此时拆桥只进入保持等待，不直接返回
+  `@ended`；等待节点会等待客户重新桥接或保持标记解除。咨询完成/取消后桥接关系再次确立时，
+  下一次真正拆桥才返回 `@ended`；若保持标记已解除但客户仍无桥接（咨询恢复失败/提前挂断），
+  也按 `@ended` 继续流程。`@released` 出边和 `cc_release_requested` 由等待节点消费并清理。
+
+### schedule
+
+```json
+{
+  "id": "workday_route",
+  "runnable": "schedule",
+  "arguments": {"calendar": "workday"},
+  "transitions": [
+    {"result": "@open", "next": "queue_support"},
+    {"result": "@closed", "next": "announce_closed"},
+    {"result": "@error", "next": "announce_closed"}
+  ]
+}
+```
+
+- `calendar` 引用本 domain 的日历（`GET/POST /api/v1/calendars`）；支持 `${变量}` 模板；
+- 日历规则按服务器系统时区求值：`weekly{weekday(1=周一..7=周日),start,end}`（左闭右开，
+  `start > end` 跨午夜，`end=24:00` 允许）与 `exceptions`（单日 `date` 或 `start_date/end_date`
+  区间，`closed=true` 全天关闭，`closed=false` 且 `ranges` 非空时仅指定时段开放，无 `ranges`
+  时回落工作日规则）；禁用日历视为关闭；
+- 发布流程时静态日历名不存在返回 `CALENDAR_NOT_FOUND`；运行时日历缺失或求值失败返回 `@error`。
 
 ### hangup
 
@@ -728,13 +766,13 @@ CREATE TABLE flow_run_steps (
 
 ## 当前限制
 
-- 已有 `expression`、`switch`、`subflow` 和 `return` 节点；队列等待期间支持
-  按 DTMF 退出并走 `@digit` 分支；留言、多级队内菜单尚未实现；
+- 已有 `expression`、`switch`、`subflow`、`return`、`schedule` 节点；队列等待期间支持
+  按 DTMF 退出并走 `@digit` 分支；留言、多级队内菜单、`http` 等运营节点尚未实现；
 - flow-runs/flow_run_steps 是观测/审计记录，提供查询和聚合接口，并按
   `cdr.flow_run_retention` 定期清理；FlowRun 不保存流程变量/等待状态/子流程
   调用栈，也不支持恢复或重放执行；进程重启会把遗留活跃 run 标记为
   `interrupted`，不在重启后接管活跃通话媒体（当前部署边界如此）；
-- 没有 `schedule`、`http`、`voicemail` 等运营节点；
+- 没有 `http`、`voicemail` 等运营节点；号码名单集合整体进入配置快照，单名单最多 50000 条；
 - 流程变量可通过 `exports` 导出到 queue 坐席 leg、device transfer 目标 leg 和
   dialplan 模式的当前 leg；导出变量不会反向读回流程；
 - 被打断的应用如果拖过两次等待（各 2 秒）才补出完成事件，这个事件带的是

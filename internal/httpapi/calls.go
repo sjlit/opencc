@@ -30,6 +30,19 @@ type transferRequestBody struct {
 	SourceLegID  string `json:"source_leg_id"`
 }
 
+// dtmfRequestBody is shared by the call, device and self-service DTMF routes.
+// target says who hears the digits: "peer" of the addressed leg (default) or
+// the leg itself ("self").
+type dtmfRequestBody struct {
+	Digits     string `json:"digits"`
+	DurationMS int    `json:"duration_ms"`
+	Target     string `json:"target"`
+}
+
+func (b dtmfRequestBody) request() telephony.DTMFRequest {
+	return telephony.DTMFRequest{Digits: b.Digits, DurationMS: b.DurationMS, Target: b.Target}
+}
+
 const (
 	defaultCallPageSize = 100
 	maxCallPageSize     = 1000
@@ -250,6 +263,18 @@ func (s *Server) handleLegMute(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLegUnmute(w http.ResponseWriter, r *http.Request) {
 	s.handleLegControl(w, r, "unmute_requested", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
 		return s.service.UnmuteLeg(ctx, key, legID)
+	})
+}
+
+func (s *Server) handleLegDTMF(w http.ResponseWriter, r *http.Request) {
+	var body dtmfRequestBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return
+	}
+	req := body.request()
+	s.handleLegControl(w, r, "dtmf_sent", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
+		return s.service.SendDTMFLeg(ctx, key, legID, req)
 	})
 }
 

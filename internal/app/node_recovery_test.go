@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,5 +300,68 @@ func TestNodeRecoveryTriggerCleansReconnectState(t *testing.T) {
 	hangups := channels.snapshotHangups()
 	if len(hangups) != 1 || hangups[0] != "leg-reconnect" {
 		t.Fatalf("hangups = %v, want [leg-reconnect]", hangups)
+	}
+}
+
+func TestNodeRecoveryHonorsOwnership(t *testing.T) {
+	withFastRecovery(t)
+	channels := newFakeNodeChannels("startup-1")
+	app, _ := newRecoveryTestApp(t, channels)
+	var owned atomic.Bool
+	app.recovery.SetOwnershipCheck(func(node string) bool {
+		return node == "fs1" && owned.Load()
+	})
+	ctx := t.Context()
+	go app.recovery.Run(ctx)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for app.recovery.NodeState("fs1") != nodeStateUnowned && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if app.recovery.NodeState("fs1") != nodeStateUnowned {
+		t.Fatalf("unowned node state = %s", app.recovery.NodeState("fs1"))
+	}
+	if !app.recovery.AllReady() {
+		t.Fatal("unowned nodes must not block readiness")
+	}
+	if hangups := channels.snapshotHangups(); len(hangups) != 0 {
+		t.Fatalf("unowned node had channels hung up: %v", hangups)
+	}
+
+	owned.Store(true)
+	app.recovery.NotifyOwnershipChanged("fs1")
+	deadline = time.Now().Add(2 * time.Second)
+	for app.recovery.NodeState("fs1") != nodeStateReady && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if app.recovery.NodeState("fs1") != nodeStateReady {
+		t.Fatalf("owned node did not recover: %s", app.recovery.NodeState("fs1"))
+	}
+	if hangups := channels.snapshotHangups(); len(hangups) != 1 {
+		t.Fatalf("owned recovery hangups = %v, want 1", hangups)
+	}
+
+	owned.Store(false)
+	app.recovery.NotifyOwnershipChanged("fs1")
+	deadline = time.Now().Add(2 * time.Second)
+	for app.recovery.NodeState("fs1") != nodeStateUnowned && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if app.recovery.NodeState("fs1") != nodeStateUnowned {
+		t.Fatalf("lost node state = %s", app.recovery.NodeState("fs1"))
+	}
+	if app.calls.NodeOwned("fs1") {
+		t.Fatal("manager still treats lost node as owned")
+	}
+	// Even if readiness is forced, an unowned node must not ingest events.
+	app.calls.SetNodeReady("fs1", true)
+	event := esl.NewEvent()
+	event.Node = "fs1"
+	event.Set("Event-Name", "CHANNEL_CREATE")
+	event.Set("Unique-ID", "unowned-event")
+	event.Set("variable_cc_call_id", "unowned-event")
+	app.calls.HandleEvent(event)
+	if app.calls.Count() != 0 {
+		t.Fatal("unowned node processed an ESL event")
 	}
 }

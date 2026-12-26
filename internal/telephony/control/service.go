@@ -22,6 +22,7 @@ var (
 	legIDPattern        = types.LegIDPattern
 	varKeyPattern       = types.VarKeyPattern
 	callerIDPattern     = types.CallerIDPattern
+	callerNamePattern   = types.CallerNamePattern
 	hangupCauseRegex    = types.HangupCausePattern
 	deviceNumberPattern = types.DeviceNumberPattern
 	rolePattern         = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -85,6 +86,7 @@ type CallService interface {
 	UnholdLeg(ctx context.Context, key CallKey, legID string) error
 	MuteLeg(ctx context.Context, key CallKey, legID string) error
 	UnmuteLeg(ctx context.Context, key CallKey, legID string) error
+	SendDTMFLeg(ctx context.Context, key CallKey, legID string, req DTMFRequest) error
 }
 
 // DeviceService is the device-centric control surface. A device has at most
@@ -96,13 +98,21 @@ type DeviceService interface {
 	AgentLogout(ctx context.Context, domain string, userID uint64) (AgentView, error)
 	AgentPause(ctx context.Context, domain string, userID uint64, reason string) (AgentView, error)
 	AgentResume(ctx context.Context, domain string, userID uint64) (AgentView, error)
+	AgentFinishWrapUp(ctx context.Context, domain string, userID uint64) (AgentView, error)
 	AnswerDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 	HangupDevice(ctx context.Context, domain, number, cause string) (DeviceResult, error)
+	HangupDeviceLeg(ctx context.Context, domain, number, cause string) (DeviceResult, error)
 	TransferDevice(ctx context.Context, domain, number string, req TransferRequest) (DeviceResult, error)
 	HoldDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 	UnholdDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 	MuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 	UnmuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
+	SendDTMFDevice(ctx context.Context, domain, number string, req DTMFRequest) (DeviceResult, error)
+	StartConsult(ctx context.Context, domain, number string, req ConsultRequest) (ConsultView, error)
+	CompleteConsult(ctx context.Context, domain, number string) (ConsultView, error)
+	CancelConsult(ctx context.Context, domain, number string) (ConsultView, error)
+	GetConsult(ctx context.Context, domain, number string) (*ConsultView, error)
+	ReleaseDevice(ctx context.Context, domain, number string) (DeviceResult, error)
 }
 
 // UserLookup resolves an external originate user_id inside the active domain.
@@ -113,6 +123,7 @@ type UserLookup func(ctx context.Context, id uint64) (domain string, enabled, fo
 type ServiceOptions struct {
 	Domains    *DomainRouter
 	Connect    *ConnectManager
+	Consult    *ConsultManager
 	UserLookup UserLookup
 }
 
@@ -122,6 +133,7 @@ type Service struct {
 	logger     *slog.Logger
 	domains    *DomainRouter
 	connect    *ConnectManager
+	consult    *ConsultManager
 	userLookup UserLookup
 }
 
@@ -132,14 +144,16 @@ func NewService(calls *Manager, nodes *esl.NodeManager, logger *slog.Logger, opt
 	domains := NewDomainRouter(DefaultDomain, nil, nil)
 	connect := (*ConnectManager)(nil)
 	var userLookup UserLookup
+	var consult *ConsultManager
 	if len(opts) > 0 {
 		if opts[0].Domains != nil {
 			domains = opts[0].Domains
 		}
 		connect = opts[0].Connect
+		consult = opts[0].Consult
 		userLookup = opts[0].UserLookup
 	}
-	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains, connect: connect, userLookup: userLookup}
+	return &Service{calls: calls, nodes: nodes, logger: logger, domains: domains, connect: connect, consult: consult, userLookup: userLookup}
 }
 
 func (s *Service) defaultDomain() string {
@@ -362,6 +376,17 @@ func (s *Service) MuteLeg(ctx context.Context, key CallKey, legID string) error 
 func (s *Service) UnmuteLeg(ctx context.Context, key CallKey, legID string) error {
 	return s.withCallLeg(ctx, key, legID, func(node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
 		return s.setMutedOnLegLocked(ctx, node, call, leg, false)
+	})
+}
+
+// SendDTMFLeg sends DTMF digits from (or to) one leg of a call.
+func (s *Service) SendDTMFLeg(ctx context.Context, key CallKey, legID string, req DTMFRequest) error {
+	digits, durationMS, target, err := validateDTMFRequest(req)
+	if err != nil {
+		return err
+	}
+	return s.withCallLeg(ctx, key, legID, func(node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		return s.sendDTMFLocked(ctx, node, info, leg, digits, durationMS, target)
 	})
 }
 

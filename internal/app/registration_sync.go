@@ -73,6 +73,9 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 
 		now := time.Now()
 		info := telephony.Registration{
+			Source:       telephony.RegistrationSourceFS,
+			Scope:        nodeName,
+			Node:         nodeName,
 			Contact:      registration.Contact,
 			Profile:      registration.Profile,
 			Registrar:    nodeName,

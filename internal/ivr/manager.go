@@ -40,6 +40,18 @@ type QueueService interface {
 	Enqueue(ctx context.Context, req acd.Request) (acd.Handle, error)
 }
 
+// CalendarResolver evaluates a named domain calendar at a given instant.
+// found is false when the calendar does not exist.
+type CalendarResolver interface {
+	CalendarOpen(domain, name string, at time.Time) (open bool, found bool, err error)
+}
+
+// CallerListResolver checks membership in a named domain caller list. found
+// is false when the list does not exist.
+type CallerListResolver interface {
+	InCallerList(domain, name, number string) (member bool, found bool, err error)
+}
+
 type Option func(*Manager)
 
 func WithFlowProvider(provider FlowProvider) Option {
@@ -88,6 +100,20 @@ func WithQueueService(queue QueueService) Option {
 	}
 }
 
+// WithCalendarResolver wires the schedule node's calendar lookup.
+func WithCalendarResolver(resolver CalendarResolver) Option {
+	return func(m *Manager) {
+		m.calendars = resolver
+	}
+}
+
+// WithCallerListResolver wires the in_list expression function.
+func WithCallerListResolver(resolver CallerListResolver) Option {
+	return func(m *Manager) {
+		m.callerLists = resolver
+	}
+}
+
 // WithSession overrides the telephony capability port (tests use a fake).
 func WithSession(session Session) Option {
 	return func(m *Manager) {
@@ -127,6 +153,8 @@ type Manager struct {
 	flowSink       FlowSink
 	connect        ConnectService
 	queue          QueueService
+	calendars      CalendarResolver
+	callerLists    CallerListResolver
 	session        Session
 	defaultDomain  string
 

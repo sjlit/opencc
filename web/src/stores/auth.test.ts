@@ -79,6 +79,18 @@ describe('auth store', () => {
     expect(auth.landingPath()).toBe('/403')
   })
 
+  it('lands an agent on the workspace and still opens the realtime channel', async () => {
+    mocks.login.mockResolvedValue({
+      access_token: 'access',
+      user: { ...adminUser, permissions: ['workspace.view'] },
+    })
+    const auth = useAuthStore()
+    await auth.login('agent', 'secret')
+    expect(auth.landingPath()).toBe('/workspace')
+    expect(auth.canView('/monitor/realtime')).toBe(false)
+    expect(auth.canOperate).toBe(true)
+  })
+
   it('restores a session by refreshing and loading /auth/me', async () => {
     mocks.refreshAccessToken.mockResolvedValue('access')
     mocks.me.mockResolvedValue(adminUser)

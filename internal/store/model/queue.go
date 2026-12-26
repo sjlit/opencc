@@ -19,6 +19,7 @@ type Queue struct {
 	TTSVoice                  string        `gorm:"column:tts_voice;size:64;not null"`
 	AnnounceIntervalSeconds   int           `gorm:"column:announce_interval_seconds;not null"`
 	AnnounceTemplate          string        `gorm:"column:announce_template;size:255;not null"`
+	DispositionRequired       bool          `gorm:"column:disposition_required;not null;default:false"`
 	Enabled                   bool          `gorm:"column:enabled;not null"`
 	Revision                  uint64        `gorm:"column:revision;not null"`
 	CreatedAt                 time.Time     `gorm:"column:created_at;not null"`

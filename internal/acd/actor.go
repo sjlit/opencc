@@ -285,7 +285,7 @@ func (s *actorState) enqueue(msg message) reply {
 	now := time.Now()
 	s.nextWaitSeq++
 	w := &waiter{
-		id: msg.id, seq: s.nextWaitSeq, attemptID: uuid.NewString(), req: *req, phase: phaseQueued,
+		id: msg.id, seq: s.nextWaitSeq, priority: req.Priority, attemptID: uuid.NewString(), req: *req, phase: phaseQueued,
 		enqueuedAt: now, deadline: now.Add(maxWait),
 		maxWait: maxWait, serviceLevel: def.ServiceLevelTarget,
 		moh: queueMediaSound(def.MOH), ttsEngine: def.TTSEngine, ttsVoice: def.TTSVoice,
@@ -312,12 +312,20 @@ func (s *actorState) enqueue(msg message) reply {
 	return reply{}
 }
 
-// insertOrdered puts w into the waiting list according to its arrival
-// sequence. Retries keep the original sequence, so they cannot jump ahead of
-// callers that have already waited longer.
+// insertOrdered puts w into the waiting list by priority first and arrival
+// sequence second. Priority callers (for example a call released back to the
+// queue) go before normal callers; within the same priority, retries keep the
+// original sequence so they cannot jump ahead of callers that waited longer.
 func (s *actorState) insertOrdered(w *waiter, qs *queueState) {
 	for e := qs.waiters.Front(); e != nil; e = e.Next() {
 		other := e.Value.(*waiter)
+		if other.priority != w.priority {
+			if w.priority {
+				w.element = qs.waiters.InsertBefore(w, e)
+				return
+			}
+			continue
+		}
 		if other.seq > w.seq {
 			w.element = qs.waiters.InsertBefore(w, e)
 			return

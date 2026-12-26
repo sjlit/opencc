@@ -253,6 +253,77 @@ func (s *Service) runDeviceCommand(
 	return resolved, nil
 }
 
+// DTMFRequest sends DTMF digits across a call.
+type DTMFRequest struct {
+	Digits string
+	// Tone length in milliseconds; FreeSWITCH chooses it when 0.
+	DurationMS int
+	// Target names who hears the digits: the peer of the leg (the default) or
+	// the leg itself.
+	Target string
+}
+
+const (
+	DTMFTargetPeer = "peer"
+	DTMFTargetSelf = "self"
+
+	maxDTMFDurationMS = 5000
+)
+
+func validateDTMFRequest(req DTMFRequest) (digits string, durationMS int, target string, err error) {
+	digits = strings.ToUpper(strings.TrimSpace(req.Digits))
+	if !DTMFDigitsPattern.MatchString(digits) {
+		return "", 0, "", fmt.Errorf("%w: digits must be 1-32 of 0-9 A-D * #", ErrInvalidArgument)
+	}
+	target = strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = DTMFTargetPeer
+	}
+	if target != DTMFTargetPeer && target != DTMFTargetSelf {
+		return "", 0, "", fmt.Errorf("%w: target must be peer or self", ErrInvalidArgument)
+	}
+	if req.DurationMS < 0 || req.DurationMS > maxDTMFDurationMS {
+		return "", 0, "", fmt.Errorf("%w: duration_ms must be 0-%d", ErrInvalidArgument, maxDTMFDurationMS)
+	}
+	return digits, req.DurationMS, target, nil
+}
+
+// sendDTMFLocked sends digits from one side of the call so that the other side
+// hears them: uuid_send_dtmf makes a leg transmit. "The leg's peer hears
+// them" transmits from the leg, "the leg itself hears them" from its bridge
+// peer, which needs the call to be bridged.
+func (s *Service) sendDTMFLocked(
+	ctx context.Context, node *esl.Client, info CallInfo, leg LegInfo,
+	digits string, durationMS int, target string,
+) error {
+	var sender LegInfo
+	if target == DTMFTargetSelf {
+		peer, ok := info.BridgePeer(leg.LegID)
+		if !ok || peer.State == string(LegEnded) {
+			return ErrCallNotBridged
+		}
+		sender = *peer
+	} else {
+		if leg.State == string(LegEnded) {
+			return ErrLegNotActive
+		}
+		sender = leg
+	}
+	argument := digits
+	if durationMS > 0 {
+		argument = fmt.Sprintf("%s@%d", digits, durationMS)
+	}
+	if _, err := node.API(ctx, "uuid_send_dtmf "+sender.LegID+" "+argument); err != nil {
+		return fmt.Errorf("send dtmf: %w", err)
+	}
+	// Digits may carry a PIN, so only their count is logged.
+	s.logger.Info("dtmf sent",
+		"call_id", info.CallID, "node", node.Name(), "leg_id", sender.LegID,
+		"target", target, "digits", len(digits), "duration_ms", durationMS,
+	)
+	return nil
+}
+
 func (s *Service) setHeldOnLegLocked(ctx context.Context, node *esl.Client, call *Call, leg LegInfo, held bool) error {
 	if leg.State == string(LegEnded) {
 		return ErrLegNotActive

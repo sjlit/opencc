@@ -28,14 +28,17 @@ const (
 
 // ManagerOptions configures the runtime Manager.
 type ManagerOptions struct {
-	PrimaryHangupGrace time.Duration
-	MaxCallDuration    time.Duration
-	DefaultDomain      string
-	Sink               CallSink
-	EventSink          CallEventSink
-	ForceHangup        func(CallInfo)
-	OnNodeFault        func(node, reason string)
-	OnStateChanged     func()
+	PrimaryHangupGrace    time.Duration
+	MaxCallDuration       time.Duration
+	DefaultDomain         string
+	Sink                  CallSink
+	EventSink             CallEventSink
+	ForceHangup           func(CallInfo)
+	OnNodeFault           func(node, reason string)
+	OnStateChanged        func()
+	RegistrationStore     registry.RegistrationStore
+	RegistrationEdge      bool
+	RegistrationAuthority registry.RegistrationSource
 }
 
 // Manager is the single owner of call/leg, device binding/reservation and
@@ -63,6 +66,7 @@ type Manager struct {
 	callLegs    map[CallKey]map[LegKey]struct{}
 	closedCalls map[CallKey]time.Time
 	nodeReady   map[string]bool
+	nodeUnowned map[string]bool
 	closed      bool
 
 	closeOnce sync.Once
@@ -101,6 +105,12 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		ctx = context.Background()
 	}
 	mgrCtx, cancel := context.WithCancel(ctx)
+	devices := registry.NewDeviceRegistry(
+		registry.WithRegistrationStore(cfg.RegistrationStore),
+		registry.WithDeviceRegistryLogger(logger),
+	)
+	devices.SetEdgeMode(cfg.RegistrationEdge)
+	devices.SetRegistrationAuthority(cfg.RegistrationAuthority)
 	m := &Manager{
 		ctx:                mgrCtx,
 		cancel:             cancel,
@@ -111,12 +121,13 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		sink:               cfg.Sink,
 		forceHangup:        cfg.ForceHangup,
 		nodeFault:          cfg.OnNodeFault,
-		devices:            registry.NewDeviceRegistry(),
+		devices:            devices,
 		calls:              make(map[CallKey]*callState),
 		legToCall:          make(map[LegKey]CallKey),
 		callLegs:           make(map[CallKey]map[LegKey]struct{}),
 		closedCalls:        make(map[CallKey]time.Time),
 		nodeReady:          make(map[string]bool),
+		nodeUnowned:        make(map[string]bool),
 	}
 	if cfg.EventSink != nil {
 		m.eventSinks = append(m.eventSinks, cfg.EventSink)
@@ -238,7 +249,7 @@ func (m *Manager) HandleEvent(event *esl.Event) {
 func (m *Manager) applyEvent(event *esl.Event) func() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || !m.nodeReadyLocked(event.Node) {
+	if m.closed || m.nodeUnowned[event.Node] || !m.nodeReadyLocked(event.Node) {
 		return nil
 	}
 	if kind, ok := registrationEventKind(event); ok {
@@ -503,13 +514,18 @@ func (m *Manager) DeviceSnapshot(domain, number string) DeviceInfo {
 		return info
 	}
 	state := string(DeviceTalking)
+	held := false
 	switch leg.State {
 	case string(LegNew), string(LegRinging):
 		state = string(DeviceRinging)
 	case string(LegAnswered), string(LegBridged):
-		if leg.Held {
-			state = string(DeviceHeld)
-		} else if peer, ok := snap.BridgePeer(leg.LegID); ok && peer.State != string(LegEnded) && peer.Held {
+		held = leg.Held
+		if !held {
+			if peer, ok := snap.BridgePeer(leg.LegID); ok && peer.State != string(LegEnded) && peer.Held {
+				held = true
+			}
+		}
+		if held {
 			state = string(DeviceHeld)
 		}
 	case string(LegEnded):
@@ -530,6 +546,8 @@ func (m *Manager) DeviceSnapshot(domain, number string) DeviceInfo {
 		LegID:     leg.LegID,
 		LegRole:   leg.LegRole,
 		StartedAt: leg.StartedAt,
+		Held:      held,
+		Muted:     leg.Muted,
 	}
 	return info
 }
@@ -769,20 +787,25 @@ func (m *Manager) handleRegistrationEventLocked(event *esl.Event, kind string) {
 		return
 	}
 	if kind == "unregister" || kind == "expire" {
-		m.devices.ClearRegistration(domain, deviceNumber)
+		_, _ = m.devices.ClearRegistrationFromSource(context.Background(), domain, deviceNumber,
+			registry.RegistrationSourceFS, event.Node, registry.RegistrationEventIdentity{})
 		m.logger.Info("device unregistered", "node", event.Node, "domain", domain,
 			"device_number", logger.MaskNumber(deviceNumber), "event", kind)
 		return
 	}
 	expires, hasExpires := registrationExpires(event)
 	if hasExpires && expires <= 0 {
-		m.devices.ClearRegistration(domain, deviceNumber)
+		_, _ = m.devices.ClearRegistrationFromSource(context.Background(), domain, deviceNumber,
+			registry.RegistrationSourceFS, event.Node, registry.RegistrationEventIdentity{})
 		m.logger.Info("device unregistered", "node", event.Node, "domain", domain,
 			"device_number", logger.MaskNumber(deviceNumber), "event", "expires=0")
 		return
 	}
 	registeredAt := event.Timestamp()
 	reg := Registration{
+		Source:       registry.RegistrationSourceFS,
+		Scope:        event.Node,
+		Node:         event.Node,
 		Contact:      strings.TrimSpace(event.Get("contact")),
 		UserAgent:    strings.TrimSpace(event.Getter("user-agent", "user_agent")),
 		Profile:      strings.TrimSpace(event.Getter("profile-name", "profile_name")),
@@ -952,6 +975,31 @@ func (m *Manager) SetNodeReady(node string, ready bool) {
 	m.mu.Lock()
 	m.nodeReady[node] = ready
 	m.mu.Unlock()
+}
+
+// SetNodeOwned marks whether this instance currently owns the node lease.
+// Unowned nodes never ingest ESL events or process node recovery.
+func (m *Manager) SetNodeOwned(node string, owned bool) {
+	if m == nil || node == "" {
+		return
+	}
+	m.mu.Lock()
+	if owned {
+		delete(m.nodeUnowned, node)
+	} else {
+		m.nodeUnowned[node] = true
+		m.nodeReady[node] = false
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) NodeOwned(node string) bool {
+	if m == nil || node == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.nodeUnowned[node]
 }
 
 func (m *Manager) NodeReady(node string) bool {

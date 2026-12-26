@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import { issueEventTicket } from '@/apis/events'
 import type { AgentState, CallInfo, MonitorState, QueueWaitingCall } from '@/apis/types'
 import { EventSocketClient, buildEventWsUrl } from '@/realtime/client'
+import { SELF_AGENT_CHANNEL_ID } from '@/realtime/channels'
 import {
   appendCallEvent,
   applyDelta,
@@ -43,6 +44,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// Agent-state frames of the workspace's self-scoped subscription are routed to
+// their own collection so they never replace the domain-wide agent list.
+function isSelfAgentFrame(frame: { id: string; type: string }): boolean {
+  return frame.id === SELF_AGENT_CHANNEL_ID && frame.type === 'device.state.changed'
+}
+
 export const useRealtimeStore = defineStore('realtime', () => {
   const status = ref<ConnectionStatus>('idle')
   const lastMessageAt = ref('')
@@ -50,6 +57,10 @@ export const useRealtimeStore = defineStore('realtime', () => {
   const errorSeq = ref(0)
 
   const agentState = ref<StateCollection<AgentState>>(emptyCollection())
+  // The agent workspace subscribes to its own state with a self-scoped filter.
+  // That snapshot only contains one agent, so it gets its own collection: it
+  // must never replace the domain-wide one the supervisor pages render from.
+  const selfAgentState = ref<StateCollection<AgentState>>(emptyCollection())
   const waitingState = ref<StateCollection<QueueWaitingCall>>(emptyCollection())
   const callState = ref<StateCollection<CallInfo>>(emptyCollection())
   const monitorState = ref<StateCollection<MonitorState>>(emptyCollection())
@@ -78,6 +89,11 @@ export const useRealtimeStore = defineStore('realtime', () => {
     }),
   )
   const agentsInitialized = computed(() => agentState.value.initialized)
+  const selfAgent = computed(() => {
+    const items = Object.values(selfAgentState.value.items)
+    return items.length > 0 ? items[0] : null
+  })
+  const selfAgentInitialized = computed(() => selfAgentState.value.initialized)
   const waitingInitialized = computed(() => waitingState.value.initialized)
   const callsInitialized = computed(() => callState.value.initialized)
   const monitorsInitialized = computed(() => monitorState.value.initialized)
@@ -154,6 +170,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
 
   function resetCollections(): void {
     agentState.value = emptyCollection()
+    selfAgentState.value = emptyCollection()
     waitingState.value = emptyCollection()
     callState.value = emptyCollection()
     monitorState.value = emptyCollection()
@@ -184,7 +201,9 @@ export const useRealtimeStore = defineStore('realtime', () => {
         return
       case 'snapshot': {
         if (!subscriptions.has(frame.id)) return
-        if (frame.type === 'device.state.changed') {
+        if (isSelfAgentFrame(frame)) {
+          selfAgentState.value = snapshotCollection<AgentState>(frame, agentKey)
+        } else if (frame.type === 'device.state.changed') {
           agentState.value = snapshotCollection<AgentState>(frame, agentKey)
         } else if (frame.type === 'queue.waiting.changed') {
           waitingState.value = snapshotCollection<QueueWaitingCall>(frame, waitingKey)
@@ -198,7 +217,9 @@ export const useRealtimeStore = defineStore('realtime', () => {
       }
       case 'delta': {
         if (!subscriptions.has(frame.id)) return
-        if (frame.type === 'device.state.changed') {
+        if (isSelfAgentFrame(frame)) {
+          selfAgentState.value = applyDelta<AgentState>(selfAgentState.value, frame, agentKey)
+        } else if (frame.type === 'device.state.changed') {
           agentState.value = applyDelta<AgentState>(agentState.value, frame, agentKey)
         } else if (frame.type === 'queue.waiting.changed') {
           waitingState.value = applyDelta<QueueWaitingCall>(waitingState.value, frame, waitingKey)
@@ -285,6 +306,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
     errorSeq,
     agentList,
     agentsInitialized,
+    selfAgent,
+    selfAgentInitialized,
     waitingList,
     waitingInitialized,
     callList,

@@ -2,6 +2,7 @@ package registry
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,10 @@ type DeviceCall struct {
 	LegID     string    `json:"leg_id"`
 	LegRole   string    `json:"leg_role,omitempty"`
 	StartedAt time.Time `json:"started_at"`
+	// Held is true when either side of the bridge is on hold; Muted when the
+	// device's own leg is muted.
+	Held  bool `json:"held,omitempty"`
+	Muted bool `json:"muted,omitempty"`
 }
 
 // DeviceUser is the user currently logged into a device for ACD.
@@ -88,21 +93,28 @@ type DeviceUser struct {
 	ACDState AcdState `json:"acd_state"`
 }
 
-// Registration is the last SIP registration state reported by FreeSWITCH for
-// one device. It is runtime state: it is not persisted and is rebuilt from
-// sofia::register / sofia::unregister events after a restart.
+// Registration is the last SIP registration state for one device. Source and
+// Scope identify the authority that owns the registration: a FreeSWITCH node
+// for direct FS registrations, or a SIP edge (for example Kamailio) when
+// devices register in front of the FS cluster.
 type Registration struct {
-	Registered   bool       `json:"registered"`
-	Contact      string     `json:"contact,omitempty"`
-	UserAgent    string     `json:"user_agent,omitempty"`
-	Profile      string     `json:"profile,omitempty"`
-	Registrar    string     `json:"registrar,omitempty"`
-	NetworkIP    string     `json:"network_ip,omitempty"`
-	NetworkPort  int        `json:"network_port,omitempty"`
-	RegisteredAt *time.Time `json:"registered_at,omitempty"`
-	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
-
-	lastSeen time.Time
+	Registered   bool               `json:"registered"`
+	Source       RegistrationSource `json:"source,omitempty"`
+	Scope        string             `json:"scope,omitempty"`
+	Node         string             `json:"node,omitempty"`
+	Contact      string             `json:"contact,omitempty"`
+	UserAgent    string             `json:"user_agent,omitempty"`
+	Profile      string             `json:"profile,omitempty"`
+	Registrar    string             `json:"registrar,omitempty"`
+	NetworkIP    string             `json:"network_ip,omitempty"`
+	NetworkPort  int                `json:"network_port,omitempty"`
+	RegisteredAt *time.Time         `json:"registered_at,omitempty"`
+	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
+	// ContactID, SIPCallID and CSeq are optional SIP identity fields used to
+	// reject stale or reordered edge registration events.
+	ContactID string `json:"contact_id,omitempty"`
+	SIPCallID string `json:"sip_call_id,omitempty"`
+	CSeq      int    `json:"sip_cseq,omitempty"`
 }
 
 // DeviceInfo is the public device state. A device has at most one active call.
@@ -165,34 +177,60 @@ func (b DeviceBinding) ActiveLeg(info types.CallInfo) (types.LegInfo, bool) {
 // device -> active call map, reservations, SIP registration, the device
 // currently used by each ACD user, and the user's ACD availability.
 type DeviceRegistry struct {
-	mutex         sync.RWMutex
-	byDevice      map[DeviceKey]DeviceBinding
-	byLeg         map[LegKey]DeviceKey
-	users         map[UserKey]*userRuntime
-	registrations map[DeviceKey]Registration
+	mutex    sync.RWMutex
+	byDevice map[DeviceKey]DeviceBinding
+	byLeg    map[LegKey]DeviceKey
+	users    map[UserKey]*userRuntime
 	// deviceSessions and userSessions are kept in sync: a user is logged into
 	// at most one device and a device hosts at most one user.
 	deviceSessions map[DeviceKey]UserKey
 	userSessions   map[UserKey]DeviceKey
-	// registrationCleared keeps short-lived tombstones so a reconnect
-	// reconciliation query that started before an unregister cannot resurrect
-	// the registration with stale query data.
-	registrationCleared map[DeviceKey]time.Time
-	requireRegistration bool
+
+	registrations         RegistrationStore
+	registrationAuthority RegistrationSource
+	edgeMode              bool
+	requireRegistration   bool
+	logger                *slog.Logger
 }
 
 const registrationTombstoneTTL = 10 * time.Minute
 
-func NewDeviceRegistry() *DeviceRegistry {
-	return &DeviceRegistry{
-		byDevice:            make(map[DeviceKey]DeviceBinding),
-		byLeg:               make(map[LegKey]DeviceKey),
-		users:               make(map[UserKey]*userRuntime),
-		registrations:       make(map[DeviceKey]Registration),
-		deviceSessions:      make(map[DeviceKey]UserKey),
-		userSessions:        make(map[UserKey]DeviceKey),
-		registrationCleared: make(map[DeviceKey]time.Time),
+// DeviceRegistryOption customizes a DeviceRegistry.
+type DeviceRegistryOption func(*DeviceRegistry)
+
+// WithRegistrationStore injects the registration backend. The default is an
+// in-process MemoryRegistrationStore.
+func WithRegistrationStore(store RegistrationStore) DeviceRegistryOption {
+	return func(r *DeviceRegistry) {
+		if store != nil {
+			r.registrations = store
+		}
 	}
+}
+
+// WithDeviceRegistryLogger sets the logger used for registration store
+// failures on legacy no-error methods.
+func WithDeviceRegistryLogger(logger *slog.Logger) DeviceRegistryOption {
+	return func(r *DeviceRegistry) {
+		r.logger = logger
+	}
+}
+
+func NewDeviceRegistry(opts ...DeviceRegistryOption) *DeviceRegistry {
+	r := &DeviceRegistry{
+		byDevice:       make(map[DeviceKey]DeviceBinding),
+		byLeg:          make(map[LegKey]DeviceKey),
+		users:          make(map[UserKey]*userRuntime),
+		registrations:  NewMemoryRegistrationStore(),
+		deviceSessions: make(map[DeviceKey]UserKey),
+		userSessions:   make(map[UserKey]DeviceKey),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(r)
+		}
+	}
+	return r
 }
 
 // SetRequireRegistration makes ACD availability depend on a live SIP
@@ -329,143 +367,6 @@ func cloneBinding(binding DeviceBinding) DeviceBinding {
 	}
 	binding.LegIDs = legs
 	return binding
-}
-
-// SetRegistration records the latest SIP registration for a device.
-func (r *DeviceRegistry) SetRegistration(domain, number string, reg Registration) {
-	key := NewDeviceKey(domain, number)
-	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
-		return
-	}
-	now := time.Now()
-	reg.Registered = true
-	if reg.RegisteredAt == nil {
-		reg.RegisteredAt = &now
-	}
-	reg.lastSeen = now
-	r.mutex.Lock()
-	delete(r.registrationCleared, key)
-	r.registrations[key] = reg
-	r.mutex.Unlock()
-}
-
-// SetRegistrationFromSync applies one registration read from
-// `show registrations as json`.
-func (r *DeviceRegistry) SetRegistrationFromSync(domain, number string, reg Registration, queryStarted time.Time) bool {
-	key := NewDeviceKey(domain, number)
-	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
-		return false
-	}
-	now := time.Now()
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	if clearedAt, ok := r.registrationCleared[key]; ok {
-		if clearedAt.After(queryStarted) {
-			return false
-		}
-		delete(r.registrationCleared, key)
-	}
-	if existing, ok := r.registrations[key]; ok && existing.lastSeen.After(queryStarted) {
-		return false
-	}
-	reg.Registered = true
-	if reg.RegisteredAt == nil {
-		reg.RegisteredAt = &now
-	}
-	reg.lastSeen = now
-	r.registrations[key] = reg
-	return true
-}
-
-// ReconcileNodeRegistrations removes registrations for registrar that are
-// absent from seen.
-func (r *DeviceRegistry) ReconcileNodeRegistrations(registrar string, seen map[DeviceKey]struct{}, startedAt time.Time) int {
-	registrar = strings.TrimSpace(registrar)
-	if registrar == "" {
-		return 0
-	}
-	now := time.Now()
-	removed := 0
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	for key, reg := range r.registrations {
-		if reg.Registrar != registrar {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		if !reg.lastSeen.IsZero() && reg.lastSeen.After(startedAt) {
-			continue
-		}
-		if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
-			delete(r.registrations, key)
-			removed++
-			continue
-		}
-		delete(r.registrations, key)
-		removed++
-	}
-	return removed
-}
-
-func (r *DeviceRegistry) ClearRegistration(domain, number string) {
-	key := NewDeviceKey(domain, number)
-	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
-		return
-	}
-	now := time.Now()
-	r.mutex.Lock()
-	delete(r.registrations, key)
-	if r.registrationCleared == nil {
-		r.registrationCleared = make(map[DeviceKey]time.Time)
-	}
-	r.registrationCleared[key] = now
-	r.pruneRegistrationClearedLocked(now)
-	r.mutex.Unlock()
-}
-
-func (r *DeviceRegistry) SweepExpiredRegistrations(now time.Time) int {
-	if r == nil {
-		return 0
-	}
-	removed := 0
-	r.mutex.Lock()
-	for key, reg := range r.registrations {
-		if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
-			delete(r.registrations, key)
-			removed++
-		}
-	}
-	r.mutex.Unlock()
-	return removed
-}
-
-func (r *DeviceRegistry) pruneRegistrationClearedLocked(now time.Time) {
-	for key, clearedAt := range r.registrationCleared {
-		if now.Sub(clearedAt) > registrationTombstoneTTL {
-			delete(r.registrationCleared, key)
-		}
-	}
-}
-
-func (r *DeviceRegistry) Registration(domain, number string) (Registration, bool) {
-	key := NewDeviceKey(domain, number)
-	if !domainPattern.MatchString(key.Domain) || !deviceNumberPattern.MatchString(key.Number) {
-		return Registration{}, false
-	}
-	now := time.Now()
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	reg, ok := r.registrations[key]
-	if !ok {
-		return Registration{}, false
-	}
-	if reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt) {
-		delete(r.registrations, key)
-		return Registration{}, false
-	}
-	return reg, true
 }
 
 func (r *DeviceRegistry) Busy(domain, number string) bool {
@@ -669,50 +570,6 @@ func (r *DeviceRegistry) ReleaseNode(node string) {
 			r.finishAssignmentLocked(userKey, agent, now, agent.assignment.CallKey, false)
 		}
 	}
-}
-
-// ClearNodeRegistrations drops registrations reported by node while the node
-// is recovering. A fresh registration sync after cleanup repopulates only the
-// devices that are still registered. The tombstones prevent an in-flight
-// stale sync query from resurrecting them.
-func (r *DeviceRegistry) ClearNodeRegistrations(node string) {
-	if r == nil || strings.TrimSpace(node) == "" {
-		return
-	}
-	now := time.Now()
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	for key, reg := range r.registrations {
-		if reg.Registrar != node {
-			continue
-		}
-		delete(r.registrations, key)
-		if r.registrationCleared == nil {
-			r.registrationCleared = make(map[DeviceKey]time.Time)
-		}
-		r.registrationCleared[key] = now
-	}
-	r.pruneRegistrationClearedLocked(now)
-}
-
-// ClearAllRegistrations drops every registration and records tombstones so an
-// in-flight stale sync query cannot resurrect them. It is used during
-// single-node recovery where the node is the only registrar.
-func (r *DeviceRegistry) ClearAllRegistrations() {
-	if r == nil {
-		return
-	}
-	now := time.Now()
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	if r.registrationCleared == nil {
-		r.registrationCleared = make(map[DeviceKey]time.Time)
-	}
-	for key := range r.registrations {
-		delete(r.registrations, key)
-		r.registrationCleared[key] = now
-	}
-	r.pruneRegistrationClearedLocked(now)
 }
 
 func (r *DeviceRegistry) finishAssignmentForDeviceLocked(deviceKey DeviceKey, now time.Time, key CallKey, legReleased bool) {

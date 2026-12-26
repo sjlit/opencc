@@ -122,6 +122,7 @@ type fakeCallService struct {
 	err          error
 	originateReq telephony.OriginateRequest
 	transferReq  telephony.TransferRequest
+	dtmfReq      telephony.DTMFRequest
 	actions      []string
 }
 
@@ -160,6 +161,13 @@ func (f *fakeCallService) Transfer(_ context.Context, key telephony.CallKey, req
 func (f *fakeCallService) HoldLeg(_ context.Context, key telephony.CallKey, legID string) error {
 	f.key = key
 	f.actions = append(f.actions, "hold:"+legID)
+	return f.err
+}
+
+func (f *fakeCallService) SendDTMFLeg(_ context.Context, key telephony.CallKey, legID string, req telephony.DTMFRequest) error {
+	f.key = key
+	f.dtmfReq = req
+	f.actions = append(f.actions, "dtmf:"+legID)
 	return f.err
 }
 

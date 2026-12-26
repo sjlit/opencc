@@ -43,8 +43,11 @@ type QueueDefinition struct {
 	TTSVoice           string        `json:"tts_voice"`
 	AnnounceTemplate   string        `json:"announce_template"`
 	AnnounceInterval   time.Duration `json:"-"`
-	Enabled            bool          `json:"enabled"`
-	Members            []QueueMember `json:"members"`
+	// DispositionRequired makes the agent pick a disposition code before the
+	// wrap-up of a call from this queue can be finished.
+	DispositionRequired bool          `json:"disposition_required"`
+	Enabled             bool          `json:"enabled"`
+	Members             []QueueMember `json:"members"`
 }
 
 // WaitingChangeSink receives a non-blocking notification whenever the set of
@@ -57,8 +60,11 @@ type WaitingChangeSink interface {
 type Strategy string
 
 const (
-	StrategyLongestIdle Strategy = "longest_idle_agent"
-	StrategyRoundRobin  Strategy = "round_robin"
+	StrategyLongestIdle   Strategy = "longest_idle_agent"
+	StrategyRoundRobin    Strategy = "round_robin"
+	StrategyFewestCalls   Strategy = "fewest_calls"
+	StrategyLeastTalkTime Strategy = "least_talk_time"
+	StrategyRandom        Strategy = "random"
 )
 
 // QueueAgentCounts summarizes the live state of the enabled members of one
@@ -151,6 +157,10 @@ type Request struct {
 	Caller    string
 	Callee    string
 	Direction string
+	// Priority callers jump ahead of normal callers within a queue and when
+	// the ACD arbitrates between queues. It is used when a released call
+	// returns to the queue.
+	Priority bool
 	// Vars are exported flow variables passed to the offered agent leg.
 	Vars map[string]string
 	// OnDone is invoked exactly once. In the actor design it runs on the ACD
@@ -189,6 +199,10 @@ type AssignedCall struct {
 	Direction      string
 	OfferedAt      time.Time
 	Attempt        uint64
+	// EnqueuedAt is when this caller joined the queue; WaitSeconds is how long
+	// they had waited when the offer started.
+	EnqueuedAt  time.Time
+	WaitSeconds int64
 }
 
 // EndedCall reports that an offered agent did not bridge this call (no

@@ -49,7 +49,8 @@ func TestEdgeRegistrationPush(t *testing.T) {
 		t.Fatalf("register status = %d: %s", rec.Code, rec.Body.String())
 	}
 	reg, ok := mgr.Devices().Registration("example.com", "1001")
-	if !ok || !reg.Registered || reg.Registrar != "kamailio-1" || reg.NetworkPort != 5060 {
+	if !ok || !reg.Registered || reg.Registrar != "kamailio-1" || reg.NetworkPort != 5060 ||
+		reg.Source != telephony.RegistrationSourceEdge || reg.Scope != "kamailio-1" || reg.Node != "" {
 		t.Fatalf("unexpected registration: %+v ok=%v", reg, ok)
 	}
 
@@ -75,7 +76,7 @@ func TestEdgeRegistrationPushCIDR(t *testing.T) {
 	cfg.Telephony.Edge.AllowedCIDRs = []string{"10.0.0.0/8"}
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr})
 
-	body := `{"event":"register","domain":"example.com","device_number":"1001","expires_in_seconds":60}`
+	body := `{"event":"register","domain":"example.com","device_number":"1001","expires_in_seconds":60,"registrar":"kamailio-1"}`
 	req := httptest.NewRequest(http.MethodPost, "/internal/sip/registrations", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -108,5 +109,46 @@ func TestEdgeRegistrationRejectsInvalidPayload(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid payload status = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEdgeRegistrationOutOfOrderPush(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := telephony.NewManager(context.Background(), logger)
+	defer mgr.Close()
+
+	cfg := config.Default()
+	cfg.Telephony.Edge.Gateway = "edge"
+	cfg.Telephony.Edge.PushToken = "edge-secret"
+	mgr.Devices().SetEdgeMode(true)
+	mgr.Devices().SetRegistrationAuthority(telephony.RegistrationSourceEdge)
+	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr})
+
+	push := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/internal/sip/registrations", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer edge-secret")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	push(`{"event":"register","domain":"example.com","device_number":"1001","contact":"sip:new@203.0.113.10:5060","registrar":"kamailio-1","expires_in_seconds":120,"sip_call_id":"call-a","sip_cseq":2}`)
+	push(`{"event":"register","domain":"example.com","device_number":"1001","contact":"sip:old@203.0.113.11:5060","registrar":"kamailio-1","expires_in_seconds":120,"sip_call_id":"call-a","sip_cseq":1}`)
+	reg, ok := mgr.Devices().Registration("example.com", "1001")
+	if !ok || reg.Contact != "sip:new@203.0.113.10:5060" || reg.CSeq != 2 {
+		t.Fatalf("stale register overwrote live state: %+v ok=%v", reg, ok)
+	}
+
+	// An unregister for an older dialog must not clear the newer binding.
+	push(`{"event":"unregister","domain":"example.com","device_number":"1001","registrar":"kamailio-1","sip_call_id":"call-old","sip_cseq":9}`)
+	if _, ok := mgr.Devices().Registration("example.com", "1001"); !ok {
+		t.Fatal("stale unregister removed the current binding")
+	}
+	push(`{"event":"unregister","domain":"example.com","device_number":"1001","registrar":"kamailio-1","sip_call_id":"call-a","sip_cseq":3}`)
+	if _, ok := mgr.Devices().Registration("example.com", "1001"); ok {
+		t.Fatal("newer unregister should remove the binding")
 	}
 }

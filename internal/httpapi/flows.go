@@ -196,6 +196,69 @@ func queueRefs(def *ivr.FlowDef) []queueRef {
 	return refs
 }
 
+type calendarRef struct {
+	nodeID string
+	name   string
+}
+
+// calendarRefs lists schedule nodes whose calendar name is static and can be
+// checked against the store. Templates and malformed names are left to Compile.
+func calendarRefs(def *ivr.FlowDef) []calendarRef {
+	var refs []calendarRef
+	for _, node := range def.Nodes {
+		if node.Runnable != "schedule" || len(node.Arguments) == 0 {
+			continue
+		}
+		var args struct {
+			Calendar string `json:"calendar"`
+		}
+		if json.Unmarshal(node.Arguments, &args) != nil {
+			continue
+		}
+		name := strings.TrimSpace(args.Calendar)
+		if name == "" || strings.Contains(name, "${") || !acd.ValidQueueName(name) {
+			continue
+		}
+		refs = append(refs, calendarRef{nodeID: node.ID, name: name})
+	}
+	return refs
+}
+
+type callerListRef struct {
+	nodeID string
+	name   string
+}
+
+// callerListRefs lists static in_list("name") references in expression nodes.
+func callerListRefs(def *ivr.FlowDef) []callerListRef {
+	var refs []callerListRef
+	seen := map[string]bool{}
+	for _, node := range def.Nodes {
+		if node.Runnable != "expression" || len(node.Arguments) == 0 {
+			continue
+		}
+		var args struct {
+			Expression string `json:"expression"`
+		}
+		if json.Unmarshal(node.Arguments, &args) != nil || args.Expression == "" {
+			continue
+		}
+		for _, name := range ivr.ExpressionListRefs(args.Expression) {
+			name = strings.TrimSpace(name)
+			if name == "" || !acd.ValidQueueName(name) {
+				continue
+			}
+			key := node.ID + "\x00" + name
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			refs = append(refs, callerListRef{nodeID: node.ID, name: name})
+		}
+	}
+	return refs
+}
+
 type subflowRef struct {
 	nodeID  string
 	flowID  string
@@ -242,6 +305,38 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 						Field:   "queue_name",
 						Code:    "QUEUE_NOT_FOUND",
 						Message: fmt.Sprintf("queue %q not found", ref.name),
+					})
+					continue
+				}
+				return lint, err
+			}
+		}
+	}
+	if s.calendars != nil {
+		for _, ref := range calendarRefs(def) {
+			if _, err := s.calendars.GetCalendar(ctx, domain, ref.name); err != nil {
+				if errors.Is(err, store.ErrCalendarNotFound) {
+					lint.Errors = append(lint.Errors, ivr.Issue{
+						NodeID:  ref.nodeID,
+						Field:   "calendar",
+						Code:    "CALENDAR_NOT_FOUND",
+						Message: fmt.Sprintf("calendar %q not found", ref.name),
+					})
+					continue
+				}
+				return lint, err
+			}
+		}
+	}
+	if s.callerLists != nil {
+		for _, ref := range callerListRefs(def) {
+			if _, err := s.callerLists.GetCallerList(ctx, domain, ref.name); err != nil {
+				if errors.Is(err, store.ErrCallerListNotFound) {
+					lint.Errors = append(lint.Errors, ivr.Issue{
+						NodeID:  ref.nodeID,
+						Field:   "expression",
+						Code:    "CALLER_LIST_NOT_FOUND",
+						Message: fmt.Sprintf("caller list %q not found", ref.name),
 					})
 					continue
 				}

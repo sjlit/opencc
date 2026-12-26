@@ -499,15 +499,20 @@ func canReachFallback(node *NodeDef, decoded compiledArgs) bool {
 		if outcome.Value == ResultSuccess && (kind.EndsRun() || kind.TakesInput()) {
 			continue
 		}
-		if kind.EndsRun() && outcome.Value != ResultSuccess {
-			if gated, ok := decoded.args.(interface{ RequiresEdge(string) bool }); ok &&
-				!gated.RequiresEdge(outcome.Value) {
-				continue
-			}
+		if outcomeOptional(decoded.args, outcome.Value) {
+			continue
 		}
 		return true
 	}
 	return false
+}
+
+// outcomeOptional reports an outcome that only some configurations can produce
+// (queue @digit with DTMF exit, wait_bridge_end @released). The flow may leave
+// it without a transition or a fallback.
+func outcomeOptional(args Args, result string) bool {
+	gated, ok := args.(interface{ RequiresEdge(string) bool })
+	return ok && !gated.RequiresEdge(result)
 }
 
 type definiteEdge struct {
@@ -765,16 +770,14 @@ func (c *compiler) nodeTransitions(node *NodeDef, decoded compiledArgs) {
 		}
 		// A terminal kind's successful result may end the run with no
 		// outgoing edge: the call is handed off or the flow finished.
-		// Other non-failure outcomes (queue @digit when DTMF is enabled)
-		// still need an edge or the flow fallback.
-		if kind.EndsRun() && !outcome.Failure {
-			if outcome.Value == ResultSuccess {
-				continue
-			}
-			if gated, ok := decoded.args.(interface{ RequiresEdge(string) bool }); ok &&
-				!gated.RequiresEdge(outcome.Value) {
-				continue
-			}
+		if kind.EndsRun() && outcome.Value == ResultSuccess {
+			continue
+		}
+		// Other non-failure outcomes (queue @digit, wait_bridge_end @released)
+		// are optional when the arguments make them unreachable; otherwise
+		// they need an edge or the flow fallback.
+		if outcomeOptional(decoded.args, outcome.Value) {
+			continue
 		}
 		if !edges[outcome.Value] && !c.hasFallback {
 			c.errorEdge(node.ID, outcome.Value, missingEdgeCode(outcome.Value),

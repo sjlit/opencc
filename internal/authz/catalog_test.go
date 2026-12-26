@@ -9,8 +9,8 @@ func TestCatalogInvariants(t *testing.T) {
 	if err := Validate(); err != nil {
 		t.Fatalf("catalog invalid: %v", err)
 	}
-	if len(Groups()) != 7 {
-		t.Fatalf("groups = %d, want 7", len(Groups()))
+	if len(Groups()) != 8 {
+		t.Fatalf("groups = %d, want 8", len(Groups()))
 	}
 	seen := map[string]bool{}
 	for _, page := range Pages() {

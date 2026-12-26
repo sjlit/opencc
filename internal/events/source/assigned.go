@@ -38,6 +38,8 @@ func (s *AssignedSink) CallAssigned(info acd.AssignedCall) {
 		Direction:      info.Direction,
 		OfferedAt:      info.OfferedAt,
 		Attempt:        info.Attempt,
+		EnqueuedAt:     timePtr(info.EnqueuedAt),
+		WaitSeconds:    info.WaitSeconds,
 	}
 	event, err := events.NewEvent(events.TypeCallAssigned, info.Domain, payload)
 	if err != nil {

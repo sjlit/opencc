@@ -23,11 +23,13 @@ const supervisorPermissions = new Set([
 ])
 const supervisor = (code: string) => supervisorPermissions.has(code)
 
-const agent = (code: string) => code === 'system.status.view'
+// An agent only gets the workspace; it needs no monitoring permission.
+const agent = (code: string) => code === 'workspace.view'
 
 describe('sidebar menu', () => {
-  it('groups the menu into the seven configured categories', () => {
+  it('groups the menu into the eight configured categories', () => {
     expect(MENU_GROUPS.map((group) => group.title)).toEqual([
+      '坐席工作台',
       '运营监控',
       '历史记录',
       '报表管理',
@@ -38,13 +40,17 @@ describe('sidebar menu', () => {
     ])
 
     const groups = visibleMenuGroups(all)
-    expect(groups).toHaveLength(7)
+    expect(groups).toHaveLength(8)
     const paths = groups.flatMap((group) => group.items.map((item) => item.path))
-    expect(paths).toHaveLength(20)
+    expect(paths).toHaveLength(24)
+    expect(paths).toContain('/workspace')
     expect(paths).toContain('/monitor/realtime')
     expect(paths).toContain('/record/cdr')
     expect(paths).toContain('/organize/role')
     expect(paths).toContain('/setting/device')
+    expect(paths).toContain('/setting/disposition')
+    expect(paths).toContain('/route/calendar')
+    expect(paths).toContain('/route/caller-list')
     expect(paths).toContain('/system/audit-log')
     expect(paths).not.toContain('/monitor/call/:node/:callId')
   })
@@ -67,18 +73,20 @@ describe('sidebar menu', () => {
   it('shows only permitted items for an agent', () => {
     const groups = visibleMenuGroups(agent)
     expect(groups).toHaveLength(1)
-    expect(groups[0].title).toBe('系统管理')
-    expect(groups[0].items.map((item) => item.path)).toEqual(['/system/status'])
+    expect(groups[0].title).toBe('坐席工作台')
+    expect(groups[0].items.map((item) => item.path)).toEqual(['/workspace'])
     expect(menuEntries(groups)).toEqual([
       {
         kind: 'item',
-        item: expect.objectContaining({ path: '/system/status', title: '系统状态' }),
+        item: expect.objectContaining({ path: '/workspace', title: '工作台' }),
       },
     ])
   })
 
   it('resolves the active group from the active menu path', () => {
     const groups = visibleMenuGroups(all)
+    // A group with a single entry renders as a flat item, not as a group.
+    expect(activeMenuGroupKey(groups, '/workspace')).toBeUndefined()
     expect(activeMenuGroupKey(groups, '/monitor/call')).toBe('monitor')
     expect(activeMenuGroupKey(groups, '/record/cdr')).toBe('record')
     expect(activeMenuGroupKey(groups, '/route/flow')).toBe('route')

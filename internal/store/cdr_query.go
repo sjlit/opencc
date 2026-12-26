@@ -36,6 +36,7 @@ type CDRCallFilter struct {
 	State                 string
 	EndReason             string
 	Direction             string
+	DispositionCode       string
 	From                  time.Time
 	To                    time.Time
 	Limit                 int
@@ -67,6 +68,8 @@ type CDRCall struct {
 	HangupCause           string
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	// Disposition is the wrap-up outcome an agent filed for the call, if any.
+	Disposition *CallDisposition
 }
 
 type CDRLeg struct {
@@ -183,7 +186,32 @@ func (r *CDRRepository) ListCalls(ctx context.Context, filter CDRCallFilter) ([]
 	if err := r.populateQueueWaits(ctx, filter.Domain, calls); err != nil {
 		return nil, 0, err
 	}
+	if err := r.populateDispositions(ctx, filter.Domain, calls); err != nil {
+		return nil, 0, err
+	}
 	return calls, total, nil
+}
+
+// populateDispositions attaches the agent-filed wrap-up outcome of the current
+// page's calls.
+func (r *CDRRepository) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	refs := make([]CallRef, 0, len(calls))
+	for _, call := range calls {
+		refs = append(refs, CallRef{Node: call.Node, CallID: call.CallID})
+	}
+	dispositions, err := (&DispositionRepository{db: r.db}).ListCallDispositions(ctx, domain, refs)
+	if err != nil {
+		return err
+	}
+	for i := range calls {
+		if disposition, ok := dispositions[CallRef{Node: calls[i].Node, CallID: calls[i].CallID}]; ok {
+			calls[i].Disposition = &disposition
+		}
+	}
+	return nil
 }
 
 // populateQueueWaits fills the denormalized summary from the authoritative
@@ -272,6 +300,12 @@ func cdrCallQuery(db *gorm.DB, filter CDRCallFilter) *gorm.DB {
 	if value := strings.TrimSpace(filter.Direction); value != "" {
 		query = query.Where("direction = ?", value)
 	}
+	if value := strings.TrimSpace(filter.DispositionCode); value != "" {
+		sub := db.Table("call_dispositions").Select("1").
+			Where("call_dispositions.domain = ? AND call_dispositions.code = ?", normalizeFlowDomain(filter.Domain), value).
+			Where("call_dispositions.node = cdr_calls.node AND call_dispositions.call_id = cdr_calls.call_id")
+		query = query.Where("EXISTS (?)", sub)
+	}
 	if !filter.From.IsZero() {
 		query = query.Where("started_at >= ?", filter.From)
 	}
@@ -329,6 +363,13 @@ func (r *CDRRepository) GetCall(ctx context.Context, domain, node, callID string
 		detail.Call.LastQueueName = lastQueue
 	}
 	if detail.Flows, err = r.listFlows(ctx, domain, node, callID); err != nil {
+		return nil, err
+	}
+	disposition, err := (&DispositionRepository{db: r.db}).GetCallDisposition(ctx, domain, rows[0].Node, callID)
+	switch {
+	case err == nil:
+		detail.Call.Disposition = disposition
+	case !errors.Is(err, ErrDispositionNotFound):
 		return nil, err
 	}
 	return detail, nil

@@ -73,6 +73,8 @@ type Session interface {
 	RecvDTMF(run *Run, digits string) error
 	ClearVar(run *Run, name string) error
 	SetVar(run *Run, name, value string) error
+	// GetVar reads a channel variable of the flow leg; empty when it is unset.
+	GetVar(run *Run, name string) (string, error)
 	DialplanTransfer(run *Run, target, contextName string) error
 	HasBridge(run *Run) (bool, error)
 }
@@ -297,6 +299,18 @@ func (eslSession) ClearVar(run *Run, name string) error {
 func (eslSession) SetVar(run *Run, name, value string) error {
 	_, err := run.API("uuid_setvar " + run.LegID() + " " + name + " " + value)
 	return err
+}
+
+func (eslSession) GetVar(run *Run, name string) (string, error) {
+	value, err := run.API("uuid_getvar " + run.LegID() + " " + name)
+	if err != nil {
+		return "", err
+	}
+	value = strings.TrimSpace(value)
+	if value == "_undef_" {
+		return "", nil
+	}
+	return value, nil
 }
 
 func (eslSession) HasBridge(run *Run) (bool, error) {

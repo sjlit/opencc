@@ -162,6 +162,9 @@ export function whisperSideLabel(side?: string): string {
 const QUEUE_STRATEGY_LABELS: Record<string, string> = {
   longest_idle_agent: '最长空闲优先',
   round_robin: '轮询',
+  fewest_calls: '最少接听优先',
+  least_talk_time: '最短累计通话优先',
+  random: '随机分配',
 }
 
 export function queueStrategyLabel(strategy?: string): string {

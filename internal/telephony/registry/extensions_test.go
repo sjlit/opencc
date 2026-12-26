@@ -331,7 +331,8 @@ func TestDeviceRegistryReconcileNodeRegistrations(t *testing.T) {
 	}
 
 	// Make 1001 and 1003 look like they predate the reconciliation query.
-	reg.mutex.Lock()
+	store := reg.registrations.(*MemoryRegistrationStore)
+	store.mu.Lock()
 	for _, item := range []struct {
 		extension string
 		node      string
@@ -340,11 +341,11 @@ func TestDeviceRegistryReconcileNodeRegistrations(t *testing.T) {
 		{extension: "1003", node: "fs2"},
 	} {
 		key := NewDeviceKey(testDomain, item.extension)
-		value := reg.registrations[key]
-		value.lastSeen = now.Add(-time.Minute)
-		reg.registrations[key] = value
+		value := store.records[key]
+		value.LastSeen = now.Add(-time.Minute)
+		store.records[key] = value
 	}
-	reg.mutex.Unlock()
+	store.mu.Unlock()
 
 	seen := map[DeviceKey]struct{}{
 		NewDeviceKey(testDomain, "1002"): {},
@@ -472,9 +473,10 @@ func TestDeviceRegistryRegistrationExpires(t *testing.T) {
 	}
 	// The lazy cleanup must remove the entry as well.
 	key := NewDeviceKey(testDomain, "1001")
-	reg.mutex.RLock()
-	_, exists := reg.registrations[key]
-	reg.mutex.RUnlock()
+	store := reg.registrations.(*MemoryRegistrationStore)
+	store.mu.Lock()
+	_, exists := store.records[key]
+	store.mu.Unlock()
 	if exists {
 		t.Fatal("expired registration should be removed")
 	}

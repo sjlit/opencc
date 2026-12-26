@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -21,6 +22,7 @@ type fakeDeviceService struct {
 	err              error
 	actions          []string
 	transfer         telephony.TransferRequest
+	dtmf             telephony.DTMFRequest
 }
 
 func (f *fakeDeviceService) Device(_ context.Context, domain, number string) (telephony.DeviceInfo, error) {
@@ -99,12 +101,50 @@ func (f *fakeDeviceService) AgentResume(context.Context, string, uint64) (teleph
 	return telephony.AgentView{UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable}, nil
 }
 
+func (f *fakeDeviceService) AgentFinishWrapUp(context.Context, string, uint64) (telephony.AgentView, error) {
+	if f.err != nil {
+		return telephony.AgentView{}, f.err
+	}
+	f.actions = append(f.actions, "finish_wrap_up")
+	return telephony.AgentView{UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable}, nil
+}
+
 func (f *fakeDeviceService) AnswerDevice(context.Context, string, string) (telephony.DeviceResult, error) {
 	return f.action("answer")
 }
 
 func (f *fakeDeviceService) HangupDevice(context.Context, string, string, string) (telephony.DeviceResult, error) {
 	return f.action("hangup")
+}
+
+func (f *fakeDeviceService) HangupDeviceLeg(context.Context, string, string, string) (telephony.DeviceResult, error) {
+	return f.action("hangup_leg")
+}
+
+func (f *fakeDeviceService) SendDTMFDevice(_ context.Context, _ string, number string, req telephony.DTMFRequest) (telephony.DeviceResult, error) {
+	f.lastDeviceNumber = number
+	f.dtmf = req
+	return f.action("dtmf")
+}
+
+func (f *fakeDeviceService) StartConsult(_ context.Context, domain, number string, req telephony.ConsultRequest) (telephony.ConsultView, error) {
+	return telephony.ConsultView{Domain: domain, DeviceNumber: number, TargetDeviceNumber: req.Target, State: telephony.ConsultRinging}, nil
+}
+
+func (f *fakeDeviceService) CompleteConsult(_ context.Context, domain, number string) (telephony.ConsultView, error) {
+	return telephony.ConsultView{Domain: domain, DeviceNumber: number, State: telephony.ConsultCompleting}, nil
+}
+
+func (f *fakeDeviceService) CancelConsult(_ context.Context, domain, number string) (telephony.ConsultView, error) {
+	return telephony.ConsultView{Domain: domain, DeviceNumber: number, State: telephony.ConsultCanceling}, nil
+}
+
+func (f *fakeDeviceService) GetConsult(_ context.Context, _ string, _ string) (*telephony.ConsultView, error) {
+	return nil, nil
+}
+
+func (f *fakeDeviceService) ReleaseDevice(_ context.Context, _ string, number string) (telephony.DeviceResult, error) {
+	return telephony.DeviceResult{DeviceNumber: number}, nil
 }
 
 func (f *fakeDeviceService) TransferDevice(_ context.Context, _ string, _ string, req telephony.TransferRequest) (telephony.DeviceResult, error) {
@@ -132,6 +172,59 @@ func newExtensionTestServer(svc telephony.DeviceService) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, DeviceControl: svc})
+}
+
+func TestDTMFEndpoints(t *testing.T) {
+	svc := &fakeDeviceService{}
+	s := newExtensionTestServer(svc)
+	post := func(path, body, role, extension string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req = authorizeTestRequestWith(req, testDomain, role, extension)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// The workspace route needs no permission code and acts on the token's device.
+	rec := post("/api/v1/me/device/dtmf", `{"digits":"123#","duration_ms":300,"target":"peer"}`, "agent", "2002")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"result":"dtmf_sent"`) {
+		t.Fatalf("own dtmf status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.dtmf.Digits != "123#" || svc.dtmf.DurationMS != 300 || svc.dtmf.Target != "peer" || svc.lastDeviceNumber != "2002" {
+		t.Fatalf("own dtmf request = %+v on device %q", svc.dtmf, svc.lastDeviceNumber)
+	}
+
+	// The supervisor routes are bound to monitor.call.dtmf.
+	if rec = post("/api/v1/devices/1001/dtmf", `{"digits":"1"}`, "supervisor", ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("dtmf without permission status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec = post("/api/v1/devices/1001/dtmf", `{"digits":"1"}`, "admin", ""); rec.Code != http.StatusOK {
+		t.Fatalf("device dtmf status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec = post("/api/v1/devices/1001/dtmf", `{"digits":"1"`, "admin", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed dtmf body status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := telephony.NewManager(context.Background(), logger)
+	defer mgr.Close()
+	e := esl.NewEvent()
+	e.Node = "fs1"
+	e.Set("Event-Name", "CHANNEL_CREATE")
+	e.Set("Unique-ID", "leg-1")
+	e.Set("variable_cc_call_id", "call-dtmf")
+	e.Set("variable_cc_domain", testDomain)
+	mgr.HandleEvent(e)
+	calls := &fakeCallService{}
+	s = New(Deps{Config: cfg, Logger: logger, Calls: mgr, Service: calls})
+	if rec = post("/api/v1/calls/call-dtmf/legs/leg-1/dtmf", `{"digits":"5","target":"self"}`, "admin", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"leg_id":"leg-1"`) {
+		t.Fatalf("leg dtmf status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if calls.dtmfReq.Digits != "5" || calls.dtmfReq.Target != "self" || calls.key.ID != "call-dtmf" {
+		t.Fatalf("leg dtmf request = %+v for call %+v", calls.dtmfReq, calls.key)
+	}
 }
 
 func TestOwnExtensionRoutesUseTokenExtension(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 
 var (
 	errNodeDisconnected = errors.New("freeswitch node is not connected")
+	errNodeNotOwned     = errors.New("freeswitch node is not owned by this instance")
 
 	recoveryPollInterval   = 100 * time.Millisecond
 	recoveryQuietPeriod    = 500 * time.Millisecond
@@ -44,6 +45,7 @@ type nodeRecovery struct {
 	syncRegistrations  func(ctx context.Context, node string) error
 	retryRegistrations func(ctx context.Context, node string)
 	onReady            func(node string)
+	owns               func(node string) bool
 
 	mu      sync.Mutex
 	states  map[string]string
@@ -55,6 +57,7 @@ type nodeRecovery struct {
 const (
 	nodeStateRecovering = "recovering"
 	nodeStateReady      = "ready"
+	nodeStateUnowned    = "unowned"
 )
 
 func newNodeRecovery(
@@ -96,8 +99,53 @@ func newNodeRecovery(
 	return r
 }
 
-// AllReady reports whether every configured node has completed recovery.
-// It is used by /readyz and by the /fs/xml dialplan gate.
+// SetOwnershipCheck installs the node ownership predicate. Nil keeps the
+// historical single-instance behavior where this process owns every node.
+func (r *nodeRecovery) SetOwnershipCheck(owns func(node string) bool) {
+	if r == nil {
+		return
+	}
+	r.owns = owns
+}
+
+func (r *nodeRecovery) isOwned(node string) bool {
+	if r == nil || r.owns == nil {
+		return true
+	}
+	return r.owns(node)
+}
+
+// NotifyOwnershipChanged wakes the node worker when a lease is acquired or
+// lost. On loss the worker stops cleanup and stops ingesting node events.
+func (r *nodeRecovery) NotifyOwnershipChanged(node string) {
+	if r == nil || node == "" {
+		return
+	}
+	if !r.isOwned(node) {
+		r.mu.Lock()
+		r.states[node] = nodeStateUnowned
+		ch := r.wake[node]
+		r.mu.Unlock()
+		if r.calls != nil {
+			r.calls.SetNodeOwned(node, false)
+			r.calls.SetNodeReady(node, false)
+		}
+		if ch != nil {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
+	if r.calls != nil {
+		r.calls.SetNodeOwned(node, true)
+	}
+	r.triggerRecovery(node)
+}
+
+// AllReady reports whether every owned node has completed recovery. Unowned
+// nodes are not this instance's responsibility and do not block readiness.
 func (r *nodeRecovery) AllReady() bool {
 	if r == nil {
 		return true
@@ -105,7 +153,7 @@ func (r *nodeRecovery) AllReady() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, state := range r.states {
-		if state != nodeStateReady {
+		if state != nodeStateReady && state != nodeStateUnowned {
 			return false
 		}
 	}
@@ -145,12 +193,18 @@ func (r *nodeRecovery) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, node := range nodes {
 		node := node
+		owned := r.isOwned(node)
 		r.mu.Lock()
 		r.running[node] = true
-		r.states[node] = nodeStateRecovering
+		if owned {
+			r.states[node] = nodeStateRecovering
+		} else {
+			r.states[node] = nodeStateUnowned
+		}
 		r.rerun[node] = false
 		r.mu.Unlock()
 		if r.calls != nil {
+			r.calls.SetNodeOwned(node, owned)
 			r.calls.SetNodeReady(node, false)
 		}
 		wg.Add(1)
@@ -187,7 +241,7 @@ func (r *nodeRecovery) Run(ctx context.Context) {
 }
 
 func (r *nodeRecovery) triggerRecovery(node string) {
-	if r == nil || node == "" {
+	if r == nil || node == "" || !r.isOwned(node) {
 		return
 	}
 	r.mu.Lock()
@@ -227,14 +281,37 @@ func (r *nodeRecovery) worker(ctx context.Context, node string) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !r.isOwned(node) {
+			r.mu.Lock()
+			r.running[node] = false
+			r.rerun[node] = false
+			r.states[node] = nodeStateUnowned
+			r.mu.Unlock()
+			if r.calls != nil {
+				r.calls.SetNodeOwned(node, false)
+				r.calls.SetNodeReady(node, false)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.wake[node]:
+				continue
+			}
+		}
+		if r.calls != nil {
+			r.calls.SetNodeOwned(node, true)
+		}
 		recovering := true
-		for recovering {
+		for recovering && r.isOwned(node) {
 			if ctx.Err() != nil {
 				return
 			}
 			err := r.recoverNodeOnce(ctx, node)
 			if ctx.Err() != nil {
 				return
+			}
+			if errors.Is(err, errNodeNotOwned) {
+				break
 			}
 			if err != nil {
 				if !errors.Is(err, errNodeDisconnected) {
@@ -247,11 +324,17 @@ func (r *nodeRecovery) worker(ctx context.Context, node string) {
 				continue
 			}
 			recovering = !r.completeRecovery(node)
-			if recovering {
+			if recovering && r.isOwned(node) {
 				// A reconnect or disconnect raced the cleanup. Stay in the
 				// recovery loop and prove the node clean again.
 				r.logger.Info("node recovery invalidated by concurrent event; retrying", "node", node)
 			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !r.isOwned(node) {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -265,6 +348,9 @@ func (r *nodeRecovery) worker(ctx context.Context, node string) {
 // completeRecovery marks the node ready only if no new recovery trigger and
 // no disconnect arrived while cleanup was running.
 func (r *nodeRecovery) completeRecovery(node string) bool {
+	if !r.isOwned(node) {
+		return false
+	}
 	client, ok := r.nodes.Get(node)
 	if !ok || client == nil || !client.Connected() {
 		if r.calls != nil {
@@ -311,6 +397,9 @@ func (r *nodeRecovery) completeRecovery(node string) bool {
 // only after every channel has been hung up and a quiet period passed with no
 // channels; otherwise the worker retries while the node stays recovering.
 func (r *nodeRecovery) recoverNodeOnce(ctx context.Context, node string) error {
+	if !r.isOwned(node) {
+		return errNodeNotOwned
+	}
 	client, ok := r.nodes.Get(node)
 	if !ok || client == nil || !client.Connected() {
 		return errNodeDisconnected
@@ -343,8 +432,20 @@ func (r *nodeRecovery) recoverNodeOnce(ctx context.Context, node string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if !r.isOwned(node) {
+			if r.calls != nil {
+				r.calls.SetNodeReady(node, false)
+			}
+			return errNodeNotOwned
+		}
 		quietSince := time.Time{}
 		for {
+			if !r.isOwned(node) {
+				if r.calls != nil {
+					r.calls.SetNodeReady(node, false)
+				}
+				return errNodeNotOwned
+			}
 			queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			channels, err := client.Channels(queryCtx)
 			cancel()
@@ -363,6 +464,12 @@ func (r *nodeRecovery) recoverNodeOnce(ctx context.Context, node string) error {
 					if channel.UUID == "" {
 						continue
 					}
+					if !r.isOwned(node) {
+						if r.calls != nil {
+							r.calls.SetNodeReady(node, false)
+						}
+						return errNodeNotOwned
+					}
 					hangupCtx, hangupCancel := context.WithTimeout(ctx, 2*time.Second)
 					hangupErr := client.Hangup(hangupCtx, channel.UUID, "ORPHAN_RECOVERY")
 					hangupCancel()
@@ -377,6 +484,12 @@ func (r *nodeRecovery) recoverNodeOnce(ctx context.Context, node string) error {
 			}
 		}
 
+		if !r.isOwned(node) {
+			if r.calls != nil {
+				r.calls.SetNodeReady(node, false)
+			}
+			return errNodeNotOwned
+		}
 		// All old calls/channels are gone. Clear leftover reservations before
 		// enabling event ingestion for the final race guard.
 		if r.calls != nil {
@@ -418,6 +531,12 @@ func (r *nodeRecovery) recoverNodeOnce(ctx context.Context, node string) error {
 			if _, ok := localLegs[channel.UUID]; ok {
 				continue
 			}
+			if !r.isOwned(node) {
+				if r.calls != nil {
+					r.calls.SetNodeReady(node, false)
+				}
+				return errNodeNotOwned
+			}
 			untracked++
 			hangupCtx, hangupCancel := context.WithTimeout(ctx, 2*time.Second)
 			hangupErr := client.Hangup(hangupCtx, channel.UUID, "ORPHAN_RECOVERY")
@@ -457,7 +576,10 @@ func (r *nodeRecovery) clearNodeRegistrations(node string) {
 	if r == nil || r.calls == nil {
 		return
 	}
-	if r.singleNode {
+	// Edge registrations are owned by the SIP edge, not the FS node, and
+	// must survive a node cleanup. Only single-node direct-FS deployments can
+	// clear every FS registration at once.
+	if r.singleNode && (r.cfg == nil || !r.cfg.Telephony.Edge.Enabled()) {
 		r.calls.Devices().ClearAllRegistrations()
 		return
 	}

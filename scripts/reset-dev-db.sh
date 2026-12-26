@@ -20,12 +20,14 @@ mysql --host="$OPENCC_DB_HOST" --port="$OPENCC_DB_PORT" \
   "$OPENCC_DB_NAME" <<'SQL'
 SET FOREIGN_KEY_CHECKS=0;
 DROP TABLE IF EXISTS flow_run_steps, flow_runs, flow_releases, flows,
-  queue_members, queues, outbound_routes, inbound_routes,
+  queue_members, queues, disposition_codes, call_dispositions,
+  calendars, caller_entries, caller_lists,
+  outbound_routes, inbound_routes,
   trunks, recordings, agent_state_intervals, audit_logs, auth_sessions,
   report_call_rollups, report_queue_rollups, report_agent_state_rollups, report_agent_activity_rollups,
   report_buckets, report_watermarks, report_answered_calls,
   cdr_queue_attempts, cdr_legs, cdr_calls, users, devices,
-  domains;
+  departments, role_permissions, roles, domains;
 SET FOREIGN_KEY_CHECKS=1;
 SQL
 

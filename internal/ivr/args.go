@@ -453,6 +453,7 @@ var (
 	variablePattern   = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 	devicePattern     = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,64}$`)
 	queueNamePattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	calendarPattern   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	terminatorPattern = regexp.MustCompile(`^[0-9*#]{1,8}$`)
 	nodeIDPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	targetPattern     = regexp.MustCompile(`^[A-Za-z0-9_+*#.\-]{1,128}$`)
@@ -467,6 +468,7 @@ var patterns = map[string]func(string) error{
 	"variable":   validateVariable,
 	"device":     validatePattern(devicePattern, "is not a valid device number"),
 	"queue":      validatePattern(queueNamePattern, "must match [A-Za-z0-9_.-]{1,64}"),
+	"calendar":   validatePattern(calendarPattern, "must match [A-Za-z0-9_.-]{1,64}"),
 	"terminator": validatePattern(terminatorPattern, "must contain only digits, * and # (1-8 characters)"),
 	"target":     validatePattern(targetPattern, "has an invalid format"),
 	"domain":     validateDomain,

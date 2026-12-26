@@ -77,6 +77,8 @@ var (
 	ErrDomainNotConfigured = domain.ErrDomainNotConfigured
 	ErrNodeAmbiguous       = domain.ErrNodeAmbiguous
 
+	DTMFDigitsPattern = types.DTMFDigitsPattern
+
 	NormalizeDomain     = domain.NormalizeDomain
 	DomainFromEvent     = domain.DomainFromEvent
 	BaseDomainFromEvent = domain.BaseDomainFromEvent

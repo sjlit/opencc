@@ -18,17 +18,20 @@ import (
 // and the active-flow resolver. A single ConfigController swaps it atomically
 // after loading all tables in one read-only transaction.
 type ConfigSnapshot struct {
-	Generation uint64
-	LoadedAt   time.Time
-	devices    map[string]map[string]Device
-	inbound    map[string]map[string]InboundRoute
-	trunks     map[string]map[string]Trunk
-	remote     map[string]map[string]Trunk
-	gateways   []Trunk
-	outbound   map[string][]OutboundRoute
-	queues     map[string]map[string]acd.QueueDefinition
-	flows      map[string]map[string]int
-	domains    map[string]struct{}
+	Generation    uint64
+	LoadedAt      time.Time
+	devices       map[string]map[string]Device
+	inbound       map[string]map[string]InboundRoute
+	trunks        map[string]map[string]Trunk
+	remote        map[string]map[string]Trunk
+	gateways      []Trunk
+	outbound      map[string][]OutboundRoute
+	queues        map[string]map[string]acd.QueueDefinition
+	calendars     map[string]map[string]Calendar
+	callerLists   map[string]map[string]CallerList
+	callerEntries map[string]map[string]map[string]struct{}
+	flows         map[string]map[string]int
+	domains       map[string]struct{}
 }
 
 // GatewayStatus reports the applied state of the gateway reconciler.
@@ -69,13 +72,16 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 		return nil, fmt.Errorf("store database is not configured")
 	}
 	var (
-		domains  []string
-		devices  []Device
-		trunks   []Trunk
-		inbound  []InboundRoute
-		outbound []OutboundRoute
-		queues   []acd.QueueDefinition
-		releases []FlowRelease
+		domains       []string
+		devices       []Device
+		trunks        []Trunk
+		inbound       []InboundRoute
+		outbound      []OutboundRoute
+		queues        []acd.QueueDefinition
+		calendars     []Calendar
+		callerLists   []CallerList
+		callerEntries []CallerEntryRecord
+		releases      []FlowRelease
 	)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -97,6 +103,15 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 		if queues, err = (&QueueRepository{db: tx}).ListAllQueues(ctx); err != nil {
 			return err
 		}
+		if calendars, err = (&CalendarRepository{db: tx}).ListAllCalendars(ctx); err != nil {
+			return err
+		}
+		if callerLists, err = (&CallerListRepository{db: tx}).ListAllCallerLists(ctx); err != nil {
+			return err
+		}
+		if callerEntries, err = (&CallerListRepository{db: tx}).ListAllCallerEntryRecords(ctx); err != nil {
+			return err
+		}
 		if releases, err = (&FlowRepository{db: tx}).ListFlowReleases(ctx); err != nil {
 			return err
 		}
@@ -108,7 +123,7 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 	if err != nil {
 		return nil, fmt.Errorf("load config snapshot: %w", err)
 	}
-	return buildConfigSnapshot(domains, devices, trunks, inbound, outbound, queues, releases), nil
+	return buildConfigSnapshot(domains, devices, trunks, inbound, outbound, queues, calendars, callerLists, callerEntries, releases), nil
 }
 
 // buildConfigSnapshot converts the rows read in one transaction into the
@@ -120,17 +135,23 @@ func buildConfigSnapshot(
 	inbound []InboundRoute,
 	outbound []OutboundRoute,
 	queues []acd.QueueDefinition,
+	calendars []Calendar,
+	callerLists []CallerList,
+	callerEntries []CallerEntryRecord,
 	releases []FlowRelease,
 ) *ConfigSnapshot {
 	snapshot := &ConfigSnapshot{
-		domains:  make(map[string]struct{}, len(domains)),
-		devices:  make(map[string]map[string]Device),
-		inbound:  make(map[string]map[string]InboundRoute),
-		trunks:   make(map[string]map[string]Trunk),
-		remote:   make(map[string]map[string]Trunk),
-		outbound: make(map[string][]OutboundRoute),
-		queues:   make(map[string]map[string]acd.QueueDefinition),
-		flows:    make(map[string]map[string]int),
+		domains:       make(map[string]struct{}, len(domains)),
+		devices:       make(map[string]map[string]Device),
+		inbound:       make(map[string]map[string]InboundRoute),
+		trunks:        make(map[string]map[string]Trunk),
+		remote:        make(map[string]map[string]Trunk),
+		outbound:      make(map[string][]OutboundRoute),
+		queues:        make(map[string]map[string]acd.QueueDefinition),
+		calendars:     make(map[string]map[string]Calendar),
+		callerLists:   make(map[string]map[string]CallerList),
+		callerEntries: make(map[string]map[string]map[string]struct{}),
+		flows:         make(map[string]map[string]int),
 	}
 	for _, domain := range domains {
 		domain = normalizeFlowDomain(domain)
@@ -178,6 +199,37 @@ func buildConfigSnapshot(
 			snapshot.queues[domain] = make(map[string]acd.QueueDefinition)
 		}
 		snapshot.queues[domain][queue.Name] = queue
+	}
+	for _, calendar := range calendars {
+		domain := normalizeFlowDomain(calendar.Domain)
+		if snapshot.calendars[domain] == nil {
+			snapshot.calendars[domain] = make(map[string]Calendar)
+		}
+		snapshot.calendars[domain][calendar.Name] = calendar
+	}
+	type callerListKey struct {
+		domain string
+		name   string
+	}
+	listKeys := make(map[uint64]callerListKey, len(callerLists))
+	for _, list := range callerLists {
+		domain := normalizeFlowDomain(list.Domain)
+		if snapshot.callerLists[domain] == nil {
+			snapshot.callerLists[domain] = make(map[string]CallerList)
+		}
+		snapshot.callerLists[domain][list.Name] = list
+		if snapshot.callerEntries[domain] == nil {
+			snapshot.callerEntries[domain] = make(map[string]map[string]struct{})
+		}
+		snapshot.callerEntries[domain][list.Name] = make(map[string]struct{})
+		listKeys[list.ID] = callerListKey{domain: domain, name: list.Name}
+	}
+	for _, entry := range callerEntries {
+		key, ok := listKeys[entry.ListID]
+		if !ok {
+			continue
+		}
+		snapshot.callerEntries[key.domain][key.name][strings.TrimSpace(entry.Number)] = struct{}{}
 	}
 	for _, release := range releases {
 		domain := normalizeFlowDomain(release.Domain)
@@ -370,4 +422,44 @@ func (s *ConfigSnapshot) LookupOutbound(domain, destination string) (*OutboundRo
 		return route, &trunk, nil
 	}
 	return nil, nil, ErrOutboundRouteNotFound
+}
+
+// CalendarOpen evaluates a named calendar from this snapshot. found is false
+// when the domain has no calendar with that name; a disabled calendar is
+// reported as closed.
+func (s *ConfigSnapshot) CalendarOpen(domain, name string, at time.Time) (open bool, found bool, err error) {
+	if s == nil {
+		return false, false, nil
+	}
+	domain = normalizeFlowDomain(domain)
+	calendar, ok := s.calendars[domain][strings.TrimSpace(name)]
+	if !ok {
+		return false, false, nil
+	}
+	if !calendar.Enabled {
+		return false, true, nil
+	}
+	open, err = EvaluateCalendar(calendar.Rules, at)
+	return open, true, err
+}
+
+// InCallerList reports whether number belongs to the named caller list. found
+// is false when the domain has no such list; a disabled list is reported as
+// found but empty.
+func (s *ConfigSnapshot) InCallerList(domain, name, number string) (member bool, found bool, err error) {
+	if s == nil {
+		return false, false, nil
+	}
+	domain = normalizeFlowDomain(domain)
+	name = strings.TrimSpace(name)
+	list, ok := s.callerLists[domain][name]
+	if !ok {
+		return false, false, nil
+	}
+	if !list.Enabled {
+		return false, true, nil
+	}
+	entries := s.callerEntries[domain][name]
+	_, member = entries[strings.TrimSpace(number)]
+	return member, true, nil
 }

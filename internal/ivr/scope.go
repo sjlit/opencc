@@ -60,6 +60,12 @@ type Scope struct {
 	call  CallAttributes
 	flow  map[string]string
 	types map[string]string
+	lists CallerListResolver
+}
+
+// SetCallerListResolver attaches the caller-list lookup used by in_list().
+func (s *Scope) SetCallerListResolver(resolver CallerListResolver) {
+	s.lists = resolver
 }
 
 func NewScope(call CallAttributes) *Scope {

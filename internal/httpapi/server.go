@@ -142,6 +142,17 @@ type DepartmentStore interface {
 	DeleteDepartment(ctx context.Context, id uint64) error
 }
 
+// DispositionStore manages wrap-up outcome codes and the dispositions agents
+// file for their calls.
+type DispositionStore interface {
+	ListDispositionCodes(ctx context.Context, filter store.DispositionCodeFilter) ([]store.DispositionCode, error)
+	CreateDispositionCode(ctx context.Context, code store.DispositionCode) (*store.DispositionCode, error)
+	UpdateDispositionCode(ctx context.Context, code store.DispositionCode) error
+	DeleteDispositionCode(ctx context.Context, domain string, id uint64) error
+	UpsertCallDisposition(ctx context.Context, disposition store.CallDisposition) (*store.CallDisposition, error)
+	GetCallDisposition(ctx context.Context, domain, node, callID string) (*store.CallDisposition, error)
+}
+
 // AuditStore persists and queries API audit records.
 type AuditStore interface {
 	Write(ctx context.Context, entry store.AuditLog) error
@@ -219,6 +230,9 @@ type Deps struct {
 	Users             UserStore
 	Roles             RoleStore
 	Departments       DepartmentStore
+	Dispositions      DispositionStore
+	Calendars         CalendarStore
+	CallerLists       CallerListStore
 	Audit             AuditStore
 	Push              *push.Hub
 	Tickets           *push.TicketStore
@@ -259,6 +273,9 @@ type Server struct {
 	users              UserStore
 	roles              RoleStore
 	departments        DepartmentStore
+	dispositions       DispositionStore
+	calendars          CalendarStore
+	callerLists        CallerListStore
 	audit              AuditStore
 	push               *push.Hub
 	tickets            *push.TicketStore
@@ -314,6 +331,9 @@ func New(deps Deps) *Server {
 		users:             deps.Users,
 		roles:             deps.Roles,
 		departments:       deps.Departments,
+		dispositions:      deps.Dispositions,
+		calendars:         deps.Calendars,
+		callerLists:       deps.CallerLists,
 		audit:             deps.Audit,
 		push:              deps.Push,
 		tickets:           deps.Tickets,
@@ -463,10 +483,19 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/me/device/unhold", s.handleOwnDeviceUnhold)
 	api.HandleFunc("POST /api/v1/me/device/mute", s.handleOwnDeviceMute)
 	api.HandleFunc("POST /api/v1/me/device/unmute", s.handleOwnDeviceUnmute)
+	api.HandleFunc("POST /api/v1/me/device/dtmf", s.handleOwnDeviceDTMF)
+	api.HandleFunc("POST /api/v1/me/device/consult", s.handleOwnDeviceConsultStart)
+	api.HandleFunc("POST /api/v1/me/device/consult/complete", s.handleOwnDeviceConsultComplete)
+	api.HandleFunc("POST /api/v1/me/device/consult/cancel", s.handleOwnDeviceConsultCancel)
+	api.HandleFunc("GET /api/v1/me/device/consult", s.handleOwnDeviceConsult)
+	api.HandleFunc("POST /api/v1/me/device/release", s.handleOwnDeviceRelease)
 	api.HandleFunc("POST /api/v1/me/agent/login", s.handleOwnAgentLogin)
 	api.HandleFunc("POST /api/v1/me/agent/logout", s.handleOwnAgentLogout)
 	api.HandleFunc("POST /api/v1/me/agent/pause", s.handleOwnAgentPause)
 	api.HandleFunc("POST /api/v1/me/agent/resume", s.handleOwnAgentResume)
+	api.HandleFunc("POST /api/v1/me/agent/wrap-up", s.handleOwnAgentWrapUp)
+	api.HandleFunc("POST /api/v1/me/agent/wrap-up/done", s.handleOwnAgentWrapUpDone)
+	api.HandleFunc("GET /api/v1/me/disposition-codes", s.handleOwnDispositionCodes)
 
 	// System status: one operation permission per diagnostic/write interface.
 	api.HandleFunc("GET /api/v1/system/status", s.allowAction(authz.PermSystemStatusRuntime)(s.handleSystemStatus))
@@ -525,6 +554,29 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("PUT /api/v1/queues/{name}", s.allowAction(authz.PermSettingQueueEdit)(s.handleQueueUpdate))
 	api.HandleFunc("DELETE /api/v1/queues/{name}", s.allowAction(authz.PermSettingQueueDelete)(s.handleQueueDelete))
 	api.HandleFunc("PUT /api/v1/queues/{name}/members", s.allowAction(authz.PermSettingQueueEdit)(s.handleQueueMembers))
+
+	api.HandleFunc("GET /api/v1/disposition-codes", s.allowView(authz.PageSettingDisposition)(s.handleDispositionCodes))
+	api.HandleFunc("POST /api/v1/disposition-codes", s.allowAction(authz.PermSettingDispositionCreate)(s.handleDispositionCodeCreate))
+	api.HandleFunc("PUT /api/v1/disposition-codes/{id}", s.allowAction(authz.PermSettingDispositionEdit)(s.handleDispositionCodeUpdate))
+	api.HandleFunc("DELETE /api/v1/disposition-codes/{id}", s.allowAction(authz.PermSettingDispositionDelete)(s.handleDispositionCodeDelete))
+
+	api.HandleFunc("GET /api/v1/calendars", s.allowView(authz.PageRouteCalendar)(s.handleCalendars))
+	api.HandleFunc("POST /api/v1/calendars", s.allowAction(authz.PermRouteCalendarCreate)(s.handleCalendarCreate))
+	api.HandleFunc("GET /api/v1/calendars/{name}", s.allowView(authz.PageRouteCalendar)(s.handleCalendar))
+	api.HandleFunc("PUT /api/v1/calendars/{name}", s.allowAction(authz.PermRouteCalendarEdit)(s.handleCalendarUpdate))
+	api.HandleFunc("DELETE /api/v1/calendars/{name}", s.allowAction(authz.PermRouteCalendarDelete)(s.handleCalendarDelete))
+
+	api.HandleFunc("GET /api/v1/caller-lists", s.allowView(authz.PageRouteCallerList)(s.handleCallerLists))
+	api.HandleFunc("POST /api/v1/caller-lists", s.allowAction(authz.PermRouteCallerListCreate)(s.handleCallerListCreate))
+	api.HandleFunc("GET /api/v1/caller-lists/{name}", s.allowView(authz.PageRouteCallerList)(s.handleCallerList))
+	api.HandleFunc("PUT /api/v1/caller-lists/{name}", s.allowAction(authz.PermRouteCallerListEdit)(s.handleCallerListUpdate))
+	api.HandleFunc("DELETE /api/v1/caller-lists/{name}", s.allowAction(authz.PermRouteCallerListDelete)(s.handleCallerListDelete))
+	api.HandleFunc("GET /api/v1/caller-lists/{name}/entries", s.allowView(authz.PageRouteCallerList)(s.handleCallerListEntries))
+	api.HandleFunc("POST /api/v1/caller-lists/{name}/entries", s.allowAction(authz.PermRouteCallerListEdit)(s.handleCallerListEntriesAdd))
+	api.HandleFunc("PUT /api/v1/caller-lists/{name}/entries", s.allowAction(authz.PermRouteCallerListEdit)(s.handleCallerListEntriesReplace))
+	api.HandleFunc("DELETE /api/v1/caller-lists/{name}/entries/{number}", s.allowAction(authz.PermRouteCallerListEdit)(s.handleCallerListEntryDelete))
+	api.HandleFunc("POST /api/v1/caller-lists/{name}/import", s.allowAction(authz.PermRouteCallerListEdit)(s.handleCallerListImport))
+	api.HandleFunc("GET /api/v1/caller-lists/{name}/export", s.allowView(authz.PageRouteCallerList)(s.handleCallerListExport))
 
 	// Routing and flows.
 	api.HandleFunc("GET /api/v1/outbound-routes", s.allowView(authz.PageRouteOutbound)(s.handleOutboundRoutes))
@@ -595,6 +647,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unhold", s.allowAction(authz.PermMonitorCallUnhold)(s.handleLegUnhold))
 	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/mute", s.allowAction(authz.PermMonitorCallMute)(s.handleLegMute))
 	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/unmute", s.allowAction(authz.PermMonitorCallUnmute)(s.handleLegUnmute))
+	api.HandleFunc("POST /api/v1/calls/{call_id}/legs/{leg_id}/dtmf", s.allowAction(authz.PermMonitorCallDtmf)(s.handleLegDTMF))
 	api.HandleFunc("POST /api/v1/devices/{number}/answer", s.allowAction(authz.PermMonitorCallAnswer)(s.handleDeviceAnswer))
 	api.HandleFunc("POST /api/v1/devices/{number}/hangup", s.allowAction(authz.PermMonitorCallHangup)(s.handleDeviceHangup))
 	api.HandleFunc("POST /api/v1/devices/{number}/transfer", s.allowAction(authz.PermMonitorCallTransfer)(s.handleDeviceTransfer))
@@ -602,6 +655,7 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("POST /api/v1/devices/{number}/unhold", s.allowAction(authz.PermMonitorCallUnhold)(s.handleDeviceUnhold))
 	api.HandleFunc("POST /api/v1/devices/{number}/mute", s.allowAction(authz.PermMonitorCallMute)(s.handleDeviceMute))
 	api.HandleFunc("POST /api/v1/devices/{number}/unmute", s.allowAction(authz.PermMonitorCallUnmute)(s.handleDeviceUnmute))
+	api.HandleFunc("POST /api/v1/devices/{number}/dtmf", s.allowAction(authz.PermMonitorCallDtmf)(s.handleDeviceDTMF))
 
 	api.HandleFunc("POST /api/v1/users/{id}/agent/login", s.allowAction(authz.PermMonitorAgentLogin)(s.handleUserAgentLogin))
 	api.HandleFunc("POST /api/v1/users/{id}/agent/logout", s.allowAction(authz.PermMonitorAgentLogout)(s.handleUserAgentLogout))

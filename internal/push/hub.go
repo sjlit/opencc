@@ -827,7 +827,7 @@ func authorizeSubscribe(principal auth.Principal, req validatedSubscribe) error 
 	}
 	for _, pattern := range req.types {
 		pattern = strings.TrimSpace(pattern)
-		if pattern != events.TypeDeviceState && pattern != "device.*" && pattern != "device.state.*" {
+		if !selfServiceType(pattern) {
 			return newProtocolError(CodeForbidden, "permission required to subscribe to %s", pattern)
 		}
 	}
@@ -852,6 +852,19 @@ func authorizeSubscribe(principal auth.Principal, req validatedSubscribe) error 
 		return newProtocolError(CodeForbidden, "a subscription must be scoped to your user or primary device")
 	}
 	return nil
+}
+
+// selfServiceType reports whether a principal without monitoring permissions
+// may subscribe to the pattern for its own device: its agent state plus the
+// discrete call events addressed to it (ring, answer, hangup) for a screen-pop.
+// Full call snapshots and queue/monitor state stay behind monitoring views.
+func selfServiceType(pattern string) bool {
+	switch pattern {
+	case events.TypeDeviceState, "device.*", "device.state.*",
+		events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup:
+		return true
+	}
+	return false
 }
 
 func hasAny(principal auth.Principal, codes ...string) bool {

@@ -4,15 +4,21 @@ import { ElMessage } from 'element-plus'
 
 import { pauseAgent } from '@/apis/agents'
 import type { AgentState } from '@/apis/types'
+import { ownAgentPause } from '@/apis/workbench'
 import { useAuthStore } from '@/stores/auth'
 import { describeError } from '@/utils/errors'
 
 const auth = useAuthStore()
 
-const props = defineProps<{
-  modelValue: boolean
-  agent: AgentState | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    modelValue: boolean
+    agent: AgentState | null
+    /** Self-service mode of the agent workspace: pauses the current account. */
+    selfService?: boolean
+  }>(),
+  { selfService: false },
+)
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: boolean): void
@@ -48,12 +54,19 @@ watch(
 )
 
 async function submit(): Promise<void> {
-  if (!auth.canAction('monitor.agent.pause')) return
-  if (!props.agent) return
+  if (!props.selfService) {
+    if (!auth.canAction('monitor.agent.pause')) return
+    if (!props.agent) return
+  }
   submitting.value = true
   try {
-    await pauseAgent(props.agent.user_id, reason.value.trim())
-    ElMessage.success(`坐席 ${agentName.value} 已暂停`)
+    if (props.selfService) {
+      await ownAgentPause(reason.value)
+      ElMessage.success('已暂停，暂停期间不会分配新来电')
+    } else {
+      await pauseAgent(props.agent?.user_id ?? 0, reason.value.trim())
+      ElMessage.success(`坐席 ${agentName.value} 已暂停`)
+    }
     emit('done')
     visible.value = false
   } catch (error) {
@@ -67,13 +80,13 @@ async function submit(): Promise<void> {
 <template>
   <el-dialog
     v-model="visible"
-    title="暂停坐席"
+    :title="selfService ? '暂停接单' : '暂停坐席'"
     width="440px"
     destroy-on-close
     :close-on-click-modal="false"
   >
     <el-form label-width="84px" @submit.prevent="submit">
-      <el-form-item label="坐席">
+      <el-form-item v-if="!selfService" label="坐席">
         <span>{{ agentName }}</span>
         <span v-if="agent" class="muted">（用户 #{{ agent.user_id }}）</span>
       </el-form-item>
@@ -99,7 +112,12 @@ async function submit(): Promise<void> {
     </el-form>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
-      <el-button v-if="auth.canAction('monitor.agent.pause')" type="primary" :loading="submitting" @click="submit">确认暂停</el-button>
+      <el-button
+        v-if="selfService || auth.canAction('monitor.agent.pause')"
+        type="primary"
+        :loading="submitting"
+        @click="submit"
+      >确认暂停</el-button>
     </template>
   </el-dialog>
 </template>

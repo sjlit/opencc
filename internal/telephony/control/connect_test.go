@@ -217,6 +217,56 @@ func TestConnectOriginateAnswerBridge(t *testing.T) {
 	}
 }
 
+func TestConnectOriginateCarriesCallerIdentity(t *testing.T) {
+	h := newConnectHarness(t)
+	h.createSource(t, "call-caller-id")
+
+	if _, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:            CallKey{Node: "fs1", ID: "call-caller-id"},
+		SourceLegID:        "leg-a",
+		TargetDomain:       "test.local",
+		TargetDeviceNumber: "1002",
+		CallerIDNumber:     "13800138000",
+		CallerIDName:       "张三",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	command := h.bgapi()
+	for _, fragment := range []string{
+		"origination_caller_id_number=13800138000",
+		"origination_caller_id_name=张三",
+	} {
+		if !strings.Contains(command, fragment) {
+			t.Fatalf("originate command missing %q:\n%s", fragment, command)
+		}
+	}
+}
+
+func TestConnectDropsUnsafeCallerName(t *testing.T) {
+	h := newConnectHarness(t)
+	h.createSource(t, "call-caller-name")
+
+	// A name carrying originate separators must not reach the command; the
+	// number alone still identifies the caller.
+	if _, err := h.connect.Connect(h.ctx, ConnectRequest{
+		CallKey:            CallKey{Node: "fs1", ID: "call-caller-name"},
+		SourceLegID:        "leg-a",
+		TargetDomain:       "test.local",
+		TargetDeviceNumber: "1002",
+		CallerIDNumber:     "13800138000",
+		CallerIDName:       "a,b}cc_leg_role=agent",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	command := h.bgapi()
+	if strings.Contains(command, "origination_caller_id_name") {
+		t.Fatalf("unsafe caller name reached the originate command:\n%s", command)
+	}
+	if !strings.Contains(command, "origination_caller_id_number=13800138000") {
+		t.Fatalf("originate command missing caller id:\n%s", command)
+	}
+}
+
 func TestConnectTimeoutReleasesReservation(t *testing.T) {
 	h := newConnectHarness(t)
 	h.createSource(t, "call-timeout")
@@ -676,4 +726,42 @@ func TestAnswerBeforeBGAPIReturnArmsAnswerTimer(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("connect callback was not delivered")
 	}
+}
+
+func TestConnectPureBridgeTimesOutWithoutBridgeEvent(t *testing.T) {
+	oldTimeout := answerBridgeTimeout
+	answerBridgeTimeout = 80 * time.Millisecond
+	defer func() { answerBridgeTimeout = oldTimeout }()
+
+	h := newConnectHarness(t)
+	h.createSource(t, "call-pure-timeout")
+	second := eventOnNode("CHANNEL_CREATE", "leg-b", "call-pure-timeout", "fs1")
+	second.Set("variable_cc_call_id", "call-pure-timeout")
+	second.Set("variable_cc_domain", "test.local")
+	second.Set("variable_cc_leg_role", "agent")
+	second.Set("variable_cc_device_number", "1002")
+	h.calls.HandleEvent(second)
+	waitFor(t, time.Second, func() bool {
+		call, ok := h.calls.Get(CallKey{Node: "fs1", ID: "call-pure-timeout"})
+		return ok && call.Snapshot().ActiveLegCount == 2
+	})
+
+	done := make(chan error, 1)
+	if _, err := h.connect.Connect(context.Background(), ConnectRequest{
+		CallKey:     CallKey{Node: "fs1", ID: "call-pure-timeout"},
+		SourceLegID: "leg-a",
+		TargetLegID: "leg-b",
+		OnComplete:  func(_ ConnectResult, err error) { done <- err },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrConnectFailed) {
+			t.Fatalf("pure bridge timeout error = %v, want ErrConnectFailed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pure bridge connect was not timed out")
+	}
+	waitFor(t, time.Second, func() bool { return h.pendingCount() == 0 })
 }

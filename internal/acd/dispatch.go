@@ -2,6 +2,7 @@ package acd
 
 import (
 	"context"
+	"math/rand/v2"
 	"sort"
 	"sync"
 	"time"
@@ -128,8 +129,9 @@ func (s *actorState) dispatchOne(qk queueKey) dispatchOutcome {
 // visited first.
 func (s *actorState) dispatchAll() {
 	type readyQueue struct {
-		key    queueKey
-		oldest uint64
+		key      queueKey
+		priority bool
+		oldest   uint64
 	}
 	for {
 		ready := make([]readyQueue, 0, len(s.queues))
@@ -141,12 +143,16 @@ func (s *actorState) dispatchAll() {
 			if front == nil {
 				continue
 			}
-			ready = append(ready, readyQueue{key: qk, oldest: front.Value.(*waiter).seq})
+			head := front.Value.(*waiter)
+			ready = append(ready, readyQueue{key: qk, priority: head.priority, oldest: head.seq})
 		}
 		if len(ready) == 0 {
 			return
 		}
 		sort.Slice(ready, func(i, j int) bool {
+			if ready[i].priority != ready[j].priority {
+				return ready[i].priority
+			}
 			if ready[i].oldest != ready[j].oldest {
 				return ready[i].oldest < ready[j].oldest
 			}
@@ -192,14 +198,21 @@ func (s *actorState) onTick(now time.Time) {
 }
 
 type candidate struct {
-	userID uint64
-	idle   time.Time // eligible-since; earlier wins for longest-idle
+	userID   uint64
+	idle     time.Time // eligible-since; earlier wins ties
+	answered uint64
+	talk     int64
 }
+
+// pickCandidateIndex is replaceable in tests so the random strategy can be
+// asserted deterministically.
+var pickCandidateIndex = rand.IntN
 
 // pick selects from the lowest available penalty group: round-robin scans
 // the fixed member list from the cursor (busy members are skipped, order is
-// stable across candidate-set changes); longest-idle sorts the group by
-// idleSince. Both fall through TryAcquireForACD, which re-checks atomically.
+// stable across candidate-set changes); the other strategies order the group
+// by their metric. All fall through TryAcquireForACD, which re-checks
+// atomically.
 func (s *actorState) pick(qs *queueState, w *waiter) (agentKey, bool) {
 	def := qs.def
 	ids := make([]uint64, 0, len(qs.members))
@@ -232,14 +245,61 @@ func (s *actorState) pick(qs *queueState, w *waiter) (agentKey, bool) {
 	}
 	order := make([]candidate, 0, len(idle))
 	for _, member := range qs.members {
-		if since, ok := idle[member.UserID]; ok && member.Penalty == best {
-			order = append(order, candidate{userID: member.UserID, idle: since})
+		info, ok := idle[member.UserID]
+		if !ok || member.Penalty != best {
+			continue
+		}
+		order = append(order, candidate{
+			userID:   member.UserID,
+			idle:     info.IdleSince,
+			answered: info.Answered,
+			talk:     info.TalkSeconds,
+		})
+	}
+	if len(order) == 0 {
+		return agentKey{}, false
+	}
+	if def.Strategy == StrategyRandom {
+		index := 0
+		if len(order) > 1 && pickCandidateIndex != nil {
+			index = pickCandidateIndex(len(order))
+		}
+		if index < 0 || index >= len(order) {
+			index = 0
+		}
+		order[0], order[index] = order[index], order[0]
+	}
+	if def.Strategy != StrategyRandom {
+		sort.SliceStable(order, func(i, j int) bool {
+			switch def.Strategy {
+			case StrategyFewestCalls:
+				if order[i].answered != order[j].answered {
+					return order[i].answered < order[j].answered
+				}
+			case StrategyLeastTalkTime:
+				if order[i].talk != order[j].talk {
+					return order[i].talk < order[j].talk
+				}
+			}
+			return order[i].idle.Before(order[j].idle)
+		})
+	}
+	limit := len(order)
+	if def.Strategy == StrategyRandom {
+		// Try the randomly chosen agent first, then fall back to the rest so
+		// an atomically unavailable candidate does not discard the offer.
+		limit = 1
+	}
+	for i := 0; i < limit; i++ {
+		if agent, ok := s.acquire(qs, w, order[i].userID); ok {
+			return agent, true
 		}
 	}
-	sort.SliceStable(order, func(i, j int) bool { return order[i].idle.Before(order[j].idle) })
-	for _, c := range order {
-		if agent, ok := s.acquire(qs, w, c.userID); ok {
-			return agent, true
+	if def.Strategy == StrategyRandom {
+		for _, c := range order[1:] {
+			if agent, ok := s.acquire(qs, w, c.userID); ok {
+				return agent, true
+			}
 		}
 	}
 	return agentKey{}, false
@@ -252,6 +312,10 @@ func (s *actorState) acquire(qs *queueState, w *waiter, userID uint64) (agentKey
 		CallKey:    w.req.CallKey,
 		WrapUp:     qs.def.WrapUp,
 		RetryDelay: qs.def.RetryDelay,
+		Caller:     w.caller,
+		Callee:     w.callee,
+		Direction:  w.direction,
+		EnqueuedAt: w.enqueuedAt,
 	})
 	if err != nil {
 		return agentKey{}, false
@@ -289,6 +353,13 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 			inboundDirection = info.Direction
 		}
 	}
+	// The agent's phone shows the customer's number, not the FreeSWITCH default
+	// caller ID. A number that cannot travel in the originate command is left
+	// out rather than failing the offer.
+	callerID := ""
+	if inboundCaller != "" && telephony.CallerIDPattern.MatchString(inboundCaller) {
+		callerID = inboundCaller
+	}
 	// Publish call.assigned before submitting the worker so it always precedes
 	// any call.answered derived from the agent leg by the Call actor.
 	s.m.emitAssigned(AssignedCall{
@@ -305,6 +376,8 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		Direction:      inboundDirection,
 		OfferedAt:      w.offeredAt,
 		Attempt:        seq,
+		EnqueuedAt:     w.enqueuedAt,
+		WaitSeconds:    max(0, int64(w.offeredAt.Sub(w.enqueuedAt)/time.Second)),
 	})
 	req := telephony.ConnectRequest{
 		CallKey:            w.req.CallKey,
@@ -312,6 +385,7 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		TargetDomain:       w.req.Domain,
 		TargetDeviceNumber: agent.DeviceNumber,
 		TargetUserID:       agent.UserID,
+		CallerIDNumber:     callerID,
 		Timeout:            timeout,
 		LegRole:            "agent",
 		ConnectID:          connectID,

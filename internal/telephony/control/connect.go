@@ -54,15 +54,22 @@ type ConnectRequest struct {
 	SourceLegID string
 	// ReleaseLegID, when non-empty, is hung up after the new target bridge is
 	// confirmed (the transfer replace leg).
-	ReleaseLegID       string
+	ReleaseLegID string
+	// TargetLegID bridges SourceLegID to an existing active leg of the server-
+	// managed Call instead of originating a target device. It is used by
+	// consult transfer and release flows where both legs already exist.
+	TargetLegID        string
 	TargetDomain       string
 	TargetDeviceNumber string
 	TargetUserID       uint64
-	CallerIDNumber     string
-	Timeout            time.Duration
-	LegRole            string
-	QueueAttemptID     string
-	QueueName          string
+	// CallerIDNumber and CallerIDName are what the target sees as the caller
+	// identity: the customer's number and name for ACD offers and transfers.
+	CallerIDNumber string
+	CallerIDName   string
+	Timeout        time.Duration
+	LegRole        string
+	QueueAttemptID string
+	QueueName      string
 	// ConnectID lets a caller pre-allocate the connect identifier so it can be
 	// published before Connect submits the originate. Empty generates a UUID.
 	ConnectID string
@@ -108,6 +115,10 @@ type pendingConnect struct {
 	bridgeRetryTimer *time.Timer
 	prepareBridge    func(context.Context, ConnectResult) error
 	onComplete       func(ConnectResult, error)
+	// externalTarget means targetLeg already existed before the connect and
+	// belongs to the caller. Failure cleanup must not reserve, release or
+	// hang it up; the owner of that leg decides its lifecycle.
+	externalTarget bool
 }
 
 // ConnectManager owns pending originate+bridge operations. It is a
@@ -165,22 +176,16 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if m == nil || m.calls == nil || m.nodes == nil {
 		return ConnectResult{}, ErrConnectUnavailable
 	}
-	target := strings.TrimSpace(req.TargetDeviceNumber)
-	if target == "" || !deviceNumberPattern.MatchString(target) {
-		return ConnectResult{}, fmt.Errorf("%w: invalid target device number", ErrInvalidArgument)
-	}
-	domain := NormalizeDomain(req.TargetDomain)
-	if domain == "" {
-		domain = m.defaultDomain()
-	}
-	if !domainPattern.MatchString(domain) {
-		return ConnectResult{}, fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
+	targetLeg := strings.TrimSpace(req.TargetLegID)
+	pureBridge := targetLeg != ""
+	if !pureBridge {
+		target := strings.TrimSpace(req.TargetDeviceNumber)
+		if target == "" || !deviceNumberPattern.MatchString(target) {
+			return ConnectResult{}, fmt.Errorf("%w: invalid target device number", ErrInvalidArgument)
+		}
 	}
 	if req.CallKey.ID == "" || req.CallKey.Node == "" || req.SourceLegID == "" {
 		return ConnectResult{}, fmt.Errorf("%w: missing connect source", ErrInvalidArgument)
-	}
-	if err := m.checkTargetDomain(domain, req.CallKey.Node); err != nil {
-		return ConnectResult{}, err
 	}
 	call, ok := m.calls.Get(req.CallKey)
 	if !ok {
@@ -194,6 +199,34 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	if source == nil || source.State == string(LegEnded) {
 		return ConnectResult{}, ErrCallNotActive
 	}
+	var targetLegInfo *LegInfo
+	if pureBridge {
+		if targetLeg == req.SourceLegID {
+			return ConnectResult{}, fmt.Errorf("%w: target leg must differ from source leg", ErrInvalidArgument)
+		}
+		targetLegInfo = legByID(info, targetLeg)
+		if targetLegInfo == nil || targetLegInfo.State == string(LegEnded) {
+			return ConnectResult{}, ErrLegNotActive
+		}
+	} else {
+		targetLeg = ""
+	}
+	domain := NormalizeDomain(req.TargetDomain)
+	if domain == "" {
+		domain = NormalizeDomain(info.Domain)
+	}
+	if domain == "" {
+		domain = m.defaultDomain()
+	}
+	if !domainPattern.MatchString(domain) {
+		return ConnectResult{}, fmt.Errorf("%w: invalid target domain", ErrInvalidArgument)
+	}
+	if pureBridge && NormalizeDomain(info.Domain) != "" && domain != NormalizeDomain(info.Domain) {
+		return ConnectResult{}, fmt.Errorf("%w: target domain does not match the call", ErrCrossDomainTransfer)
+	}
+	if err := m.checkTargetDomain(domain, req.CallKey.Node); err != nil {
+		return ConnectResult{}, err
+	}
 	role := strings.TrimSpace(req.LegRole)
 	if role == "" {
 		role = "callee"
@@ -204,6 +237,13 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	callerID := strings.TrimSpace(req.CallerIDNumber)
 	if callerID != "" && (len(callerID) > 128 || !callerIDPattern.MatchString(callerID)) {
 		return ConnectResult{}, fmt.Errorf("%w: invalid caller_id", ErrInvalidArgument)
+	}
+	// A caller name comes from external SIP headers. One that cannot travel
+	// safely in the originate variable list is dropped rather than failing the
+	// call: the number alone still identifies the customer.
+	callerName := strings.TrimSpace(req.CallerIDName)
+	if callerName != "" && !callerNamePattern.MatchString(callerName) {
+		callerName = ""
 	}
 	timeout := req.Timeout
 	if timeout <= 0 {
@@ -231,16 +271,31 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 		ConnectID:    connectID,
 		CallID:       req.CallKey.ID,
 		Domain:       domain,
-		DeviceNumber: target,
+		DeviceNumber: strings.TrimSpace(req.TargetDeviceNumber),
 		UserID:       req.TargetUserID,
 		Node:         node.Name(),
 	}
+	if pureBridge {
+		result.TargetLegID = targetLeg
+		if targetLegInfo.DeviceNumber != "" {
+			result.DeviceNumber = targetLegInfo.DeviceNumber
+		}
+		if targetLegInfo.UserID != 0 {
+			result.UserID = targetLegInfo.UserID
+		}
+	}
 	pending := &pendingConnect{
-		result:        result,
-		sourceLeg:     req.SourceLegID,
-		releaseLeg:    strings.TrimSpace(req.ReleaseLegID),
-		prepareBridge: req.PrepareBridge,
-		onComplete:    req.OnComplete,
+		result:         result,
+		sourceLeg:      req.SourceLegID,
+		releaseLeg:     strings.TrimSpace(req.ReleaseLegID),
+		prepareBridge:  req.PrepareBridge,
+		onComplete:     req.OnComplete,
+		externalTarget: pureBridge,
+	}
+	if pureBridge {
+		pending.targetLeg = targetLeg
+		pending.answered = true
+		pending.parked = true
 	}
 
 	m.mutex.Lock()
@@ -258,7 +313,30 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	}
 	m.byCall[req.CallKey][connectID] = struct{}{}
 	m.byLeg[LegKey{Node: req.CallKey.Node, ID: req.SourceLegID}] = connectID
+	if pureBridge {
+		m.byLeg[LegKey{Node: req.CallKey.Node, ID: targetLeg}] = connectID
+		// A pure bridge has no originate/ANSWER phase, so nothing else arms
+		// the post-answer bridge confirmation deadline. Without this timer a
+		// lost CHANNEL_BRIDGE event would leave the pending connect, and the
+		// consult/transfer waiting on it, stuck forever.
+		m.startAnswerTimerLocked(pending)
+	}
 	m.mutex.Unlock()
+
+	if pureBridge {
+		m.logger.Info("connect submitted",
+			"call_id", req.CallKey.ID,
+			"connect_id", connectID,
+			"domain", domain,
+			"node", node.Name(),
+			"source_leg", req.SourceLegID,
+			"target_leg", targetLeg,
+			"pure_bridge", true,
+		)
+		go m.maybeBridge(connectID)
+		return result, nil
+	}
+	target := strings.TrimSpace(req.TargetDeviceNumber)
 
 	if req.PreReserved {
 		binding, ok := m.calls.DeviceBinding(domain, target)
@@ -288,6 +366,9 @@ func (m *ConnectManager) Connect(ctx context.Context, req ConnectRequest) (Conne
 	}
 	if callerID != "" {
 		vars["origination_caller_id_number"] = callerID
+	}
+	if callerName != "" {
+		vars["origination_caller_id_name"] = callerName
 	}
 	if timeout > 0 {
 		// Round up so FreeSWITCH's originate_timeout never fires before the
@@ -677,6 +758,9 @@ func (m *ConnectManager) handleAnswerTimeout(connectID string) {
 			"target_leg", pending.targetLeg,
 		)
 		m.notify(pending, nil)
+		if pending.releaseLeg != "" {
+			go m.hangupLeg(pending.result.Node, pending.releaseLeg, "NORMAL_CLEARING")
+		}
 		return
 	}
 	m.cleanup(pending, "bridge confirmation timeout")
@@ -743,12 +827,14 @@ func (m *ConnectManager) finish(pending *pendingConnect, reason string, failure 
 	if pending == nil {
 		return
 	}
-	m.calls.ReleaseDeviceReservation(pending.result.Domain, pending.result.DeviceNumber, pending.result.CallID)
-	if pending.targetLeg != "" {
-		if syncHangup {
-			m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
-		} else {
-			go m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
+	if !pending.externalTarget {
+		m.calls.ReleaseDeviceReservation(pending.result.Domain, pending.result.DeviceNumber, pending.result.CallID)
+		if pending.targetLeg != "" {
+			if syncHangup {
+				m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
+			} else {
+				go m.hangupLeg(pending.result.Node, pending.targetLeg, "NORMAL_CLEARING")
+			}
 		}
 	}
 	m.logger.Warn("connect failed",

@@ -1,6 +1,9 @@
 package runtime
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // DeviceAPI is the device/agent state surface exposed by Manager. Every method
 // takes the Manager state lock, so callers cannot mutate device or agent state
@@ -166,6 +169,19 @@ func (d *DeviceAPI) AgentResume(domain string, userID uint64) (AgentView, error)
 	return view, err
 }
 
+func (d *DeviceAPI) FinishWrapUp(domain string, userID uint64) (AgentView, error) {
+	if d == nil || d.m == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	d.m.mu.Lock()
+	view, err := d.m.devices.FinishWrapUp(domain, userID)
+	d.m.mu.Unlock()
+	if err == nil {
+		d.notifyChanged()
+	}
+	return view, err
+}
+
 func (d *DeviceAPI) DisableAgentACD(domain string, userID uint64) bool {
 	if d == nil || d.m == nil {
 		return false
@@ -214,7 +230,7 @@ func (d *DeviceAPI) AgentAvailable(domain string, userID uint64, node string) bo
 	return d.m.devices.AgentAvailable(domain, userID, node)
 }
 
-func (d *DeviceAPI) AvailableIdle(domain string, userIDs []uint64, node string) map[uint64]time.Time {
+func (d *DeviceAPI) AvailableIdle(domain string, userIDs []uint64, node string) map[uint64]IdleAgent {
 	if d == nil || d.m == nil {
 		return nil
 	}
@@ -325,4 +341,60 @@ func (d *DeviceAPI) Busy(domain, number string) bool {
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	return d.m.devices.Busy(domain, number)
+}
+
+func (d *DeviceAPI) SetEdgeMode(enabled bool) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.devices.SetEdgeMode(enabled)
+}
+
+func (d *DeviceAPI) EdgeMode() bool {
+	if d == nil || d.m == nil {
+		return false
+	}
+	return d.m.devices.EdgeMode()
+}
+
+func (d *DeviceAPI) SetRegistrationAuthority(source RegistrationSource) {
+	if d == nil || d.m == nil {
+		return
+	}
+	d.m.devices.SetRegistrationAuthority(source)
+}
+
+func (d *DeviceAPI) RegistrationAuthority() RegistrationSource {
+	if d == nil || d.m == nil {
+		return ""
+	}
+	return d.m.devices.RegistrationAuthority()
+}
+
+func (d *DeviceAPI) ApplyRegistration(ctx context.Context, domain, number string, reg Registration) (bool, error) {
+	if d == nil || d.m == nil {
+		return false, ErrNodeUnavailable
+	}
+	applied, err := d.m.devices.ApplyRegistration(ctx, domain, number, reg)
+	if applied {
+		d.notifyChanged()
+	}
+	return applied, err
+}
+
+func (d *DeviceAPI) ClearRegistrationFromSource(
+	ctx context.Context,
+	domain, number string,
+	source RegistrationSource,
+	scope string,
+	identity RegistrationIdentity,
+) (bool, error) {
+	if d == nil || d.m == nil {
+		return false, ErrNodeUnavailable
+	}
+	applied, err := d.m.devices.ClearRegistrationFromSource(ctx, domain, number, source, scope, identity)
+	if applied {
+		d.notifyChanged()
+	}
+	return applied, err
 }

@@ -8,18 +8,20 @@ import (
 // CallAssigned is published once an ACD offer has successfully started
 // ringing an agent device.
 type CallAssigned struct {
-	CallID         string    `json:"call_id"`
-	Node           string    `json:"node,omitempty"`
-	QueueName      string    `json:"queue_name"`
-	QueueAttemptID string    `json:"queue_attempt_id,omitempty"`
-	ConnectID      string    `json:"connect_id,omitempty"`
-	UserID         uint64    `json:"user_id"`
-	DeviceNumber   string    `json:"device_number,omitempty"`
-	Caller         string    `json:"caller,omitempty"`
-	Callee         string    `json:"callee,omitempty"`
-	Direction      string    `json:"direction,omitempty"`
-	OfferedAt      time.Time `json:"offered_at"`
-	Attempt        uint64    `json:"attempt"`
+	CallID         string     `json:"call_id"`
+	Node           string     `json:"node,omitempty"`
+	QueueName      string     `json:"queue_name"`
+	QueueAttemptID string     `json:"queue_attempt_id,omitempty"`
+	ConnectID      string     `json:"connect_id,omitempty"`
+	UserID         uint64     `json:"user_id"`
+	DeviceNumber   string     `json:"device_number,omitempty"`
+	Caller         string     `json:"caller,omitempty"`
+	Callee         string     `json:"callee,omitempty"`
+	Direction      string     `json:"direction,omitempty"`
+	OfferedAt      time.Time  `json:"offered_at"`
+	Attempt        uint64     `json:"attempt"`
+	EnqueuedAt     *time.Time `json:"enqueued_at,omitempty"`
+	WaitSeconds    int64      `json:"wait_seconds,omitempty"`
 }
 
 // CallAnswered is published when an agent leg first records an answer.
@@ -69,6 +71,12 @@ type AgentAssignment struct {
 	OfferedAt    time.Time  `json:"offered_at"`
 	AnsweredAt   *time.Time `json:"answered_at,omitempty"`
 	ConnectedAt  *time.Time `json:"connected_at,omitempty"`
+	// Caller identity and queue wait for the agent's screen-pop.
+	Caller      string     `json:"caller,omitempty"`
+	Callee      string     `json:"callee,omitempty"`
+	Direction   string     `json:"direction,omitempty"`
+	EnqueuedAt  *time.Time `json:"enqueued_at,omitempty"`
+	WaitSeconds int64      `json:"wait_seconds,omitempty"`
 }
 
 // AgentStats mirrors the runtime ACD counters of one agent.
@@ -98,7 +106,15 @@ type AgentState struct {
 	IdleSince           *time.Time       `json:"idle_since,omitempty"`
 	Assignment          *AgentAssignment `json:"assignment,omitempty"`
 	Stats               AgentStats       `json:"stats"`
-	Revision            uint64           `json:"revision,omitempty"`
+	// WrapUpCallID/WrapUpQueueName identify the call a wrap-up belongs to;
+	// LastCallID/LastQueueName stay until the next call ends so a disposition
+	// can still be filed for it.
+	WrapUpCallID    string `json:"wrap_up_call_id,omitempty"`
+	WrapUpQueueName string `json:"wrap_up_queue_name,omitempty"`
+	LastCallID      string `json:"last_call_id,omitempty"`
+	LastCallNode    string `json:"last_call_node,omitempty"`
+	LastQueueName   string `json:"last_queue_name,omitempty"`
+	Revision        uint64 `json:"revision,omitempty"`
 }
 
 // QueueWaitingCall is one caller currently waiting in a queue.

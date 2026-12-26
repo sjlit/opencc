@@ -3,9 +3,11 @@
 轻量 CTI 核心服务。
 
 当前状态：阶段 0–5 已完成。Web 控制台（Vue 3 + Element Plus + Vue Flow）
-通过 `go:embed` 内嵌在单二进制中，由 `/console/` 提供，覆盖实时运营监控、呼叫
-控制、监听/耳语/强插、CDR/报表/大屏、配置管理与流程可视化编排；录音元数据与
-受控播放/下载、坐席状态历史、保留清理和 CSP/Cookie 安全头已接入。交付侧提供
+通过 `go:embed` 内嵌在单二进制中，由 `/console/` 提供，覆盖坐席工作台
+（来电弹屏、DTMF、盲转/咨询转接、结果码与话后小结）、实时运营监控、呼叫控制、
+监听/耳语/强插、CDR/报表/大屏、配置管理（含日历、号码名单、结果码）与流程
+可视化编排；录音元数据与受控播放/下载、坐席状态历史、保留清理和 CSP/Cookie
+安全头已接入。交付侧提供
 Playwright E2E、只读冒烟脚本、发布工作流和部署/验收文档：
 [docs/web-console.md](docs/web-console.md)、
 [docs/operations.md](docs/operations.md)、
@@ -32,7 +34,10 @@ domain，统一使用 JWT 登录账号绑定的 domain。设备控制使用
 （`tts_commandline` + 模板）；流程 revision/publish/rollback/validate（typed lint + fallback）与 flow-runs 查询
 和 inbound route 已接入，
 分机 SIP 注册状态、设备 CRUD、动态 directory、trunk/outbound route、动态
-`sofia.conf` gateway、配置快照和队列实时状态 API 已接入。CDR 已扩展为
+`sofia.conf` gateway、配置快照和队列实时状态 API 已接入；ACD 支持 `longest_idle_agent`、
+`round_robin`、`fewest_calls`、`least_talk_time`、`random` 策略及 `priority` 优先排队；
+咨询转接、释放坐席回队（`wait_bridge_end @released`）、结果码/话后小结、日历路由
+（`schedule`）和号码名单（`in_list` + CSV 导入导出）也已接入。CDR 已扩展为
 `cdr_calls` + `cdr_legs` + `cdr_queue_attempts`，主单区分系统
 应答和首次坐席应答，leg 记录 role/queue/recording id；流程节点执行事实统一存
 `flow_run_steps`（observability/审计，不参与流程恢复），坐席 bridge 录音已接入，
@@ -107,9 +112,9 @@ domain 与 node 的关系：
 ## Web 控制台
 
 仓库 `web/` 下是 Vue 3 管理后台源码，构建产物通过 `go:embed` 内嵌进单二进制，
-由 opencc 在 `/console/` 提供。当前已包含实时总览、坐席监控与操作、排队电话、
+由 opencc 在 `/console/` 提供。当前已包含坐席工作台（`/workspace`）、实时总览、坐席监控与操作、排队电话、
 通话列表/详情/控制、监听/耳语/强插会话管理（admin/supervisor），以及 CDR/排队记录/
-流程运行查询、用户/设备/队列/Trunk/路由/流程配置管理和审计日志（admin）。
+流程运行查询、用户/设备/队列/结果码/Trunk/路由/流程/日历/号码名单配置管理和审计日志（admin）。
 流程配置支持画布可视化编排：节点面板、连线、动态参数表单、自动布局、校验
 定位、画布/JSON 双向切换。（Vue Flow + dagre）
 

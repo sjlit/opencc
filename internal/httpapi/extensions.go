@@ -366,6 +366,16 @@ func (s *Server) handleDeviceUnmute(w http.ResponseWriter, r *http.Request) {
 	}, "unmute_requested")
 }
 
+func (s *Server) handleDeviceDTMF(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.decodeDTMFRequest(w, r)
+	if !ok {
+		return
+	}
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.SendDTMFDevice(ctx, domain, number, req)
+	}, "dtmf_sent")
+}
+
 func (s *Server) handleDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telephony.DeviceResult, error), result string) {
 	if s.deviceControl == nil {
 		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
@@ -416,9 +426,20 @@ func (s *Server) handleOwnDeviceAnswer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOwnDeviceHangup(w http.ResponseWriter, r *http.Request) {
 	cause := strings.TrimSpace(r.URL.Query().Get("cause"))
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
-		return s.deviceControl.HangupDevice(ctx, domain, number, cause)
-	}, "hangup_requested")
+	// scope=leg drops only the agent's own leg, e.g. to reject an ACD offer
+	// and let the caller return to the queue; the default ends the whole call.
+	switch strings.TrimSpace(r.URL.Query().Get("scope")) {
+	case "", "call":
+		s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+			return s.deviceControl.HangupDevice(ctx, domain, number, cause)
+		}, "hangup_requested")
+	case "leg":
+		s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+			return s.deviceControl.HangupDeviceLeg(ctx, domain, number, cause)
+		}, "hangup_requested")
+	default:
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "scope must be call or leg", requestID(r.Context()))
+	}
 }
 
 func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request) {
@@ -460,6 +481,12 @@ func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Server) handleOwnDeviceRelease(w http.ResponseWriter, r *http.Request) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.ReleaseDevice(ctx, domain, number)
+	}, "release_requested")
+}
+
 func (s *Server) handleOwnDeviceHold(w http.ResponseWriter, r *http.Request) {
 	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
 		return s.deviceControl.HoldDevice(ctx, domain, number)
@@ -476,6 +503,27 @@ func (s *Server) handleOwnDeviceMute(w http.ResponseWriter, r *http.Request) {
 	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
 		return s.deviceControl.MuteDevice(ctx, domain, number)
 	}, "mute_requested")
+}
+
+// handleOwnDeviceDTMF sends DTMF from the agent's own leg, i.e. towards the
+// other party of the call.
+func (s *Server) handleOwnDeviceDTMF(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.decodeDTMFRequest(w, r)
+	if !ok {
+		return
+	}
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		return s.deviceControl.SendDTMFDevice(ctx, domain, number, req)
+	}, "dtmf_sent")
+}
+
+func (s *Server) decodeDTMFRequest(w http.ResponseWriter, r *http.Request) (telephony.DTMFRequest, bool) {
+	var body dtmfRequestBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+		return telephony.DTMFRequest{}, false
+	}
+	return body.request(), true
 }
 
 func (s *Server) handleOwnDeviceUnmute(w http.ResponseWriter, r *http.Request) {
@@ -698,6 +746,22 @@ func (s *Server) writeDeviceControlError(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusConflict, "DEVICE_REQUIRED", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrAgentNodeMismatch):
 		writeError(w, http.StatusConflict, "AGENT_NODE_MISMATCH", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConsultUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "CONSULT_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConsultAlreadyActive):
+		writeError(w, http.StatusConflict, "CONSULT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConsultNotActive):
+		writeError(w, http.StatusConflict, "CONSULT_NOT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConsultNotAnswered):
+		writeError(w, http.StatusConflict, "CONSULT_NOT_ANSWERED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConsultBusy):
+		writeError(w, http.StatusConflict, "CONSULT_BUSY", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrConsultFailed):
+		writeError(w, http.StatusBadGateway, "CONSULT_FAILED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrReleaseUnsupported):
+		writeError(w, http.StatusConflict, "RELEASE_UNSUPPORTED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, telephony.ErrReleaseLimit):
+		writeError(w, http.StatusConflict, "RELEASE_LIMIT", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("device control failed", "request_id", requestID(r.Context()), "error", err)
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "internal server error", requestID(r.Context()))

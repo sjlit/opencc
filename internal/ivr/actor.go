@@ -64,6 +64,8 @@ type Actor struct {
 	sink              FlowSink
 	connect           ConnectService
 	queue             QueueService
+	calendars         CalendarResolver
+	callerLists       CallerListResolver
 	session           Session
 	scope             *Scope
 	subflowDepth      int
@@ -100,6 +102,7 @@ func newActor(manager *Manager, leg flowLeg, flow *Flow, runs ...*FlowRun) *Acto
 	}
 	ctx, cancel := context.WithCancel(manager.ctx)
 	scope := NewScope(leg.call)
+	scope.SetCallerListResolver(manager.callerLists)
 	if flow != nil {
 		for name, kind := range flow.VariableTypes() {
 			scope.Declare(name, kind)
@@ -120,6 +123,8 @@ func newActor(manager *Manager, leg flowLeg, flow *Flow, runs ...*FlowRun) *Acto
 		sink:            manager.flowSink,
 		connect:         manager.connect,
 		queue:           manager.queue,
+		calendars:       manager.calendars,
+		callerLists:     manager.callerLists,
 		session:         manager.session,
 		scope:           scope,
 		runWriter:       manager.runWriter,

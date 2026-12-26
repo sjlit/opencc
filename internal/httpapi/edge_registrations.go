@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -93,15 +94,27 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	}
 
 	now := time.Now()
+	identity := telephony.RegistrationIdentity{
+		ContactID: strings.TrimSpace(body.ContactID),
+		SIPCallID: strings.TrimSpace(body.SIPCallID),
+		CSeq:      body.CSeq,
+	}
 	remove := event == "unregister" || event == "expire" || body.ExpiresInSeconds <= 0
 	if remove {
-		s.calls.Devices().ClearRegistration(domain, deviceNumber)
+		applied, err := s.calls.Devices().ClearRegistrationFromSource(
+			r.Context(), domain, deviceNumber, telephony.RegistrationSourceEdge,
+			strings.TrimSpace(body.Registrar), identity,
+		)
+		if err != nil {
+			writeEdgeRegistrationStoreError(w, r, err)
+			return
+		}
 		metrics.Counter("edge_registration_events_total", map[string]string{
 			"event":  event,
 			"result": "accepted",
 		}).Add(1)
 		s.logger.Debug("edge registration removed",
-			"domain", domain, "deviceNumber", deviceNumber, "registrar", body.Registrar)
+			"domain", domain, "deviceNumber", deviceNumber, "registrar", body.Registrar, "applied", applied)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -125,7 +138,9 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		registeredAt = *body.RegisteredAt
 	}
 	expiresAt := now.Add(time.Duration(body.ExpiresInSeconds) * time.Second)
-	s.calls.Devices().SetRegistration(domain, deviceNumber, telephony.Registration{
+	applied, err := s.calls.Devices().ApplyRegistration(r.Context(), domain, deviceNumber, telephony.Registration{
+		Source:       telephony.RegistrationSourceEdge,
+		Scope:        registrar,
 		Contact:      strings.TrimSpace(body.Contact),
 		UserAgent:    strings.TrimSpace(body.UserAgent),
 		Profile:      strings.TrimSpace(body.Profile),
@@ -134,7 +149,14 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		NetworkPort:  networkPort,
 		RegisteredAt: &registeredAt,
 		ExpiresAt:    &expiresAt,
+		ContactID:    identity.ContactID,
+		SIPCallID:    identity.SIPCallID,
+		CSeq:         identity.CSeq,
 	})
+	if err != nil {
+		writeEdgeRegistrationStoreError(w, r, err)
+		return
+	}
 	metrics.Counter("edge_registration_events_total", map[string]string{
 		"event":  event,
 		"result": "accepted",
@@ -144,8 +166,19 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		"deviceNumber", deviceNumber,
 		"registrar", registrar,
 		"expires_at", expiresAt,
+		"applied", applied,
 	)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeEdgeRegistrationStoreError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, telephony.ErrRegistrationSourceNotAllowed) {
+		writeError(w, http.StatusConflict, "REGISTRATION_SOURCE_MISMATCH",
+			"registration push is not enabled for this instance", requestID(r.Context()))
+		return
+	}
+	writeError(w, http.StatusServiceUnavailable, "REGISTRATION_STORE_UNAVAILABLE",
+		"registration state store is unavailable", requestID(r.Context()))
 }
 
 // edgeAuth protects the internal registration push endpoint. It uses the

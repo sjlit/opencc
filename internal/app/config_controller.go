@@ -400,3 +400,23 @@ func (c *ConfigController) ResolveFlowActive(_ context.Context, domain, flowID s
 	}
 	return snapshot.ActiveFlowVersion(domain, flowID)
 }
+
+// CalendarOpen evaluates a named calendar in the current configuration
+// snapshot for the IVR schedule node.
+func (c *ConfigController) CalendarOpen(domain, name string, at time.Time) (bool, bool, error) {
+	snapshot := c.Current()
+	if snapshot == nil {
+		return false, false, nil
+	}
+	return snapshot.CalendarOpen(domain, name, at)
+}
+
+// InCallerList checks membership in a named caller list from the current
+// configuration snapshot for the in_list expression function.
+func (c *ConfigController) InCallerList(domain, name, number string) (bool, bool, error) {
+	snapshot := c.Current()
+	if snapshot == nil {
+		return false, false, nil
+	}
+	return snapshot.InCallerList(domain, name, number)
+}

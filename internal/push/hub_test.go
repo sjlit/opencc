@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -416,6 +417,42 @@ func TestHubProtocolErrorsAndRoleAuthorization(t *testing.T) {
 		t.Fatalf("agent own subscription ack: %+v", frame)
 	}
 	_ = readTestFrame(t, agent) // snapshot
+}
+
+func TestHubAgentSubscribesOwnCallEvents(t *testing.T) {
+	hub := newTestPush(t, HubOptions{})
+	agent := testAgentClient(t, hub, "example.com", 7, "1007")
+	expectForbidden := func(raw string) {
+		t.Helper()
+		sendFrame(t, agent, raw)
+		if frame := readTestFrame(t, agent); frame.Op != opError || frame.Code != CodeForbidden {
+			t.Fatalf("subscription frame = %+v, want forbidden", frame)
+		}
+	}
+	// Wildcards and full call snapshots stay behind monitoring permissions, and
+	// another user's events are out of scope.
+	expectForbidden(`{"op":"subscribe","id":"wild","types":["call.*"],"filter":{"user_ids":[7]}}`)
+	expectForbidden(`{"op":"subscribe","id":"state","types":["call.state.changed"],"filter":{"user_ids":[7]}}`)
+	expectForbidden(`{"op":"subscribe","id":"foreign","types":["call.assigned"],"filter":{"user_ids":[8]}}`)
+
+	sendFrame(t, agent, `{"op":"subscribe","id":"mine","types":["call.assigned","call.answered","call.hungup"],"filter":{"user_ids":[7]}}`)
+	if frame := readTestFrame(t, agent); frame.Op != opAck || frame.ID != "mine" {
+		t.Fatalf("ack frame = %+v", frame)
+	}
+
+	publishEvent(t, hub, events.TypeCallAssigned, "example.com", events.CallAssigned{UserID: 8, CallID: "c-foreign"})
+	expectNoFrame(t, agent, 50*time.Millisecond)
+
+	mine := publishEvent(t, hub, events.TypeCallAssigned, "example.com", events.CallAssigned{
+		UserID: 7, CallID: "c-mine", QueueName: "sales", Caller: "13800138000", WaitSeconds: 12,
+	})
+	frame := readTestFrame(t, agent)
+	if frame.Op != opEvent || frame.Type != events.TypeCallAssigned || frame.ID != mine.ID {
+		t.Fatalf("event frame = %+v", frame)
+	}
+	if !strings.Contains(string(frame.Data), `"caller":"13800138000"`) || !strings.Contains(string(frame.Data), `"wait_seconds":12`) {
+		t.Fatalf("event data missing screen-pop fields: %s", frame.Data)
+	}
 }
 
 func TestHubDisconnectsRevokedSessions(t *testing.T) {

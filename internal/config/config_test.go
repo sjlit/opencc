@@ -456,3 +456,70 @@ func TestValidateBootstrapRejectsPrimaryDeviceAndLongDomain(t *testing.T) {
 		t.Fatal("domain longer than 64 bytes must be rejected")
 	}
 }
+
+func TestValidateStateBackend(t *testing.T) {
+	base := func() *Config {
+		cfg := Default()
+		cfg.Database.DSN = "user:pass@tcp(127.0.0.1:3306)/test"
+		cfg.Auth.JWT.Secret = testJWTSecret
+		cfg.FreeSWITCH.Nodes = []Node{{Name: "fs1", Addr: "127.0.0.1:8021"}}
+		return cfg
+	}
+
+	cfg := base()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.State.Backend != "memory" {
+		t.Fatalf("default backend = %q", cfg.State.Backend)
+	}
+
+	cfg = base()
+	cfg.State.Backend = "redis"
+	cfg.State.Redis.Addr = "127.0.0.1:6379"
+	cfg.State.Redis.KeyPrefix = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.State.Redis.KeyPrefix != "opencc" || cfg.State.Redis.DialTimeout.Duration != 2*time.Second {
+		t.Fatalf("redis defaults not applied: %+v", cfg.State.Redis)
+	}
+
+	cfg = base()
+	cfg.State.Backend = "redis"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "state.redis.addr") {
+		t.Fatalf("missing redis addr error = %v", err)
+	}
+
+	cfg = base()
+	cfg.State.Backend = "bogus"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected unsupported backend error")
+	}
+}
+
+func TestValidateStateInstanceAndLease(t *testing.T) {
+	base := func() *Config {
+		cfg := Default()
+		cfg.Database.DSN = "user:pass@tcp(127.0.0.1:3306)/test"
+		cfg.Auth.JWT.Secret = testJWTSecret
+		cfg.FreeSWITCH.Nodes = []Node{{Name: "fs1", Addr: "127.0.0.1:8021"}}
+		return cfg
+	}
+	cfg := base()
+	cfg.State.InstanceID = "instance-1"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg = base()
+	cfg.State.InstanceID = "bad id"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "state.instance_id") {
+		t.Fatalf("invalid instance id error = %v", err)
+	}
+	cfg = base()
+	cfg.State.NodeLeaseTTL = Duration{5 * time.Second}
+	cfg.State.NodeLeaseRenewInterval = Duration{5 * time.Second}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "node_lease_renew_interval") {
+		t.Fatalf("invalid lease interval error = %v", err)
+	}
+}

@@ -166,6 +166,7 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 			"tts_voice":                    def.TTSVoice,
 			"announce_interval_seconds":    seconds(def.AnnounceInterval),
 			"announce_template":            def.AnnounceTemplate,
+			"disposition_required":         def.DispositionRequired,
 			"enabled":                      def.Enabled,
 			"revision":                     gorm.Expr("revision + 1"),
 		})
@@ -271,23 +272,24 @@ func seconds(d time.Duration) int {
 
 func queueFromModel(row model.Queue) acd.QueueDefinition {
 	def := acd.QueueDefinition{
-		Domain:             row.Domain,
-		Name:               row.Name,
-		Revision:           row.Revision,
-		Strategy:           acd.Strategy(row.Strategy),
-		MaxWait:            time.Duration(row.MaxWaitSeconds) * time.Second,
-		RingTimeout:        time.Duration(row.RingTimeoutSeconds) * time.Second,
-		RetryDelay:         time.Duration(row.RetryDelaySeconds) * time.Second,
-		WrapUp:             time.Duration(row.WrapUpSeconds) * time.Second,
-		MaxWaitingCalls:    row.MaxWaitingCalls,
-		ServiceLevelTarget: time.Duration(row.ServiceLevelTargetSeconds) * time.Second,
-		MOH:                row.MOH,
-		TTSEngine:          row.TTSEngine,
-		TTSVoice:           row.TTSVoice,
-		AnnounceTemplate:   row.AnnounceTemplate,
-		AnnounceInterval:   time.Duration(row.AnnounceIntervalSeconds) * time.Second,
-		Enabled:            row.Enabled,
-		Members:            queueMembersFromModels(row.Members),
+		Domain:              row.Domain,
+		Name:                row.Name,
+		Revision:            row.Revision,
+		Strategy:            acd.Strategy(row.Strategy),
+		MaxWait:             time.Duration(row.MaxWaitSeconds) * time.Second,
+		RingTimeout:         time.Duration(row.RingTimeoutSeconds) * time.Second,
+		RetryDelay:          time.Duration(row.RetryDelaySeconds) * time.Second,
+		WrapUp:              time.Duration(row.WrapUpSeconds) * time.Second,
+		MaxWaitingCalls:     row.MaxWaitingCalls,
+		ServiceLevelTarget:  time.Duration(row.ServiceLevelTargetSeconds) * time.Second,
+		MOH:                 row.MOH,
+		TTSEngine:           row.TTSEngine,
+		TTSVoice:            row.TTSVoice,
+		AnnounceTemplate:    row.AnnounceTemplate,
+		AnnounceInterval:    time.Duration(row.AnnounceIntervalSeconds) * time.Second,
+		DispositionRequired: row.DispositionRequired,
+		Enabled:             row.Enabled,
+		Members:             queueMembersFromModels(row.Members),
 	}
 	return def
 }
@@ -332,6 +334,7 @@ func newQueueModel(def acd.QueueDefinition) model.Queue {
 		TTSVoice:                  def.TTSVoice,
 		AnnounceIntervalSeconds:   seconds(def.AnnounceInterval),
 		AnnounceTemplate:          def.AnnounceTemplate,
+		DispositionRequired:       def.DispositionRequired,
 		Enabled:                   def.Enabled,
 		Revision:                  1,
 	}

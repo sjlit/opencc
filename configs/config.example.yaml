@@ -23,6 +23,26 @@ database:
   max_idle_conns: 5
   conn_max_lifetime: 30m
 
+# 共享运行时状态后端。单实例保持 memory 即可；多实例部署共享注册状态和
+# 状态目录（通话/坐席/监听/排队快照）时使用 redis。
+state:
+  backend: memory # memory | redis
+  # 多实例部署时每个实例必须使用唯一 id；留空时启动自动生成主机名+随机后缀。
+  # 可用 OPENCC_INSTANCE_ID 覆盖。
+  instance_id: ""
+  # 每台 FreeSWITCH 节点同一时间只允许一个实例持有 owner 租约。
+  node_lease_ttl: 15s
+  node_lease_renew_interval: 5s
+  redis:
+    addr: "127.0.0.1:6379"
+    username: ""
+    password: ""
+    db: 0
+    key_prefix: "opencc"
+    dial_timeout: 2s
+    read_timeout: 2s
+    write_timeout: 2s
+
 freeswitch:
   event_buffer: 4096
   writer_pool: 4

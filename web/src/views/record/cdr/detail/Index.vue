@@ -124,6 +124,18 @@ onMounted(() => {
           <el-descriptions-item label="最后坐席">
             {{ detail.call.last_agent_username || '-' }} ({{ detail.call.last_agent_device_number || '-' }})
           </el-descriptions-item>
+          <el-descriptions-item label="结果码">
+            <template v-if="detail.call.disposition && (detail.call.disposition.label || detail.call.disposition.code)">
+              {{ detail.call.disposition.label || detail.call.disposition.code }}
+              <span v-if="detail.call.disposition.label && detail.call.disposition.code" class="muted">
+                （{{ detail.call.disposition.code }}）
+              </span>
+            </template>
+            <template v-else>-</template>
+          </el-descriptions-item>
+          <el-descriptions-item label="话后小结">
+            <span class="wrap-text">{{ detail.call.disposition?.note || '-' }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="开始时间">
             {{ formatDateTime(detail.call.started_at) }}
           </el-descriptions-item>
@@ -282,5 +294,10 @@ onMounted(() => {
 .muted {
   color: var(--oc-text-3);
   font-size: 12px;
+}
+
+.wrap-text {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 </style>

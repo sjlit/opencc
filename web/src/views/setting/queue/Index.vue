@@ -66,6 +66,7 @@ const form = reactive({
   ring_timeout_seconds: 30,
   retry_delay_seconds: 5,
   wrap_up_seconds: 15,
+  disposition_required: false,
   max_waiting_calls: 0,
   service_level_target_seconds: 20,
   moh: 'local_stream://default',
@@ -156,6 +157,7 @@ function resetForm(): void {
   form.ring_timeout_seconds = 30
   form.retry_delay_seconds = 5
   form.wrap_up_seconds = 15
+  form.disposition_required = false
   form.max_waiting_calls = 0
   form.service_level_target_seconds = 20
   form.moh = 'local_stream://default'
@@ -176,6 +178,7 @@ function fillQueue(queue: QueueDefinition): void {
   form.ring_timeout_seconds = queue.ring_timeout_seconds
   form.retry_delay_seconds = queue.retry_delay_seconds
   form.wrap_up_seconds = queue.wrap_up_seconds
+  form.disposition_required = Boolean(queue.disposition_required)
   form.max_waiting_calls = queue.max_waiting_calls
   form.service_level_target_seconds = queue.service_level_target_seconds
   form.moh = queue.moh
@@ -242,6 +245,7 @@ async function submit(): Promise<void> {
     ring_timeout_seconds: form.ring_timeout_seconds,
     retry_delay_seconds: form.retry_delay_seconds,
     wrap_up_seconds: form.wrap_up_seconds,
+    disposition_required: form.disposition_required,
     max_waiting_calls: form.max_waiting_calls,
     service_level_target_seconds: form.service_level_target_seconds,
     moh: form.moh.trim(),
@@ -352,6 +356,12 @@ useRefreshOnActivated(() => {
         <el-table-column prop="max_wait_seconds" label="最长等待(s)" width="110" />
         <el-table-column prop="ring_timeout_seconds" label="振铃超时(s)" width="110" />
         <el-table-column prop="wrap_up_seconds" label="话后(s)" width="90" />
+        <el-table-column label="结果码" width="90">
+          <template #default="{ row }">
+            <el-tag v-if="row.disposition_required" size="small" type="warning">必填</el-tag>
+            <span v-else class="muted">可选</span>
+          </template>
+        </el-table-column>
         <el-table-column label="等待上限" width="100">
           <template #default="{ row }">
             {{ row.max_waiting_calls === -1 ? '不限' : row.max_waiting_calls === 0 ? '自动' : row.max_waiting_calls }}
@@ -398,6 +408,9 @@ useRefreshOnActivated(() => {
               <el-select v-model="form.strategy" class="full-width">
                 <el-option label="最长空闲优先" value="longest_idle_agent" />
                 <el-option label="轮询" value="round_robin" />
+                <el-option label="最少接听优先" value="fewest_calls" />
+                <el-option label="最短累计通话优先" value="least_talk_time" />
+                <el-option label="随机分配" value="random" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -419,6 +432,12 @@ useRefreshOnActivated(() => {
           <el-col :span="12">
             <el-form-item label="话后处理(s)">
               <el-input-number v-model="form.wrap_up_seconds" :min="0" :max="3600" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="要求结果码">
+              <el-switch v-model="form.disposition_required" />
+              <div class="switch-hint">开启后坐席必须选择结果码才能结束话后处理</div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -522,5 +541,15 @@ useRefreshOnActivated(() => {
   color: var(--oc-text-3);
   font-size: 12px;
   margin-bottom: 6px;
+}
+
+.muted {
+  color: var(--oc-text-3);
+}
+
+.switch-hint {
+  margin-left: 10px;
+  color: var(--oc-text-3);
+  font-size: 12px;
 }
 </style>

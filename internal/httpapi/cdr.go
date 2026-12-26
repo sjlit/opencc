@@ -17,30 +17,42 @@ import (
 var cdrCallUUIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]{1,64}$`)
 
 type cdrCallResponse struct {
-	Node                  string    `json:"node"`
-	CallID                string    `json:"call_id"`
-	Domain                string    `json:"domain"`
-	Direction             string    `json:"direction,omitempty"`
-	Caller                string    `json:"caller,omitempty"`
-	Callee                string    `json:"callee,omitempty"`
-	CallerDeviceNumber    string    `json:"caller_device_number,omitempty"`
-	LastAgentUserID       uint64    `json:"last_agent_user_id,omitempty"`
-	LastAgentUsername     string    `json:"last_agent_username,omitempty"`
-	LastAgentDeviceNumber string    `json:"last_agent_device_number,omitempty"`
-	LastQueueName         string    `json:"last_queue_name,omitempty"`
-	State                 string    `json:"state"`
-	EndReason             string    `json:"end_reason,omitempty"`
-	StartAt               string    `json:"started_at,omitempty"`
-	AnswerAt              string    `json:"answered_at,omitempty"`
-	FirstAgentAnswerAt    string    `json:"first_agent_answered_at,omitempty"`
-	HangupAt              string    `json:"hangup_at,omitempty"`
-	BillSeconds           int64     `json:"bill_seconds"`
-	AgentTalkSeconds      int64     `json:"agent_talk_seconds"`
-	QueueWaitSeconds      int64     `json:"queue_wait_seconds"`
-	TransferCount         int       `json:"transfer_count"`
-	HangupCause           string    `json:"hangup_cause,omitempty"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	Node                  string                  `json:"node"`
+	CallID                string                  `json:"call_id"`
+	Domain                string                  `json:"domain"`
+	Direction             string                  `json:"direction,omitempty"`
+	Caller                string                  `json:"caller,omitempty"`
+	Callee                string                  `json:"callee,omitempty"`
+	CallerDeviceNumber    string                  `json:"caller_device_number,omitempty"`
+	LastAgentUserID       uint64                  `json:"last_agent_user_id,omitempty"`
+	LastAgentUsername     string                  `json:"last_agent_username,omitempty"`
+	LastAgentDeviceNumber string                  `json:"last_agent_device_number,omitempty"`
+	LastQueueName         string                  `json:"last_queue_name,omitempty"`
+	State                 string                  `json:"state"`
+	EndReason             string                  `json:"end_reason,omitempty"`
+	StartAt               string                  `json:"started_at,omitempty"`
+	AnswerAt              string                  `json:"answered_at,omitempty"`
+	FirstAgentAnswerAt    string                  `json:"first_agent_answered_at,omitempty"`
+	HangupAt              string                  `json:"hangup_at,omitempty"`
+	BillSeconds           int64                   `json:"bill_seconds"`
+	AgentTalkSeconds      int64                   `json:"agent_talk_seconds"`
+	QueueWaitSeconds      int64                   `json:"queue_wait_seconds"`
+	TransferCount         int                     `json:"transfer_count"`
+	HangupCause           string                  `json:"hangup_cause,omitempty"`
+	Disposition           *cdrDispositionResponse `json:"disposition,omitempty"`
+	CreatedAt             time.Time               `json:"created_at"`
+	UpdatedAt             time.Time               `json:"updated_at"`
+}
+
+// cdrDispositionResponse is the agent-filed wrap-up outcome of a call.
+type cdrDispositionResponse struct {
+	UserID    uint64    `json:"user_id"`
+	QueueName string    `json:"queue_name,omitempty"`
+	Code      string    `json:"code,omitempty"`
+	Label     string    `json:"label,omitempty"`
+	Note      string    `json:"note,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type cdrLegResponse struct {
@@ -134,6 +146,7 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		State:                 strings.TrimSpace(r.URL.Query().Get("state")),
 		EndReason:             strings.TrimSpace(r.URL.Query().Get("end_reason")),
 		Direction:             strings.TrimSpace(r.URL.Query().Get("direction")),
+		DispositionCode:       strings.TrimSpace(r.URL.Query().Get("disposition_code")),
 		From:                  window.From,
 		To:                    window.To,
 		Limit:                 limit,
@@ -292,8 +305,24 @@ func cdrCallResponseFrom(call store.CDRCall) cdrCallResponse {
 		QueueWaitSeconds:      call.QueueWaitSeconds,
 		TransferCount:         call.TransferCount,
 		HangupCause:           call.HangupCause,
+		Disposition:           cdrDispositionResponseFrom(call.Disposition),
 		CreatedAt:             timebase.In(call.CreatedAt),
 		UpdatedAt:             timebase.In(call.UpdatedAt),
+	}
+}
+
+func cdrDispositionResponseFrom(disposition *store.CallDisposition) *cdrDispositionResponse {
+	if disposition == nil {
+		return nil
+	}
+	return &cdrDispositionResponse{
+		UserID:    disposition.UserID,
+		QueueName: disposition.QueueName,
+		Code:      disposition.Code,
+		Label:     disposition.Label,
+		Note:      disposition.Note,
+		CreatedAt: timebase.In(disposition.CreatedAt),
+		UpdatedAt: timebase.In(disposition.UpdatedAt),
 	}
 }
 

@@ -38,6 +38,7 @@ const calleeFilter = ref('')
 const callerDeviceFilter = ref('')
 const agentDeviceFilter = ref('')
 const agentUserFilter = ref('')
+const dispositionFilter = ref('')
 
 const {
   items: calls,
@@ -81,6 +82,7 @@ function buildQuery(): CDRCallFilters | null {
     caller_device_number: callerDeviceFilter.value.trim() || undefined,
     last_agent_device_number: agentDeviceFilter.value.trim() || undefined,
     last_agent_user_id: userIdRaw ? Number(userIdRaw) : undefined,
+    disposition_code: dispositionFilter.value.trim() || undefined,
   }
 }
 
@@ -100,6 +102,7 @@ function handleReset(): void {
   callerDeviceFilter.value = ''
   agentDeviceFilter.value = ''
   agentUserFilter.value = ''
+  dispositionFilter.value = ''
   if (policy.value) timeRange.value = resolveDefaultWindow(policy.value)
   const query = buildQuery()
   if (query) void search(query)
@@ -177,6 +180,7 @@ useRefreshOnActivated(refresh)
         <label class="filter-field"><span class="filter-field__label">主叫分机</span><el-input v-model="callerDeviceFilter" placeholder="主叫分机" clearable class="filter-input" /></label>
         <label class="filter-field"><span class="filter-field__label">接听坐席分机</span><el-input v-model="agentDeviceFilter" placeholder="接听坐席分机" clearable class="filter-input" /></label>
         <label class="filter-field"><span class="filter-field__label">坐席用户 ID</span><el-input v-model="agentUserFilter" placeholder="坐席用户 ID" clearable class="filter-input" /></label>
+        <label class="filter-field"><span class="filter-field__label">结果码</span><el-input v-model="dispositionFilter" placeholder="结果码，如 sold" clearable class="filter-input" /></label>
         <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
         <el-button @click="handleReset">重置</el-button>
       </div>
@@ -207,6 +211,17 @@ useRefreshOnActivated(refresh)
         </el-table-column>
         <el-table-column label="通话时长" width="100">
           <template #default="{ row }">{{ formatDuration(row.bill_seconds) }}</template>
+        </el-table-column>
+        <el-table-column label="结果码" min-width="140">
+          <template #default="{ row }">
+            <template v-if="row.disposition && (row.disposition.label || row.disposition.code)">
+              <div>{{ row.disposition.label || row.disposition.code }}</div>
+              <div v-if="row.disposition.label && row.disposition.code" class="muted">
+                {{ row.disposition.code }}
+              </div>
+            </template>
+            <span v-else class="muted">-</span>
+          </template>
         </el-table-column>
         <el-table-column label="排队等待" width="100">
           <template #default="{ row }">{{ formatDuration(row.queue_wait_seconds) }}</template>

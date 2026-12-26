@@ -7,12 +7,13 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 
 | 菜单组 | 路径前缀 | 页面 |
 |---|---|---|
+| 坐席工作台 | `/workspace` | 坐席工作台（来电弹屏、通话控制、咨询转接、话后小结） |
 | 运营监控 | `/monitor` | 运营总览、坐席状态（含监听会话）、排队等待、实时通话/详情、监控大屏 |
 | 历史记录 | `/record` | 通话记录/详情、排队记录、流程记录/详情 |
 | 报表管理 | `/report` | 运营报表 |
 | 组织机构 | `/organize` | 用户、部门、角色 |
-| 资源配置 | `/setting` | 分机、队列、中继 |
-| 路由与流程 | `/route` | 呼入路由、呼出路由、呼叫流程/画布编辑 |
+| 资源配置 | `/setting` | 分机、队列、结果码、中继 |
+| 路由与流程 | `/route` | 呼入路由、呼出路由、呼叫流程/画布编辑、日历管理、号码名单 |
 | 系统管理 | `/system` | 系统状态、审计日志 |
 
 - 页面 `view` 由路径推导（如 `/monitor/agent` → `monitor.agent.view`）；详情/编辑页继承父页面权限；
@@ -36,6 +37,21 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
     监听会话状态与停止入口；
   - 监听会话管理合并到 `/monitor/agent` 页面下方：创建（按分机或 Call ID）、按权限切换
     监听/耳语/强插模式、停止、包含最近结束会话。
+
+坐席工作台（坐席侧增强）：
+
+- `/workspace` 为 `/api/v1/me/*` 自服务页面，使用 `workspace.view` 页面权限；
+  `auth.canOperate` 将其视为可建立实时连接，管理员默认仍落地 `/monitor/realtime`；
+- 实时频道 `self-agent`（`device.state.changed` + `call.assigned` + `call.answered` +
+  `call.hungup`，`filter.user_ids=[当前用户]`，250ms 聚合），独立写入 realtime store 的
+  `selfAgent` 集合，不覆盖班长页面的全量集合；断线/非 ACD 直呼由 5 秒 `/me/device`
+  轮询兜底，同时轮询 `GET /me/device/consult` 获取咨询状态；
+- 来电弹屏（主叫/队列/等待时长/接听/拒接）、WebAudio 铃声与桌面通知、保持/静音/DTMF/
+  转接（盲转设备/拨号方案或咨询转接）/挂断、话后结果码与补录最近一通；
+- 结果码管理 `/setting/disposition`：按队列或全队列配置 `code/label/require_note/sort`；
+  队列表单增加“要求结果码”开关；CDR 列表/详情展示结果码，列表支持结果码筛选；
+- 配置页面新增 `/route/calendar` 日历管理（工作日/例外时段）与 `/route/caller-list`
+  号码名单管理（条目分页、CSV 导入导出）。
 
 阶段 2 新增：
 
@@ -116,8 +132,8 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 没有任何页面权限时进入 `/403`。具体能力完全由角色权限码决定，不再按角色名判断。
 
 范围说明：流程配置中心（含画布）当前仅 admin 可访问，不提供 supervisor 只读模式；
-流程版本暂不提供可视化 diff；agent 控制台仅展示系统状态/版本页，不包含坐席自助
-工作台（自助接口 `/api/v1/me/*` 仍可直接调用）。
+流程版本暂不提供可视化 diff；坐席登录后可使用 `/workspace` 坐席工作台，
+其权限由角色管理页勾选 `workspace.view` 页面授予。
 
 ### 前端接口与列表约定
 
@@ -127,7 +143,8 @@ opencc 自带一个 Vue 3 管理后台，源码在仓库根目录的 `web/` 下�
 - 服务端筛选条件通过 `q` 和各资源过滤参数提交；列表页不再对当前页数据做客户端过滤。创建成功后回到第一页并清空筛选，删除后当前页为空会自动回退上一页；编辑冲突通过详情接口刷新表单。
 - 表单/监控等下拉数据走 `src/apis/options.ts` 对应的 `/api/v1/<resource>/options` 接口，不依赖分页表格接口。
 - 实时快照列表（坐席、等待队列、通话、监听）不分页请求服务端，必要时在完整快照上做前端分页。
-- 例外：录音流成功返回原始音频（支持 Range），报表 `format=csv` 成功返回 CSV，WebSocket `/api/v1/events/ws` 使用独立帧协议。
+- 例外：录音流成功返回原始音频（支持 Range），报表 `format=csv` 成功返回 CSV，
+  号码名单导出成功返回 `text/csv`，WebSocket `/api/v1/events/ws` 使用独立帧协议。
 
 ## 技术栈
 
@@ -353,7 +370,9 @@ WS   /api/v1/events/ws?ticket=...  → ack / snapshot / delta / event / error
 - 报表查询只读取按系统时区小时桶预聚合的 rollup 表，当前未完成小时不进入报表；响应带 `data_until`/`truncated`，历史桶重算中返回 `409 REPORT_RECOMPUTING`；
   时间线仍查询单用户原始区间（上限 7 天）；
 - 控制台日期选择、报表分桶与时间展示使用服务端系统时区（不是浏览器时区），
-  服务端不再接受 `tz` 参数。
+  服务端不再接受 `tz` 参数；
+- 坐席工作台实时频道为 `self-agent`，其快照只包含当前账号的分配与离散呼叫事件；
+  咨询/话后失败会在 5 秒轮询内刷新，操作成功后也会短延迟刷新。
 
 ## 目录约定
 
@@ -420,7 +439,10 @@ web/src/
 - 已结束通话不再出现在 `call.state.changed` 活跃快照中，完整记录请查 CDR；
 - 事件无持久化与回放，断线期间丢失的 `call.*` 事件不会补发；
 - 实时数据依赖单实例内存态：重启会丢失坐席登录/等待队列/监控会话并中断通话（见
-  [deployment-boundaries.md](deployment-boundaries.md)）。
+  [deployment-boundaries.md](deployment-boundaries.md)）；
+- 工作台使用普通浏览器通知与 WebAudio 铃声，首次来电前需要一次页面点击解锁音频；
+  咨询转接依赖 FreeSWITCH 通道变量 `cc_consult_hold` 和 `wait_bridge_end` 节点；
+- 号码名单整体加载到配置快照，单名单上限 50000 条；修改名单/日历通过配置通知刷新快照。
 
 ## 常见问题
 

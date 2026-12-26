@@ -417,6 +417,11 @@ func applyView(item *events.AgentState, view telephony.AgentView) {
 	item.LastAssignedAt = copyTime(view.LastAssignedAt)
 	item.LastCallEndedAt = copyTime(view.LastCallEndedAt)
 	item.IdleSince = copyTime(view.IdleSince)
+	item.WrapUpCallID = view.WrapUpCallID
+	item.WrapUpQueueName = view.WrapUpQueueName
+	item.LastCallID = view.LastCallID
+	item.LastCallNode = view.LastCallNode
+	item.LastQueueName = view.LastQueueName
 	item.Stats = events.AgentStats{
 		Answered:    view.Stats.Answered,
 		Missed:      view.Stats.Missed,
@@ -430,7 +435,13 @@ func applyView(item *events.AgentState, view telephony.AgentView) {
 			ConnectID:    view.Assignment.ConnectID,
 			DeviceNumber: view.Assignment.DeviceNumber,
 			OfferedAt:    view.Assignment.OfferedAt,
+			AnsweredAt:   copyTime(view.Assignment.AnsweredAt),
 			ConnectedAt:  copyTime(view.Assignment.ConnectedAt),
+			Caller:       view.Assignment.Caller,
+			Callee:       view.Assignment.Callee,
+			Direction:    view.Assignment.Direction,
+			EnqueuedAt:   copyTime(view.Assignment.EnqueuedAt),
+			WaitSeconds:  view.Assignment.WaitSeconds,
 		}
 	}
 }

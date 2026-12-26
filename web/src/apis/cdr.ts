@@ -33,6 +33,7 @@ export async function listCDRCalls(query: CDRCallListQuery = {}): Promise<CDRCal
       state: query.state,
       end_reason: query.end_reason,
       direction: query.direction,
+      disposition_code: query.disposition_code,
       from: query.from,
       to: query.to,
       limit: query.limit,

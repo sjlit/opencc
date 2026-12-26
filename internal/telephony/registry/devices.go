@@ -15,6 +15,7 @@ var (
 	ErrAgentBusy          = errors.New("agent is busy")
 	ErrAgentCooldown      = errors.New("agent is cooling down")
 	ErrAgentWrapUp        = errors.New("agent is wrapping up")
+	ErrAgentNotInWrapUp   = errors.New("agent is not wrapping up")
 	ErrAgentNotRegistered = errors.New("agent device is not registered")
 	ErrAgentNodeMismatch  = errors.New("agent device is registered on another node")
 	ErrAgentDeviceMissing = errors.New("agent has no current device")
@@ -45,7 +46,14 @@ type AcdAssignmentInfo struct {
 	ConnectID    string     `json:"connect_id,omitempty"`
 	DeviceNumber string     `json:"device_number,omitempty"`
 	OfferedAt    time.Time  `json:"offered_at"`
+	AnsweredAt   *time.Time `json:"answered_at,omitempty"`
 	ConnectedAt  *time.Time `json:"connected_at,omitempty"`
+	// Caller identity and queue wait let an agent screen-pop before answering.
+	Caller      string     `json:"caller,omitempty"`
+	Callee      string     `json:"callee,omitempty"`
+	Direction   string     `json:"direction,omitempty"`
+	EnqueuedAt  *time.Time `json:"enqueued_at,omitempty"`
+	WaitSeconds int64      `json:"wait_seconds,omitempty"`
 }
 
 // AgentView is a read-only projection of one user's ACD state. It is not a
@@ -57,6 +65,9 @@ type AgentView struct {
 	CurrentDeviceNumber   string             `json:"current_device_number,omitempty"`
 	Registered            bool               `json:"registered"`
 	Registrar             string             `json:"registrar,omitempty"`
+	RegistrationSource    RegistrationSource `json:"registration_source,omitempty"`
+	RegistrationScope     string             `json:"registration_scope,omitempty"`
+	RegistrationNode      string             `json:"registration_node,omitempty"`
 	RegistrationExpiresAt *time.Time         `json:"registration_expires_at,omitempty"`
 	PauseReason           string             `json:"pause_reason,omitempty"`
 	StateSince            time.Time          `json:"state_since"`
@@ -67,6 +78,14 @@ type AgentView struct {
 	IdleSince             *time.Time         `json:"idle_since,omitempty"`
 	Assignment            *AcdAssignmentInfo `json:"assignment,omitempty"`
 	Stats                 AcdStats           `json:"stats"`
+	// WrapUpCallID/WrapUpQueueName identify the call the current wrap-up belongs
+	// to. LastCallID/LastQueueName stay until the next call ends, so a
+	// disposition can still be recorded after the wrap-up timer expired.
+	WrapUpCallID    string `json:"wrap_up_call_id,omitempty"`
+	WrapUpQueueName string `json:"wrap_up_queue_name,omitempty"`
+	LastCallID      string `json:"last_call_id,omitempty"`
+	LastCallNode    string `json:"last_call_node,omitempty"`
+	LastQueueName   string `json:"last_queue_name,omitempty"`
 }
 
 type AcdAssignment struct {
@@ -79,6 +98,13 @@ type AcdAssignment struct {
 	ConnectedAt  time.Time
 	WrapUp       time.Duration
 	RetryDelay   time.Duration // offer 未接后的冷却时长，取自队列定义
+	Caller       string
+	Callee       string
+	Direction    string
+	EnqueuedAt   time.Time
+	// WaitSeconds is the queue wait measured when the offer was made. It is
+	// frozen so screens do not count the ring/talk time twice.
+	WaitSeconds int64
 }
 
 type AcquireRequest struct {
@@ -86,6 +112,10 @@ type AcquireRequest struct {
 	CallKey    CallKey
 	WrapUp     time.Duration
 	RetryDelay time.Duration
+	Caller     string
+	Callee     string
+	Direction  string
+	EnqueuedAt time.Time
 }
 
 type userRuntime struct {
@@ -104,6 +134,10 @@ type userRuntime struct {
 	acdDisabled bool
 	assignment  *AcdAssignment
 	stats       AcdStats
+	// lastCallKey/lastQueue identify the most recent connected call. They feed
+	// the wrap-up view and let a disposition be filed for that call.
+	lastCallKey CallKey
+	lastQueue   string
 }
 
 func agentKeyFor(domain string, userID uint64) (UserKey, error) {
@@ -361,27 +395,40 @@ func (r *DeviceRegistry) agentAvailableLocked(userKey UserKey, now time.Time, no
 	if _, busy := r.byDevice[deviceKey]; busy {
 		return false
 	}
-	reg, ok := r.registrations[deviceKey]
-	if !ok || !reg.Registered || (reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt)) {
+	reg, ok := r.lookupRegistration(deviceKey, now)
+	if !ok || !reg.Registered {
 		if r.requireRegistration {
 			return false
 		}
-	} else if node != "" && reg.Registrar != "" && reg.Registrar != node {
+	} else if !r.registrationReachableFromNode(reg, node) {
 		return false
 	}
 	return true
 }
 
-// AvailableIdle returns userIDs that can currently take ACD calls on node,
-// mapped to the moment each became eligible (idleSince). Callers (the ACD
-// dispatcher) sort by it for longest-idle selection. Zero idleSince (a state
-// transition that predates idle tracking) is reported as now so such an agent
-// is not preferred forever.
-func (r *DeviceRegistry) AvailableIdle(domain string, userIDs []uint64, node string) map[uint64]time.Time {
+// IdleAgent is one available agent with the process-lifetime selection
+// metrics used by the low-cost queue strategies. The counters reset when the
+// process restarts.
+type IdleAgent struct {
+	// IdleSince is the moment the agent became eligible for ACD dispatch.
+	IdleSince time.Time
+	// Answered is the number of ACD calls this agent fully connected to since
+	// the process started.
+	Answered uint64
+	// TalkSeconds is the accumulated connected talk time in seconds.
+	TalkSeconds int64
+}
+
+// AvailableIdle returns available agents on node with their selection metrics.
+// Callers (the ACD dispatcher) sort by strategy (longest idle, fewest calls,
+// least talk time or random). A zero idleSince (a state transition that
+// predates idle tracking) is reported as now so such an agent is not preferred
+// forever.
+func (r *DeviceRegistry) AvailableIdle(domain string, userIDs []uint64, node string) map[uint64]IdleAgent {
 	prefix := normalizeDomain(domain)
 	node = strings.TrimSpace(node)
 	now := time.Now()
-	result := make(map[uint64]time.Time, len(userIDs))
+	result := make(map[uint64]IdleAgent, len(userIDs))
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
 	for _, userID := range userIDs {
@@ -389,11 +436,16 @@ func (r *DeviceRegistry) AvailableIdle(domain string, userIDs []uint64, node str
 		if !r.agentAvailableLocked(key, now, node) {
 			continue
 		}
-		since := r.users[key].idleSince
+		agent := r.users[key]
+		since := agent.idleSince
 		if since.IsZero() {
 			since = now
 		}
-		result[userID] = since
+		result[userID] = IdleAgent{
+			IdleSince:   since,
+			Answered:    agent.stats.Answered,
+			TalkSeconds: agent.stats.TalkSeconds,
+		}
 	}
 	return result
 }
@@ -456,6 +508,10 @@ func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req Acqu
 		StartedAt:    now,
 		Reserved:     true,
 	}
+	var waitSeconds int64
+	if !req.EnqueuedAt.IsZero() {
+		waitSeconds = max(0, int64(now.Sub(req.EnqueuedAt)/time.Second))
+	}
 	agent.assignment = &AcdAssignment{
 		QueueName:    strings.TrimSpace(req.QueueName),
 		CallKey:      req.CallKey,
@@ -463,6 +519,11 @@ func (r *DeviceRegistry) TryAcquireForACD(domain string, userID uint64, req Acqu
 		OfferedAt:    now,
 		WrapUp:       req.WrapUp,
 		RetryDelay:   req.RetryDelay,
+		Caller:       strings.TrimSpace(req.Caller),
+		Callee:       strings.TrimSpace(req.Callee),
+		Direction:    strings.TrimSpace(req.Direction),
+		EnqueuedAt:   req.EnqueuedAt,
+		WaitSeconds:  waitSeconds,
 	}
 	agent.idleSince = time.Time{}
 	agent.lastAssignedAt = now
@@ -477,21 +538,24 @@ func deviceNumberOf(key UserKey, r *DeviceRegistry) string {
 }
 
 func (r *DeviceRegistry) registrationValidLocked(deviceKey DeviceKey, now time.Time, node string) bool {
-	reg, ok := r.registrations[deviceKey]
-	if !ok || !reg.Registered || (reg.ExpiresAt != nil && !now.Before(*reg.ExpiresAt)) {
+	reg, ok := r.lookupRegistration(deviceKey, now)
+	if !ok || !reg.Registered {
 		return !r.requireRegistration
 	}
-	if node != "" && reg.Registrar != "" && reg.Registrar != node {
-		return false
-	}
-	return true
+	return r.registrationReachableFromNode(reg, node)
 }
 
 // onOtherNodeLocked reports whether the device is registered, but on a
-// different node than the caller's.
+// different node than the caller's. Edge registrations are not node-bound.
 func (r *DeviceRegistry) onOtherNodeLocked(deviceKey DeviceKey, node string) bool {
-	reg, ok := r.registrations[deviceKey]
-	return ok && reg.Registered && reg.Registrar != "" && node != "" && reg.Registrar != node
+	if r.edgeMode {
+		return false
+	}
+	reg, ok := r.lookupRegistration(deviceKey, time.Now())
+	if !ok || !reg.Registered || strings.TrimSpace(node) == "" {
+		return false
+	}
+	return !r.registrationReachableFromNode(reg, node)
 }
 
 func (r *DeviceRegistry) MarkConnected(domain string, userID uint64, callKey CallKey) {
@@ -639,6 +703,7 @@ func (r *DeviceRegistry) finishAssignmentLocked(userKey UserKey, agent *userRunt
 	case !assignment.ConnectedAt.IsZero():
 		agent.stats.TalkSeconds += int64(now.Sub(assignment.ConnectedAt) / time.Second)
 		agent.lastCallEnded = now
+		agent.lastCallKey, agent.lastQueue = key, assignment.QueueName
 		agent.idleSince = now
 		if assignment.WrapUp > 0 {
 			agent.wrapUpUntil = now.Add(assignment.WrapUp)
@@ -661,10 +726,12 @@ func (r *DeviceRegistry) agentViewLocked(userKey UserKey, agent *userRuntime, no
 	}
 	if deviceKey, ok := r.userSessions[userKey]; ok {
 		view.CurrentDeviceNumber = deviceKey.Number
-		if reg, ok := r.registrations[deviceKey]; ok && reg.Registered &&
-			(reg.ExpiresAt == nil || now.Before(*reg.ExpiresAt)) {
+		if reg, ok := r.lookupRegistration(deviceKey, now); ok && reg.Registered {
 			view.Registered = true
 			view.Registrar = reg.Registrar
+			view.RegistrationSource = reg.Source
+			view.RegistrationScope = reg.Scope
+			view.RegistrationNode = reg.Node
 			if reg.ExpiresAt != nil {
 				expires := *reg.ExpiresAt
 				view.RegistrationExpiresAt = &expires
@@ -703,12 +770,58 @@ func (r *DeviceRegistry) agentViewLocked(userKey UserKey, agent *userRuntime, no
 			ConnectID:    agent.assignment.ConnectID,
 			DeviceNumber: agent.assignment.DeviceNumber,
 			OfferedAt:    agent.assignment.OfferedAt,
+			Caller:       agent.assignment.Caller,
+			Callee:       agent.assignment.Callee,
+			Direction:    agent.assignment.Direction,
 		}
 		if !agent.assignment.ConnectedAt.IsZero() {
 			connected := agent.assignment.ConnectedAt
 			assignment.ConnectedAt = &connected
 		}
+		if !agent.assignment.AnsweredAt.IsZero() {
+			answered := agent.assignment.AnsweredAt
+			assignment.AnsweredAt = &answered
+		}
+		if !agent.assignment.EnqueuedAt.IsZero() {
+			enqueued := agent.assignment.EnqueuedAt
+			assignment.EnqueuedAt = &enqueued
+		}
+		assignment.WaitSeconds = agent.assignment.WaitSeconds
 		view.Assignment = assignment
 	}
+	if agent.lastCallKey.ID != "" {
+		view.LastCallID = agent.lastCallKey.ID
+		view.LastCallNode = agent.lastCallKey.Node
+		view.LastQueueName = agent.lastQueue
+	}
+	if view.ACDState == AcdStateWrapUp {
+		view.WrapUpCallID = agent.lastCallKey.ID
+		view.WrapUpQueueName = agent.lastQueue
+	}
 	return view
+}
+
+// FinishWrapUp ends the current wrap-up early so the agent takes dispatch
+// again. The agent must be in wrap-up: an idle, paused or busy agent returns
+// ErrAgentNotInWrapUp.
+func (r *DeviceRegistry) FinishWrapUp(domain string, userID uint64) (AgentView, error) {
+	userKey, err := agentKeyFor(domain, userID)
+	if err != nil {
+		return AgentView{}, err
+	}
+	now := time.Now()
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	agent := r.users[userKey]
+	if agent == nil {
+		return AgentView{}, ErrAgentNotFound
+	}
+	if agent.state != AcdStateAvailable || agent.assignment != nil || !now.Before(agent.wrapUpUntil) {
+		return AgentView{}, ErrAgentNotInWrapUp
+	}
+	agent.wrapUpUntil = time.Time{}
+	if !now.Before(agent.nextEligibleAt) {
+		agent.idleSince = now
+	}
+	return r.agentViewLocked(userKey, agent, now), nil
 }

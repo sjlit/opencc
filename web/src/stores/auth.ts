@@ -62,6 +62,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   const canOperate = computed(
     () =>
+      can('workspace.view') ||
       can('monitor.realtime.view') ||
       can('monitor.agent.view') ||
       can('monitor.queue.view') ||
@@ -70,6 +71,10 @@ export const useAuthStore = defineStore('auth', () => {
   )
 
   function landingPath(): string {
+    // Supervisors keep landing on the operations overview, exactly like the
+    // layout's home tab. Everyone else lands on the first page they may view,
+    // which for an agent is the workspace.
+    if (canView('/monitor/realtime')) return '/monitor/realtime'
     return firstAccessiblePath(can)
   }
 

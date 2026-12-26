@@ -27,6 +27,7 @@ type waiter struct {
 	phase     waiterPhase
 
 	seq        uint64 // global arrival order; preserved across offer retries
+	priority   bool   // priority callers are ordered before normal callers
 	enqueuedAt time.Time
 	deadline   time.Time
 	dequeuedAt time.Time

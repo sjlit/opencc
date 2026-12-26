@@ -79,6 +79,18 @@ func (s *Service) AgentResume(_ context.Context, domain string, userID uint64) (
 	return s.calls.Devices().AgentResume(domain, userID)
 }
 
+// AgentFinishWrapUp ends the agent's current wrap-up early.
+func (s *Service) AgentFinishWrapUp(_ context.Context, domain string, userID uint64) (AgentView, error) {
+	domain, err := s.normalizeDomain(domain)
+	if err != nil {
+		return AgentView{}, err
+	}
+	if s.calls == nil {
+		return AgentView{}, ErrNodeUnavailable
+	}
+	return s.calls.Devices().FinishWrapUp(domain, userID)
+}
+
 func (s *Service) normalizeDevice(domain, number string) (string, string, error) {
 	domain, err := s.normalizeDomain(domain)
 	if err != nil {
@@ -116,12 +128,9 @@ func (s *Service) AnswerDevice(ctx context.Context, domain, number string) (Devi
 
 func (s *Service) HangupDevice(ctx context.Context, domain, number, cause string) (DeviceResult, error) {
 	binding, err := s.runDeviceCommand(ctx, domain, number, func(binding DeviceBinding, node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
-		cause = strings.TrimSpace(cause)
-		if cause == "" {
-			cause = "NORMAL_CLEARING"
-		}
-		if !hangupCauseRegex.MatchString(cause) {
-			return fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
+		cause, err := normalizeHangupCause(cause)
+		if err != nil {
+			return err
 		}
 		if err := hangupAll(ctx, node, info, cause); err != nil {
 			return err
@@ -139,6 +148,46 @@ func (s *Service) HangupDevice(ctx context.Context, domain, number, cause string
 		return DeviceResult{}, err
 	}
 	return resultFromBinding(binding), nil
+}
+
+// HangupDeviceLeg hangs up only the device's own leg and leaves the rest of
+// the call up. An agent rejecting an ACD offer uses it so the caller returns
+// to the queue instead of being dropped with the agent.
+func (s *Service) HangupDeviceLeg(ctx context.Context, domain, number, cause string) (DeviceResult, error) {
+	binding, err := s.runDeviceCommand(ctx, domain, number, func(binding DeviceBinding, node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		cause, err := normalizeHangupCause(cause)
+		if err != nil {
+			return err
+		}
+		if err := node.Hangup(ctx, leg.LegID, cause); err != nil {
+			return err
+		}
+		s.logger.Info("device leg hangup requested",
+			"device_number", logger.MaskNumber(binding.DeviceNumber),
+			"domain", binding.Domain,
+			"call_id", binding.CallKey.ID,
+			"node", binding.CallKey.Node,
+			"leg_id", leg.LegID,
+			"cause", cause,
+		)
+		return nil
+	})
+	if err != nil {
+		return DeviceResult{}, err
+	}
+	return resultFromBinding(binding), nil
+}
+
+// normalizeHangupCause defaults an omitted cause and checks its shape.
+func normalizeHangupCause(cause string) (string, error) {
+	cause = strings.TrimSpace(cause)
+	if cause == "" {
+		cause = "NORMAL_CLEARING"
+	}
+	if !hangupCauseRegex.MatchString(cause) {
+		return "", fmt.Errorf("%w: invalid hangup cause", ErrInvalidArgument)
+	}
+	return cause, nil
 }
 
 func (s *Service) TransferDevice(ctx context.Context, domain, number string, req TransferRequest) (DeviceResult, error) {
@@ -223,6 +272,22 @@ func (s *Service) MuteDevice(ctx context.Context, domain, number string) (Device
 func (s *Service) UnmuteDevice(ctx context.Context, domain, number string) (DeviceResult, error) {
 	binding, err := s.runDeviceCommand(ctx, domain, number, func(binding DeviceBinding, node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
 		return s.setMutedOnLegLocked(ctx, node, call, leg, false)
+	})
+	if err != nil {
+		return DeviceResult{}, err
+	}
+	return resultFromBinding(binding), nil
+}
+
+// SendDTMFDevice sends DTMF from the device's own leg, so by default the far
+// end of the call hears the digits, as if the agent pressed a keypad.
+func (s *Service) SendDTMFDevice(ctx context.Context, domain, number string, req DTMFRequest) (DeviceResult, error) {
+	digits, durationMS, target, err := validateDTMFRequest(req)
+	if err != nil {
+		return DeviceResult{}, err
+	}
+	binding, err := s.runDeviceCommand(ctx, domain, number, func(binding DeviceBinding, node *esl.Client, call *Call, info CallInfo, leg LegInfo) error {
+		return s.sendDTMFLocked(ctx, node, info, leg, digits, durationMS, target)
 	})
 	if err != nil {
 		return DeviceResult{}, err

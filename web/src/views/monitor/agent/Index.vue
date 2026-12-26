@@ -43,8 +43,8 @@ function agentTone(agent: AgentState) {
 }
 
 import MonitorsPanel from './components/MonitorsPanel.vue'
-import AgentLoginDialog from './components/AgentLoginDialog.vue'
-import AgentPauseDialog from './components/AgentPauseDialog.vue'
+import AgentLoginDialog from '@/components/AgentLoginDialog.vue'
+import AgentPauseDialog from '@/components/AgentPauseDialog.vue'
 
 const router = useRouter()
 const realtime = useRealtimeStore()

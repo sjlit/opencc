@@ -9,6 +9,11 @@ export interface AuthzCatalog { groups: AuthzGroup[]; pages: AuthzPage[]; action
 export const AUTHZ_CATALOG: AuthzCatalog = {
   "groups": [
     {
+      "key": "agent",
+      "title": "坐席工作台",
+      "order": 5
+    },
+    {
       "key": "monitor",
       "title": "运营监控",
       "order": 10
@@ -45,6 +50,13 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
     }
   ],
   "pages": [
+    {
+      "path": "/workspace",
+      "title": "工作台",
+      "group": "agent",
+      "actions": [],
+      "view": "workspace.view"
+    },
     {
       "path": "/monitor/realtime",
       "title": "运营总览",
@@ -88,6 +100,7 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
         "monitor.call.unhold",
         "monitor.call.mute",
         "monitor.call.unmute",
+        "monitor.call.dtmf",
         "monitor.listen",
         "monitor.whisper",
         "monitor.barge",
@@ -188,6 +201,17 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
       "view": "setting.queue.view"
     },
     {
+      "path": "/setting/disposition",
+      "title": "结果码",
+      "group": "setting",
+      "actions": [
+        "setting.disposition.create",
+        "setting.disposition.edit",
+        "setting.disposition.delete"
+      ],
+      "view": "setting.disposition.view"
+    },
+    {
       "path": "/setting/trunk",
       "title": "中继管理",
       "group": "setting",
@@ -231,6 +255,28 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
         "route.flow.rollback"
       ],
       "view": "route.flow.view"
+    },
+    {
+      "path": "/route/calendar",
+      "title": "日历管理",
+      "group": "route",
+      "actions": [
+        "route.calendar.create",
+        "route.calendar.edit",
+        "route.calendar.delete"
+      ],
+      "view": "route.calendar.view"
+    },
+    {
+      "path": "/route/caller-list",
+      "title": "号码名单",
+      "group": "route",
+      "actions": [
+        "route.caller-list.create",
+        "route.caller-list.edit",
+        "route.caller-list.delete"
+      ],
+      "view": "route.caller-list.view"
     },
     {
       "path": "/system/status",
@@ -449,6 +495,18 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
       ]
     },
     {
+      "code": "monitor.call.dtmf",
+      "label": "发送按键",
+      "description": "以分机或通话腿的身份发送 DTMF 按键",
+      "endpoints": [
+        "POST /api/v1/calls/{call_id}/legs/{leg_id}/dtmf",
+        "POST /api/v1/devices/{number}/dtmf"
+      ],
+      "pages": [
+        "/monitor/call"
+      ]
+    },
+    {
       "code": "record.cdr.recording",
       "label": "播放录音",
       "description": "查看录音信息、获取播放地址和监听录音流",
@@ -628,6 +686,39 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
       ]
     },
     {
+      "code": "setting.disposition.create",
+      "label": "新建结果码",
+      "description": "创建话后小结使用的结果码",
+      "endpoints": [
+        "POST /api/v1/disposition-codes"
+      ],
+      "pages": [
+        "/setting/disposition"
+      ]
+    },
+    {
+      "code": "setting.disposition.edit",
+      "label": "编辑结果码",
+      "description": "修改结果码的名称、适用队列与启用状态",
+      "endpoints": [
+        "PUT /api/v1/disposition-codes/{id}"
+      ],
+      "pages": [
+        "/setting/disposition"
+      ]
+    },
+    {
+      "code": "setting.disposition.delete",
+      "label": "删除结果码",
+      "description": "删除结果码",
+      "endpoints": [
+        "DELETE /api/v1/disposition-codes/{id}"
+      ],
+      "pages": [
+        "/setting/disposition"
+      ]
+    },
+    {
       "code": "setting.trunk.create",
       "label": "新建中继",
       "description": "创建 SIP 中继",
@@ -768,6 +859,76 @@ export const AUTHZ_CATALOG: AuthzCatalog = {
       ],
       "pages": [
         "/route/flow"
+      ]
+    },
+    {
+      "code": "route.calendar.create",
+      "label": "新建日历",
+      "description": "创建工作日与例外日历",
+      "endpoints": [
+        "POST /api/v1/calendars"
+      ],
+      "pages": [
+        "/route/calendar"
+      ]
+    },
+    {
+      "code": "route.calendar.edit",
+      "label": "编辑日历",
+      "description": "修改日历规则与启用状态",
+      "endpoints": [
+        "PUT /api/v1/calendars/{name}"
+      ],
+      "pages": [
+        "/route/calendar"
+      ]
+    },
+    {
+      "code": "route.calendar.delete",
+      "label": "删除日历",
+      "description": "删除日历",
+      "endpoints": [
+        "DELETE /api/v1/calendars/{name}"
+      ],
+      "pages": [
+        "/route/calendar"
+      ]
+    },
+    {
+      "code": "route.caller-list.create",
+      "label": "新建号码名单",
+      "description": "创建号码名单",
+      "endpoints": [
+        "POST /api/v1/caller-lists"
+      ],
+      "pages": [
+        "/route/caller-list"
+      ]
+    },
+    {
+      "code": "route.caller-list.edit",
+      "label": "编辑号码名单",
+      "description": "修改号码名单与条目",
+      "endpoints": [
+        "PUT /api/v1/caller-lists/{name}",
+        "POST /api/v1/caller-lists/{name}/entries",
+        "PUT /api/v1/caller-lists/{name}/entries",
+        "DELETE /api/v1/caller-lists/{name}/entries/{number}",
+        "POST /api/v1/caller-lists/{name}/import"
+      ],
+      "pages": [
+        "/route/caller-list"
+      ]
+    },
+    {
+      "code": "route.caller-list.delete",
+      "label": "删除号码名单",
+      "description": "删除号码名单",
+      "endpoints": [
+        "DELETE /api/v1/caller-lists/{name}"
+      ],
+      "pages": [
+        "/route/caller-list"
       ]
     },
     {

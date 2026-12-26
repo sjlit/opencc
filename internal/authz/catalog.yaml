@@ -1,4 +1,7 @@
 groups:
+  - key: agent
+    title: 坐席工作台
+    order: 5
   - key: monitor
     title: 运营监控
     order: 10
@@ -22,6 +25,10 @@ groups:
     order: 70
 
 pages:
+  - path: /workspace
+    title: 工作台
+    group: agent
+    actions: []
   - path: /monitor/realtime
     title: 运营总览
     group: monitor
@@ -54,6 +61,7 @@ pages:
       - monitor.call.unhold
       - monitor.call.mute
       - monitor.call.unmute
+      - monitor.call.dtmf
       - monitor.listen
       - monitor.whisper
       - monitor.barge
@@ -118,6 +126,13 @@ pages:
       - setting.queue.create
       - setting.queue.edit
       - setting.queue.delete
+  - path: /setting/disposition
+    title: 结果码
+    group: setting
+    actions:
+      - setting.disposition.create
+      - setting.disposition.edit
+      - setting.disposition.delete
   - path: /setting/trunk
     title: 中继管理
     group: setting
@@ -148,6 +163,20 @@ pages:
       - route.flow.edit
       - route.flow.publish
       - route.flow.rollback
+  - path: /route/calendar
+    title: 日历管理
+    group: route
+    actions:
+      - route.calendar.create
+      - route.calendar.edit
+      - route.calendar.delete
+  - path: /route/caller-list
+    title: 号码名单
+    group: route
+    actions:
+      - route.caller-list.create
+      - route.caller-list.edit
+      - route.caller-list.delete
 
   - path: /system/status
     title: 系统状态
@@ -258,6 +287,12 @@ actions:
     endpoints:
       - POST /api/v1/calls/{call_id}/legs/{leg_id}/unmute
       - POST /api/v1/devices/{number}/unmute
+  - code: monitor.call.dtmf
+    label: 发送按键
+    description: 以分机或通话腿的身份发送 DTMF 按键
+    endpoints:
+      - POST /api/v1/calls/{call_id}/legs/{leg_id}/dtmf
+      - POST /api/v1/devices/{number}/dtmf
   - code: record.cdr.recording
     label: 播放录音
     description: 查看录音信息、获取播放地址和监听录音流
@@ -341,6 +376,21 @@ actions:
     description: 删除队列
     endpoints:
       - DELETE /api/v1/queues/{name}
+  - code: setting.disposition.create
+    label: 新建结果码
+    description: 创建话后小结使用的结果码
+    endpoints:
+      - POST /api/v1/disposition-codes
+  - code: setting.disposition.edit
+    label: 编辑结果码
+    description: 修改结果码的名称、适用队列与启用状态
+    endpoints:
+      - PUT /api/v1/disposition-codes/{id}
+  - code: setting.disposition.delete
+    label: 删除结果码
+    description: 删除结果码
+    endpoints:
+      - DELETE /api/v1/disposition-codes/{id}
   - code: setting.trunk.create
     label: 新建中继
     description: 创建 SIP 中继
@@ -406,6 +456,40 @@ actions:
     description: 回滚流程到指定版本
     endpoints:
       - POST /api/v1/flows/{flow_id}/rollback
+  - code: route.calendar.create
+    label: 新建日历
+    description: 创建工作日与例外日历
+    endpoints:
+      - POST /api/v1/calendars
+  - code: route.calendar.edit
+    label: 编辑日历
+    description: 修改日历规则与启用状态
+    endpoints:
+      - PUT /api/v1/calendars/{name}
+  - code: route.calendar.delete
+    label: 删除日历
+    description: 删除日历
+    endpoints:
+      - DELETE /api/v1/calendars/{name}
+  - code: route.caller-list.create
+    label: 新建号码名单
+    description: 创建号码名单
+    endpoints:
+      - POST /api/v1/caller-lists
+  - code: route.caller-list.edit
+    label: 编辑号码名单
+    description: 修改号码名单与条目
+    endpoints:
+      - PUT /api/v1/caller-lists/{name}
+      - POST /api/v1/caller-lists/{name}/entries
+      - PUT /api/v1/caller-lists/{name}/entries
+      - DELETE /api/v1/caller-lists/{name}/entries/{number}
+      - POST /api/v1/caller-lists/{name}/import
+  - code: route.caller-list.delete
+    label: 删除号码名单
+    description: 删除号码名单
+    endpoints:
+      - DELETE /api/v1/caller-lists/{name}
   - code: system.status.runtime
     label: 运行状态
     description: 查看服务运行状态、活跃通话和节点统计

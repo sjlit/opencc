@@ -17,19 +17,23 @@ type (
 	LegInfo              = types.LegInfo
 	CallInfo             = types.CallInfo
 
-	DeviceKey         = registry.DeviceKey
-	DeviceBinding     = registry.DeviceBinding
-	DeviceInfo        = registry.DeviceInfo
-	DeviceCall        = registry.DeviceCall
-	DeviceUser        = registry.DeviceUser
-	Registration      = registry.Registration
-	AgentView         = registry.AgentView
-	AcdState          = registry.AcdState
-	AcdStats          = registry.AcdStats
-	AcdAssignment     = registry.AcdAssignment
-	AcdAssignmentInfo = registry.AcdAssignmentInfo
-	AcquireRequest    = registry.AcquireRequest
-	UserKey           = registry.UserKey
+	DeviceKey            = registry.DeviceKey
+	DeviceBinding        = registry.DeviceBinding
+	DeviceInfo           = registry.DeviceInfo
+	DeviceCall           = registry.DeviceCall
+	DeviceUser           = registry.DeviceUser
+	Registration         = registry.Registration
+	RegistrationSource   = registry.RegistrationSource
+	RegistrationIdentity = registry.RegistrationEventIdentity
+	RegistrationStore    = registry.RegistrationStore
+	AgentView            = registry.AgentView
+	AcdState             = registry.AcdState
+	AcdStats             = registry.AcdStats
+	AcdAssignment        = registry.AcdAssignment
+	AcdAssignmentInfo    = registry.AcdAssignmentInfo
+	AcquireRequest       = registry.AcquireRequest
+	UserKey              = registry.UserKey
+	IdleAgent            = registry.IdleAgent
 )
 
 const (
@@ -58,6 +62,9 @@ const (
 	AcdAvailable = registry.AcdStateAvailable
 	AcdPaused    = registry.AcdStatePaused
 	AcdWrapUp    = registry.AcdStateWrapUp
+
+	RegistrationSourceFS   = registry.RegistrationSourceFS
+	RegistrationSourceEdge = registry.RegistrationSourceEdge
 )
 
 var (

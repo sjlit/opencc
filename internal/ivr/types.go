@@ -24,6 +24,12 @@ const (
 	ResultHangup   = "@hangup"
 	ResultEnded    = "@ended"
 	ResultDigit    = "@digit"
+	// ResultReleased is wait_bridge_end's "the agent gave the caller back to
+	// the flow" result, produced only when the flow routes it.
+	ResultReleased = "@released"
+	// ResultOpen / ResultClosed are the schedule node's calendar outcomes.
+	ResultOpen   = "@open"
+	ResultClosed = "@closed"
 )
 
 // Transition routes one result of a node to the next node.

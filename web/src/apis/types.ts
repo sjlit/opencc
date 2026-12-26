@@ -350,6 +350,12 @@ export interface AgentAssignment {
   offered_at: string
   answered_at?: string
   connected_at?: string
+  /** Screen-pop context: who is calling and how long they waited. */
+  caller?: string
+  callee?: string
+  direction?: string
+  enqueued_at?: string
+  wait_seconds?: number
 }
 
 export interface AgentStats {
@@ -377,6 +383,13 @@ export interface AgentState {
   idle_since?: string
   assignment?: AgentAssignment
   stats?: AgentStats
+  /** Call the running wrap-up belongs to; empty once the wrap-up ends. */
+  wrap_up_call_id?: string
+  wrap_up_queue_name?: string
+  /** Most recent connected call; stays until the next call ends. */
+  last_call_id?: string
+  last_call_node?: string
+  last_queue_name?: string
   revision?: number
   queues?: string[]
 }
@@ -417,6 +430,9 @@ export interface DeviceCall {
   leg_id: string
   leg_role?: string
   started_at: string
+  /** Either side of the bridge is on hold / the device's own leg is muted. */
+  held?: boolean
+  muted?: boolean
 }
 
 /** Device configuration returned by GET /devices (runtime fields optional). */
@@ -490,6 +506,7 @@ export interface QueueDefinition {
   tts_voice: string
   announce_template: string
   announce_interval_seconds: number
+  disposition_required?: boolean
   enabled: boolean
   revision: number
   members?: QueueMember[]
@@ -513,6 +530,7 @@ export interface QueueWriteRequest {
   tts_voice: string
   announce_template: string
   announce_interval_seconds: number
+  disposition_required?: boolean
   enabled: boolean
   members?: QueueMember[]
   revision?: number
@@ -1106,8 +1124,74 @@ export interface CDRCall {
   queue_wait_seconds: number
   transfer_count: number
   hangup_cause?: string
+  /** Wrap-up outcome the agent filed for this call, if any. */
+  disposition?: CDRDisposition
   created_at?: string
   updated_at?: string
+}
+
+export interface CDRDisposition {
+  user_id: number
+  queue_name?: string
+  code?: string
+  label?: string
+  note?: string
+  created_at?: string
+  updated_at?: string
+}
+
+// ---------------------------------------------------------------------------
+// Dispositions (agent wrap-up outcome codes)
+// ---------------------------------------------------------------------------
+
+export interface DispositionCode {
+  id: number
+  domain?: string
+  /** Empty means the code is available to every queue of the domain. */
+  queue_name?: string
+  code: string
+  label: string
+  require_note: boolean
+  enabled: boolean
+  sort: number
+  revision: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface DispositionCodesResponse {
+  items: DispositionCode[]
+  total: number
+}
+
+export interface DispositionCodeWriteRequest {
+  queue_name?: string
+  code: string
+  label: string
+  require_note?: boolean
+  enabled?: boolean
+  sort?: number
+  revision?: number
+}
+
+// ---------------------------------------------------------------------------
+// Agent workbench (self-service)
+// ---------------------------------------------------------------------------
+
+export interface DeviceInfo {
+  domain?: string
+  number: string
+  state: string
+  registration?: DeviceRegistration
+  current_user?: DeviceUser
+  call?: DeviceCall
+}
+
+export interface WrapUpRequest {
+  code?: string
+  note?: string
+  /** Ends the wrap-up after recording; defaults to true. */
+  finish?: boolean
 }
 
 export interface CDRLeg {
@@ -1186,6 +1270,7 @@ export interface CDRCallListQuery {
   state?: string
   end_reason?: string
   direction?: string
+  disposition_code?: string
   from?: string
   to?: string
   limit?: number
@@ -1321,4 +1406,111 @@ export interface AuditLogsResponse {
   limit: number
   offset: number
   window?: TimeWindowMeta
+}
+
+// ---------------------------------------------------------------------------
+// Route calendars and caller lists
+// ---------------------------------------------------------------------------
+
+export interface CalendarWeeklyRule {
+  weekday: number
+  start: string
+  end: string
+}
+
+export interface CalendarRange {
+  start: string
+  end: string
+}
+
+export interface CalendarException {
+  date?: string
+  start_date?: string
+  end_date?: string
+  closed: boolean
+  ranges?: CalendarRange[]
+}
+
+export interface CalendarRules {
+  weekly: CalendarWeeklyRule[]
+  exceptions?: CalendarException[]
+}
+
+export interface CalendarItem {
+  id: number
+  domain?: string
+  name: string
+  display_name: string
+  rules: CalendarRules
+  enabled: boolean
+  revision: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CalendarWriteRequest {
+  name?: string
+  display_name: string
+  rules: CalendarRules
+  enabled?: boolean
+  revision?: number
+}
+
+export interface CallerList {
+  id: number
+  domain?: string
+  name: string
+  kind: string
+  description: string
+  enabled: boolean
+  revision: number
+  entry_count: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface CallerListWriteRequest {
+  name?: string
+  kind: string
+  description: string
+  enabled?: boolean
+  revision?: number
+  entries?: CallerEntry[]
+}
+
+export interface CallerEntry {
+  number: string
+  note?: string
+}
+
+export interface CallerListEntriesResponse {
+  items: CallerEntry[]
+  total: number
+  limit: number
+  offset: number
+}
+
+// ---------------------------------------------------------------------------
+// Consult transfer (agent workbench)
+// ---------------------------------------------------------------------------
+
+export interface ConsultView {
+  domain?: string
+  user_id?: number
+  device_number?: string
+  call_id: string
+  node: string
+  agent_leg_id?: string
+  customer_leg_id?: string
+  target_device_number: string
+  target_leg_id?: string
+  connect_id?: string
+  state: string
+  started_at?: string
+  last_error?: string
+}
+
+export interface ConsultResponse {
+  result?: string
+  consult: ConsultView | null
 }

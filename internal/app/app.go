@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/spool"
+	"github.com/sjlit/opencc/internal/state"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
@@ -34,36 +36,42 @@ import (
 )
 
 type App struct {
-	cfg                *config.Config
-	logger             *slog.Logger
-	store              *store.Store
-	nodes              *esl.NodeManager
-	calls              *telephony.Manager
-	flow               *ivr.Manager
-	connect            *telephony.ConnectManager
-	monitors           *telephony.MonitorManager
-	recording          *telephony.RecordingManager
-	recordingMeta      *recordingMetaWriter
-	reportHistory      *reports.StateRecorder
-	reportService      *reports.Service
-	rollupWorker       *reports.RollupWorker
-	retention          *retention.Manager
-	acdMgr             acd.Manager
-	cdrWriter          *cdr.Writer
-	queueAttemptWriter *cdr.QueueAttemptWriter
-	flowWriter         *cdr.FlowWriter
-	janitor            *cdr.Janitor
-	configController   *ConfigController
-	gatewayReloader    *GatewayReloader
-	api                *httpapi.Server
-	auth               *auth.Service
-	callStateProjector *source.CallStateProjector
-	agentProjector     *source.AgentStateProjector
-	waitingProjector   *source.QueueWaitingProjector
-	monitorProjector   *source.MonitorStateProjector
-	pushHub            *push.Hub
-	pushTickets        *push.TicketStore
-	recovery           *nodeRecovery
+	cfg                  *config.Config
+	logger               *slog.Logger
+	store                *store.Store
+	nodes                *esl.NodeManager
+	calls                *telephony.Manager
+	flow                 *ivr.Manager
+	connect              *telephony.ConnectManager
+	monitors             *telephony.MonitorManager
+	recording            *telephony.RecordingManager
+	recordingMeta        *recordingMetaWriter
+	reportHistory        *reports.StateRecorder
+	reportService        *reports.Service
+	rollupWorker         *reports.RollupWorker
+	retention            *retention.Manager
+	acdMgr               acd.Manager
+	cdrWriter            *cdr.Writer
+	queueAttemptWriter   *cdr.QueueAttemptWriter
+	flowWriter           *cdr.FlowWriter
+	janitor              *cdr.Janitor
+	configController     *ConfigController
+	gatewayReloader      *GatewayReloader
+	api                  *httpapi.Server
+	auth                 *auth.Service
+	callStateProjector   *source.CallStateProjector
+	agentProjector       *source.AgentStateProjector
+	localAgentProjector  *source.LocalAgentDirectoryProjector
+	waitingProjector     *source.QueueWaitingProjector
+	monitorProjector     *source.MonitorStateProjector
+	pushHub              *push.Hub
+	pushTickets          *push.TicketStore
+	recovery             *nodeRecovery
+	registrationStore    io.Closer
+	directoryStoreCloser io.Closer
+	ownershipStoreCloser io.Closer
+	directoryProjector   *state.DirectoryProjector
+	leaseManager         *state.NodeLeaseManager
 
 	loops   sync.WaitGroup
 	callsWG sync.WaitGroup
@@ -221,6 +229,71 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		SpoolDir:          cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "queue-attempts"),
 	})
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger, cdr.FlowWriterOptions{SpoolDir: cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flows")})
+	directoryStore, directoryCloser, err := newDirectoryStore(ctx, cfg, logger)
+	if err != nil {
+		_ = st.Close()
+		nodes.Close()
+		return nil, err
+	}
+	keepDirectoryStore := false
+	if directoryCloser != nil {
+		defer func() {
+			if !keepDirectoryStore {
+				_ = directoryCloser.Close()
+			}
+		}()
+	}
+	ownershipStore, ownershipCloser, err := newOwnershipStore(ctx, cfg, logger)
+	if err != nil {
+		_ = st.Close()
+		nodes.Close()
+		return nil, err
+	}
+	keepOwnershipStore := false
+	if ownershipCloser != nil {
+		defer func() {
+			if !keepOwnershipStore {
+				_ = ownershipCloser.Close()
+			}
+		}()
+	}
+	instanceID := resolveInstanceID(cfg)
+	enabledNodeNames := make([]string, 0, len(cfg.FreeSWITCH.Nodes))
+	for _, node := range cfg.FreeSWITCH.Nodes {
+		if node.IsEnabled() {
+			enabledNodeNames = append(enabledNodeNames, node.Name)
+		}
+	}
+	var callsRef *telephony.Manager
+	var recoveryRef *nodeRecovery
+	leaseManager, err := state.NewNodeLeaseManager(state.NodeLeaseOptions{
+		Store:         ownershipStore,
+		InstanceID:    instanceID,
+		Nodes:         enabledNodeNames,
+		TTL:           cfg.State.NodeLeaseTTL.Duration,
+		RenewInterval: cfg.State.NodeLeaseRenewInterval.Duration,
+		Logger:        logger,
+		OnChange: func(node string, owned bool, owner state.NodeOwner) {
+			if callsRef != nil {
+				callsRef.SetNodeOwned(node, owned)
+			}
+			if recoveryRef != nil {
+				recoveryRef.NotifyOwnershipChanged(node)
+			}
+			if owned {
+				logger.Info("node ownership acquired", "node", node, "instance_id", owner.InstanceID, "epoch", owner.Epoch)
+			} else {
+				logger.Info("node ownership released", "node", node, "instance_id", instanceID, "epoch", owner.Epoch)
+			}
+		},
+	})
+	if err != nil {
+		_ = st.Close()
+		nodes.Close()
+		return nil, fmt.Errorf("initialize node lease manager: %w", err)
+	}
+	logger.Info("runtime instance identity", "instance_id", instanceID)
+	directoryProjector := state.NewDirectoryProjector(directoryStore, logger)
 	pushHub := push.NewHub(push.HubOptions{
 		Logger: logger,
 		ValidateSession: func(ctx context.Context, sessionID string) bool {
@@ -228,7 +301,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		},
 	})
 	callEventSink := source.NewCallEventSink(pushHub, logger)
-	callStateProjector := source.NewCallStateProjector(pushHub, logger)
+	callStateProjector := source.NewCallStateProjector(newStateSinkFanout(pushHub, directoryProjector), logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
 		Repository: cdrStore,
 		Channels:   nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
@@ -267,13 +340,36 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 		}
 	}
+	registrationStore, registrationCloser, err := newRegistrationStore(ctx, cfg, logger)
+	if err != nil {
+		_ = st.Close()
+		nodes.Close()
+		return nil, err
+	}
+	keepRegistrationStore := false
+	if registrationCloser != nil {
+		defer func() {
+			if !keepRegistrationStore {
+				_ = registrationCloser.Close()
+			}
+		}()
+	}
+	edgeEnabled := cfg.Telephony.Edge.Enabled()
+	registrationAuthority := telephony.RegistrationSourceFS
+	if edgeEnabled {
+		registrationAuthority = telephony.RegistrationSourceEdge
+	}
 	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
-		PrimaryHangupGrace: cfg.Telephony.PrimaryHangupGrace.Duration,
-		MaxCallDuration:    cfg.Telephony.MaxCallDuration.Duration,
-		DefaultDomain:      cfg.Telephony.DefaultDomain,
-		Sink:               newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink, callStateProjector),
-		ForceHangup:        forceHangup,
+		PrimaryHangupGrace:    cfg.Telephony.PrimaryHangupGrace.Duration,
+		MaxCallDuration:       cfg.Telephony.MaxCallDuration.Duration,
+		DefaultDomain:         cfg.Telephony.DefaultDomain,
+		Sink:                  newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink, callStateProjector),
+		ForceHangup:           forceHangup,
+		RegistrationStore:     registrationStore,
+		RegistrationEdge:      edgeEnabled,
+		RegistrationAuthority: registrationAuthority,
 	})
+	callsRef = calls
 	edgeConfig := telephony.EdgeConfig{
 		Gateway:      cfg.Telephony.Edge.Gateway,
 		Address:      cfg.Telephony.Edge.Address,
@@ -322,6 +418,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		},
 	})
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
+	consultMgr := telephony.NewConsultManager(calls, nodes, connect, logger,
+		telephony.WithConsultMedia(queueMedia, ""))
 	var waitingStateChanged func(domain string)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueMedia(queueMedia),
@@ -347,15 +445,19 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		ivr.WithDefaultDomain(cfg.Telephony.DefaultDomain),
 		ivr.WithConnectService(connect),
 		ivr.WithQueueService(acdMgr),
+		ivr.WithCalendarResolver(configController),
+		ivr.WithCallerListResolver(configController),
 	)
 	calls.SetEventSink(flow)
 	calls.AddEventSink(connect)
+	calls.AddEventSink(consultMgr)
 	calls.AddEventSink(acdMgr)
 	calls.AddEventSink(monitors)
 	calls.AddEventSink(recordingMgr)
 	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
 		Domains: domains,
 		Connect: connect,
+		Consult: consultMgr,
 		UserLookup: func(ctx context.Context, id uint64) (string, bool, bool, error) {
 			user, err := st.Users().GetUserByID(ctx, id)
 			if errors.Is(err, store.ErrUserNotFound) {
@@ -399,25 +501,37 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Logger:  logger,
 	})
 	agentProjector.Init(ctx)
+	localAgentProjector := source.NewLocalAgentDirectoryProjector(source.LocalAgentDirectoryOptions{
+		Domains: eventDomains,
+		Views:   calls.Devices(),
+		Sink:    directoryProjector,
+		Logger:  logger,
+	})
+	localAgentProjector.Init(ctx)
 	waitingProjector := source.NewQueueWaitingProjector(source.QueueWaitingProjectorOptions{
 		Domains: eventDomains,
 		Source:  acdMgr,
-		Sink:    pushHub,
+		Sink:    newStateSinkFanout(pushHub, directoryProjector),
 		Logger:  logger,
 	})
 	waitingProjector.Init(ctx)
 	monitorProjector := source.NewMonitorStateProjector(source.MonitorStateProjectorOptions{
 		Domains: eventDomains,
 		Source:  monitors,
-		Sink:    pushHub,
+		Sink:    newStateSinkFanout(pushHub, directoryProjector),
 		Logger:  logger,
 	})
 	monitorProjector.Init(ctx)
-	calls.SetStateChangedHandler(agentProjector.NotifyRuntimeChanged)
+	calls.SetStateChangedHandler(func() {
+		agentProjector.NotifyRuntimeChanged()
+		localAgentProjector.NotifyRuntimeChanged()
+	})
 	waitingStateChanged = waitingProjector.NotifyWaitingChanged
 	monitorStateChanged = monitorProjector.NotifyStateChanged
 	pushTickets := push.NewTicketStore(30 * time.Second)
 	recovery := newNodeRecovery(cfg, logger, nodes, calls, acdMgr)
+	recoveryRef = recovery
+	recovery.SetOwnershipCheck(leaseManager.Owned)
 	gatewayReloader.SetReadyCheck(func(node string) bool {
 		return recovery.NodeState(node) == nodeStateReady
 	})
@@ -447,6 +561,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Users:             st.Users(),
 		Roles:             st.Roles(),
 		Departments:       st.Departments(),
+		Dispositions:      st.Dispositions(),
+		Calendars:         st.Calendars(),
+		CallerLists:       st.CallerLists(),
 		Audit:             st.AuditLogs(),
 		Push:              pushHub,
 		Tickets:           pushTickets,
@@ -460,36 +577,42 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 
 	app := &App{
-		cfg:                cfg,
-		logger:             logger,
-		store:              st,
-		nodes:              nodes,
-		calls:              calls,
-		flow:               flow,
-		connect:            connect,
-		monitors:           monitors,
-		recording:          recordingMgr,
-		recordingMeta:      recordingMetaWriter,
-		reportHistory:      reportHistory,
-		reportService:      reportService,
-		rollupWorker:       rollupWorker,
-		retention:          retentionMgr,
-		acdMgr:             acdMgr,
-		cdrWriter:          cdrWriter,
-		queueAttemptWriter: queueAttemptWriter,
-		flowWriter:         flowWriter,
-		janitor:            janitor,
-		configController:   configController,
-		gatewayReloader:    gatewayReloader,
-		api:                api,
-		auth:               authService,
-		callStateProjector: callStateProjector,
-		agentProjector:     agentProjector,
-		waitingProjector:   waitingProjector,
-		monitorProjector:   monitorProjector,
-		pushHub:            pushHub,
-		pushTickets:        pushTickets,
-		recovery:           recovery,
+		cfg:                  cfg,
+		logger:               logger,
+		store:                st,
+		nodes:                nodes,
+		calls:                calls,
+		flow:                 flow,
+		connect:              connect,
+		monitors:             monitors,
+		recording:            recordingMgr,
+		recordingMeta:        recordingMetaWriter,
+		reportHistory:        reportHistory,
+		reportService:        reportService,
+		rollupWorker:         rollupWorker,
+		retention:            retentionMgr,
+		acdMgr:               acdMgr,
+		cdrWriter:            cdrWriter,
+		queueAttemptWriter:   queueAttemptWriter,
+		flowWriter:           flowWriter,
+		janitor:              janitor,
+		configController:     configController,
+		gatewayReloader:      gatewayReloader,
+		api:                  api,
+		auth:                 authService,
+		callStateProjector:   callStateProjector,
+		agentProjector:       agentProjector,
+		localAgentProjector:  localAgentProjector,
+		waitingProjector:     waitingProjector,
+		monitorProjector:     monitorProjector,
+		pushHub:              pushHub,
+		pushTickets:          pushTickets,
+		recovery:             recovery,
+		registrationStore:    registrationCloser,
+		directoryStoreCloser: directoryCloser,
+		ownershipStoreCloser: ownershipCloser,
+		directoryProjector:   directoryProjector,
+		leaseManager:         leaseManager,
 	}
 	calls.SetNodeFaultHandler(func(node, reason string) {
 		recovery.triggerRecovery(node)
@@ -501,6 +624,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	recovery.retryRegistrations = func(ctx context.Context, node string) {
 		app.reconcileNodeRegistrations(ctx, node)
 	}
+	keepRegistrationStore = true
+	keepDirectoryStore = true
+	keepOwnershipStore = true
 	return app, nil
 }
 
@@ -536,12 +662,20 @@ func (a *App) Run(ctx context.Context) error {
 			return fmt.Errorf("start push hub: %w", err)
 		}
 	}
+	if a.directoryProjector != nil {
+		projector := a.directoryProjector
+		a.runLoop(func() { projector.Run(runCtx) })
+	}
 	if a.callStateProjector != nil {
 		projector := a.callStateProjector
 		a.runLoop(func() { projector.Run(runCtx) })
 	}
 	if a.agentProjector != nil {
 		projector := a.agentProjector
+		a.runLoop(func() { projector.Run(runCtx) })
+	}
+	if a.localAgentProjector != nil {
+		projector := a.localAgentProjector
 		a.runLoop(func() { projector.Run(runCtx) })
 	}
 	if a.waitingProjector != nil {
@@ -551,6 +685,10 @@ func (a *App) Run(ctx context.Context) error {
 	if a.monitorProjector != nil {
 		projector := a.monitorProjector
 		a.runLoop(func() { projector.Run(runCtx) })
+	}
+	if a.leaseManager != nil {
+		manager := a.leaseManager
+		a.runLoop(func() { manager.Run(runCtx) })
 	}
 	if a.nodes != nil {
 		if err := a.nodes.Start(runCtx); err != nil {
@@ -797,6 +935,21 @@ func (a *App) close() {
 			a.logger.Warn("cdr flush failed", "error", err)
 		}
 		cancel()
+	}
+	if a.registrationStore != nil {
+		if err := a.registrationStore.Close(); err != nil {
+			a.logger.Warn("registration state store close failed", "error", err)
+		}
+	}
+	if a.directoryStoreCloser != nil {
+		if err := a.directoryStoreCloser.Close(); err != nil {
+			a.logger.Warn("directory state store close failed", "error", err)
+		}
+	}
+	if a.ownershipStoreCloser != nil {
+		if err := a.ownershipStoreCloser.Close(); err != nil {
+			a.logger.Warn("ownership state store close failed", "error", err)
+		}
 	}
 	if a.store != nil {
 		_ = a.store.Close()

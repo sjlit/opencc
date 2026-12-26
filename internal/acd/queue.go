@@ -50,7 +50,7 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	switch strategy {
 	case "":
 		strategy = StrategyLongestIdle
-	case StrategyLongestIdle, StrategyRoundRobin:
+	case StrategyLongestIdle, StrategyRoundRobin, StrategyFewestCalls, StrategyLeastTalkTime, StrategyRandom:
 	default:
 		return fmt.Errorf("%w: invalid strategy %q", telephony.ErrInvalidArgument, def.Strategy)
 	}

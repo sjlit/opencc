@@ -29,6 +29,15 @@ func (r *Run) Context() context.Context { return r.ctx }
 
 func (r *Run) NodeID() string { return r.node.ID }
 
+// HasTransition reports whether the flow routes a result of this node.
+func (r *Run) HasTransition(result string) bool {
+	if r.flow == nil {
+		return false
+	}
+	_, ok := r.flow.Next(r.node, result)
+	return ok
+}
+
 // ContinuesAfterBridge reports whether this node's @success edge leads
 // straight to wait_bridge_end. Queue and transfer use it to keep the caller
 // leg parked when the bridge they are about to establish ends, instead of
@@ -55,6 +64,23 @@ func (r *Run) Session() Session { return r.actor.session }
 func (r *Run) Connect() ConnectService { return r.actor.connect }
 
 func (r *Run) Queue() QueueService { return r.actor.queue }
+
+// CalendarOpen evaluates a named calendar at at. found is false when the
+// calendar does not exist.
+func (r *Run) CalendarOpen(name string, at time.Time) (bool, bool, error) {
+	if r.actor.calendars == nil {
+		return false, false, errors.New("calendar resolver is not configured")
+	}
+	return r.actor.calendars.CalendarOpen(r.actor.call.Domain, name, at)
+}
+
+// InCallerList checks whether number belongs to the named caller list.
+func (r *Run) InCallerList(name, number string) (bool, bool, error) {
+	if r.actor.callerLists == nil {
+		return false, false, errors.New("caller list resolver is not configured")
+	}
+	return r.actor.callerLists.InCallerList(r.actor.call.Domain, name, number)
+}
 
 // Expand resolves the templates of a kind argument.
 func (r *Run) Expand(template string) (string, error) { return r.actor.scope.Expand(template) }

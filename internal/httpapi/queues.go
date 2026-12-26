@@ -33,6 +33,7 @@ type queueBody struct {
 	TTSVoice                  string            `json:"tts_voice"`
 	AnnounceTemplate          string            `json:"announce_template"`
 	AnnounceIntervalSeconds   int               `json:"announce_interval_seconds"`
+	DispositionRequired       bool              `json:"disposition_required"`
 	Enabled                   *bool             `json:"enabled"`
 	Revision                  *uint64           `json:"revision"`
 	Members                   []queueMemberBody `json:"members"`
@@ -53,6 +54,7 @@ type queueResponse struct {
 	TTSVoice                  string            `json:"tts_voice"`
 	AnnounceTemplate          string            `json:"announce_template"`
 	AnnounceIntervalSeconds   int               `json:"announce_interval_seconds"`
+	DispositionRequired       bool              `json:"disposition_required"`
 	Enabled                   bool              `json:"enabled"`
 	Revision                  uint64            `json:"revision"`
 	Members                   []acd.QueueMember `json:"members"`
@@ -407,21 +409,22 @@ func queueDefinitionFromBody(domain string, body queueBody) (acd.QueueDefinition
 		enabled = *body.Enabled
 	}
 	def := acd.QueueDefinition{
-		Domain:             domain,
-		Name:               strings.TrimSpace(body.Name),
-		Strategy:           acd.Strategy(strings.TrimSpace(body.Strategy)),
-		MaxWait:            time.Duration(body.MaxWaitSeconds) * time.Second,
-		RingTimeout:        time.Duration(body.RingTimeoutSeconds) * time.Second,
-		RetryDelay:         time.Duration(body.RetryDelaySeconds) * time.Second,
-		WrapUp:             time.Duration(body.WrapUpSeconds) * time.Second,
-		MaxWaitingCalls:    body.MaxWaitingCalls,
-		ServiceLevelTarget: time.Duration(body.ServiceLevelTargetSeconds) * time.Second,
-		MOH:                body.MOH,
-		TTSEngine:          body.TTSEngine,
-		TTSVoice:           body.TTSVoice,
-		AnnounceTemplate:   body.AnnounceTemplate,
-		AnnounceInterval:   time.Duration(body.AnnounceIntervalSeconds) * time.Second,
-		Enabled:            enabled,
+		Domain:              domain,
+		Name:                strings.TrimSpace(body.Name),
+		Strategy:            acd.Strategy(strings.TrimSpace(body.Strategy)),
+		MaxWait:             time.Duration(body.MaxWaitSeconds) * time.Second,
+		RingTimeout:         time.Duration(body.RingTimeoutSeconds) * time.Second,
+		RetryDelay:          time.Duration(body.RetryDelaySeconds) * time.Second,
+		WrapUp:              time.Duration(body.WrapUpSeconds) * time.Second,
+		MaxWaitingCalls:     body.MaxWaitingCalls,
+		ServiceLevelTarget:  time.Duration(body.ServiceLevelTargetSeconds) * time.Second,
+		MOH:                 body.MOH,
+		TTSEngine:           body.TTSEngine,
+		TTSVoice:            body.TTSVoice,
+		AnnounceTemplate:    body.AnnounceTemplate,
+		AnnounceInterval:    time.Duration(body.AnnounceIntervalSeconds) * time.Second,
+		DispositionRequired: body.DispositionRequired,
+		Enabled:             enabled,
 	}
 	if body.Revision != nil {
 		def.Revision = *body.Revision
@@ -479,6 +482,7 @@ func queueResponseFrom(def acd.QueueDefinition) queueResponse {
 		TTSVoice:                  def.TTSVoice,
 		AnnounceTemplate:          def.AnnounceTemplate,
 		AnnounceIntervalSeconds:   int(def.AnnounceInterval / time.Second),
+		DispositionRequired:       def.DispositionRequired,
 		Enabled:                   def.Enabled,
 		Revision:                  def.Revision,
 		Members:                   members,

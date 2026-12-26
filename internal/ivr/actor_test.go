@@ -694,6 +694,8 @@ func TestTransferDeviceArmsParkAfterBridgeWhenFlowWaits(t *testing.T) {
 	unbridge.Set("Bridge-A-Unique-ID", testLeg)
 	unbridge.Set("Bridge-B-Unique-ID", "callee-leg")
 	h.calls.HandleEvent(unbridge)
+	// The bridge really ended: nothing re-bridged the caller.
+	h.reply("uuid_getvar "+testLeg+" bridge_uuid", "_undef_")
 	h.awaitApp("playback spec/survey.wav")
 	h.playbackDone()
 	assertResults(t, h, "x:@success wait:@ended survey:@success bye:@hangup")
@@ -1104,6 +1106,8 @@ func TestQueueConnectedCanContinueAfterBridgeEnds(t *testing.T) {
 	unbridge.Set("Bridge-A-Unique-ID", testLeg)
 	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")
 	h.calls.HandleEvent(unbridge)
+	// The bridge really ended: nothing re-bridged the caller.
+	h.reply("uuid_getvar "+testLeg+" bridge_uuid", "_undef_")
 	h.awaitApp("playback spec/survey.wav")
 	h.playbackDone()
 	assertResults(t, h, "q:@success wait:@ended survey:@success bye:@hangup")
@@ -1453,6 +1457,8 @@ func TestWaitBridgeEndArmsParkAfterBridgeForExistingBridge(t *testing.T) {
 	unbridge.Set("Bridge-A-Unique-ID", testLeg)
 	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")
 	h.calls.HandleEvent(unbridge)
+	// The bridge really ended: nothing re-bridged the caller.
+	h.reply("uuid_getvar "+testLeg+" bridge_uuid", "_undef_")
 	h.awaitApp("playback spec/survey.wav")
 	h.playbackDone()
 	assertResults(t, h, "wait:@ended survey:@success bye:@hangup")
@@ -1482,6 +1488,8 @@ func TestWaitBridgeEndSeesUnbridgeDuringQueueWait(t *testing.T) {
 	unbridge.Set("Bridge-A-Unique-ID", testLeg)
 	unbridge.Set("Bridge-B-Unique-ID", "agent-leg")
 	h.calls.HandleEvent(unbridge)
+	// The bridge really ended: nothing re-bridged the caller.
+	h.reply("uuid_getvar "+testLeg+" bridge_uuid", "_undef_")
 	h.awaitApp("playback spec/survey.wav")
 	h.playbackDone()
 	assertResults(t, h, "q:@success wait:@ended survey:@success bye:@hangup")

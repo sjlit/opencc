@@ -41,6 +41,7 @@ vi.mock('@/apis/events', () => ({
   issueEventTicket: vi.fn().mockResolvedValue({ ticket: 'ticket', expires_at: '' }),
 }))
 
+import { buildSelfAgentChannel } from '@/realtime/channels'
 import { useRealtimeStore } from './realtime'
 
 function lastClient(): Record<string, any> {
@@ -300,5 +301,70 @@ describe('realtime store', () => {
     })
     expect(store.callEvents).toHaveLength(2)
     expect(store.callEventSeq).toBe(2)
+  })
+
+  it('routes the self-scoped agent channel into its own collection', () => {
+    const store = useRealtimeStore()
+    const channel = buildSelfAgentChannel(7)
+    store.ensureSubscription('agents-live', { types: ['device.state.changed'], intervalMs: 1000 })
+    store.ensureSubscription(channel.id, channel.spec)
+    store.start()
+    const client = connect(store)
+    expect(client.sent[1]).toEqual({
+      op: 'subscribe',
+      id: 'self-agent',
+      types: ['device.state.changed', 'call.assigned', 'call.answered', 'call.hungup'],
+      filter: { user_ids: [7] },
+      interval_ms: 250,
+    })
+
+    client.options.onFrame({
+      op: 'snapshot',
+      id: 'agents-live',
+      type: 'device.state.changed',
+      revision: 1,
+      data: [agent(1, 'available'), agent(7, 'available')],
+    })
+    client.options.onFrame({
+      op: 'snapshot',
+      id: 'self-agent',
+      type: 'device.state.changed',
+      revision: 1,
+      data: [agent(7, 'available')],
+    })
+    expect(store.agentList.map((item) => item.user_id)).toEqual([1, 7])
+    expect(store.selfAgent?.user_id).toBe(7)
+    expect(store.selfAgentInitialized).toBe(true)
+
+    // The workspace sees its own assignment; the domain-wide list is untouched.
+    const assigned = {
+      ...agent(7, 'available'),
+      assignment: { queue_name: 'sales', call_id: 'c7', offered_at: '2026-12-21T10:00:00Z' },
+    }
+    client.options.onFrame({
+      op: 'delta',
+      id: 'self-agent',
+      type: 'device.state.changed',
+      revision: 2,
+      data: { upsert: [assigned] },
+    })
+    expect(store.selfAgent?.assignment?.call_id).toBe('c7')
+    expect(store.agentList.map((item) => item.user_id)).toEqual([1, 7])
+    expect(store.agentList.find((item) => item.user_id === 7)?.assignment).toBeUndefined()
+
+    // And the other way round: the supervisor list changes, the workspace keeps its state.
+    client.options.onFrame({
+      op: 'delta',
+      id: 'agents-live',
+      type: 'device.state.changed',
+      revision: 2,
+      data: { remove: ['1'] },
+    })
+    expect(store.agentList.map((item) => item.user_id)).toEqual([7])
+    expect(store.selfAgent?.assignment?.call_id).toBe('c7')
+
+    client.options.onStatus?.('reconnecting')
+    expect(store.selfAgent).toBeNull()
+    expect(store.selfAgentInitialized).toBe(false)
   })
 })

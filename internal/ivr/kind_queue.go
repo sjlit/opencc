@@ -21,6 +21,10 @@ type queueArgs struct {
 	// is stored in DTMFVariable and the node returns @digit.
 	DTMF         bool   `json:"dtmf"`
 	DTMFVariable string `json:"dtmf_variable" v:"pattern=variable;default=\"dtmf_digit\""`
+	// Priority places the caller ahead of normal callers in this queue and in
+	// the ACD's cross-queue dispatch arbitration. It is typically used when a
+	// released call returns to a queue.
+	Priority bool `json:"priority"`
 }
 
 func (a *queueArgs) Writes() []string {
@@ -102,6 +106,7 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 		Domain:      run.Call().Domain,
 		QueueName:   name,
 		MaxWait:     args.MaxWaitS.Duration(),
+		Priority:    args.Priority,
 		Vars:        exported,
 		OnDone: func(err error) {
 			select {
