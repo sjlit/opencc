@@ -3,7 +3,8 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"time"
+
+	"github.com/sjlit/opencc/internal/confignotify"
 )
 
 func (s *Server) handleConfigReload(w http.ResponseWriter, r *http.Request) {
@@ -45,16 +46,5 @@ func (s *Server) handleConfigStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) notifyConfig(ctx context.Context) {
-	if s.configController == nil {
-		return
-	}
-	if waiter, ok := s.configController.(interface {
-		NotifyAndWaitRouting(context.Context)
-	}); ok {
-		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		waiter.NotifyAndWaitRouting(waitCtx)
-		cancel()
-		return
-	}
-	s.configController.Notify()
+	confignotify.Notify(ctx, s.configController)
 }

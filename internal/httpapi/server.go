@@ -71,6 +71,27 @@ type CDRStore interface {
 	) ([]cdrquery.CDRQueueAttempt, int64, error)
 }
 
+// NodeManager exposes FreeSWITCH node status and connected ESL clients.
+type NodeManager interface {
+	Stats() []esl.Stats
+	Get(name string) (*esl.Client, bool)
+}
+
+// PushService is the realtime event-push surface used by HTTP handlers. The
+// concrete implementation is push.Hub.
+type PushService interface {
+	Connect(ctx context.Context, principal identity.Principal) (*push.Client, error)
+	DisconnectSession(sessionID, reason string)
+	DisconnectRole(roleID uint64, reason string)
+	DisconnectUser(userID uint64, exceptSessionID, reason string)
+}
+
+// EventTicketService issues and consumes short-lived WebSocket tickets.
+type EventTicketService interface {
+	Issue(principal identity.Principal) (string, time.Time, error)
+	Consume(token string) (identity.Principal, bool)
+}
+
 // FlowService is the flow administration surface used by HTTP handlers. The
 // production implementation lives in internal/flowservice.
 type FlowService interface {
@@ -221,7 +242,7 @@ type DirectoryNotifier interface {
 type Deps struct {
 	Config            *config.Config
 	Logger            *slog.Logger
-	Nodes             *esl.NodeManager
+	Nodes             NodeManager
 	Calls             *telephony.Manager
 	Service           telephony.CallService
 	DeviceControl     telephony.DeviceService
@@ -248,8 +269,8 @@ type Deps struct {
 	Calendars         CalendarStore
 	CallerLists       CallerListStore
 	Audit             AuditStore
-	Push              *push.Hub
-	Tickets           *push.TicketStore
+	Push              PushService
+	Tickets           EventTicketService
 	Console           fs.FS
 	Recordings        RecordingStore
 	Retention         RetentionStatusProvider
@@ -265,7 +286,7 @@ type Deps struct {
 type Server struct {
 	cfg                *config.Config
 	logger             *slog.Logger
-	nodes              *esl.NodeManager
+	nodes              NodeManager
 	calls              *telephony.Manager
 	service            telephony.CallService
 	deviceControl      telephony.DeviceService
@@ -292,8 +313,8 @@ type Server struct {
 	calendars          CalendarStore
 	callerLists        CallerListStore
 	audit              AuditStore
-	push               *push.Hub
-	tickets            *push.TicketStore
+	push               PushService
+	tickets            EventTicketService
 	console            fs.FS
 	recordings         RecordingStore
 	retention          RetentionStatusProvider
