@@ -1,19 +1,19 @@
-package store
+package chstore
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/sjlit/opencc/internal/cdr/annotationlookup"
 	"github.com/sjlit/opencc/internal/reports/facts"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-func (r *clickhouseCDRBackend) chCallFilterSQL(
+func (r *Backend) chCallFilterSQL(
 	ctx context.Context,
 	filter CDRCallFilter,
 ) (string, []any, error) {
@@ -76,7 +76,7 @@ func (r *clickhouseCDRBackend) chCallFilterSQL(
 	return strings.Join(parts, " AND "), args, nil
 }
 
-func (r *clickhouseCDRBackend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
+func (r *Backend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
 	where, args, err := r.chCallFilterSQL(ctx, filter)
 	if err != nil {
 		return nil, 0, err
@@ -115,27 +115,11 @@ func (r *clickhouseCDRBackend) ListCalls(ctx context.Context, filter CDRCallFilt
 	return calls, total, nil
 }
 
-func (r *clickhouseCDRBackend) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
-	if len(calls) == 0 || r.db == nil {
-		return nil
-	}
-	refs := make([]CallRef, 0, len(calls))
-	for _, call := range calls {
-		refs = append(refs, CallRef{Node: call.Node, CallID: call.CallID})
-	}
-	dispositions, err := (&DispositionRepository{db: r.db}).ListCallDispositions(ctx, domain, refs)
-	if err != nil {
-		return err
-	}
-	for i := range calls {
-		if disposition, ok := dispositions[CallRef{Node: calls[i].Node, CallID: calls[i].CallID}]; ok {
-			calls[i].Disposition = &disposition
-		}
-	}
-	return nil
+func (r *Backend) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
+	return annotationlookup.PopulateDispositions(ctx, r.db, domain, calls)
 }
 
-func (r *clickhouseCDRBackend) populateQueueWaits(ctx context.Context, domain string, calls []CDRCall) error {
+func (r *Backend) populateQueueWaits(ctx context.Context, domain string, calls []CDRCall) error {
 	if len(calls) == 0 {
 		return nil
 	}
@@ -182,7 +166,7 @@ func (r *clickhouseCDRBackend) populateQueueWaits(ctx context.Context, domain st
 	return nil
 }
 
-func (r *clickhouseCDRBackend) GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error) {
+func (r *Backend) GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error) {
 	domain = normalizeFlowDomain(domain)
 	callID = strings.TrimSpace(callID)
 	if callID == "" {
@@ -237,18 +221,16 @@ func (r *clickhouseCDRBackend) GetCall(ctx context.Context, domain, node, callID
 		return nil, err
 	}
 	if r.db != nil {
-		disposition, err := (&DispositionRepository{db: r.db}).GetCallDisposition(ctx, domain, call.Node, callID)
-		switch {
-		case err == nil:
-			detail.Call.Disposition = disposition
-		case !errors.Is(err, ErrDispositionNotFound):
+		calls := []CDRCall{detail.Call}
+		if err := annotationlookup.PopulateDispositions(ctx, r.db, domain, calls); err != nil {
 			return nil, err
 		}
+		detail.Call = calls[0]
 	}
 	return detail, nil
 }
 
-func (r *clickhouseCDRBackend) ListQueueAttempts(
+func (r *Backend) ListQueueAttempts(
 	ctx context.Context,
 	filter CDRQueueAttemptFilter,
 ) ([]CDRQueueAttempt, int64, error) {
@@ -315,7 +297,7 @@ func (r *clickhouseCDRBackend) ListQueueAttempts(
 	return attempts, total, nil
 }
 
-func (r *clickhouseCDRBackend) listLegs(
+func (r *Backend) listLegs(
 	ctx context.Context, domain, node, callID string, callMonth uint32, from, to time.Time,
 ) ([]CDRLeg, error) {
 	where := "domain = ? AND node = ? AND call_id = ? AND call_month = ?"
@@ -337,7 +319,7 @@ func (r *clickhouseCDRBackend) listLegs(
 	return legs, nil
 }
 
-func (r *clickhouseCDRBackend) listQueueAttempts(
+func (r *Backend) listQueueAttempts(
 	ctx context.Context, domain, node, callID string, callMonth uint32, from, to time.Time,
 ) ([]CDRQueueAttempt, error) {
 	where := "domain = ? AND node = ? AND call_id = ? AND call_month = ?"
@@ -359,7 +341,7 @@ func (r *clickhouseCDRBackend) listQueueAttempts(
 	return attempts, nil
 }
 
-func (r *clickhouseCDRBackend) listFlows(
+func (r *Backend) listFlows(
 	ctx context.Context, domain, node, callID string, callMonth uint32, from, to time.Time,
 ) ([]CDRFlow, error) {
 	where := "domain = ? AND node = ? AND call_id = ? AND call_month = ?"
@@ -395,7 +377,7 @@ func (r *clickhouseCDRBackend) listFlows(
 	return flows, nil
 }
 
-func (r *clickhouseCDRBackend) ForEachCallRow(
+func (r *Backend) ForEachCallRow(
 	ctx context.Context, domain string, from, to time.Time, fn func(facts.CallRow) error,
 ) error {
 	where := "domain = ?"
@@ -441,7 +423,7 @@ func (r *clickhouseCDRBackend) ForEachCallRow(
 	return nil
 }
 
-func (r *clickhouseCDRBackend) ForEachQueueAttemptRow(
+func (r *Backend) ForEachQueueAttemptRow(
 	ctx context.Context, domain string, from, to time.Time, queueName string,
 	fn func(facts.QueueAttemptRow) error,
 ) error {
@@ -492,7 +474,7 @@ func (r *clickhouseCDRBackend) ForEachQueueAttemptRow(
 	return nil
 }
 
-func (r *clickhouseCDRBackend) ForEachAgentLegRow(
+func (r *Backend) ForEachAgentLegRow(
 	ctx context.Context, domain string, from, to time.Time, userID uint64,
 	fn func(facts.AgentLegRow) error,
 ) error {

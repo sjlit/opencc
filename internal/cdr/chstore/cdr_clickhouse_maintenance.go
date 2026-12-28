@@ -1,4 +1,4 @@
-package store
+package chstore
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"github.com/sjlit/opencc/internal/flow"
 )
 
-func (r *clickhouseCDRBackend) ListFlowSteps(ctx context.Context, runID string) ([]flow.FlowRunStep, error) {
+func (r *Backend) ListFlowSteps(ctx context.Context, runID string) ([]flow.FlowRunStep, error) {
 	var rows []chFlowStepRow
 	if err := r.ch.WithContext(ctx).Raw(
 		"SELECT * FROM flow_run_steps FINAL WHERE run_id = ? ORDER BY seq ASC, id ASC", runID,
@@ -27,13 +27,13 @@ func (r *clickhouseCDRBackend) ListFlowSteps(ctx context.Context, runID string) 
 	return result, nil
 }
 
-func (r *clickhouseCDRBackend) PurgeFlowStepsBefore(context.Context, time.Time) (int64, error) {
+func (r *Backend) PurgeFlowStepsBefore(context.Context, time.Time) (int64, error) {
 	// ClickHouse flow steps follow the shared monthly partition-retention
 	// policy in clickhouse.DropExpiredPartitions.
 	return 0, nil
 }
 
-func (r *clickhouseCDRBackend) PurgeCDRBefore(context.Context, time.Time, int, string) (int64, error) {
+func (r *Backend) PurgeCDRBefore(context.Context, time.Time, int, string) (int64, error) {
 	// ClickHouse facts are expired by dropping whole call_month partitions so
 	// call rows and their children disappear together.
 	return 0, nil

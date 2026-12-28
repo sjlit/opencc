@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/reports/facts"
+	"github.com/sjlit/opencc/internal/reportstate"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -55,7 +56,7 @@ func (r *ReportRepository) CreateInterval(ctx context.Context, row facts.StateIn
 		if err := tx.Create(&m).Error; err != nil {
 			return fmt.Errorf("create agent interval: %w", err)
 		}
-		return markAgentIntervalStartTx(tx, m.Domain, m.StartedAt)
+		return reportstate.MarkAgentIntervalStartTx(tx, m.Domain, m.StartedAt)
 	})
 	if err != nil {
 		return 0, err
@@ -102,7 +103,7 @@ func (r *ReportRepository) CloseInterval(ctx context.Context, id uint64, endedAt
 			return fmt.Errorf("close agent interval %d: %w", id, res.Error)
 		}
 		if res.RowsAffected > 0 {
-			return markAgentIntervalRangeTx(tx, row.Domain, row.StartedAt, closeAt)
+			return reportstate.MarkAgentIntervalRangeTx(tx, row.Domain, row.StartedAt, closeAt)
 		}
 		return nil
 	})
@@ -147,7 +148,7 @@ func (r *ReportRepository) CloseStaleOpen(ctx context.Context, endReason string)
 			}
 			if res.RowsAffected > 0 {
 				affected += res.RowsAffected
-				return markAgentIntervalRangeTx(tx, row.Domain, row.StartedAt, endedAt)
+				return reportstate.MarkAgentIntervalRangeTx(tx, row.Domain, row.StartedAt, endedAt)
 			}
 			return nil
 		})
@@ -202,11 +203,11 @@ func (r *ReportRepository) DeleteClosedIntervalsBefore(ctx context.Context, cuto
 			return err
 		}
 		if len(touchedDomains) > 0 {
-			marks := make(map[reportDirtyKey]struct{}, len(touchedDomains))
+			marks := reportstate.NewDirtySet()
 			for domain := range touchedDomains {
-				addReportMark(marks, model.ReportKindAgentState, domain, cutoffBucket)
+				marks.Add(model.ReportKindAgentState, domain, cutoffBucket)
 			}
-			return markReportBucketsDirty(tx, marks)
+			return marks.MarkTx(tx)
 		}
 		return nil
 	})

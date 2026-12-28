@@ -1,4 +1,4 @@
-package store
+package sqlstore
 
 import (
 	"context"
@@ -8,11 +8,12 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/reports/facts"
+	"github.com/sjlit/opencc/internal/reportstate"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-func (r *sqlCDRBackend) ForEachCallRow(
+func (r *Backend) ForEachCallRow(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
@@ -60,7 +61,7 @@ func (r *sqlCDRBackend) ForEachCallRow(
 	return nil
 }
 
-func (r *sqlCDRBackend) ForEachQueueAttemptRow(
+func (r *Backend) ForEachQueueAttemptRow(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
@@ -109,7 +110,7 @@ func (r *sqlCDRBackend) ForEachQueueAttemptRow(
 	return nil
 }
 
-func (r *sqlCDRBackend) ForEachAgentLegRow(
+func (r *Backend) ForEachAgentLegRow(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
@@ -167,7 +168,7 @@ func (r *sqlCDRBackend) ForEachAgentLegRow(
 // the SQL backend, plus expired flow steps. Answered-call attribution is
 // computed from facts at rollup time for both backends; there is no separate
 // attribution table.
-func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error) {
+func (r *Backend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error) {
 	if batch <= 0 {
 		batch = 1000
 	}
@@ -209,14 +210,14 @@ func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, ba
 	}
 	var deleted int64
 	err := r.transaction(ctx, func(tx *gorm.DB) error {
-		marks := make(map[reportDirtyKey]struct{})
+		marks := reportstate.NewDirtySet()
 		for _, call := range calls {
 			domain := normalizeFlowDomain(call.Domain)
 			if domain == "" {
 				continue
 			}
 			if !call.StartedAt.Before(cutoffBucket) {
-				addReportMark(marks, model.ReportKindCalls, domain, call.StartedAt)
+				marks.Add(model.ReportKindCalls, domain, call.StartedAt)
 			}
 		}
 		for start := 0; start < len(keys); start += 200 {
@@ -241,7 +242,7 @@ func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, ba
 					domain = callDomain[nodeCallPair{Node: leg.Node, CallID: leg.CallID}]
 				}
 				if domain != "" && !leg.StartedAt.Before(cutoffBucket) {
-					addReportMark(marks, model.ReportKindAgentActivity, domain, leg.StartedAt)
+					marks.Add(model.ReportKindAgentActivity, domain, leg.StartedAt)
 				}
 			}
 			var attempts []struct {
@@ -260,7 +261,7 @@ func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, ba
 					domain = callDomain[nodeCallPair{Node: attempt.Node, CallID: attempt.CallID}]
 				}
 				if domain != "" && !attempt.EnqueuedAt.Before(cutoffBucket) {
-					addReportMark(marks, model.ReportKindQueues, domain, attempt.EnqueuedAt)
+					marks.Add(model.ReportKindQueues, domain, attempt.EnqueuedAt)
 				}
 			}
 			for _, target := range []any{&model.CDRQueueAttempt{}, &model.CDRLeg{}} {
@@ -282,19 +283,19 @@ func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, ba
 		}
 		now := timebase.Now()
 		for _, kind := range []string{model.ReportKindCalls, model.ReportKindQueues, model.ReportKindAgentActivity} {
-			if err := purgeReportKindBeforeTx(tx, kind, cutoffBucket, now); err != nil {
+			if err := reportstate.PurgeKindBeforeTx(tx, kind, cutoffBucket, now); err != nil {
 				return err
 			}
 		}
 		if len(marks) > 0 {
-			filtered := make(map[reportDirtyKey]struct{}, len(marks))
+			filtered := reportstate.NewDirtySet()
 			for key := range marks {
-				if key.kind == "" || key.bucket.Before(cutoffBucket) {
+				if key.Kind == "" || key.Bucket.Before(cutoffBucket) {
 					continue
 				}
 				filtered[key] = struct{}{}
 			}
-			if err := markReportBucketsDirty(tx, filtered); err != nil {
+			if err := filtered.MarkTx(tx); err != nil {
 				return err
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/sqlstore"
 )
 
 func BenchmarkCDRAppendFinalCalls(b *testing.B) {
@@ -21,6 +22,14 @@ func BenchmarkCDRAppendFinalCalls(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		b.Fatal(err)
+	}
+	sqlBackend := sqlstore.New(st.GORM(), time.Hour)
+	if err := sqlBackend.Migrate(ctx, time.Now()); err != nil {
+		b.Fatal(err)
+	}
+	st.AttachCDRBackend("sql", sqlBackend)
 	repo := st.CDR()
 	node := fmt.Sprintf("cdr-bench-%d", time.Now().UnixNano())
 	b.Cleanup(func() {

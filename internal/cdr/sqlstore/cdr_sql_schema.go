@@ -1,4 +1,4 @@
-package store
+package sqlstore
 
 import (
 	"context"
@@ -58,26 +58,6 @@ func sqlPartitionDefs(now time.Time) []sqlPartitionDef {
 // migrateControlCDRSchema creates the primary-database tables that belong to
 // the control plane regardless of which CDR fact backend is selected:
 // active-call checkpoints and the annotation outbox.
-func migrateControlCDRSchema(ctx context.Context, db *gorm.DB, driver string) error {
-	switch strings.ToLower(strings.TrimSpace(driver)) {
-	case "mysql":
-		for _, statement := range mysqlControlCDRTableDDL() {
-			if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
-				return fmt.Errorf("create mysql control cdr table: %w", err)
-			}
-		}
-		return nil
-	case "postgres", "postgresql":
-		for _, statement := range postgresControlCDRTableDDL() {
-			if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
-				return fmt.Errorf("create postgres control cdr table: %w", err)
-			}
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported control cdr driver %q", driver)
-	}
-}
 
 func migrateSQLCDRSchema(ctx context.Context, db *gorm.DB, driver string, now time.Time) error {
 	switch strings.ToLower(strings.TrimSpace(driver)) {
@@ -254,46 +234,6 @@ func mysqlCDRTableDDL() []string {
 	}
 }
 
-func mysqlControlCDRTableDDL() []string {
-	return []string{
-		`CREATE TABLE IF NOT EXISTS cdr_call_checkpoints (
-		node VARCHAR(64) NOT NULL,
-		call_id VARCHAR(64) NOT NULL,
-		domain VARCHAR(64) NOT NULL,
-		call_month INT NOT NULL DEFAULT 0,
-		started_at DATETIME(6) NOT NULL,
-		snapshot LONGTEXT NOT NULL,
-		updated_at DATETIME(6) NOT NULL,
-		PRIMARY KEY (node, call_id),
-		KEY idx_cdr_call_checkpoints_updated (updated_at)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-		`CREATE TABLE IF NOT EXISTS cdr_queue_attempt_checkpoints (
-		id VARCHAR(36) NOT NULL,
-		domain VARCHAR(64) NOT NULL,
-		node VARCHAR(64) NOT NULL,
-		call_id VARCHAR(64) NOT NULL,
-		queue_name VARCHAR(64) NOT NULL,
-		call_month INT NOT NULL DEFAULT 0,
-		enqueued_at DATETIME(6) NOT NULL,
-		snapshot LONGTEXT NOT NULL,
-		updated_at DATETIME(6) NOT NULL,
-		PRIMARY KEY (id),
-		KEY idx_cdr_queue_checkpoints_node (node),
-		KEY idx_cdr_queue_checkpoints_updated (updated_at)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-		`CREATE TABLE IF NOT EXISTS cdr_annotation_outbox (
-		domain VARCHAR(64) NOT NULL,
-		node VARCHAR(64) NOT NULL,
-		call_id VARCHAR(64) NOT NULL,
-		revision BIGINT UNSIGNED NOT NULL,
-		payload LONGTEXT NOT NULL,
-		updated_at DATETIME(6) NOT NULL,
-		PRIMARY KEY (domain, node, call_id),
-		KEY idx_cdr_annotation_outbox_updated (updated_at)
-	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-	}
-}
-
 func ensureMySQLPartitions(ctx context.Context, db *gorm.DB, table string, defs []sqlPartitionDef) error {
 	var existing []string
 	if err := db.WithContext(ctx).Raw(
@@ -352,38 +292,27 @@ func ensureMySQLPartitions(ctx context.Context, db *gorm.DB, table string, defs 
 	return nil
 }
 
-// EnsureSQLCDRPartitions extends future monthly partitions for the active
-// SQL CDR backend. It is idempotent and called by startup plus the daily
-// maintenance loop.
-func (s *Store) EnsureSQLCDRPartitions(ctx context.Context, now time.Time) error {
-	if s == nil || s.db == nil || s.CDRBackendKind() != "sql" {
-		return nil
-	}
-	if err := migrateSQLCDRSchema(ctx, s.db, s.db.Dialector.Name(), now); err != nil {
-		return err
-	}
-	return nil
+// EnsurePartitions extends future monthly partitions for the SQL CDR backend.
+func (r *Backend) EnsurePartitions(ctx context.Context, now time.Time) error {
+	return migrateSQLCDRSchema(ctx, r.db, r.db.Dialector.Name(), now)
 }
 
-// DropExpiredSQLCDRPartitions drops whole monthly partitions whose month has
+// DropExpiredPartitions drops whole monthly partitions whose month has
 // ended at or before cutoff. It applies to all SQL fact tables together so a
 // call and its children expire as one unit. Returns the number of partitions
 // dropped.
-func (s *Store) DropExpiredSQLCDRPartitions(ctx context.Context, cutoff time.Time) (int64, error) {
-	if s == nil || s.db == nil || s.CDRBackendKind() != "sql" {
-		return 0, nil
-	}
+func (r *Backend) DropExpiredPartitions(ctx context.Context, cutoff time.Time) (int64, error) {
 	cutoffMonth := timebase.MonthKey(cutoff)
 	if cutoffMonth == 0 {
 		return 0, nil
 	}
-	driver := strings.ToLower(s.db.Dialector.Name())
+	driver := strings.ToLower(r.db.Dialector.Name())
 	var dropped int64
 	for _, table := range []string{"cdr_calls", "cdr_legs", "cdr_queue_attempts", "flow_run_steps"} {
 		var names []string
 		switch driver {
 		case "mysql":
-			if err := s.db.WithContext(ctx).Raw(
+			if err := r.db.WithContext(ctx).Raw(
 				"SELECT CAST(partition_name AS CHAR) FROM information_schema.partitions "+
 					"WHERE table_schema = DATABASE() AND table_name = ? AND partition_name IS NOT NULL",
 				table,
@@ -391,7 +320,7 @@ func (s *Store) DropExpiredSQLCDRPartitions(ctx context.Context, cutoff time.Tim
 				return dropped, fmt.Errorf("list mysql partitions for %s: %w", table, err)
 			}
 		case "postgres", "postgresql":
-			if err := s.db.WithContext(ctx).Raw(
+			if err := r.db.WithContext(ctx).Raw(
 				"SELECT child.relname FROM pg_inherits i "+
 					"JOIN pg_class parent ON parent.oid = i.inhparent "+
 					"JOIN pg_class child ON child.oid = i.inhrelid "+
@@ -420,7 +349,7 @@ func (s *Store) DropExpiredSQLCDRPartitions(ctx context.Context, cutoff time.Tim
 			} else {
 				statement = fmt.Sprintf(`DROP TABLE IF EXISTS "%s_%s"`, table, key)
 			}
-			if err := s.db.WithContext(ctx).Exec(statement).Error; err != nil {
+			if err := r.db.WithContext(ctx).Exec(statement).Error; err != nil {
 				return dropped, fmt.Errorf("drop expired partition %s.%s: %w", table, key, err)
 			}
 			dropped++
@@ -576,45 +505,5 @@ func postgresCDRParentDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_flow_run_steps_run_seq ON flow_run_steps (run_id, seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_flow_run_steps_domain_call ON flow_run_steps (domain, call_id, started_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_flow_run_steps_node_call ON flow_run_steps (node, call_id, started_at)`,
-	}
-}
-
-func postgresControlCDRTableDDL() []string {
-	return []string{
-		`CREATE TABLE IF NOT EXISTS cdr_call_checkpoints (
-		node VARCHAR(64) NOT NULL,
-		call_id VARCHAR(64) NOT NULL,
-		domain VARCHAR(64) NOT NULL,
-		call_month INTEGER NOT NULL DEFAULT 0,
-		started_at TIMESTAMP(6) NOT NULL,
-		snapshot TEXT NOT NULL,
-		updated_at TIMESTAMP(6) NOT NULL,
-		PRIMARY KEY (node, call_id)
-	)`,
-		`CREATE INDEX IF NOT EXISTS idx_cdr_call_checkpoints_updated ON cdr_call_checkpoints (updated_at)`,
-		`CREATE TABLE IF NOT EXISTS cdr_queue_attempt_checkpoints (
-		id VARCHAR(36) NOT NULL,
-		domain VARCHAR(64) NOT NULL,
-		node VARCHAR(64) NOT NULL,
-		call_id VARCHAR(64) NOT NULL,
-		queue_name VARCHAR(64) NOT NULL,
-		call_month INTEGER NOT NULL DEFAULT 0,
-		enqueued_at TIMESTAMP(6) NOT NULL,
-		snapshot TEXT NOT NULL,
-		updated_at TIMESTAMP(6) NOT NULL,
-		PRIMARY KEY (id)
-	)`,
-		`CREATE INDEX IF NOT EXISTS idx_cdr_queue_checkpoints_node ON cdr_queue_attempt_checkpoints (node)`,
-		`CREATE INDEX IF NOT EXISTS idx_cdr_queue_checkpoints_updated ON cdr_queue_attempt_checkpoints (updated_at)`,
-		`CREATE TABLE IF NOT EXISTS cdr_annotation_outbox (
-		domain VARCHAR(64) NOT NULL,
-		node VARCHAR(64) NOT NULL,
-		call_id VARCHAR(64) NOT NULL,
-		revision BIGINT NOT NULL,
-		payload TEXT NOT NULL,
-		updated_at TIMESTAMP(6) NOT NULL,
-		PRIMARY KEY (domain, node, call_id)
-	)`,
-		`CREATE INDEX IF NOT EXISTS idx_cdr_annotation_outbox_updated ON cdr_annotation_outbox (updated_at)`,
 	}
 }

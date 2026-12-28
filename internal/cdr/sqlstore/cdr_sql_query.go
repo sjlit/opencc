@@ -1,20 +1,20 @@
-package store
+package sqlstore
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/sjlit/opencc/internal/cdr/annotationlookup"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
 // ListCalls returns one page of calls plus the total number of matching rows.
-func (r *sqlCDRBackend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
+func (r *Backend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
 	var total int64
 	if err := cdrCallQuery(r.db.WithContext(ctx), filter).Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count cdr calls: %w", err)
@@ -50,31 +50,13 @@ func (r *sqlCDRBackend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]
 	return calls, total, nil
 }
 
-// populateDispositions attaches the agent-filed wrap-up outcome of the current
-// page's calls.
-func (r *sqlCDRBackend) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
-	if len(calls) == 0 {
-		return nil
-	}
-	refs := make([]CallRef, 0, len(calls))
-	for _, call := range calls {
-		refs = append(refs, CallRef{Node: call.Node, CallID: call.CallID})
-	}
-	dispositions, err := (&DispositionRepository{db: r.db}).ListCallDispositions(ctx, domain, refs)
-	if err != nil {
-		return err
-	}
-	for i := range calls {
-		if disposition, ok := dispositions[CallRef{Node: calls[i].Node, CallID: calls[i].CallID}]; ok {
-			calls[i].Disposition = &disposition
-		}
-	}
-	return nil
+func (r *Backend) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
+	return annotationlookup.PopulateDispositions(ctx, r.db, domain, calls)
 }
 
 // populateQueueWaits fills the denormalized summary from the authoritative
 // queue attempt rows for the current page.
-func (r *sqlCDRBackend) populateQueueWaits(
+func (r *Backend) populateQueueWaits(
 	ctx context.Context,
 	domain string,
 	calls []CDRCall,
@@ -176,7 +158,7 @@ func cdrCallQuery(db *gorm.DB, filter CDRCallFilter) *gorm.DB {
 }
 
 // GetCall returns a call with its legs, queue attempts and flow executions.
-func (r *sqlCDRBackend) GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error) {
+func (r *Backend) GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error) {
 	domain = normalizeFlowDomain(domain)
 	callID = strings.TrimSpace(callID)
 	if callID == "" {
@@ -226,18 +208,16 @@ func (r *sqlCDRBackend) GetCall(ctx context.Context, domain, node, callID string
 	if detail.Flows, err = r.listFlows(ctx, domain, node, callID, callMonth); err != nil {
 		return nil, err
 	}
-	disposition, err := (&DispositionRepository{db: r.db}).GetCallDisposition(ctx, domain, rows[0].Node, callID)
-	switch {
-	case err == nil:
-		detail.Call.Disposition = disposition
-	case !errors.Is(err, ErrDispositionNotFound):
+	calls := []CDRCall{detail.Call}
+	if err := annotationlookup.PopulateDispositions(ctx, r.db, domain, calls); err != nil {
 		return nil, err
 	}
+	detail.Call = calls[0]
 	return detail, nil
 }
 
 // ListQueueAttempts returns one page of queue attempts plus the total count.
-func (r *sqlCDRBackend) ListQueueAttempts(
+func (r *Backend) ListQueueAttempts(
 	ctx context.Context,
 	filter CDRQueueAttemptFilter,
 ) ([]CDRQueueAttempt, int64, error) {
@@ -320,7 +300,7 @@ func cdrQueueAttemptFromModel(row model.CDRQueueAttempt) CDRQueueAttempt {
 	}
 }
 
-func (r *sqlCDRBackend) listLegs(ctx context.Context, domain, node, callID string, callMonth int) ([]CDRLeg, error) {
+func (r *Backend) listLegs(ctx context.Context, domain, node, callID string, callMonth int) ([]CDRLeg, error) {
 	query := r.db.WithContext(ctx).Model(&model.CDRLeg{}).
 		Where("domain = ? AND call_id = ? AND call_month = ?", domain, callID, callMonth)
 	if node != "" {
@@ -361,7 +341,7 @@ func (r *sqlCDRBackend) listLegs(ctx context.Context, domain, node, callID strin
 	return legs, nil
 }
 
-func (r *sqlCDRBackend) listQueueAttempts(
+func (r *Backend) listQueueAttempts(
 	ctx context.Context,
 	domain, node, callID string,
 	callMonth int,
@@ -382,7 +362,7 @@ func (r *sqlCDRBackend) listQueueAttempts(
 	return attempts, nil
 }
 
-func (r *sqlCDRBackend) listFlows(ctx context.Context, domain, node, callID string, callMonth int) ([]CDRFlow, error) {
+func (r *Backend) listFlows(ctx context.Context, domain, node, callID string, callMonth int) ([]CDRFlow, error) {
 	query := r.db.WithContext(ctx).Model(&model.FlowRunStep{}).
 		Where("domain = ? AND call_id = ? AND call_month = ?", domain, callID, callMonth)
 	if node != "" {

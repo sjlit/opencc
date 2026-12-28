@@ -1,4 +1,4 @@
-package store
+package chstore
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-func (r *clickhouseCDRBackend) BootstrapEarliest(
+func (r *Backend) BootstrapEarliest(
 	ctx context.Context, kind, domain string, now time.Time,
 ) (time.Time, bool, error) {
 	domain = normalizeFlowDomain(domain)
@@ -40,7 +40,7 @@ func (r *clickhouseCDRBackend) BootstrapEarliest(
 	return parsed, true, nil
 }
 
-func (r *clickhouseCDRBackend) AggregateCallRollup(
+func (r *Backend) AggregateCallRollup(
 	ctx context.Context, domain string, from, to time.Time,
 ) ([]CDRCallRollupAggregate, error) {
 	zero := chZeroTime(r.loc)
@@ -88,7 +88,7 @@ func (r *clickhouseCDRBackend) AggregateCallRollup(
 	return result, nil
 }
 
-func (r *clickhouseCDRBackend) AggregateQueueRollup(
+func (r *Backend) AggregateQueueRollup(
 	ctx context.Context, domain string, from, to time.Time,
 ) ([]CDRQueueRollupAggregate, error) {
 	var rows []struct {
@@ -139,7 +139,7 @@ func (r *clickhouseCDRBackend) AggregateQueueRollup(
 	return result, nil
 }
 
-func (r *clickhouseCDRBackend) AggregateAgentActivity(
+func (r *Backend) AggregateAgentActivity(
 	ctx context.Context, domain string, from, to time.Time,
 ) ([]CDRAgentActivityAggregate, map[uint64]int64, error) {
 	domain = normalizeFlowDomain(domain)

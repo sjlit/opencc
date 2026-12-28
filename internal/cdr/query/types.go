@@ -165,3 +165,35 @@ type CDRCallDetail struct {
 	QueueAttempts []CDRQueueAttempt
 	Flows         []CDRFlow
 }
+
+// Report aggregation rows returned by a CDR backend.
+type CallRollupAggregate struct {
+	Direction                string
+	Total                    int64
+	SystemAnswered           int64
+	Answered                 int64
+	BillSeconds              int64
+	AgentTalkSeconds         int64
+	AnsweredBillSeconds      int64
+	AnsweredAgentTalkSeconds int64
+}
+
+type QueueRollupAggregate struct {
+	QueueName              string
+	Result                 string
+	Count                  int64
+	Finished               int64
+	WaitSumSeconds         int64
+	WaitCount              int64
+	AnsweredWaitSumSeconds int64
+	AnsweredCount          int64
+	AnsweredWithinTarget   int64
+	MaxWaitSeconds         int64
+}
+
+type AgentActivityAggregate struct {
+	UserID      uint64
+	Offered     int64
+	Answered    int64
+	TalkSeconds int64
+}

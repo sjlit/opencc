@@ -1,4 +1,4 @@
-package store
+package chstore
 
 import (
 	"context"
@@ -9,36 +9,12 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/reportstate"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
 const chFinalVersionBit = uint64(1) << 63
-
-type clickhouseCDRBackend struct {
-	db              *gorm.DB // MySQL/PostgreSQL control-plane database
-	ch              *gorm.DB // ClickHouse CDR database
-	database        string
-	loc             *time.Location
-	locks           *cdrCallLocks
-	maxCallLookback time.Duration
-}
-
-func newClickHouseCDRBackend(
-	db, ch *gorm.DB, database, timezone string, locks *cdrCallLocks,
-) *clickhouseCDRBackend {
-	loc, err := time.LoadLocation(timezone)
-	if err != nil {
-		loc = time.Local
-	}
-	if locks == nil {
-		locks = newCDRCallLocks()
-	}
-	return &clickhouseCDRBackend{
-		db: db, ch: ch, database: database, loc: loc, locks: locks,
-		maxCallLookback: defaultMaxCallLookback,
-	}
-}
 
 func chZeroTime(loc *time.Location) time.Time {
 	if loc == nil {
@@ -482,21 +458,14 @@ func chCreateRows[T any](ctx context.Context, db *gorm.DB, rows []T) error {
 	return nil
 }
 
-func (r *clickhouseCDRBackend) reportLookback() time.Duration {
-	if r.maxCallLookback > 0 {
-		return r.maxCallLookback
-	}
-	return defaultMaxCallLookback
-}
-
-func (r *clickhouseCDRBackend) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
+func (r *Backend) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
 	if record.ExecID == "" {
 		return fmt.Errorf("insert flow run step: missing exec_id")
 	}
 	return r.InsertFlows(ctx, []cdr.FlowRecord{record})
 }
 
-func (r *clickhouseCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
+func (r *Backend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -541,7 +510,7 @@ func (chAnnotationRow) TableName() string { return "cdr_call_annotations" }
 // ClickHouse annotation table. The call month comes from the archived call so
 // annotations share its retention partition. If the call has not reached the
 // archive yet, ErrCDRNotFound keeps the outbox entry pending for retry.
-func (r *clickhouseCDRBackend) UpsertCallAnnotation(ctx context.Context, disposition CallDisposition) error {
+func (r *Backend) UpsertCallAnnotation(ctx context.Context, disposition CallDisposition) error {
 	domain := normalizeFlowDomain(disposition.Domain)
 	var monthRow struct {
 		CallMonth uint32 `gorm:"column:call_month"`
@@ -584,11 +553,11 @@ func (r *clickhouseCDRBackend) UpsertCallAnnotation(ctx context.Context, disposi
 	return nil
 }
 
-func (r *clickhouseCDRBackend) AppendFinalCall(ctx context.Context, record cdr.Record) error {
+func (r *Backend) AppendFinalCall(ctx context.Context, record cdr.Record) error {
 	return r.AppendFinalCalls(ctx, []cdr.Record{record})
 }
 
-func (r *clickhouseCDRBackend) AppendFinalCalls(ctx context.Context, records []cdr.Record) error {
+func (r *Backend) AppendFinalCalls(ctx context.Context, records []cdr.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -621,7 +590,7 @@ func (r *clickhouseCDRBackend) AppendFinalCalls(ctx context.Context, records []c
 	for _, record := range finalRecords {
 		keys = append(keys, record.Call.Node+"\x00"+record.Call.CallID)
 	}
-	unlock := r.locks.lock(keys)
+	unlock := r.locks.Lock(keys)
 	defer unlock()
 
 	callIndex := make(map[string]int, len(finalRecords))
@@ -663,7 +632,7 @@ func (r *clickhouseCDRBackend) AppendFinalCalls(ctx context.Context, records []c
 	}
 	if r.db != nil {
 		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			return markCDRRecordsDirtyTx(tx, finalRecords)
+			return reportstate.MarkCDRRecordsDirtyTx(tx, finalRecords)
 		}); err != nil {
 			return fmt.Errorf("mark cdr report dirty: %w", err)
 		}
@@ -671,11 +640,11 @@ func (r *clickhouseCDRBackend) AppendFinalCalls(ctx context.Context, records []c
 	return nil
 }
 
-func (r *clickhouseCDRBackend) AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
+func (r *Backend) AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
 	return r.AppendFinalQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
 }
 
-func (r *clickhouseCDRBackend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
+func (r *Backend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -707,7 +676,7 @@ func (r *clickhouseCDRBackend) AppendFinalQueueAttempts(ctx context.Context, rec
 			keys = append(keys, record.Node+"\x00"+record.CallID)
 		}
 	}
-	unlock := r.locks.lock(keys)
+	unlock := r.locks.Lock(keys)
 	defer unlock()
 
 	index := make(map[string]int, len(finalRecords))
@@ -732,7 +701,7 @@ func (r *clickhouseCDRBackend) AppendFinalQueueAttempts(ctx context.Context, rec
 	}
 	if r.db != nil {
 		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			return markQueueAttemptsDirtyTx(tx, modelRows)
+			return reportstate.MarkQueueAttemptsDirtyTx(tx, modelRows)
 		}); err != nil {
 			return fmt.Errorf("mark queue report dirty: %w", err)
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/sqlstore"
 	"github.com/sjlit/opencc/internal/config"
 )
 
@@ -57,6 +58,11 @@ func openTestStore(t *testing.T, ctx context.Context) *Store {
 	if err = st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	sqlBackend := sqlstore.New(st.GORM(), time.Hour)
+	if err = sqlBackend.Migrate(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	st.AttachCDRBackend("sql", sqlBackend)
 	if err = st.Domains().Ensure(ctx, "default"); err != nil {
 		t.Fatal(err)
 	}

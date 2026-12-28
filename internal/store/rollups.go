@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/reports/facts"
+	"github.com/sjlit/opencc/internal/reportstate"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -54,75 +55,6 @@ func gormContext(tx *gorm.DB) context.Context {
 		return tx.Statement.Context
 	}
 	return context.Background()
-}
-
-// --- fact-write dirty marking ---
-
-type reportDirtyKey struct {
-	kind   string
-	domain string
-	bucket time.Time
-}
-
-// markReportBucketsDirty increments the revision and marks each bucket dirty
-// inside the fact write transaction. It is intentionally batched by callers
-// so one flush only touches each (kind,domain,hour) row once.
-func markReportBucketsDirty(tx *gorm.DB, marks map[reportDirtyKey]struct{}) error {
-	if len(marks) == 0 {
-		return nil
-	}
-	now := timebase.Now()
-	keys := make([]reportDirtyKey, 0, len(marks))
-	for key := range marks {
-		if key.kind == "" || key.domain == "" || key.bucket.IsZero() {
-			continue
-		}
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].kind != keys[j].kind {
-			return keys[i].kind < keys[j].kind
-		}
-		if keys[i].domain != keys[j].domain {
-			return keys[i].domain < keys[j].domain
-		}
-		return keys[i].bucket.Before(keys[j].bucket)
-	})
-	for _, key := range keys {
-		bucket := timebase.StartOfHour(key.bucket)
-		err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{
-				{Name: "kind"}, {Name: "domain"}, {Name: "bucket_start"},
-			},
-			DoUpdates: clause.Assignments(map[string]any{
-				"revision":   gorm.Expr("revision + 1"),
-				"status":     reportBucketDirty,
-				"updated_at": now,
-			}),
-		}).Create(&model.ReportBucket{
-			Kind:        key.kind,
-			Domain:      key.domain,
-			BucketStart: bucket,
-			Status:      reportBucketDirty,
-			Revision:    1,
-			UpdatedAt:   now,
-		}).Error
-		if err != nil {
-			return fmt.Errorf("mark report bucket dirty %s/%s/%s: %w", key.kind, key.domain, timebase.Format(bucket), err)
-		}
-	}
-	return nil
-}
-
-func addReportMark(marks map[reportDirtyKey]struct{}, kind, domain string, at time.Time) {
-	if marks == nil || at.IsZero() {
-		return
-	}
-	domain = normalizeFlowDomain(domain)
-	if domain == "" {
-		return
-	}
-	marks[reportDirtyKey{kind: kind, domain: domain, bucket: timebase.StartOfHour(at)}] = struct{}{}
 }
 
 // --- worker-facing bucket lifecycle ---
@@ -537,7 +469,7 @@ func rebuildCallRollupTx(tx *gorm.DB, backend CDRReportSource, domain string, bu
 				AnsweredAgentTalkSeconds: row.AnsweredAgentTalkSeconds,
 			})
 		}
-		return rollup.upsertReportRollupBucket(gormContext(tx), model.ReportKindCalls, domain, bucketStart, version, payload)
+		return rollup.UpsertReportRollupBucket(gormContext(tx), model.ReportKindCalls, domain, bucketStart, version, payload)
 	}
 	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
 		Delete(&model.ReportCallRollup{}).Error; err != nil {
@@ -578,7 +510,7 @@ func rebuildQueueRollupTx(tx *gorm.DB, backend CDRReportSource, domain string, b
 				MaxWaitSeconds: row.MaxWaitSeconds,
 			})
 		}
-		return rollup.upsertReportRollupBucket(gormContext(tx), model.ReportKindQueues, domain, bucketStart, version, payload)
+		return rollup.UpsertReportRollupBucket(gormContext(tx), model.ReportKindQueues, domain, bucketStart, version, payload)
 	}
 	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
 		Delete(&model.ReportQueueRollup{}).Error; err != nil {
@@ -690,7 +622,7 @@ func rebuildAgentActivityRollupTx(tx *gorm.DB, backend CDRReportSource, domain s
 		for _, userID := range users {
 			payload = append(payload, byUser[userID])
 		}
-		return rollup.upsertReportRollupBucket(gormContext(tx), model.ReportKindAgentActivity, domain, bucketStart, version, payload)
+		return rollup.UpsertReportRollupBucket(gormContext(tx), model.ReportKindAgentActivity, domain, bucketStart, version, payload)
 	}
 	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
 		Delete(&model.ReportAgentActivityRollup{}).Error; err != nil {
@@ -742,7 +674,7 @@ func (r *ReportRepository) ForEachCallRollup(
 	}
 	if r.rollups != nil {
 		from, to = timebase.In(from), timebase.In(to)
-		return r.rollups.forEachReportRollupBucket(ctx, model.ReportKindCalls, domain, from, to,
+		return r.rollups.ForEachReportRollupBucket(ctx, model.ReportKindCalls, domain, from, to,
 			func(bucketStart time.Time, payload string) error {
 				var rows []facts.CallRollupRow
 				if err := json.Unmarshal([]byte(payload), &rows); err != nil {
@@ -800,7 +732,7 @@ func (r *ReportRepository) ForEachQueueRollup(
 	}
 	if r.rollups != nil {
 		from, to = timebase.In(from), timebase.In(to)
-		return r.rollups.forEachReportRollupBucket(ctx, model.ReportKindQueues, domain, from, to,
+		return r.rollups.ForEachReportRollupBucket(ctx, model.ReportKindQueues, domain, from, to,
 			func(bucketStart time.Time, payload string) error {
 				var rows []facts.QueueRollupRow
 				if err := json.Unmarshal([]byte(payload), &rows); err != nil {
@@ -894,7 +826,7 @@ func (r *ReportRepository) ForEachAgentActivityRollup(
 	}
 	if r.rollups != nil {
 		from, to = timebase.In(from), timebase.In(to)
-		return r.rollups.forEachReportRollupBucket(ctx, model.ReportKindAgentActivity, domain, from, to,
+		return r.rollups.ForEachReportRollupBucket(ctx, model.ReportKindAgentActivity, domain, from, to,
 			func(bucketStart time.Time, payload string) error {
 				var rows []facts.AgentActivityRollupRow
 				if err := json.Unmarshal([]byte(payload), &rows); err != nil {
@@ -1051,50 +983,5 @@ func (r *ReportRepository) PendingBuckets(
 // before cutoffBucket and advances the kind's watermarks so reports stop
 // advertising deleted history.
 func purgeReportKindBeforeTx(tx *gorm.DB, kind string, cutoffBucket, now time.Time) error {
-	cutoffBucket = timebase.StartOfHour(cutoffBucket)
-	var rollups []any
-	switch kind {
-	case model.ReportKindCalls:
-		rollups = []any{&model.ReportCallRollup{}}
-	case model.ReportKindQueues:
-		rollups = []any{&model.ReportQueueRollup{}}
-	case model.ReportKindAgentState:
-		rollups = []any{&model.ReportAgentStateRollup{}}
-	case model.ReportKindAgentActivity:
-		rollups = []any{&model.ReportAgentActivityRollup{}}
-	default:
-		return fmt.Errorf("unknown report kind %q", kind)
-	}
-	for _, rollup := range rollups {
-		if err := tx.Where("bucket_start < ?", cutoffBucket).Delete(rollup).Error; err != nil {
-			return fmt.Errorf("purge report rollups %s: %w", kind, err)
-		}
-	}
-	if err := tx.Where("kind = ? AND bucket_start < ?", kind, cutoffBucket).
-		Delete(&model.ReportBucket{}).Error; err != nil {
-		return fmt.Errorf("purge report buckets %s: %w", kind, err)
-	}
-	var watermarks []model.ReportWatermark
-	if err := tx.Where("kind = ? AND (start_at < ? OR data_until < ? OR ensured_until < ?)",
-		kind, cutoffBucket, cutoffBucket, cutoffBucket).Find(&watermarks).Error; err != nil {
-		return fmt.Errorf("load report watermarks %s: %w", kind, err)
-	}
-	for _, wm := range watermarks {
-		updates := map[string]any{"updated_at": now}
-		if wm.StartAt.Before(cutoffBucket) {
-			updates["start_at"] = cutoffBucket
-		}
-		if wm.DataUntil.Before(cutoffBucket) {
-			updates["data_until"] = cutoffBucket
-		}
-		if wm.EnsuredUntil.Before(cutoffBucket) {
-			updates["ensured_until"] = cutoffBucket
-		}
-		if err := tx.Model(&model.ReportWatermark{}).
-			Where("kind = ? AND domain = ?", kind, wm.Domain).
-			Updates(updates).Error; err != nil {
-			return fmt.Errorf("advance report watermark %s/%s: %w", kind, wm.Domain, err)
-		}
-	}
-	return nil
+	return reportstate.PurgeKindBeforeTx(tx, kind, cutoffBucket, now)
 }

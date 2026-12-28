@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/cdr/chstore"
 	"github.com/sjlit/opencc/internal/cdr/pipeline"
+	"github.com/sjlit/opencc/internal/cdr/sqlstore"
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
@@ -73,6 +75,7 @@ type App struct {
 	registrationStore    io.Closer
 	directoryStoreCloser io.Closer
 	ownershipStoreCloser io.Closer
+	cdrCloser            io.Closer
 	directoryProjector   *state.DirectoryProjector
 	leaseManager         *state.NodeLeaseManager
 
@@ -136,25 +139,51 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	if err != nil {
 		return nil, err
 	}
-	st.SetMaxCallLookback(cfg.Telephony.MaxCallDuration.Duration)
+	var cdrCloser io.Closer
+	success := false
+	defer func() {
+		if success {
+			return
+		}
+		if cdrCloser != nil {
+			_ = cdrCloser.Close()
+		}
+		_ = st.Close()
+	}()
+	if err = st.Migrate(ctx); err != nil {
+		return nil, err
+	}
+	lookback := cfg.Telephony.MaxCallDuration.Duration
+	var cdrBackend store.CDRBackend
+	cdrKind := "sql"
 	switch cfg.CDR.Backend {
 	case "clickhouse":
 		chDB, _, chErr := clickhouse.Open(ctx, cfg.ClickHouse)
 		if chErr != nil {
-			_ = st.Close()
 			return nil, fmt.Errorf("initialize clickhouse: %w", chErr)
 		}
-		if chErr = st.UseClickHouseCDR(chDB, cfg.ClickHouse.Database, cfg.ClickHouse.Timezone); chErr != nil {
-			_ = st.Close()
+		chBackend, chErr := chstore.New(st.GORM(), chDB, cfg.ClickHouse.Database, cfg.ClickHouse.Timezone, lookback)
+		if chErr != nil {
+			if chSQL, dbErr := chDB.DB(); dbErr == nil {
+				_ = chSQL.Close()
+			}
 			return nil, fmt.Errorf("configure clickhouse cdr backend: %w", chErr)
 		}
+		if chErr = chBackend.Migrate(ctx, time.Now()); chErr != nil {
+			_ = chBackend.Close()
+			return nil, fmt.Errorf("migrate clickhouse cdr schema: %w", chErr)
+		}
+		cdrBackend = chBackend
+		cdrCloser = chBackend
+		cdrKind = "clickhouse"
 	default:
-		st.UseSQLCDR()
+		sqlBackend := sqlstore.New(st.GORM(), lookback)
+		if err = sqlBackend.Migrate(ctx, time.Now()); err != nil {
+			return nil, fmt.Errorf("migrate sql cdr schema: %w", err)
+		}
+		cdrBackend = sqlBackend
 	}
-	if err = st.Migrate(ctx); err != nil {
-		_ = st.Close()
-		return nil, err
-	}
+	st.AttachCDRBackend(cdrKind, cdrBackend)
 	domainNames := configuredDomainNames(cfg)
 	if err = st.Domains().Ensure(ctx, domainNames...); err != nil {
 		_ = st.Close()
@@ -498,8 +527,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		// clickHouseRetentionLoop below.
 		cdrRetention = 0
 		cdrPurgeInterval = 0
-	} else {
-		retentionCDRStore = sqlPartitionRetention{store: st}
+	} else if maintainer, ok := cdrBackend.(sqlCDRMaintainer); ok {
+		retentionCDRStore = sqlPartitionRetention{store: st, maintainer: maintainer}
 		if cdrPurgeInterval <= 0 {
 			cdrPurgeInterval = 24 * time.Hour
 		}
@@ -655,6 +684,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	keepRegistrationStore = true
 	keepDirectoryStore = true
 	keepOwnershipStore = true
+	app.cdrCloser = cdrCloser
+	success = true
 	return app, nil
 }
 
@@ -873,16 +904,30 @@ func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
 	}
 }
 
-type sqlPartitionRetention struct{ store *store.Store }
+type sqlCDRMaintainer interface {
+	EnsurePartitions(ctx context.Context, now time.Time) error
+	DropExpiredPartitions(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+type clickHousePartitionMaintainer interface {
+	DropExpiredPartitions(
+		ctx context.Context, now time.Time, years int, grace time.Duration,
+	) ([]clickhouse.DroppedPartition, error)
+}
+
+type sqlPartitionRetention struct {
+	store      *store.Store
+	maintainer sqlCDRMaintainer
+}
 
 func (r sqlPartitionRetention) PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error) {
-	if r.store == nil || node != "" {
+	if r.store == nil || r.maintainer == nil || node != "" {
 		return 0, nil
 	}
 	var dropped int64
 	err := r.store.WithMaintenanceLease(ctx, "cdr-retention", func() error {
 		var dropErr error
-		dropped, dropErr = r.store.DropExpiredSQLCDRPartitions(ctx, cutoff)
+		dropped, dropErr = r.maintainer.DropExpiredPartitions(ctx, cutoff)
 		if dropErr != nil {
 			return dropErr
 		}
@@ -897,15 +942,19 @@ func (a *App) sqlCDRPartitionLoop(ctx context.Context) {
 	if a.store == nil || a.store.CDRBackendKind() != "sql" {
 		return
 	}
+	maintainer, ok := a.store.CDR().(sqlCDRMaintainer)
+	if !ok {
+		return
+	}
 	run := func() {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		err := a.store.WithMaintenanceLease(runCtx, "cdr-retention", func() error {
-			if err := a.store.EnsureSQLCDRPartitions(runCtx, timebase.Now()); err != nil {
+			if err := maintainer.EnsurePartitions(runCtx, timebase.Now()); err != nil {
 				return fmt.Errorf("ensure sql cdr partitions: %w", err)
 			}
 			cutoff := timebase.Now().Add(-a.cfg.CDR.CallRetention.Duration)
-			dropped, err := a.store.DropExpiredSQLCDRPartitions(runCtx, cutoff)
+			dropped, err := maintainer.DropExpiredPartitions(runCtx, cutoff)
 			if err != nil {
 				return fmt.Errorf("drop sql cdr partitions: %w", err)
 			}
@@ -940,13 +989,17 @@ func (a *App) clickHouseRetentionLoop(ctx context.Context) {
 	if a.store == nil || a.store.CDRBackendKind() != "clickhouse" {
 		return
 	}
+	maintainer, ok := a.store.CDR().(clickHousePartitionMaintainer)
+	if !ok {
+		return
+	}
 	interval := 24 * time.Hour
 	run := func() {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		err := a.store.WithMaintenanceLease(runCtx, "cdr-retention", func() error {
 			now := timebase.Now()
-			dropped, err := a.store.DropExpiredClickHousePartitions(
+			dropped, err := maintainer.DropExpiredPartitions(
 				runCtx,
 				now,
 				a.cfg.ClickHouse.RetentionYears,
@@ -1129,6 +1182,11 @@ func (a *App) close() {
 	if a.ownershipStoreCloser != nil {
 		if err := a.ownershipStoreCloser.Close(); err != nil {
 			a.logger.Warn("ownership state store close failed", "error", err)
+		}
+	}
+	if a.cdrCloser != nil {
+		if err := a.cdrCloser.Close(); err != nil {
+			a.logger.Warn("cdr backend close failed", "error", err)
 		}
 	}
 	if a.store != nil {

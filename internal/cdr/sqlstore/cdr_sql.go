@@ -1,11 +1,10 @@
-package store
+package sqlstore
 
 import (
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 
@@ -13,31 +12,19 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/reportstate"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-type sqlCDRBackend struct {
-	db              *gorm.DB
-	locks           *cdrCallLocks
-	maxCallLookback time.Duration
-}
-
 // UpsertCallAnnotation is a no-op for the SQL backend: disposition filters
 // join call_dispositions directly because both tables live in the same
 // primary database.
-func (r *sqlCDRBackend) UpsertCallAnnotation(context.Context, CallDisposition) error {
+func (r *Backend) UpsertCallAnnotation(context.Context, CallDisposition) error {
 	return nil
 }
 
-func (r *sqlCDRBackend) reportLookback() time.Duration {
-	if r.maxCallLookback > 0 {
-		return r.maxCallLookback
-	}
-	return defaultMaxCallLookback
-}
-
-func (r *sqlCDRBackend) transaction(ctx context.Context, fn func(*gorm.DB) error) error {
+func (r *Backend) transaction(ctx context.Context, fn func(*gorm.DB) error) error {
 	tx := r.db.WithContext(ctx).Begin(&sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if tx.Error != nil {
 		return tx.Error
@@ -51,7 +38,7 @@ func (r *sqlCDRBackend) transaction(ctx context.Context, fn func(*gorm.DB) error
 
 const cdrChunkSize = 500
 
-func (r *sqlCDRBackend) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
+func (r *Backend) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
 	if record.ExecID == "" {
 		return fmt.Errorf("insert flow run step: missing exec_id")
 	}
@@ -78,7 +65,7 @@ func mapCDRWriteError(err error) error {
 	return err
 }
 
-func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
+func (r *Backend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -137,13 +124,13 @@ func flowRunStepInsertClause() clause.OnConflict {
 }
 
 // AppendFinalCall appends one immutable final call fact and its final legs.
-func (r *sqlCDRBackend) AppendFinalCall(ctx context.Context, record cdr.Record) error {
+func (r *Backend) AppendFinalCall(ctx context.Context, record cdr.Record) error {
 	return r.AppendFinalCalls(ctx, []cdr.Record{record})
 }
 
 // AppendFinalCalls appends a batch of final calls and legs. Existing rows are
 // never overwritten: duplicate deliveries are ignored by the primary key.
-func (r *sqlCDRBackend) AppendFinalCalls(ctx context.Context, records []cdr.Record) error {
+func (r *Backend) AppendFinalCalls(ctx context.Context, records []cdr.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -184,7 +171,7 @@ func (r *sqlCDRBackend) AppendFinalCalls(ctx context.Context, records []cdr.Reco
 				return fmt.Errorf("append cdr legs: %w", err)
 			}
 		}
-		return markCDRRecordsDirtyTx(tx, finalRecords)
+		return reportstate.MarkCDRRecordsDirtyTx(tx, finalRecords)
 	})
 }
 
@@ -210,13 +197,13 @@ func queueAttemptInsertClause() clause.OnConflict {
 }
 
 // AppendFinalQueueAttempt appends one terminal queue-attempt fact.
-func (r *sqlCDRBackend) AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
+func (r *Backend) AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
 	return r.AppendFinalQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
 }
 
 // AppendFinalQueueAttempts appends terminal queue attempts. Existing rows are
 // never overwritten.
-func (r *sqlCDRBackend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
+func (r *Backend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -229,7 +216,7 @@ func (r *sqlCDRBackend) AppendFinalQueueAttempts(ctx context.Context, records []
 			CreateInBatches(rows, cdrChunkSize).Error; err != nil {
 			return fmt.Errorf("append cdr queue attempts: %w", err)
 		}
-		return markQueueAttemptsDirtyTx(tx, rows)
+		return reportstate.MarkQueueAttemptsDirtyTx(tx, rows)
 	})
 }
 

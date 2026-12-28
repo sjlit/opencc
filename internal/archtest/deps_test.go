@@ -42,12 +42,31 @@ func TestStoreDoesNotDependOnRuntimePackages(t *testing.T) {
 		"internal/acd",
 		"internal/ivr",
 		"internal/cdr/pipeline",
+		"internal/cdr/sqlstore",
+		"internal/cdr/chstore",
+		"internal/cdr/annotationlookup",
+		"internal/clickhouse",
 		"internal/delivery",
 		"internal/spool",
 		"internal/events",
 		"internal/push",
 		"internal/state",
 	})
+}
+
+func TestCDRAdaptersDoNotDependOnStoreRootOrRuntime(t *testing.T) {
+	for _, pkg := range []string{"internal/cdr/sqlstore", "internal/cdr/chstore"} {
+		assertNoDeps(t, pkg, []string{
+			"internal/store",
+			"internal/app",
+			"internal/httpapi",
+			"internal/esl",
+			"internal/telephony",
+			"internal/acd",
+			"internal/ivr",
+			"internal/cdr/pipeline",
+		})
+	}
 }
 
 func TestPureModelPackagesDoNotDependOnRuntimeOrStorage(t *testing.T) {

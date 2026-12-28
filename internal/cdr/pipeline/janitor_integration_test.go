@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/cdr/pipeline"
+	"github.com/sjlit/opencc/internal/cdr/sqlstore"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/store"
 )
@@ -48,6 +49,11 @@ func TestJanitorIntegration(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	sqlBackend := sqlstore.New(st.GORM(), time.Hour)
+	if err := sqlBackend.Migrate(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	st.AttachCDRBackend("sql", sqlBackend)
 
 	node := "janitor-test-node"
 	domain := "janitor-test.example.com"

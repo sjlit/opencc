@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/chstore"
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 )
 
-func openClickHouseTestStore(t *testing.T, ctx context.Context) *Store {
+func openClickHouseTestStore(t *testing.T, ctx context.Context) (*Store, *gorm.DB) {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("OPENCC_CH_TEST_DSN"))
 	if dsn == "" {
@@ -37,19 +40,22 @@ func openClickHouseTestStore(t *testing.T, ctx context.Context) *Store {
 	if err != nil {
 		t.Fatalf("open clickhouse test backend: %v", err)
 	}
-	if err := st.UseClickHouseCDR(chDB, cfg.Database, cfg.Timezone); err != nil {
-		t.Fatalf("use clickhouse cdr: %v", err)
+	backend, err := chstore.New(st.GORM(), chDB, cfg.Database, cfg.Timezone, time.Hour)
+	if err != nil {
+		t.Fatalf("create clickhouse cdr backend: %v", err)
 	}
-	if err := st.Migrate(ctx); err != nil {
+	t.Cleanup(func() { _ = backend.Close() })
+	if err := backend.Migrate(ctx, time.Now()); err != nil {
 		t.Fatalf("migrate clickhouse cdr: %v", err)
 	}
-	return st
+	st.AttachCDRBackend("clickhouse", backend)
+	return st, chDB
 }
 
 func TestClickHouseCDRFinalFactsContract(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	st := openClickHouseTestStore(t, ctx)
+	st, chDB := openClickHouseTestStore(t, ctx)
 	repo := st.CDR()
 
 	suffix := time.Now().UnixNano()
@@ -60,8 +66,8 @@ func TestClickHouseCDRFinalFactsContract(t *testing.T) {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanupCancel()
 		for _, table := range []string{"cdr_calls", "cdr_legs", "cdr_queue_attempts", "flow_run_steps", "cdr_call_annotations"} {
-			_ = st.chDB.WithContext(cleanupCtx).Exec("ALTER TABLE "+table+" DELETE WHERE node = ?", node).Error
-			_ = st.chDB.WithContext(cleanupCtx).Exec("ALTER TABLE "+table+" DELETE WHERE domain = ?", domain).Error
+			_ = chDB.WithContext(cleanupCtx).Exec("ALTER TABLE "+table+" DELETE WHERE node = ?", node).Error
+			_ = chDB.WithContext(cleanupCtx).Exec("ALTER TABLE "+table+" DELETE WHERE domain = ?", domain).Error
 		}
 		for _, table := range []string{"report_buckets", "report_watermarks", "report_call_rollups", "report_queue_rollups", "report_agent_state_rollups", "report_agent_activity_rollups"} {
 			_ = st.GORM().WithContext(cleanupCtx).Exec("DELETE FROM "+table+" WHERE domain = ?", domain).Error

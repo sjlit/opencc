@@ -1,4 +1,4 @@
-package store
+package sqlstore
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-func (r *sqlCDRBackend) ListFlowSteps(ctx context.Context, runID string) ([]flow.FlowRunStep, error) {
+func (r *Backend) ListFlowSteps(ctx context.Context, runID string) ([]flow.FlowRunStep, error) {
 	var rows []model.FlowRunStep
 	if err := r.db.WithContext(ctx).
 		Where("run_id = ?", runID).
@@ -38,7 +38,7 @@ func (r *sqlCDRBackend) ListFlowSteps(ctx context.Context, runID string) ([]flow
 	return result, nil
 }
 
-func (r *sqlCDRBackend) PurgeFlowStepsBefore(ctx context.Context, before time.Time) (int64, error) {
+func (r *Backend) PurgeFlowStepsBefore(ctx context.Context, before time.Time) (int64, error) {
 	runs := r.db.WithContext(ctx).Model(&model.FlowRun{}).Select("id").
 		Where("ended_at IS NOT NULL AND ended_at < ?", before)
 	result := r.db.WithContext(ctx).Where("run_id IN (?)", runs).Delete(&model.FlowRunStep{})
@@ -48,7 +48,7 @@ func (r *sqlCDRBackend) PurgeFlowStepsBefore(ctx context.Context, before time.Ti
 	return result.RowsAffected, nil
 }
 
-func (r *sqlCDRBackend) BootstrapEarliest(
+func (r *Backend) BootstrapEarliest(
 	ctx context.Context,
 	kind, domain string,
 	now time.Time,
@@ -80,7 +80,7 @@ func (r *sqlCDRBackend) BootstrapEarliest(
 	return timebase.In(earliest.Time), true, nil
 }
 
-func (r *sqlCDRBackend) AggregateCallRollup(
+func (r *Backend) AggregateCallRollup(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
@@ -126,7 +126,7 @@ func (r *sqlCDRBackend) AggregateCallRollup(
 	return result, nil
 }
 
-func (r *sqlCDRBackend) AggregateQueueRollup(
+func (r *Backend) AggregateQueueRollup(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
@@ -178,7 +178,7 @@ func (r *sqlCDRBackend) AggregateQueueRollup(
 	return result, nil
 }
 
-func (r *sqlCDRBackend) AggregateAgentActivity(
+func (r *Backend) AggregateAgentActivity(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
