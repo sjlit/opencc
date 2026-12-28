@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/monitorservice"
 	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -87,23 +88,6 @@ func (s *Server) createMonitor(w http.ResponseWriter, r *http.Request, forcedMod
 	req, err := monitorRequestFromBody(domain, principal.PrimaryDeviceNumber, body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-		return
-	}
-	if s.devices == nil {
-		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "device store is not configured", requestID(r.Context()))
-		return
-	}
-	device, err := s.devices.GetDevice(r.Context(), domain, req.SupervisorDeviceNumber)
-	if err != nil {
-		if errors.Is(err, routing.ErrDeviceNotFound) {
-			writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor device not found", requestID(r.Context()))
-			return
-		}
-		s.writeDeviceError(w, r, err)
-		return
-	}
-	if !device.Enabled {
-		writeError(w, http.StatusConflict, "SUPERVISOR_DISABLED", "supervisor device is disabled", requestID(r.Context()))
 		return
 	}
 	state, err := s.monitors.Start(r.Context(), req)
@@ -298,6 +282,12 @@ func parseMonitorMode(rawMode, rawWhisper string) (telephony.MonitorMode, teleph
 
 func (s *Server) writeMonitorError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, monitorservice.ErrDevicesUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, routing.ErrDeviceNotFound):
+		writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor device not found", requestID(r.Context()))
+	case errors.Is(err, monitorservice.ErrSupervisorDisabled):
+		writeError(w, http.StatusConflict, "SUPERVISOR_DISABLED", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, telephony.ErrMonitorNotFound):

@@ -32,6 +32,7 @@ import (
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/monitorservice"
 	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/queueservice"
@@ -628,7 +629,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Calls:            calls,
 		Service:          control,
 		DeviceControl:    control,
-		Monitors:         monitors,
+		Monitors:         monitorservice.New(monitorservice.Options{Devices: st.Devices(), Control: monitors}),
 		Queues:           queueService,
 		QueueStates:      acdMgr,
 		QueueWaiting:     acdMgr,

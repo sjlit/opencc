@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/monitorservice"
 	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -97,7 +98,10 @@ func (f *fakeMonitorService) List(_ context.Context, domain string, all bool) []
 func newMonitorTestServer(devices DeviceStore, monitors MonitorService) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return New(Deps{Config: cfg, Logger: logger, Devices: devices, Monitors: monitors})
+	return New(Deps{
+		Config: cfg, Logger: logger, Devices: devices,
+		Monitors: monitorservice.New(monitorservice.Options{Devices: devices, Control: monitors}),
+	})
 }
 
 func monitorTestRequest(method, path, body string) *http.Request {
