@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -74,40 +73,6 @@ func useLocalZone(t *testing.T, loc *time.Location) {
 	orig := time.Local
 	time.Local = loc
 	t.Cleanup(func() { time.Local = orig })
-}
-
-func TestClassifyAgentState(t *testing.T) {
-	now := time.Unix(1700000000, 0)
-	until := now.Add(10 * time.Second)
-	connected := now.Add(-5 * time.Second)
-	cases := []struct {
-		name string
-		view telephony.AgentView
-		want string
-	}{
-		{"logged out", telephony.AgentView{Domain: "example.com", ACDState: telephony.AcdLoggedOut}, StateLoggedOut},
-		{"paused", telephony.AgentView{ACDState: telephony.AcdPaused, PauseReason: "break"}, StatePaused},
-		{"ringing", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true, Assignment: &telephony.AcdAssignmentInfo{CallID: "c1", OfferedAt: now}}, StateRinging},
-		{"talking", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true, Assignment: &telephony.AcdAssignmentInfo{CallID: "c1", ConnectedAt: &connected}}, StateTalking},
-		{"wrap up state", telephony.AgentView{ACDState: telephony.AcdWrapUp, Registered: true, WrapUpUntil: &until}, StateWrapUp},
-		{"cooldown", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true, NextEligibleAt: &until}, StateWrapUp},
-		{"unavailable", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: false}, StateUnavailable},
-		{"idle", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true}, StateIdle},
-	}
-	for _, tc := range cases {
-		got := Classify(tc.view, now)
-		if got.State != tc.want {
-			t.Errorf("%s: state = %q, want %q", tc.name, got.State, tc.want)
-		}
-	}
-	ring := Classify(telephony.AgentView{ACDState: telephony.AcdAvailable, Assignment: &telephony.AcdAssignmentInfo{CallID: "call-9"}}, now)
-	if ring.CallID != "call-9" {
-		t.Fatalf("ringing call_id = %q", ring.CallID)
-	}
-	pause := Classify(telephony.AgentView{ACDState: telephony.AcdPaused, PauseReason: "break"}, now)
-	if pause.PauseReason != "break" {
-		t.Fatalf("pause reason = %q", pause.PauseReason)
-	}
 }
 
 func TestCallsReport(t *testing.T) {

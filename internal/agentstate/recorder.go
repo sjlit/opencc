@@ -1,4 +1,4 @@
-package reports
+package agentstate
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -25,7 +26,7 @@ const (
 // agent state intervals. It no longer polls the registry: the projector emits
 // state changes on every runtime mutation and at computed deadline expiry.
 type StateRecorder struct {
-	store  HistoryStore
+	store  reports.HistoryStore
 	logger *slog.Logger
 	now    func() time.Time
 
@@ -57,7 +58,7 @@ type recorderOpen struct {
 }
 
 // NewStateRecorder creates the agent history recorder.
-func NewStateRecorder(store HistoryStore, logger *slog.Logger) *StateRecorder {
+func NewStateRecorder(store reports.HistoryStore, logger *slog.Logger) *StateRecorder {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -98,7 +99,7 @@ func (r *StateRecorder) ApplyState(domain, eventType string, changes []events.St
 			key.domain = events.NormalizeDomain(state.Domain)
 		}
 		cls := classifyEventState(state, now)
-		if cls.State == StateLoggedOut {
+		if cls.State == reports.StateLoggedOut {
 			updates = append(updates, stateUpdate{key: key, active: false, at: now})
 			continue
 		}
@@ -270,7 +271,7 @@ func (r *StateRecorder) applyUpdate(ctx context.Context, open map[stateKey]*reco
 		}
 		delete(open, update.key)
 	}
-	id, err := r.store.CreateInterval(writeCtx, StateInterval{
+	id, err := r.store.CreateInterval(writeCtx, reports.StateInterval{
 		Domain:       update.key.domain,
 		UserID:       update.key.userID,
 		DeviceNumber: update.cls.DeviceNumber,

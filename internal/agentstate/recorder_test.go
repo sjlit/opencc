@@ -1,4 +1,4 @@
-package reports
+package agentstate
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/reports"
 )
 
 type closedRecord struct {
@@ -22,14 +23,14 @@ type closedRecord struct {
 type fakeHistory struct {
 	mu       sync.Mutex
 	nextID   uint64
-	created  []StateInterval
+	created  []reports.StateInterval
 	closed   []closedRecord
 	touched  [][]uint64
 	stale    int
 	closeErr error
 }
 
-func (f *fakeHistory) CreateInterval(_ context.Context, row StateInterval) (uint64, error) {
+func (f *fakeHistory) CreateInterval(_ context.Context, row reports.StateInterval) (uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nextID++
@@ -76,10 +77,10 @@ func (f *fakeHistory) counts() (created, closed int) {
 	return len(f.created), len(f.closed)
 }
 
-func (f *fakeHistory) createdCopy() []StateInterval {
+func (f *fakeHistory) createdCopy() []reports.StateInterval {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]StateInterval(nil), f.created...)
+	return append([]reports.StateInterval(nil), f.created...)
 }
 
 func (f *fakeHistory) closedCopy() []closedRecord {
@@ -130,7 +131,7 @@ func TestStateRecorderTransitionsAndShutdown(t *testing.T) {
 	})
 	waitUntil(1, 0)
 	created := history.createdCopy()
-	if len(created) != 1 || created[0].State != StateIdle || !created[0].StartedAt.Equal(base) {
+	if len(created) != 1 || created[0].State != reports.StateIdle || !created[0].StartedAt.Equal(base) {
 		t.Fatalf("created = %+v", created)
 	}
 	recorder.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
@@ -148,7 +149,7 @@ func TestStateRecorderTransitionsAndShutdown(t *testing.T) {
 	created = history.createdCopy()
 	closed := history.closedCopy()
 	if len(closed) != 1 || closed[0].reason != "transition" || len(created) != 2 ||
-		created[1].State != StatePaused || created[1].PauseReason != "break" {
+		created[1].State != reports.StatePaused || created[1].PauseReason != "break" {
 		t.Fatalf("transition closed=%+v created=%+v", closed, created)
 	}
 	cancel()

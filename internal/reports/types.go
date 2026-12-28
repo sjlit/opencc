@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/reports/facts"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 const (
@@ -36,58 +35,6 @@ const (
 )
 
 var RollupKinds = facts.RollupKinds
-
-// Classification is the reporting state derived from one runtime AgentView.
-type Classification struct {
-	State        string
-	PauseReason  string
-	CallID       string
-	DeviceNumber string
-}
-
-// Classify maps the runtime ACD view to a reporting state. The precedence is:
-// logged_out > talking/ringing assignment > paused > wrap_up/cooldown >
-// unavailable (logged in but not registered) > idle.
-func Classify(view telephony.AgentView, now time.Time) Classification {
-	result := Classification{State: StateIdle, DeviceNumber: view.CurrentDeviceNumber}
-	if view.Domain != "" && view.ACDState == telephony.AcdLoggedOut {
-		result.State = StateLoggedOut
-		return result
-	}
-	if view.ACDState == telephony.AcdPaused {
-		result.State = StatePaused
-		result.PauseReason = view.PauseReason
-		return result
-	}
-	if view.ACDState == telephony.AcdWrapUp {
-		result.State = StateWrapUp
-		return result
-	}
-	if view.Assignment != nil {
-		result.CallID = view.Assignment.CallID
-		if view.Assignment.ConnectedAt != nil {
-			result.State = StateTalking
-		} else {
-			result.State = StateRinging
-			result.CallID = view.Assignment.CallID
-		}
-		return result
-	}
-	if view.WrapUpUntil != nil && now.Before(*view.WrapUpUntil) {
-		result.State = StateWrapUp
-		return result
-	}
-	if view.NextEligibleAt != nil && now.Before(*view.NextEligibleAt) {
-		result.State = StateWrapUp
-		return result
-	}
-	if !view.Registered {
-		result.State = StateUnavailable
-		return result
-	}
-	result.State = StateIdle
-	return result
-}
 
 // HistoryStore persists agent state intervals. It is implemented by
 // store.ReportRepository.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/agentstate"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/cdr/chstore"
 	"github.com/sjlit/opencc/internal/cdr/pipeline"
@@ -53,7 +54,7 @@ type App struct {
 	monitors             *telephony.MonitorManager
 	recording            *telephony.RecordingManager
 	recordingMeta        *recordingmeta.Writer
-	reportHistory        *reports.StateRecorder
+	reportHistory        *agentstate.StateRecorder
 	reportService        *reports.Service
 	rollupWorker         *reports.RollupWorker
 	retention            *retention.Manager
@@ -517,7 +518,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 	eventDomains := pushDomains(cfg)
 	reportRepo := st.Reports()
-	reportHistory := reports.NewStateRecorder(reportRepo, logger)
+	reportHistory := agentstate.NewStateRecorder(reportRepo, logger)
 	reportService := reports.NewService(reportRepo)
 	rollupWorker := reports.NewRollupWorker(reports.RollupWorkerOptions{
 		Builder:  reportRepo,
