@@ -7,10 +7,12 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sjlit/opencc/internal/flow"
 )
 
 // MaxFlowNodes bounds the size of one flow definition.
-const MaxFlowNodes = 500
+const MaxFlowNodes = flow.MaxFlowNodes
 
 var (
 	jsonNumberPattern = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)

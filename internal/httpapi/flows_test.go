@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/config"
 	flowmodel "github.com/sjlit/opencc/internal/flow"
+	"github.com/sjlit/opencc/internal/flowservice"
 	"github.com/sjlit/opencc/internal/ivr"
 )
 
@@ -29,7 +30,7 @@ func newFakeFlowStore() *fakeFlowStore {
 
 func flowStoreKey(domain, flowID string) string { return domain + "/" + flowID }
 
-func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error) {
+func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow flowmodel.FlowDef) (*flowmodel.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flow.ID)
@@ -50,13 +51,13 @@ func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.Fl
 	return &item, nil
 }
 
-func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error) {
+func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow flowmodel.FlowDef) (*flowmodel.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flowID)
 	versions := f.flows[key]
 	if len(versions) == 0 {
-		return nil, ivr.ErrFlowNotFound
+		return nil, flowmodel.ErrFlowNotFound
 	}
 	latest := 0
 	name := flow.Name
@@ -90,17 +91,17 @@ func (f *fakeFlowStore) LoadFlowVersion(_ context.Context, domain, flowID string
 	key := flowStoreKey(domain, flowID)
 	versions := f.flows[key]
 	if len(versions) == 0 {
-		return nil, ivr.ErrFlowNotFound
+		return nil, flowmodel.ErrFlowNotFound
 	}
 	if version == 0 {
 		version = f.active[key]
 		if version == 0 {
-			return nil, ivr.ErrFlowNotFound
+			return nil, flowmodel.ErrFlowNotFound
 		}
 	}
 	item, ok := versions[version]
 	if !ok {
-		return nil, ivr.ErrFlowNotFound
+		return nil, flowmodel.ErrFlowNotFound
 	}
 	item.Active = version == f.active[key]
 	return &item, nil
@@ -130,7 +131,7 @@ func (f *fakeFlowStore) ListFlowVersions(_ context.Context, domain, flowID strin
 	key := flowStoreKey(domain, flowID)
 	versions := f.flows[key]
 	if len(versions) == 0 {
-		return nil, ivr.ErrFlowNotFound
+		return nil, flowmodel.ErrFlowNotFound
 	}
 	result := make([]flowmodel.FlowVersionInfo, 0, len(versions))
 	for version, item := range versions {
@@ -181,10 +182,25 @@ func maxVersion(versions map[int]flowmodel.FlowVersion) int {
 	return max
 }
 
-func newFlowTestServer(flowStore FlowStore) *Server {
+func newFlowTestService(
+	store flowservice.Store,
+	queues flowservice.QueueLookup,
+	calendars flowservice.CalendarLookup,
+	callerLists flowservice.CallerListLookup,
+) *flowservice.Service {
+	return flowservice.New(flowservice.Options{
+		Store:       store,
+		Queues:      queues,
+		Calendars:   calendars,
+		CallerLists: callerLists,
+		Language:    ivr.NewFlowLanguage(),
+	})
+}
+
+func newFlowTestServer(flowStore flowservice.Store) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return New(Deps{Config: cfg, Logger: logger, Flows: flowStore})
+	return New(Deps{Config: cfg, Logger: logger, Flows: newFlowTestService(flowStore, nil, nil, nil)})
 }
 
 func flowRequest(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -324,9 +340,9 @@ func TestFlowAPINotFound(t *testing.T) {
 
 func TestFlowSummaryHelper(t *testing.T) {
 	store := newFakeFlowStore()
-	if _, err := store.CreateFlow(context.Background(), "example.com", ivr.FlowDef{
+	if _, err := store.CreateFlow(context.Background(), "example.com", flowmodel.FlowDef{
 		ID: "x", Name: "x", Start: "hangup",
-		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
+		Nodes: []flowmodel.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -424,11 +440,13 @@ func TestFlowValidateAPIRejectsMismatchedFlowID(t *testing.T) {
 func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	flowStore := newFakeFlowStore()
+	queues := newFakeQueueStore()
 	s := New(Deps{
 		Config: cfg,
 		Logger: logger,
-		Flows:  newFakeFlowStore(),
-		Queues: newFakeQueueStore(),
+		Flows:  newFlowTestService(flowStore, queues, nil, nil),
+		Queues: queues,
 	})
 	body := `{
 	  "flow_id":"q","name":"q","start":"queue",
@@ -452,8 +470,8 @@ func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 
 func TestFlowValidateAPIReportsTooManyNodesOnce(t *testing.T) {
 	s := newFlowTestServer(newFakeFlowStore())
-	nodes := make([]string, 0, ivr.MaxFlowNodes+1)
-	for i := 0; i <= ivr.MaxFlowNodes; i++ {
+	nodes := make([]string, 0, flowmodel.MaxFlowNodes+1)
+	for i := 0; i <= flowmodel.MaxFlowNodes; i++ {
 		nodes = append(nodes, fmt.Sprintf(`{"id":"n%d","runnable":"hangup"}`, i))
 	}
 	body := fmt.Sprintf(`{"flow_id":"big","name":"big","start":"n0","nodes":[%s]}`,
@@ -470,11 +488,13 @@ func TestFlowValidateAPIReportsTooManyNodesOnce(t *testing.T) {
 func TestFlowValidateAPIMalformedQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	flowStore := newFakeFlowStore()
+	queues := newFakeQueueStore()
 	s := New(Deps{
 		Config: cfg,
 		Logger: logger,
-		Flows:  newFakeFlowStore(),
-		Queues: newFakeQueueStore(),
+		Flows:  newFlowTestService(flowStore, queues, nil, nil),
+		Queues: queues,
 	})
 	body := `{
 	  "flow_id":"q","name":"q","start":"queue",
@@ -499,10 +519,10 @@ func TestFlowValidateAPIMalformedQueueNameHasNoSpuriousNotFound(t *testing.T) {
 
 func TestFlowSubflowReferencesAreChecked(t *testing.T) {
 	flowStore := newFakeFlowStore()
-	if _, err := flowStore.CreateFlow(context.Background(), testDomain, ivr.FlowDef{
+	if _, err := flowStore.CreateFlow(context.Background(), testDomain, flowmodel.FlowDef{
 		ID: "child", Name: "child", Start: "ret",
-		Variables: []ivr.VariableDef{{Name: "collected"}},
-		Nodes:     []ivr.NodeDef{{ID: "ret", Runnable: "return"}},
+		Variables: []flowmodel.VariableDef{{Name: "collected"}},
+		Nodes:     []flowmodel.NodeDef{{ID: "ret", Runnable: "return"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -6,9 +6,20 @@ package flow
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// MaxFlowNodes bounds the size of one flow definition.
+const MaxFlowNodes = 500
+
+var flowIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// ValidID reports whether raw is a canonical flow id.
+func ValidID(raw string) bool {
+	return flowIDPattern.MatchString(raw)
+}
 
 // ErrFlowNotFound is returned when a domain has no usable version of a flow.
 var ErrFlowNotFound = errors.New("flow not found")

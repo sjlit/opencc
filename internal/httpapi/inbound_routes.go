@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjlit/opencc/internal/configstate"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
-	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/routing"
 )
 
@@ -97,7 +96,7 @@ func (s *Server) validateInboundRouteFlow(ctx context.Context, route routing.Inb
 		return nil
 	}
 	if _, err := s.flows.LoadFlowVersion(ctx, route.Domain, route.FlowID, route.FlowVersion); err != nil {
-		if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, flowmodel.ErrFlowVersionNotFound) {
+		if errors.Is(err, flowmodel.ErrFlowNotFound) || errors.Is(err, flowmodel.ErrFlowVersionNotFound) {
 			return fmt.Errorf("flow %s version %d not found", route.FlowID, route.FlowVersion)
 		}
 		return err
@@ -228,7 +227,7 @@ func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, e
 	if flowID == "" {
 		flowID = existing.FlowID
 	}
-	if !flowIDPattern.MatchString(flowID) {
+	if !flowmodel.ValidID(flowID) {
 		return routing.InboundRoute{}, errInboundRouteInvalid("invalid flow_id")
 	}
 	version := body.FlowVersion

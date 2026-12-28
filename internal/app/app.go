@@ -26,6 +26,7 @@ import (
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
+	"github.com/sjlit/opencc/internal/flowservice"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
@@ -485,6 +486,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	if err := configController.Initialize(ctx); err != nil {
 		return nil, fmt.Errorf("initialize config: %w", err)
 	}
+	flowService := flowservice.New(flowservice.Options{
+		Store:       st.Flows(),
+		Queues:      st.Queues(),
+		Calendars:   st.Calendars(),
+		CallerLists: st.CallerLists(),
+		Language:    ivr.NewFlowLanguage(),
+		Config:      configController,
+	})
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithActiveFlowResolver(configController),
@@ -612,7 +621,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		QueueWaiting:     acdMgr,
 		Devices:          st.Devices(),
 		CDR:              cdrStore,
-		Flows:            st.Flows(),
+		Flows:            flowService,
 		FlowRuns:         st.FlowRuns(),
 		FSXML:            fsxml.NewFullProvider(configController, configController, configController, configController),
 		ConfigController: configController,

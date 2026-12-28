@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configstate"
-	"github.com/sjlit/opencc/internal/ivr"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/routing"
 )
 
@@ -169,24 +169,24 @@ func TestInboundRouteAPIRejectsInvalidInput(t *testing.T) {
 func TestInboundRouteRejectsForeignDefaultFlow(t *testing.T) {
 	routes := newFakeInboundRouteStore()
 	flowsStore := newFakeFlowStore()
-	if _, err := flowsStore.CreateFlow(context.Background(), "default", ivr.FlowDef{
+	if _, err := flowsStore.CreateFlow(context.Background(), "default", flowmodel.FlowDef{
 		ID: "default", Name: "shared default", Start: "hangup",
-		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
+		Nodes: []flowmodel.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	s := New(Deps{Config: cfg, Logger: logger, InboundRoutes: routes, Flows: flowsStore})
+	s := New(Deps{Config: cfg, Logger: logger, InboundRoutes: routes, Flows: newFlowTestService(flowsStore, nil, nil, nil)})
 
 	rec := inboundRouteRequest(t, s, http.MethodPost, "/api/v1/inbound-routes",
 		`{"destination":"9999","flow_id":"default","flow_version":0}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "flow default version 0 not found") {
 		t.Fatalf("create status %d: %s", rec.Code, rec.Body.String())
 	}
-	if _, err := flowsStore.CreateFlow(context.Background(), testDomain, ivr.FlowDef{
+	if _, err := flowsStore.CreateFlow(context.Background(), testDomain, flowmodel.FlowDef{
 		ID: "default", Name: "domain default", Start: "hangup",
-		Nodes: []ivr.NodeDef{{ID: "hangup", Runnable: "hangup"}},
+		Nodes: []flowmodel.NodeDef{{ID: "hangup", Runnable: "hangup"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

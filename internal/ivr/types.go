@@ -22,6 +22,11 @@ type (
 	FlowRunStat       = flow.FlowRunStat
 	FlowRunStatFilter = flow.FlowRunStatFilter
 	FlowRunFilter     = flow.FlowRunFilter
+	CatalogLimits     = flow.CatalogLimits
+	OutcomeInfo       = flow.OutcomeInfo
+	FieldInfo         = flow.FieldInfo
+	KindInfo          = flow.KindInfo
+	KindCatalog       = flow.KindCatalog
 )
 
 const (

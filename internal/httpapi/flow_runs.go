@@ -7,16 +7,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/ivr"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 )
 
 // FlowRunStore is the persistence surface used by flow run queries.
 type FlowRunStore interface {
-	GetRun(ctx context.Context, id string) (*ivr.FlowRun, error)
-	ListRuns(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, error)
-	ListRunsPage(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, int64, error)
-	ListSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error)
-	Stats(ctx context.Context, filter ivr.FlowRunStatFilter) ([]ivr.FlowRunStat, error)
+	GetRun(ctx context.Context, id string) (*flowmodel.FlowRun, error)
+	ListRuns(ctx context.Context, filter flowmodel.FlowRunFilter) ([]flowmodel.FlowRun, error)
+	ListRunsPage(ctx context.Context, filter flowmodel.FlowRunFilter) ([]flowmodel.FlowRun, int64, error)
+	ListSteps(ctx context.Context, runID string) ([]flowmodel.FlowRunStep, error)
+	Stats(ctx context.Context, filter flowmodel.FlowRunStatFilter) ([]flowmodel.FlowRunStat, error)
 }
 
 func (s *Server) handleFlowRuns(w http.ResponseWriter, r *http.Request) {
@@ -37,11 +37,11 @@ func (s *Server) handleFlowRuns(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runs, total, err := s.flowRuns.ListRunsPage(r.Context(), ivr.FlowRunFilter{
+	runs, total, err := s.flowRuns.ListRunsPage(r.Context(), flowmodel.FlowRunFilter{
 		Domain: domain,
 		CallID: queryString(r, "call_id"),
 		FlowID: queryString(r, "flow_id"),
-		Status: ivr.RunStatus(queryString(r, "status")),
+		Status: flowmodel.RunStatus(queryString(r, "status")),
 		From:   window.From,
 		To:     window.To,
 		Limit:  limit,
@@ -70,7 +70,7 @@ func (s *Server) handleFlowRun(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.flowRuns.GetRun(r.Context(), runID)
 	if err != nil {
-		if errors.Is(err, ivr.ErrRunNotFound) {
+		if errors.Is(err, flowmodel.ErrRunNotFound) {
 			writeError(w, http.StatusNotFound, "FLOW_RUN_NOT_FOUND", "flow run not found", requestID(r.Context()))
 			return
 		}
@@ -102,10 +102,10 @@ func (s *Server) handleFlowRunStats(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	stats, err := s.flowRuns.Stats(r.Context(), ivr.FlowRunStatFilter{
+	stats, err := s.flowRuns.Stats(r.Context(), flowmodel.FlowRunStatFilter{
 		Domain: domain,
 		FlowID: strings.TrimSpace(r.URL.Query().Get("flow_id")),
-		Status: ivr.RunStatus(strings.TrimSpace(r.URL.Query().Get("status"))),
+		Status: flowmodel.RunStatus(strings.TrimSpace(r.URL.Query().Get("status"))),
 		From:   window.From,
 		To:     window.To,
 	})

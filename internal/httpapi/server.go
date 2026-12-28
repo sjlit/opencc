@@ -21,7 +21,6 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/identity"
-	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/queue"
@@ -72,17 +71,18 @@ type CDRStore interface {
 	) ([]cdrquery.CDRQueueAttempt, int64, error)
 }
 
-// FlowStore is the persistence surface used by the flow CRUD API.
-type FlowStore interface {
-	ListFlows(ctx context.Context, domain string) ([]flowmodel.FlowSummary, error)
+// FlowService is the flow administration surface used by HTTP handlers. The
+// production implementation lives in internal/flowservice.
+type FlowService interface {
 	ListFlowsPage(ctx context.Context, filter flowmodel.FlowListFilter) ([]flowmodel.FlowSummary, int64, error)
-	ListFlowVersions(ctx context.Context, domain, flowID string) ([]flowmodel.FlowVersionInfo, error)
 	ListFlowVersionsPage(ctx context.Context, domain, flowID string, limit, offset int) ([]flowmodel.FlowVersionInfo, int64, error)
 	LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*flowmodel.FlowVersion, error)
-	CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error)
-	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error)
-	PublishFlowVersion(ctx context.Context, domain, flowID string, version int) error
-	PublishFlowVersionChecked(ctx context.Context, domain, flowID string, version int, rollback bool) error
+	CreateFlow(ctx context.Context, domain, flowID string, def flowmodel.FlowDef) (*flowmodel.FlowVersion, flowmodel.LintResult, error)
+	CreateFlowVersion(ctx context.Context, domain, flowID string, def flowmodel.FlowDef) (*flowmodel.FlowVersion, flowmodel.LintResult, error)
+	Publish(ctx context.Context, domain, flowID string, version int, rollback bool) (*flowmodel.FlowVersion, error)
+	ValidateDefinition(ctx context.Context, domain, flowID string, def flowmodel.FlowDef) (flowmodel.LintResult, error)
+	ValidateVersion(ctx context.Context, domain, flowID string, version int) (flowmodel.LintResult, error)
+	Catalog() flowmodel.KindCatalog
 }
 
 type InboundRouteStore interface {
@@ -227,7 +227,7 @@ type Deps struct {
 	QueueWaiting      QueueWaitingProvider
 	Devices           DeviceStore
 	CDR               CDRStore
-	Flows             FlowStore
+	Flows             FlowService
 	FlowRuns          FlowRunStore
 	InboundRoutes     InboundRouteStore
 	Trunks            TrunkStore
@@ -271,7 +271,7 @@ type Server struct {
 	queueWaiting       QueueWaitingProvider
 	devices            DeviceStore
 	cdr                CDRStore
-	flows              FlowStore
+	flows              FlowService
 	flowRuns           FlowRunStore
 	inboundRoutes      InboundRouteStore
 	trunks             TrunkStore
