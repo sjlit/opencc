@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/authz"
+	"github.com/sjlit/opencc/internal/recording"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -103,7 +104,7 @@ type recordingResponse struct {
 	PurgedAt     string `json:"purged_at,omitempty"`
 }
 
-func recordingResponseFrom(rec *store.Recording, available bool) recordingResponse {
+func recordingResponseFrom(rec *recording.Recording, available bool) recordingResponse {
 	resp := recordingResponse{
 		RecordingID:  rec.RecordingID,
 		Domain:       rec.Domain,
@@ -138,7 +139,7 @@ var errRecordingRootUnavailable = errors.New("recording root unavailable")
 // resolveRecordingFile checks that the configured root contains a regular file
 // for rec. The resolved path must stay within the canonical recording root so
 // symlinks cannot escape it.
-func (s *Server) resolveRecordingFile(rec *store.Recording) (path string, available, missing bool, err error) {
+func (s *Server) resolveRecordingFile(rec *recording.Recording) (path string, available, missing bool, err error) {
 	if rec == nil || s.cfg == nil {
 		return "", false, false, os.ErrInvalid
 	}
@@ -217,7 +218,7 @@ func (s *Server) handleRecordingGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	available := false
-	if rec.Status != store.RecordingStatusPurged && rec.Status != store.RecordingStatusRecording {
+	if rec.Status != recording.StatusPurged && rec.Status != recording.StatusRecording {
 		_, avail, missing, fileErr := s.resolveRecordingFile(rec)
 		switch {
 		case fileErr != nil:
@@ -225,12 +226,12 @@ func (s *Server) handleRecordingGet(w http.ResponseWriter, r *http.Request) {
 			return
 		case missing:
 			if err := s.recordings.MarkRecordingMissing(r.Context(), domain, id); err == nil {
-				rec.Status = store.RecordingStatusMissing
+				rec.Status = recording.StatusMissing
 			}
 		case avail:
 			available = true
-			if rec.Status == store.RecordingStatusMissing {
-				rec.Status = store.RecordingStatusCompleted
+			if rec.Status == recording.StatusMissing {
+				rec.Status = recording.StatusCompleted
 			}
 		}
 	}
@@ -266,11 +267,11 @@ func (s *Server) handleRecordingTicket(w http.ResponseWriter, r *http.Request) {
 		s.writeRecordingError(w, r, err)
 		return
 	}
-	if rec.Status == store.RecordingStatusPurged {
+	if rec.Status == recording.StatusPurged {
 		writeError(w, http.StatusGone, "RECORDING_PURGED", "recording has been purged", requestID(r.Context()))
 		return
 	}
-	if rec.Status == store.RecordingStatusRecording {
+	if rec.Status == recording.StatusRecording {
 		writeError(w, http.StatusConflict, "RECORDING_NOT_READY", "recording is still in progress", requestID(r.Context()))
 		return
 	}
@@ -332,11 +333,11 @@ func (s *Server) handleRecordingStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "RECORDING_NOT_FOUND", "recording not found", requestID(r.Context()))
 		return
 	}
-	if rec.Status == store.RecordingStatusPurged {
+	if rec.Status == recording.StatusPurged {
 		writeError(w, http.StatusGone, "RECORDING_PURGED", "recording has been purged", requestID(r.Context()))
 		return
 	}
-	if rec.Status == store.RecordingStatusRecording {
+	if rec.Status == recording.StatusRecording {
 		writeError(w, http.StatusConflict, "RECORDING_NOT_READY", "recording is still in progress", requestID(r.Context()))
 		return
 	}
@@ -460,7 +461,7 @@ func (s *Server) authenticateRecordingStream(r *http.Request, recordingID string
 }
 
 func (s *Server) writeRecordingError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, store.ErrRecordingNotFound) {
+	if errors.Is(err, recording.ErrRecordingNotFound) {
 		writeError(w, http.StatusNotFound, "RECORDING_NOT_FOUND", "recording not found", requestID(r.Context()))
 		return
 	}

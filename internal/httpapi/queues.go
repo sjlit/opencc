@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -40,24 +40,24 @@ type queueBody struct {
 }
 
 type queueResponse struct {
-	Domain                    string            `json:"domain"`
-	Name                      string            `json:"name"`
-	Strategy                  string            `json:"strategy"`
-	MaxWaitSeconds            int               `json:"max_wait_seconds"`
-	RingTimeoutSeconds        int               `json:"ring_timeout_seconds"`
-	RetryDelaySeconds         int               `json:"retry_delay_seconds"`
-	WrapUpSeconds             int               `json:"wrap_up_seconds"`
-	MaxWaitingCalls           int               `json:"max_waiting_calls"`
-	ServiceLevelTargetSeconds int               `json:"service_level_target_seconds"`
-	MOH                       string            `json:"moh"`
-	TTSEngine                 string            `json:"tts_engine"`
-	TTSVoice                  string            `json:"tts_voice"`
-	AnnounceTemplate          string            `json:"announce_template"`
-	AnnounceIntervalSeconds   int               `json:"announce_interval_seconds"`
-	DispositionRequired       bool              `json:"disposition_required"`
-	Enabled                   bool              `json:"enabled"`
-	Revision                  uint64            `json:"revision"`
-	Members                   []acd.QueueMember `json:"members"`
+	Domain                    string              `json:"domain"`
+	Name                      string              `json:"name"`
+	Strategy                  string              `json:"strategy"`
+	MaxWaitSeconds            int                 `json:"max_wait_seconds"`
+	RingTimeoutSeconds        int                 `json:"ring_timeout_seconds"`
+	RetryDelaySeconds         int                 `json:"retry_delay_seconds"`
+	WrapUpSeconds             int                 `json:"wrap_up_seconds"`
+	MaxWaitingCalls           int                 `json:"max_waiting_calls"`
+	ServiceLevelTargetSeconds int                 `json:"service_level_target_seconds"`
+	MOH                       string              `json:"moh"`
+	TTSEngine                 string              `json:"tts_engine"`
+	TTSVoice                  string              `json:"tts_voice"`
+	AnnounceTemplate          string              `json:"announce_template"`
+	AnnounceIntervalSeconds   int                 `json:"announce_interval_seconds"`
+	DispositionRequired       bool                `json:"disposition_required"`
+	Enabled                   bool                `json:"enabled"`
+	Revision                  uint64              `json:"revision"`
+	Members                   []queue.QueueMember `json:"members"`
 }
 
 type membersBody struct {
@@ -219,7 +219,7 @@ func (s *Server) handleQueueWaiting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"waiting": result})
 }
 
-func (s *Server) validateQueueMembers(ctx context.Context, domain string, members []acd.QueueMember) error {
+func (s *Server) validateQueueMembers(ctx context.Context, domain string, members []queue.QueueMember) error {
 	if s.users == nil {
 		return nil
 	}
@@ -391,7 +391,7 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, queueResponseFrom(*updated))
 }
 
-func (s *Server) loadQueue(r *http.Request, domain string) (*acd.QueueDefinition, error) {
+func (s *Server) loadQueue(r *http.Request, domain string) (*queue.QueueDefinition, error) {
 	name := strings.TrimSpace(r.PathValue("name"))
 	if name == "" {
 		return nil, errors.New("queue name is required")
@@ -403,15 +403,15 @@ func (s *Server) loadQueue(r *http.Request, domain string) (*acd.QueueDefinition
 // omitted from the body are reset to their defaults, and an omitted members
 // array clears the queue membership. Use PUT /members for a members-only
 // update.
-func queueDefinitionFromBody(domain string, body queueBody) (acd.QueueDefinition, error) {
+func queueDefinitionFromBody(domain string, body queueBody) (queue.QueueDefinition, error) {
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	def := acd.QueueDefinition{
+	def := queue.QueueDefinition{
 		Domain:              domain,
 		Name:                strings.TrimSpace(body.Name),
-		Strategy:            acd.Strategy(strings.TrimSpace(body.Strategy)),
+		Strategy:            queue.Strategy(strings.TrimSpace(body.Strategy)),
 		MaxWait:             time.Duration(body.MaxWaitSeconds) * time.Second,
 		RingTimeout:         time.Duration(body.RingTimeoutSeconds) * time.Second,
 		RetryDelay:          time.Duration(body.RetryDelaySeconds) * time.Second,
@@ -432,40 +432,40 @@ func queueDefinitionFromBody(domain string, body queueBody) (acd.QueueDefinition
 	if body.Members != nil {
 		members, err := queueMembersFromBody(body.Members)
 		if err != nil {
-			return acd.QueueDefinition{}, err
+			return queue.QueueDefinition{}, err
 		}
 		def.Members = members
 	}
-	if err := acd.NormalizeQueueDefinition(&def); err != nil {
-		return acd.QueueDefinition{}, err
+	if err := queue.NormalizeQueueDefinition(&def); err != nil {
+		return queue.QueueDefinition{}, err
 	}
 	return def, nil
 }
 
-func queueMembersFromBody(items []queueMemberBody) ([]acd.QueueMember, error) {
-	members := make([]acd.QueueMember, 0, len(items))
+func queueMembersFromBody(items []queueMemberBody) ([]queue.QueueMember, error) {
+	members := make([]queue.QueueMember, 0, len(items))
 	for _, item := range items {
 		enabled := true
 		if item.Enabled != nil {
 			enabled = *item.Enabled
 		}
-		members = append(members, acd.QueueMember{
+		members = append(members, queue.QueueMember{
 			UserID:  item.UserID,
 			Penalty: item.Penalty,
 			Enabled: enabled,
 		})
 	}
-	def := acd.QueueDefinition{Domain: "placeholder", Name: "placeholder", Members: members, Enabled: true}
-	if err := acd.NormalizeQueueDefinition(&def); err != nil {
+	def := queue.QueueDefinition{Domain: "placeholder", Name: "placeholder", Members: members, Enabled: true}
+	if err := queue.NormalizeQueueDefinition(&def); err != nil {
 		return nil, err
 	}
 	return def.Members, nil
 }
 
-func queueResponseFrom(def acd.QueueDefinition) queueResponse {
+func queueResponseFrom(def queue.QueueDefinition) queueResponse {
 	members := def.Members
 	if members == nil {
-		members = []acd.QueueMember{}
+		members = []queue.QueueMember{}
 	}
 	return queueResponse{
 		Domain:                    def.Domain,
@@ -491,11 +491,11 @@ func queueResponseFrom(def acd.QueueDefinition) queueResponse {
 
 func (s *Server) writeQueueError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, acd.ErrQueueNotFound):
+	case errors.Is(err, queue.ErrQueueNotFound):
 		writeError(w, http.StatusNotFound, "QUEUE_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, acd.ErrQueueExists):
+	case errors.Is(err, queue.ErrQueueExists):
 		writeError(w, http.StatusConflict, "QUEUE_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, acd.ErrQueueUnavailable):
+	case errors.Is(err, queue.ErrQueueUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))

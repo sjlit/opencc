@@ -13,37 +13,6 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var ErrRecordingNotFound = errors.New("recording not found")
-
-const (
-	RecordingStatusRecording   = "recording"
-	RecordingStatusCompleted   = "completed"
-	RecordingStatusFailed      = "failed"
-	RecordingStatusInterrupted = "interrupted"
-	RecordingStatusMissing     = "missing"
-	RecordingStatusPurged      = "purged"
-)
-
-type Recording struct {
-	ID           uint64
-	RecordingID  string
-	Domain       string
-	Node         string
-	CallID       string
-	LegID        string
-	UserID       uint64
-	DeviceNumber string
-	FilePath     string
-	Status       string
-	StartedAt    time.Time
-	StoppedAt    *time.Time
-	SizeBytes    int64
-	Error        string
-	PurgedAt     *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-}
-
 type RecordingRepository struct {
 	db *gorm.DB
 }

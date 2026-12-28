@@ -1,4 +1,4 @@
-package app
+package meta
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/recording"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -34,8 +34,14 @@ type pendingRecordingMeta struct {
 // recordingMetaWriter persists recording lifecycle metadata asynchronously.
 // Recording commands call Enqueue from their worker goroutine; database
 // outages are retried without blocking call control.
-type recordingMetaWriter struct {
-	store  *store.Store
+// Store persists recording lifecycle metadata.
+type Store interface {
+	UpsertRecordingStarted(ctx context.Context, rec recording.Recording) error
+	UpsertRecordingStopped(ctx context.Context, rec recording.Recording) error
+}
+
+type Writer struct {
+	store  Store
 	root   string
 	logger *slog.Logger
 	ch     chan recordingMetaEvent
@@ -44,12 +50,12 @@ type recordingMetaWriter struct {
 	once   sync.Once
 }
 
-func newRecordingMetaWriter(st *store.Store, root string, logger *slog.Logger) *recordingMetaWriter {
+func New(store Store, root string, logger *slog.Logger) *Writer {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &recordingMetaWriter{
-		store:  st,
+	return &Writer{
+		store:  store,
 		root:   root,
 		logger: logger,
 		ch:     make(chan recordingMetaEvent, recordingMetaQueueSize),
@@ -58,7 +64,7 @@ func newRecordingMetaWriter(st *store.Store, root string, logger *slog.Logger) *
 	}
 }
 
-func (w *recordingMetaWriter) Enqueue(meta telephony.RecordingMeta, started bool) {
+func (w *Writer) Enqueue(meta telephony.RecordingMeta, started bool) {
 	if w == nil {
 		return
 	}
@@ -71,7 +77,7 @@ func (w *recordingMetaWriter) Enqueue(meta telephony.RecordingMeta, started bool
 	}
 }
 
-func (w *recordingMetaWriter) Run() {
+func (w *Writer) Run() {
 	if w == nil {
 		return
 	}
@@ -142,7 +148,7 @@ func (w *recordingMetaWriter) Run() {
 	}
 }
 
-func (w *recordingMetaWriter) Close(ctx context.Context) {
+func (w *Writer) Close(ctx context.Context) {
 	if w == nil {
 		return
 	}
@@ -153,13 +159,13 @@ func (w *recordingMetaWriter) Close(ctx context.Context) {
 	}
 }
 
-func (w *recordingMetaWriter) write(ctx context.Context, ev recordingMetaEvent) error {
+func (w *Writer) write(ctx context.Context, ev recordingMetaEvent) error {
 	if w == nil || w.store == nil {
 		return nil
 	}
 	meta := ev.meta
 	if ev.started {
-		return w.store.Recordings().UpsertRecordingStarted(ctx, store.Recording{
+		return w.store.UpsertRecordingStarted(ctx, recording.Recording{
 			RecordingID:  meta.RecordingID,
 			Domain:       meta.Domain,
 			Node:         meta.Node,
@@ -171,11 +177,11 @@ func (w *recordingMetaWriter) write(ctx context.Context, ev recordingMetaEvent) 
 			StartedAt:    meta.StartedAt,
 		})
 	}
-	status := store.RecordingStatusCompleted
+	status := recording.StatusCompleted
 	size := int64(0)
 	errText := ""
 	if meta.Err != nil {
-		status = store.RecordingStatusFailed
+		status = recording.StatusFailed
 		errText = truncateRecordingError(meta.Err.Error())
 	} else {
 		path, err := safeRecordingPath(w.root, meta.RelPath)
@@ -185,14 +191,14 @@ func (w *recordingMetaWriter) write(ctx context.Context, ev recordingMetaEvent) 
 			case statErr == nil:
 				size = info.Size()
 			case errors.Is(statErr, os.ErrNotExist):
-				status = store.RecordingStatusMissing
+				status = recording.StatusMissing
 				errText = "recording file missing after stop"
 			default:
-				status = store.RecordingStatusFailed
+				status = recording.StatusFailed
 				errText = truncateRecordingError(statErr.Error())
 			}
 		} else {
-			status = store.RecordingStatusFailed
+			status = recording.StatusFailed
 			errText = truncateRecordingError(err.Error())
 		}
 	}
@@ -204,7 +210,7 @@ func (w *recordingMetaWriter) write(ctx context.Context, ev recordingMetaEvent) 
 	if startedAt.IsZero() {
 		startedAt = stoppedAt
 	}
-	return w.store.Recordings().UpsertRecordingStopped(ctx, store.Recording{
+	return w.store.UpsertRecordingStopped(ctx, recording.Recording{
 		RecordingID:  meta.RecordingID,
 		Domain:       meta.Domain,
 		Node:         meta.Node,

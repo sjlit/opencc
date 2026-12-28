@@ -28,6 +28,7 @@ import (
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/push"
+	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/spool"
@@ -49,7 +50,7 @@ type App struct {
 	connect              *telephony.ConnectManager
 	monitors             *telephony.MonitorManager
 	recording            *telephony.RecordingManager
-	recordingMeta        *recordingMetaWriter
+	recordingMeta        *recordingmeta.Writer
 	reportHistory        *reports.StateRecorder
 	reportService        *reports.Service
 	rollupWorker         *reports.RollupWorker
@@ -449,7 +450,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 		}),
 	)
-	recordingMetaWriter := newRecordingMetaWriter(st, cfg.Recording.Root, logger)
+	recordingMetaWriter := recordingmeta.New(st.Recordings(), cfg.Recording.Root, logger)
 	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
 		Enabled: cfg.Recording.Enabled,
 		Root:    cfg.Recording.Root,

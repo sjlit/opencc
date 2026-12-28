@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -32,12 +32,12 @@ type deviceOptionItem struct {
 }
 
 type queueOptionItem struct {
-	Value    string            `json:"value"`
-	Label    string            `json:"label"`
-	Enabled  bool              `json:"enabled"`
-	Name     string            `json:"name"`
-	Strategy string            `json:"strategy,omitempty"`
-	Members  []acd.QueueMember `json:"members,omitempty"`
+	Value    string              `json:"value"`
+	Label    string              `json:"label"`
+	Enabled  bool                `json:"enabled"`
+	Name     string              `json:"name"`
+	Strategy string              `json:"strategy,omitempty"`
+	Members  []queue.QueueMember `json:"members,omitempty"`
 }
 
 type flowOptionItem struct {

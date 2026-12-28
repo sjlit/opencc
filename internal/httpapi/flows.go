@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -188,7 +188,7 @@ func queueRefs(def *ivr.FlowDef) []queueRef {
 		name := strings.TrimSpace(args.QueueName)
 		// A templated or malformed name is a compile error or only known at
 		// runtime; it cannot be looked up here.
-		if name == "" || strings.Contains(name, "${") || !acd.ValidQueueName(name) {
+		if name == "" || strings.Contains(name, "${") || !queue.ValidQueueName(name) {
 			continue
 		}
 		refs = append(refs, queueRef{nodeID: node.ID, name: name})
@@ -216,7 +216,7 @@ func calendarRefs(def *ivr.FlowDef) []calendarRef {
 			continue
 		}
 		name := strings.TrimSpace(args.Calendar)
-		if name == "" || strings.Contains(name, "${") || !acd.ValidQueueName(name) {
+		if name == "" || strings.Contains(name, "${") || !queue.ValidQueueName(name) {
 			continue
 		}
 		refs = append(refs, calendarRef{nodeID: node.ID, name: name})
@@ -245,7 +245,7 @@ func callerListRefs(def *ivr.FlowDef) []callerListRef {
 		}
 		for _, name := range ivr.ExpressionListRefs(args.Expression) {
 			name = strings.TrimSpace(name)
-			if name == "" || !acd.ValidQueueName(name) {
+			if name == "" || !queue.ValidQueueName(name) {
 				continue
 			}
 			key := node.ID + "\x00" + name
@@ -299,7 +299,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 	if s.queues != nil {
 		for _, ref := range queueRefs(def) {
 			if _, err := s.queues.LoadQueue(ctx, domain, ref.name); err != nil {
-				if errors.Is(err, acd.ErrQueueNotFound) {
+				if errors.Is(err, queue.ErrQueueNotFound) {
 					lint.Errors = append(lint.Errors, ivr.Issue{
 						NodeID:  ref.nodeID,
 						Field:   "queue_name",

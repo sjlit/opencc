@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
@@ -410,7 +410,7 @@ func (s *Server) writeDispositionError(w http.ResponseWriter, r *http.Request, e
 		writeError(w, http.StatusConflict, "DISPOSITION_CODE_EXISTS", "disposition code already exists", requestID(r.Context()))
 	case errors.Is(err, store.ErrDispositionCodeInvalid), errors.Is(err, store.ErrDispositionInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, acd.ErrQueueNotFound):
+	case errors.Is(err, queue.ErrQueueNotFound):
 		writeError(w, http.StatusBadRequest, "QUEUE_NOT_FOUND", "queue does not exist in this domain", requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "disposition code was modified by another request", requestID(r.Context()))

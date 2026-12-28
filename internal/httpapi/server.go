@@ -20,6 +20,8 @@ import (
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/push"
+	"github.com/sjlit/opencc/internal/queue"
+	"github.com/sjlit/opencc/internal/recording"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/store"
@@ -29,12 +31,12 @@ import (
 // QueueStore is the persistence surface used by the queue CRUD API. The
 // concrete implementation is store.QueueRepository.
 type QueueStore interface {
-	LoadQueue(ctx context.Context, domain, name string) (*acd.QueueDefinition, error)
-	ListQueues(ctx context.Context, domain string) ([]acd.QueueDefinition, error)
-	ListQueuesPage(ctx context.Context, filter store.QueueListFilter) ([]acd.QueueDefinition, int64, error)
-	CreateQueue(ctx context.Context, def acd.QueueDefinition) error
-	UpdateQueue(ctx context.Context, def acd.QueueDefinition) error
-	ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedVersion uint64) error
+	LoadQueue(ctx context.Context, domain, name string) (*queue.QueueDefinition, error)
+	ListQueues(ctx context.Context, domain string) ([]queue.QueueDefinition, error)
+	ListQueuesPage(ctx context.Context, filter store.QueueListFilter) ([]queue.QueueDefinition, int64, error)
+	CreateQueue(ctx context.Context, def queue.QueueDefinition) error
+	UpdateQueue(ctx context.Context, def queue.QueueDefinition) error
+	ReplaceMembers(ctx context.Context, domain, name string, members []queue.QueueMember, expectedVersion uint64) error
 	DeleteQueue(ctx context.Context, domain, name string) error
 }
 
@@ -172,7 +174,7 @@ type MonitorService interface {
 
 // RecordingStore is the recording metadata surface used by playback handlers.
 type RecordingStore interface {
-	GetRecording(ctx context.Context, domain, recordingID string) (*store.Recording, error)
+	GetRecording(ctx context.Context, domain, recordingID string) (*recording.Recording, error)
 	MarkRecordingMissing(ctx context.Context, domain, recordingID string) error
 }
 
