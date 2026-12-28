@@ -31,16 +31,16 @@ import (
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
-// QueueStore is the persistence surface used by the queue CRUD API. The
-// concrete implementation is store.QueueRepository.
-type QueueStore interface {
-	LoadQueue(ctx context.Context, domain, name string) (*queue.QueueDefinition, error)
+// QueueService is the queue administration surface used by HTTP handlers. The
+// production implementation lives in internal/queueservice.
+type QueueService interface {
 	ListQueues(ctx context.Context, domain string) ([]queue.QueueDefinition, error)
 	ListQueuesPage(ctx context.Context, filter queue.QueueListFilter) ([]queue.QueueDefinition, int64, error)
-	CreateQueue(ctx context.Context, def queue.QueueDefinition) error
-	UpdateQueue(ctx context.Context, def queue.QueueDefinition) error
-	ReplaceMembers(ctx context.Context, domain, name string, members []queue.QueueMember, expectedVersion uint64) error
-	DeleteQueue(ctx context.Context, domain, name string) error
+	LoadQueue(ctx context.Context, domain, name string) (*queue.QueueDefinition, error)
+	CreateQueue(ctx context.Context, def queue.QueueDefinition) (*queue.QueueDefinition, error)
+	UpdateQueue(ctx context.Context, domain, name string, def queue.QueueDefinition) (*queue.QueueDefinition, error)
+	ReplaceQueueMembers(ctx context.Context, domain, name string, members []queue.QueueMember, revision uint64) (*queue.QueueDefinition, error)
+	DeleteQueue(ctx context.Context, domain, name string) (*queue.QueueDefinition, error)
 }
 
 type QueueStateProvider interface {
@@ -222,7 +222,7 @@ type Deps struct {
 	Calls             *telephony.Manager
 	Service           telephony.CallService
 	DeviceControl     telephony.DeviceService
-	Queues            QueueStore
+	Queues            QueueService
 	QueueStates       QueueStateProvider
 	QueueWaiting      QueueWaitingProvider
 	Devices           DeviceStore
@@ -266,7 +266,7 @@ type Server struct {
 	calls              *telephony.Manager
 	service            telephony.CallService
 	deviceControl      telephony.DeviceService
-	queues             QueueStore
+	queues             QueueService
 	queueStates        QueueStateProvider
 	queueWaiting       QueueWaitingProvider
 	devices            DeviceStore

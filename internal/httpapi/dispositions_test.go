@@ -130,7 +130,7 @@ func newWrapUpHarness(t *testing.T, queue acd.QueueDefinition) *wrapUpHarness {
 	}
 	h.server = New(Deps{
 		Config: config.Default(), Logger: logger, Calls: h.calls,
-		DeviceControl: h.device, Queues: h.queues, Dispositions: h.store,
+		DeviceControl: h.device, Queues: newQueueTestService(h.queues, nil, nil), Dispositions: h.store,
 	})
 	return h
 }

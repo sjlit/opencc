@@ -33,6 +33,7 @@ import (
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
+	"github.com/sjlit/opencc/internal/queueservice"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
 	"github.com/sjlit/opencc/internal/registration"
 	"github.com/sjlit/opencc/internal/reports"
@@ -486,9 +487,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	if err := configController.Initialize(ctx); err != nil {
 		return nil, fmt.Errorf("initialize config: %w", err)
 	}
+	queueService := queueservice.New(queueservice.Options{
+		Store:  st.Queues(),
+		Users:  st.Users(),
+		Config: configController,
+	})
 	flowService := flowservice.New(flowservice.Options{
 		Store:       st.Flows(),
-		Queues:      st.Queues(),
+		Queues:      queueService,
 		Calendars:   st.Calendars(),
 		CallerLists: st.CallerLists(),
 		Language:    ivr.NewFlowLanguage(),
@@ -616,7 +622,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Service:          control,
 		DeviceControl:    control,
 		Monitors:         monitors,
-		Queues:           st.Queues(),
+		Queues:           queueService,
 		QueueStates:      acdMgr,
 		QueueWaiting:     acdMgr,
 		Devices:          st.Devices(),

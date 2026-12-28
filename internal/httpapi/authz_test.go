@@ -84,7 +84,7 @@ func TestSharedNodeReadAndQueueMembersPermissions(t *testing.T) {
 		Config: cfg,
 		Logger: logger,
 		Nodes:  esl.NewNodeManager(1),
-		Queues: newFakeQueueStore(),
+		Queues: newQueueTestService(newFakeQueueStore(), nil, nil),
 	})
 	do := func(method, path, body string, perms map[string]struct{}) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

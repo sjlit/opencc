@@ -1,18 +1,14 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/sjlit/opencc/internal/configstate"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
-	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/queue"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 type queueMemberBody struct {
@@ -221,28 +217,6 @@ func (s *Server) handleQueueWaiting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"waiting": result})
 }
 
-func (s *Server) validateQueueMembers(ctx context.Context, domain string, members []queue.QueueMember) error {
-	if s.users == nil {
-		return nil
-	}
-	for _, member := range members {
-		user, err := s.users.GetUserByID(ctx, member.UserID)
-		if err != nil {
-			if errors.Is(err, identity.ErrUserNotFound) {
-				return fmt.Errorf("queue member user %d not found", member.UserID)
-			}
-			return err
-		}
-		if telephony.NormalizeDomain(user.Domain) != telephony.NormalizeDomain(domain) {
-			return fmt.Errorf("queue member user %d is not in the queue domain", member.UserID)
-		}
-		if member.Enabled && (!user.Enabled || !user.ACDEnabled) {
-			return fmt.Errorf("queue member user %d is not enabled for ACD", member.UserID)
-		}
-	}
-	return nil
-}
-
 func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 	if s.queues == nil {
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_STORE_UNAVAILABLE", "queue service is not configured", requestID(r.Context()))
@@ -257,21 +231,7 @@ func (s *Server) handleQueueCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	def, err := queueDefinitionFromBody(domain, body)
-	if err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
-	if err := s.validateQueueMembers(r.Context(), domain, def.Members); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-		return
-	}
-	if err := s.queues.CreateQueue(r.Context(), def); err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
-	s.notifyConfig(r.Context())
-	created, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
+	created, err := s.queues.CreateQueue(r.Context(), queueDefinitionFromBody(domain, body))
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -288,37 +248,12 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	existing, err := s.loadQueue(r, domain)
-	if err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
 	var body queueBody
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	if body.Revision == nil || *body.Revision == 0 {
-		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
-		return
-	}
-	body.Name = existing.Name
-	def, err := queueDefinitionFromBody(existing.Domain, body)
-	if err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
-	if err := s.validateQueueMembers(r.Context(), def.Domain, def.Members); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-		return
-	}
-	def.Name = existing.Name
-	if err := s.queues.UpdateQueue(r.Context(), def); err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
-	s.notifyConfig(r.Context())
-	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
+	updated, err := s.queues.UpdateQueue(r.Context(), domain, strings.TrimSpace(r.PathValue("name")), queueDefinitionFromBody(domain, body))
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -335,16 +270,11 @@ func (s *Server) handleQueueDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	def, err := s.loadQueue(r, domain)
+	def, err := s.queues.DeleteQueue(r.Context(), domain, strings.TrimSpace(r.PathValue("name")))
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
 	}
-	if err := s.queues.DeleteQueue(r.Context(), def.Domain, def.Name); err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
-	s.notifyConfig(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"result": "queue_deleted", "domain": def.Domain, "name": def.Name})
 }
 
@@ -357,35 +287,18 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	def, err := s.loadQueue(r, domain)
-	if err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
 	var body membersBody
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	members, err := queueMembersFromBody(body.Members)
-	if err != nil {
-		s.writeQueueError(w, r, err)
-		return
+	revision := uint64(0)
+	if body.Revision != nil {
+		revision = *body.Revision
 	}
-	if err := s.validateQueueMembers(r.Context(), def.Domain, members); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-		return
-	}
-	if body.Revision == nil || *body.Revision == 0 {
-		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
-		return
-	}
-	if err := s.queues.ReplaceMembers(r.Context(), def.Domain, def.Name, members, *body.Revision); err != nil {
-		s.writeQueueError(w, r, err)
-		return
-	}
-	s.notifyConfig(r.Context())
-	updated, err := s.queues.LoadQueue(r.Context(), def.Domain, def.Name)
+	updated, err := s.queues.ReplaceQueueMembers(
+		r.Context(), domain, strings.TrimSpace(r.PathValue("name")), queueMembersFromBody(body.Members), revision,
+	)
 	if err != nil {
 		s.writeQueueError(w, r, err)
 		return
@@ -405,7 +318,7 @@ func (s *Server) loadQueue(r *http.Request, domain string) (*queue.QueueDefiniti
 // omitted from the body are reset to their defaults, and an omitted members
 // array clears the queue membership. Use PUT /members for a members-only
 // update.
-func queueDefinitionFromBody(domain string, body queueBody) (queue.QueueDefinition, error) {
+func queueDefinitionFromBody(domain string, body queueBody) queue.QueueDefinition {
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
@@ -432,19 +345,12 @@ func queueDefinitionFromBody(domain string, body queueBody) (queue.QueueDefiniti
 		def.Revision = *body.Revision
 	}
 	if body.Members != nil {
-		members, err := queueMembersFromBody(body.Members)
-		if err != nil {
-			return queue.QueueDefinition{}, err
-		}
-		def.Members = members
+		def.Members = queueMembersFromBody(body.Members)
 	}
-	if err := queue.NormalizeQueueDefinition(&def); err != nil {
-		return queue.QueueDefinition{}, err
-	}
-	return def, nil
+	return def
 }
 
-func queueMembersFromBody(items []queueMemberBody) ([]queue.QueueMember, error) {
+func queueMembersFromBody(items []queueMemberBody) []queue.QueueMember {
 	members := make([]queue.QueueMember, 0, len(items))
 	for _, item := range items {
 		enabled := true
@@ -457,11 +363,7 @@ func queueMembersFromBody(items []queueMemberBody) ([]queue.QueueMember, error) 
 			Enabled: enabled,
 		})
 	}
-	def := queue.QueueDefinition{Domain: "placeholder", Name: "placeholder", Members: members, Enabled: true}
-	if err := queue.NormalizeQueueDefinition(&def); err != nil {
-		return nil, err
-	}
-	return def.Members, nil
+	return members
 }
 
 func queueResponseFrom(def queue.QueueDefinition) queueResponse {
@@ -501,11 +403,13 @@ func (s *Server) writeQueueError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
+	case errors.Is(err, configstate.ErrRevisionRequired):
+		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
 	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, queue.ErrQueueMemberInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrInvalidArgument):
+	case errors.Is(err, queue.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("queue store error", "request_id", requestID(r.Context()), "error", err)

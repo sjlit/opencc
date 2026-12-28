@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/confignotify"
 	"github.com/sjlit/opencc/internal/configstate"
 	queuemodel "github.com/sjlit/opencc/internal/queue"
+	"github.com/sjlit/opencc/internal/queueservice"
 )
 
 type fakeQueueStore struct {
@@ -134,10 +136,15 @@ func (f *fakeQueueStateProvider) QueueState(_ context.Context, domain, name stri
 	return state, nil
 }
 
-func newQueueTestServer(store QueueStore, states ...QueueStateProvider) *Server {
+func newQueueTestService(store queueservice.Store, users queueservice.UserLookup, notifier confignotify.Notifier) *queueservice.Service {
+	return queueservice.New(queueservice.Options{Store: store, Users: users, Config: notifier})
+}
+
+func newQueueTestServer(store queueservice.Store, states ...QueueStateProvider) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	deps := Deps{Config: cfg, Logger: logger, Queues: store, ConfigController: &fakeConfigController{}}
+	controller := &fakeConfigController{}
+	deps := Deps{Config: cfg, Logger: logger, Queues: newQueueTestService(store, nil, controller), ConfigController: controller}
 	if len(states) > 0 {
 		deps.QueueStates = states[0]
 	}

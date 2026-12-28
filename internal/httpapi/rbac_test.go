@@ -22,7 +22,7 @@ func TestRoleRestrictions(t *testing.T) {
 		Devices:       devices,
 		DeviceControl: &fakeDeviceService{},
 		Monitors:      &fakeMonitorService{},
-		Queues:        newFakeQueueStore(),
+		Queues:        newQueueTestService(newFakeQueueStore(), nil, nil),
 	})
 
 	do := func(method, path, role, extension string) *httptest.ResponseRecorder {

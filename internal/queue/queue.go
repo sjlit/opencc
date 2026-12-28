@@ -191,7 +191,7 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 		return fmt.Errorf("%w: invalid announce template", ErrInvalidArgument)
 	}
 
-	members, err := normalizeQueueMembers(def.Members)
+	members, err := NormalizeQueueMembers(def.Members)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,8 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	return nil
 }
 
-func normalizeQueueMembers(members []QueueMember) ([]QueueMember, error) {
+// NormalizeQueueMembers validates and deduplicates queue members.
+func NormalizeQueueMembers(members []QueueMember) ([]QueueMember, error) {
 	seen := make(map[uint64]struct{}, len(members))
 	out := make([]QueueMember, 0, len(members))
 	for _, member := range members {

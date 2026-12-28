@@ -9,15 +9,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	calendarmodel "github.com/sjlit/opencc/internal/calendar"
 	callermodel "github.com/sjlit/opencc/internal/callerlist"
+	"github.com/sjlit/opencc/internal/confignotify"
 	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/queue"
 )
-
-const configNotifyTimeout = 2 * time.Second
 
 type Store interface {
 	ListFlowsPage(ctx context.Context, filter flow.FlowListFilter) ([]flow.FlowSummary, int64, error)
@@ -49,17 +47,13 @@ type Language interface {
 	Catalog() flow.KindCatalog
 }
 
-type ConfigNotifier interface {
-	Notify()
-}
-
 type Options struct {
 	Store       Store
 	Queues      QueueLookup
 	Calendars   CalendarLookup
 	CallerLists CallerListLookup
 	Language    Language
-	Config      ConfigNotifier
+	Config      confignotify.Notifier
 }
 
 type Service struct {
@@ -68,7 +62,7 @@ type Service struct {
 	calendars   CalendarLookup
 	callerLists CallerListLookup
 	language    Language
-	config      ConfigNotifier
+	config      confignotify.Notifier
 }
 
 func New(options Options) *Service {
@@ -111,7 +105,7 @@ func (s *Service) CreateFlow(ctx context.Context, domain, flowID string, def flo
 	if err != nil {
 		return nil, lint, err
 	}
-	s.notifyConfig(ctx)
+	confignotify.Notify(ctx, s.config)
 	return item, lint, nil
 }
 
@@ -136,7 +130,7 @@ func (s *Service) Publish(ctx context.Context, domain, flowID string, version in
 	if err := s.store.PublishFlowVersionChecked(ctx, domain, flowID, version, rollback); err != nil {
 		return nil, err
 	}
-	s.notifyConfig(ctx)
+	confignotify.Notify(ctx, s.config)
 	return s.store.LoadFlowVersion(ctx, domain, flowID, version)
 }
 
@@ -206,21 +200,6 @@ func prepareDefinition(domain, flowID string, def flow.FlowDef) flow.FlowDef {
 	def.Start = strings.TrimSpace(def.Start)
 	def.Fallback = strings.TrimSpace(def.Fallback)
 	return def
-}
-
-func (s *Service) notifyConfig(ctx context.Context) {
-	if s == nil || s.config == nil {
-		return
-	}
-	if waiter, ok := s.config.(interface {
-		NotifyAndWaitRouting(context.Context)
-	}); ok {
-		waitCtx, cancel := context.WithTimeout(ctx, configNotifyTimeout)
-		waiter.NotifyAndWaitRouting(waitCtx)
-		cancel()
-		return
-	}
-	s.config.Notify()
 }
 
 type queueRef struct {

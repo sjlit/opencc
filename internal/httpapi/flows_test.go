@@ -442,11 +442,12 @@ func TestFlowValidateAPIMissingQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	flowStore := newFakeFlowStore()
 	queues := newFakeQueueStore()
+	queueService := newQueueTestService(queues, nil, nil)
 	s := New(Deps{
 		Config: cfg,
 		Logger: logger,
-		Flows:  newFlowTestService(flowStore, queues, nil, nil),
-		Queues: queues,
+		Flows:  newFlowTestService(flowStore, queueService, nil, nil),
+		Queues: queueService,
 	})
 	body := `{
 	  "flow_id":"q","name":"q","start":"queue",
@@ -490,11 +491,12 @@ func TestFlowValidateAPIMalformedQueueNameHasNoSpuriousNotFound(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	flowStore := newFakeFlowStore()
 	queues := newFakeQueueStore()
+	queueService := newQueueTestService(queues, nil, nil)
 	s := New(Deps{
 		Config: cfg,
 		Logger: logger,
-		Flows:  newFlowTestService(flowStore, queues, nil, nil),
-		Queues: queues,
+		Flows:  newFlowTestService(flowStore, queueService, nil, nil),
+		Queues: queueService,
 	})
 	body := `{
 	  "flow_id":"q","name":"q","start":"queue",
