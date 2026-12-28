@@ -85,17 +85,6 @@ func (r *UserRepository) GetUserByPrimaryDeviceNumber(ctx context.Context, domai
 	return &user, nil
 }
 
-type UserListFilter struct {
-	Domain          string
-	Query           string
-	RoleID          uint64
-	DepartmentID    uint64
-	IncludeChildren bool
-	Enabled         *bool
-	Limit           int
-	Offset          int
-}
-
 func (r *UserRepository) ListUsersPage(ctx context.Context, filter UserListFilter) ([]User, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	var deptPath string

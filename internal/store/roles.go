@@ -14,13 +14,6 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-type RoleListFilter struct {
-	Domain string
-	Query  string
-	Limit  int
-	Offset int
-}
-
 type RoleRepository struct {
 	db *gorm.DB
 }

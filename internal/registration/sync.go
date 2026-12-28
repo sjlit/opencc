@@ -1,9 +1,11 @@
-package app
+package registration
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
+	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -17,17 +19,19 @@ var reconnectSyncRetryDelay = time.Second
 // reconcileNodeRegistrations retries a transient reconciliation query failure
 // with exponential backoff. Recovery uses the same registration sync after it
 // has hung up all channels on the node.
-func (a *App) reconcileNodeRegistrations(ctx context.Context, nodeName string) {
+func ReconcileNode(ctx context.Context, nodes NodeLookup, devices DeviceRegistry, logger *slog.Logger, nodeName string) {
 	delay := reconnectSyncRetryDelay
 	attempt := 0
 	for {
 		attempt++
-		if _, err := a.syncNodeRegistrations(ctx, nodeName, true); err == nil {
+		if _, err := SyncNode(ctx, nodes, devices, logger, nodeName, true); err == nil {
 			return
 		}
 		if attempt >= reconnectSyncMaxAttempts {
-			a.logger.Warn("registration reconciliation retries exhausted",
-				"node", nodeName, "attempts", attempt)
+			if logger != nil {
+				logger.Warn("registration reconciliation retries exhausted",
+					"node", nodeName, "attempts", attempt)
+			}
 			return
 		}
 		select {
@@ -49,8 +53,17 @@ func (a *App) reconcileNodeRegistrations(ctx context.Context, nodeName string) {
 // no longer reported are removed, unless a live event refreshed them while the
 // query was in flight. Upserts use SetRegistrationFromSync so a concurrent
 // unregister is not resurrected by stale query data.
-func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune bool) (int, error) {
-	client, ok := a.nodes.Get(nodeName)
+type NodeLookup interface {
+	Get(node string) (*esl.Client, bool)
+}
+
+type DeviceRegistry interface {
+	SetRegistrationFromSync(domain, user string, info telephony.Registration, startedAt time.Time) bool
+	ReconcileNodeRegistrations(nodeName string, seen map[telephony.DeviceKey]struct{}, startedAt time.Time) int
+}
+
+func SyncNode(ctx context.Context, nodes NodeLookup, devices DeviceRegistry, logger *slog.Logger, nodeName string, prune bool) (int, error) {
+	client, ok := nodes.Get(nodeName)
 	if !ok || !client.Connected() {
 		return 0, nil
 	}
@@ -59,7 +72,9 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 	registrations, err := client.Registrations(queryCtx)
 	cancel()
 	if err != nil {
-		a.logger.Warn("registration sync failed", "node", nodeName, "error", err)
+		if logger != nil {
+			logger.Warn("registration sync failed", "node", nodeName, "error", err)
+		}
 		return 0, err
 	}
 
@@ -87,12 +102,14 @@ func (a *App) syncNodeRegistrations(ctx context.Context, nodeName string, prune 
 			expires := time.Unix(registration.Expires, 0)
 			info.ExpiresAt = &expires
 		}
-		a.calls.Devices().SetRegistrationFromSync(domain, registration.User, info, startedAt)
+		devices.SetRegistrationFromSync(domain, registration.User, info, startedAt)
 	}
 
 	if prune {
-		if removed := a.calls.Devices().ReconcileNodeRegistrations(nodeName, seen, startedAt); removed > 0 {
-			a.logger.Info("stale registrations removed", "node", nodeName, "count", removed)
+		if removed := devices.ReconcileNodeRegistrations(nodeName, seen, startedAt); removed > 0 {
+			if logger != nil {
+				logger.Info("stale registrations removed", "node", nodeName, "count", removed)
+			}
 		}
 	}
 	return len(seen), nil

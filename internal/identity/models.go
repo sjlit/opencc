@@ -116,3 +116,21 @@ type Department struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+type UserListFilter struct {
+	Domain          string
+	Query           string
+	RoleID          uint64
+	DepartmentID    uint64
+	IncludeChildren bool
+	Enabled         *bool
+	Limit           int
+	Offset          int
+}
+
+type RoleListFilter struct {
+	Domain string
+	Query  string
+	Limit  int
+	Offset int
+}

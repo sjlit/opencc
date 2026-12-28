@@ -59,7 +59,7 @@ func (s *Server) handleOutboundRoutes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	routes, total, err := s.outboundRoutes.ListOutboundRoutesPage(r.Context(), store.OutboundRouteListFilter{
+	routes, total, err := s.outboundRoutes.ListOutboundRoutesPage(r.Context(), routing.OutboundRouteListFilter{
 		Domain: domain, Query: queryString(r, "q"), TrunkName: queryString(r, "trunk_name"),
 		Enabled: enabled, Limit: limit, Offset: offset,
 	})

@@ -57,14 +57,6 @@ func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]queu
 	return queuesFromModels(rows)
 }
 
-type QueueListFilter struct {
-	Domain  string
-	Query   string
-	Enabled *bool
-	Limit   int
-	Offset  int
-}
-
 func (r *QueueRepository) ListQueuesPage(ctx context.Context, filter QueueListFilter) ([]queue.QueueDefinition, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	build := func() *gorm.DB {

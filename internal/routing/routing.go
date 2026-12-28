@@ -103,3 +103,38 @@ type InboundRoute struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
+
+type DeviceListFilter struct {
+	Domain  string
+	Query   string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}
+
+type TrunkListFilter struct {
+	Domain    string
+	Query     string
+	TrunkMode string
+	Enabled   *bool
+	Limit     int
+	Offset    int
+}
+
+type OutboundRouteListFilter struct {
+	Domain    string
+	Query     string
+	TrunkName string
+	Enabled   *bool
+	Limit     int
+	Offset    int
+}
+
+type InboundRouteListFilter struct {
+	Domain  string
+	Query   string
+	FlowID  string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}

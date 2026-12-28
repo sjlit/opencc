@@ -55,7 +55,7 @@ func (s *Server) handleInboundRoutes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	routes, total, err := s.inboundRoutes.ListInboundRoutesPage(r.Context(), store.InboundRouteListFilter{
+	routes, total, err := s.inboundRoutes.ListInboundRoutesPage(r.Context(), routing.InboundRouteListFilter{
 		Domain: domain, Query: queryString(r, "q"), FlowID: queryString(r, "flow_id"),
 		Enabled: enabled, Limit: limit, Offset: offset,
 	})

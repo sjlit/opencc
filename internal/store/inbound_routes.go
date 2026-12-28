@@ -53,15 +53,6 @@ func (r *InboundRouteRepository) ListInboundRoutes(ctx context.Context, domain s
 	return inboundRoutesFromModels(rows), nil
 }
 
-type InboundRouteListFilter struct {
-	Domain  string
-	Query   string
-	FlowID  string
-	Enabled *bool
-	Limit   int
-	Offset  int
-}
-
 func (r *InboundRouteRepository) ListInboundRoutesPage(ctx context.Context, filter InboundRouteListFilter) ([]InboundRoute, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	build := func() *gorm.DB {

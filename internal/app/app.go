@@ -29,6 +29,7 @@ import (
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/push"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
+	"github.com/sjlit/opencc/internal/registration"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/spool"
@@ -688,11 +689,11 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		recovery.triggerRecovery(node)
 	})
 	recovery.syncRegistrations = func(ctx context.Context, node string) error {
-		_, err := app.syncNodeRegistrations(ctx, node, true)
+		_, err := registration.SyncNode(ctx, nodes, calls.Devices(), logger, node, true)
 		return err
 	}
 	recovery.retryRegistrations = func(ctx context.Context, node string) {
-		app.reconcileNodeRegistrations(ctx, node)
+		registration.ReconcileNode(ctx, nodes, calls.Devices(), logger, node)
 	}
 	keepRegistrationStore = true
 	keepDirectoryStore = true

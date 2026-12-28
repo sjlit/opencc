@@ -151,7 +151,7 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	users, total, err := s.users.ListUsersPage(r.Context(), store.UserListFilter{
+	users, total, err := s.users.ListUsersPage(r.Context(), identity.UserListFilter{
 		Domain:          domain,
 		Query:           queryString(r, "q"),
 		RoleID:          roleID,
@@ -196,7 +196,7 @@ func (s *Server) handleUserOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	users, total, err := s.users.ListUsersPage(r.Context(), store.UserListFilter{
+	users, total, err := s.users.ListUsersPage(r.Context(), identity.UserListFilter{
 		Domain: domain, Query: queryString(r, "q"), RoleID: roleID, Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {

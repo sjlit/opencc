@@ -173,15 +173,6 @@ func (r *TrunkRepository) ListTrunks(ctx context.Context, domain string) ([]Trun
 	return trunksFromModels(rows), nil
 }
 
-type TrunkListFilter struct {
-	Domain    string
-	Query     string
-	TrunkMode string
-	Enabled   *bool
-	Limit     int
-	Offset    int
-}
-
 func (r *TrunkRepository) ListTrunksPage(ctx context.Context, filter TrunkListFilter) ([]Trunk, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	build := func() *gorm.DB {

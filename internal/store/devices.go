@@ -51,14 +51,6 @@ func (r *DeviceRepository) ListDevices(ctx context.Context, domain string) ([]De
 	return devicesFromModels(rows), nil
 }
 
-type DeviceListFilter struct {
-	Domain  string
-	Query   string
-	Enabled *bool
-	Limit   int
-	Offset  int
-}
-
 func (r *DeviceRepository) ListDevicesPage(ctx context.Context, filter DeviceListFilter) ([]Device, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	build := func() *gorm.DB {

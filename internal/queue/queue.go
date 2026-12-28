@@ -217,3 +217,11 @@ func normalizeQueueMembers(members []QueueMember) ([]QueueMember, error) {
 	}
 	return out, nil
 }
+
+type QueueListFilter struct {
+	Domain  string
+	Query   string
+	Enabled *bool
+	Limit   int
+	Offset  int
+}

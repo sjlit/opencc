@@ -85,7 +85,7 @@ func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	queues, total, err := s.queues.ListQueuesPage(r.Context(), store.QueueListFilter{
+	queues, total, err := s.queues.ListQueuesPage(r.Context(), queue.QueueListFilter{
 		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {
@@ -118,7 +118,7 @@ func (s *Server) handleQueueOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	queues, total, err := s.queues.ListQueuesPage(r.Context(), store.QueueListFilter{
+	queues, total, err := s.queues.ListQueuesPage(r.Context(), queue.QueueListFilter{
 		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {

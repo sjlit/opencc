@@ -83,7 +83,7 @@ func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	roles, total, err := s.roles.ListRolesPage(r.Context(), store.RoleListFilter{
+	roles, total, err := s.roles.ListRolesPage(r.Context(), identity.RoleListFilter{
 		Domain: domain, Query: queryString(r, "q"), Limit: limit, Offset: offset,
 	})
 	if err != nil {

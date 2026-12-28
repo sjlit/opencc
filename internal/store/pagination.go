@@ -1,10 +1,14 @@
 package store
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjlit/opencc/internal/pagination"
+)
 
 const (
-	DefaultPageLimit = 20
-	MaxPageLimit     = 200
+	DefaultPageLimit = pagination.DefaultLimit
+	MaxPageLimit     = pagination.MaxLimit
 )
 
 // NormalizePage applies the API-wide pagination defaults and bounds.

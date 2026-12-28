@@ -1,4 +1,4 @@
-package app
+package registration
 
 import (
 	"fmt"
@@ -44,8 +44,7 @@ func TestSyncNodeRegistrationsPrunesStaleEntries(t *testing.T) {
 	defer calls.Close()
 	calls.Devices().SetRegistration("example.com", "1002", telephony.Registration{Registrar: "fs1"})
 
-	app := &App{calls: calls, nodes: nodes, logger: logger}
-	synced, err := app.syncNodeRegistrations(ctx, "fs1", true)
+	synced, err := SyncNode(ctx, nodes, calls.Devices(), logger, "fs1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,13 +92,11 @@ func TestReconcileNodeRegistrationsRetriesTransientFailure(t *testing.T) {
 
 	calls := telephony.NewManager(ctx, logger)
 	defer calls.Close()
-	app := &App{calls: calls, nodes: nodes, logger: logger}
-
 	previousDelay := reconnectSyncRetryDelay
 	reconnectSyncRetryDelay = time.Millisecond
 	t.Cleanup(func() { reconnectSyncRetryDelay = previousDelay })
 
-	app.reconcileNodeRegistrations(ctx, "fs1")
+	ReconcileNode(ctx, nodes, calls.Devices(), logger, "fs1")
 	if attempts.Load() < 2 {
 		t.Fatalf("attempts = %d, want at least 2", attempts.Load())
 	}
@@ -137,8 +134,7 @@ func TestSyncNodeRegistrationsKeepsStateOnQueryFailure(t *testing.T) {
 	defer calls.Close()
 	calls.Devices().SetRegistration("example.com", "1001", telephony.Registration{Registrar: "fs1"})
 
-	app := &App{calls: calls, nodes: nodes, logger: logger}
-	synced, err := app.syncNodeRegistrations(ctx, "fs1", true)
+	synced, err := SyncNode(ctx, nodes, calls.Devices(), logger, "fs1", true)
 	if err == nil {
 		t.Fatal("expected query error")
 	}

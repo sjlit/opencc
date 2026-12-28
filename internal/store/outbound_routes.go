@@ -100,15 +100,6 @@ func (r *OutboundRouteRepository) ListOutboundRoutes(ctx context.Context, domain
 	return outboundRoutesFromModels(rows), nil
 }
 
-type OutboundRouteListFilter struct {
-	Domain    string
-	Query     string
-	TrunkName string
-	Enabled   *bool
-	Limit     int
-	Offset    int
-}
-
 func (r *OutboundRouteRepository) ListOutboundRoutesPage(ctx context.Context, filter OutboundRouteListFilter) ([]OutboundRoute, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	build := func() *gorm.DB {

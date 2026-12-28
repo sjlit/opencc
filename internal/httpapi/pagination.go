@@ -2,12 +2,12 @@ package httpapi
 
 import (
 	"fmt"
+	pagination "github.com/sjlit/opencc/internal/pagination"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/sjlit/opencc/internal/queue"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 type pageResponse struct {
@@ -70,7 +70,7 @@ type userOptionItem struct {
 }
 
 func parsePageQuery(r *http.Request) (int, int, error) {
-	return parsePageValues(r.URL.Query().Get("limit"), r.URL.Query().Get("offset"), store.DefaultPageLimit)
+	return parsePageValues(r.URL.Query().Get("limit"), r.URL.Query().Get("offset"), pagination.DefaultLimit)
 }
 
 func parseOptionPage(r *http.Request) (int, int, error) {
@@ -85,8 +85,8 @@ func parsePageValues(rawLimit, rawOffset string, defaultLimit int) (int, int, er
 		if err != nil || value <= 0 {
 			return 0, 0, fmt.Errorf("limit must be a positive integer")
 		}
-		if value > store.MaxPageLimit {
-			value = store.MaxPageLimit
+		if value > pagination.MaxLimit {
+			value = pagination.MaxLimit
 		}
 		limit = value
 	}

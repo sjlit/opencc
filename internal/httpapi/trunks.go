@@ -80,7 +80,7 @@ func (s *Server) handleTrunks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	trunks, total, err := s.trunks.ListTrunksPage(r.Context(), store.TrunkListFilter{
+	trunks, total, err := s.trunks.ListTrunksPage(r.Context(), routing.TrunkListFilter{
 		Domain: domain, Query: queryString(r, "q"), TrunkMode: queryString(r, "trunk_mode"),
 		Enabled: enabled, Limit: limit, Offset: offset,
 	})
@@ -114,7 +114,7 @@ func (s *Server) handleTrunkOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	trunks, total, err := s.trunks.ListTrunksPage(r.Context(), store.TrunkListFilter{
+	trunks, total, err := s.trunks.ListTrunksPage(r.Context(), routing.TrunkListFilter{
 		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {

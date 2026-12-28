@@ -37,7 +37,7 @@ import (
 type QueueStore interface {
 	LoadQueue(ctx context.Context, domain, name string) (*queue.QueueDefinition, error)
 	ListQueues(ctx context.Context, domain string) ([]queue.QueueDefinition, error)
-	ListQueuesPage(ctx context.Context, filter store.QueueListFilter) ([]queue.QueueDefinition, int64, error)
+	ListQueuesPage(ctx context.Context, filter queue.QueueListFilter) ([]queue.QueueDefinition, int64, error)
 	CreateQueue(ctx context.Context, def queue.QueueDefinition) error
 	UpdateQueue(ctx context.Context, def queue.QueueDefinition) error
 	ReplaceMembers(ctx context.Context, domain, name string, members []queue.QueueMember, expectedVersion uint64) error
@@ -57,7 +57,7 @@ type QueueWaitingProvider interface {
 type DeviceStore interface {
 	GetDevice(ctx context.Context, domain, number string) (*routing.Device, error)
 	ListDevices(ctx context.Context, domain string) ([]routing.Device, error)
-	ListDevicesPage(ctx context.Context, filter store.DeviceListFilter) ([]routing.Device, int64, error)
+	ListDevicesPage(ctx context.Context, filter routing.DeviceListFilter) ([]routing.Device, int64, error)
 	CreateDevice(ctx context.Context, device routing.Device) error
 	UpdateDevice(ctx context.Context, device routing.Device) error
 	DeleteDevice(ctx context.Context, domain, number string) error
@@ -87,7 +87,7 @@ type FlowStore interface {
 
 type InboundRouteStore interface {
 	ListInboundRoutes(ctx context.Context, domain string) ([]routing.InboundRoute, error)
-	ListInboundRoutesPage(ctx context.Context, filter store.InboundRouteListFilter) ([]routing.InboundRoute, int64, error)
+	ListInboundRoutesPage(ctx context.Context, filter routing.InboundRouteListFilter) ([]routing.InboundRoute, int64, error)
 	GetInboundRoute(ctx context.Context, domain, destination string) (*routing.InboundRoute, error)
 	CreateInboundRoute(ctx context.Context, route routing.InboundRoute) error
 	UpdateInboundRoute(ctx context.Context, route routing.InboundRoute) error
@@ -96,7 +96,7 @@ type InboundRouteStore interface {
 
 type TrunkStore interface {
 	ListTrunks(ctx context.Context, domain string) ([]routing.Trunk, error)
-	ListTrunksPage(ctx context.Context, filter store.TrunkListFilter) ([]routing.Trunk, int64, error)
+	ListTrunksPage(ctx context.Context, filter routing.TrunkListFilter) ([]routing.Trunk, int64, error)
 	GetTrunk(ctx context.Context, domain, name string) (*routing.Trunk, error)
 	CreateTrunk(ctx context.Context, trunk routing.Trunk) error
 	UpdateTrunk(ctx context.Context, trunk routing.Trunk) error
@@ -111,7 +111,7 @@ type ConfigController interface {
 
 type OutboundRouteStore interface {
 	ListOutboundRoutes(ctx context.Context, domain string) ([]routing.OutboundRoute, error)
-	ListOutboundRoutesPage(ctx context.Context, filter store.OutboundRouteListFilter) ([]routing.OutboundRoute, int64, error)
+	ListOutboundRoutesPage(ctx context.Context, filter routing.OutboundRouteListFilter) ([]routing.OutboundRoute, int64, error)
 	GetOutboundRoute(ctx context.Context, domain, name string) (*routing.OutboundRoute, error)
 	CreateOutboundRoute(ctx context.Context, route routing.OutboundRoute) error
 	UpdateOutboundRoute(ctx context.Context, route routing.OutboundRoute) error
@@ -124,7 +124,7 @@ type UserStore interface {
 	GetUserByUsername(ctx context.Context, username string) (*identity.User, error)
 	GetUserByPrimaryDeviceNumber(ctx context.Context, domain, number string) (*identity.User, error)
 	ListUsers(ctx context.Context, domain string) ([]identity.User, error)
-	ListUsersPage(ctx context.Context, filter store.UserListFilter) ([]identity.User, int64, error)
+	ListUsersPage(ctx context.Context, filter identity.UserListFilter) ([]identity.User, int64, error)
 	CreateUser(ctx context.Context, user identity.User) error
 	UpdateUser(ctx context.Context, user identity.User) error
 	DeleteUser(ctx context.Context, id uint64) error
@@ -133,7 +133,7 @@ type UserStore interface {
 // RoleStore is the persistence surface for roles and role permissions.
 type RoleStore interface {
 	ListRoles(ctx context.Context, domain string) ([]identity.Role, error)
-	ListRolesPage(ctx context.Context, filter store.RoleListFilter) ([]identity.Role, int64, error)
+	ListRolesPage(ctx context.Context, filter identity.RoleListFilter) ([]identity.Role, int64, error)
 	GetRole(ctx context.Context, id uint64) (*identity.Role, error)
 	GetRoleByCode(ctx context.Context, domain, code string) (*identity.Role, error)
 	CreateRole(ctx context.Context, role identity.Role) error

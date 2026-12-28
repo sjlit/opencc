@@ -68,7 +68,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	devices, total, err := s.devices.ListDevicesPage(r.Context(), store.DeviceListFilter{
+	devices, total, err := s.devices.ListDevicesPage(r.Context(), routing.DeviceListFilter{
 		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {
@@ -101,7 +101,7 @@ func (s *Server) handleDeviceOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	devices, total, err := s.devices.ListDevicesPage(r.Context(), store.DeviceListFilter{
+	devices, total, err := s.devices.ListDevicesPage(r.Context(), routing.DeviceListFilter{
 		Domain: domain, Query: queryString(r, "q"), Enabled: enabled, Limit: limit, Offset: offset,
 	})
 	if err != nil {
