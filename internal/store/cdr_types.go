@@ -23,4 +23,5 @@ type (
 	CDRFlow               = cdrquery.CDRFlow
 	CDRCallDetail         = cdrquery.CDRCallDetail
 	CallDisposition       = cdrquery.CallDisposition
+	AnnotationOutboxItem  = cdrquery.AnnotationOutboxItem
 )

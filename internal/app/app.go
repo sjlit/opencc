@@ -18,6 +18,7 @@ import (
 	"github.com/sjlit/opencc/internal/cdr/chstore"
 	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/cdr/sqlstore"
+	cdrworkflow "github.com/sjlit/opencc/internal/cdr/workflow"
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
@@ -58,7 +59,9 @@ type App struct {
 	queueAttemptWriter   *pipeline.QueueAttemptWriter
 	flowWriter           *pipeline.FlowWriter
 	checkpointWriter     *pipeline.CheckpointWriter
-	cdrRecoveryCh        chan string
+	cdrRecovery          *cdrworkflow.Recoverer
+	annotationSync       *cdrworkflow.AnnotationSync
+	reportReconcile      *cdrworkflow.ReportReconcile
 	janitor              *pipeline.Janitor
 	configController     *ConfigController
 	gatewayReloader      *GatewayReloader
@@ -325,8 +328,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 			if owned {
 				logger.Info("node ownership acquired", "node", node, "instance_id", owner.InstanceID, "epoch", owner.Epoch)
-				if appRef != nil {
-					appRef.notifyCDRNodeOwned(node)
+				if appRef != nil && appRef.cdrRecovery != nil {
+					appRef.cdrRecovery.Notify(node)
 				}
 			} else {
 				logger.Info("node ownership released", "node", node, "instance_id", instanceID, "epoch", owner.Epoch)
@@ -633,6 +636,10 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		NodeState:         recovery.NodeState,
 	})
 
+	cdrRecovery := cdrworkflow.NewRecoverer(st, cdrWriter, queueAttemptWriter, logger)
+	annotationSync := &cdrworkflow.AnnotationSync{Outbox: st, Annotations: cdrStore, Lease: st, Logger: logger}
+	reportReconcile := &cdrworkflow.ReportReconcile{Reconciler: st, Lease: st, Logger: logger}
+
 	app := &App{
 		cfg:                  cfg,
 		logger:               logger,
@@ -653,7 +660,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		queueAttemptWriter:   queueAttemptWriter,
 		flowWriter:           flowWriter,
 		checkpointWriter:     checkpointWriter,
-		cdrRecoveryCh:        make(chan string, 256),
+		cdrRecovery:          cdrRecovery,
+		annotationSync:       annotationSync,
+		reportReconcile:      reportReconcile,
 		janitor:              janitor,
 		configController:     configController,
 		gatewayReloader:      gatewayReloader,
@@ -715,7 +724,7 @@ func (a *App) Run(ctx context.Context) error {
 				if !node.IsEnabled() || !a.leaseManager.Owned(node.Name) {
 					continue
 				}
-				if err := recoverNodeCDR(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
+				if err := cdrworkflow.RecoverNode(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
 					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
 				}
 			}
@@ -724,12 +733,14 @@ func (a *App) Run(ctx context.Context) error {
 				if !node.IsEnabled() {
 					continue
 				}
-				if err := recoverNodeCDR(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
+				if err := cdrworkflow.RecoverNode(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
 					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
 				}
 			}
 		}
-		a.runLoop(func() { a.cdrRecoveryLoop(runCtx) })
+		if a.cdrRecovery != nil {
+			a.runLoop(func() { a.cdrRecovery.Run(runCtx) })
+		}
 	}
 	if a.recordingMeta != nil {
 		go a.recordingMeta.Run()
@@ -805,8 +816,12 @@ func (a *App) Run(ctx context.Context) error {
 		a.runLoop(func() { a.sqlCDRPartitionLoop(runCtx) })
 	}
 	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" {
-		a.runLoop(func() { a.annotationSyncLoop(runCtx) })
-		a.runLoop(func() { a.reportReconcileLoop(runCtx) })
+		if a.annotationSync != nil {
+			a.runLoop(func() { a.annotationSync.Run(runCtx) })
+		}
+		if a.reportReconcile != nil {
+			a.runLoop(func() { a.reportReconcile.Run(runCtx) })
+		}
 	}
 	if a.monitors != nil {
 		a.runLoop(func() { a.monitors.Run(runCtx) })

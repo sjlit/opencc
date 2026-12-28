@@ -197,3 +197,9 @@ type AgentActivityAggregate struct {
 	Answered    int64
 	TalkSeconds int64
 }
+
+// AnnotationOutboxItem is one pending disposition projection.
+type AnnotationOutboxItem struct {
+	Disposition CallDisposition
+	Revision    uint64
+}

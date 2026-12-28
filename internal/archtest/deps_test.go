@@ -65,6 +65,18 @@ func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
 	})
 }
 
+func TestCDRWorkflowDoesNotDependOnStoreOrTransport(t *testing.T) {
+	assertNoDeps(t, "internal/cdr/workflow", []string{
+		"internal/store",
+		"internal/app",
+		"internal/httpapi",
+		"internal/esl",
+		"internal/telephony",
+		"internal/acd",
+		"internal/ivr",
+	})
+}
+
 func TestCDRAdaptersDoNotDependOnStoreRootOrRuntime(t *testing.T) {
 	for _, pkg := range []string{"internal/cdr/sqlstore", "internal/cdr/chstore"} {
 		assertNoDeps(t, pkg, []string{

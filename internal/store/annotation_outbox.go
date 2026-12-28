@@ -39,12 +39,6 @@ func enqueueAnnotationOutboxTx(tx *gorm.DB, disposition CallDisposition) error {
 	return nil
 }
 
-// AnnotationOutboxItem is one pending disposition projection.
-type AnnotationOutboxItem struct {
-	Disposition CallDisposition
-	Revision    uint64
-}
-
 func (s *Store) ListAnnotationOutbox(ctx context.Context, limit int) ([]AnnotationOutboxItem, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("store is not open")
