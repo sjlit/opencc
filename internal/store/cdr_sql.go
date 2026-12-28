@@ -4,9 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"hash/fnv"
-	"sort"
-	"sync"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,56 +14,20 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-type CDRRepository struct {
-	db    *gorm.DB
-	locks *cdrCallLocks
+type sqlCDRBackend struct {
+	db              *gorm.DB
+	locks           *cdrCallLocks
+	maxCallLookback time.Duration
 }
 
-func (s *Store) CDR() *CDRRepository {
-	if s.cdrLocks == nil {
-		s.cdrLocks = newCDRCallLocks()
+func (r *sqlCDRBackend) reportLookback() time.Duration {
+	if r.maxCallLookback > 0 {
+		return r.maxCallLookback
 	}
-	return &CDRRepository{db: s.db, locks: s.cdrLocks}
+	return defaultMaxCallLookback
 }
 
-const cdrLockShardCount = 64
-
-// cdrCallLocks serializes CDR call and queue-attempt writes for the same
-// node/call pair. The two asynchronous CDR writers must not update the same
-// cdr_calls row through overlapping snapshots (MariaDB 12 returns ER_CHECKREAD
-// 1020 in that case).
-type cdrCallLocks struct {
-	shards [cdrLockShardCount]sync.Mutex
-}
-
-func newCDRCallLocks() *cdrCallLocks { return &cdrCallLocks{} }
-
-func (l *cdrCallLocks) lock(keys []string) func() {
-	if l == nil || len(keys) == 0 {
-		return func() {}
-	}
-	shardSet := make(map[int]struct{}, len(keys))
-	for _, key := range keys {
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(key))
-		shardSet[int(h.Sum32()%cdrLockShardCount)] = struct{}{}
-	}
-	shards := make([]int, 0, len(shardSet))
-	for shard := range shardSet {
-		shards = append(shards, shard)
-	}
-	sort.Ints(shards)
-	for _, shard := range shards {
-		l.shards[shard].Lock()
-	}
-	return func() {
-		for i := len(shards) - 1; i >= 0; i-- {
-			l.shards[shards[i]].Unlock()
-		}
-	}
-}
-
-func (r *CDRRepository) transaction(ctx context.Context, fn func(*gorm.DB) error) error {
+func (r *sqlCDRBackend) transaction(ctx context.Context, fn func(*gorm.DB) error) error {
 	tx := r.db.WithContext(ctx).Begin(&sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if tx.Error != nil {
 		return tx.Error
@@ -79,7 +41,7 @@ func (r *CDRRepository) transaction(ctx context.Context, fn func(*gorm.DB) error
 
 const cdrChunkSize = 500
 
-func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
+func (r *sqlCDRBackend) InsertFlow(ctx context.Context, record cdr.FlowRecord) error {
 	if record.ExecID == "" {
 		return fmt.Errorf("insert flow run step: missing exec_id")
 	}
@@ -94,7 +56,7 @@ func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 // InsertFlows persists a batch of flow steps in one upsert. Rows are
 // deduplicated by id because some databases reject updating the same conflict
 // key twice in one statement.
-func (r *CDRRepository) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
+func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -153,14 +115,19 @@ func flowRunStepUpsertClause() clause.OnConflict {
 
 // UpsertCall writes one call and its current leg snapshots. It is a thin
 // wrapper around UpsertCalls so single and batch writes share the same code.
-func (r *CDRRepository) UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error {
+func (r *sqlCDRBackend) UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error {
 	return r.UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: legs}})
+}
+
+// UpsertRecord writes one complete record snapshot including its Final flag.
+func (r *sqlCDRBackend) UpsertRecord(ctx context.Context, record cdr.Record) error {
+	return r.UpsertCalls(ctx, []cdr.Record{record})
 }
 
 // UpsertCalls writes a batch of calls and legs in one transaction. Rows are
 // deduplicated by their conflict keys first: PostgreSQL rejects an
 // ON CONFLICT DO UPDATE statement that touches the same row twice.
-func (r *CDRRepository) UpsertCalls(ctx context.Context, records []cdr.Record) error {
+func (r *sqlCDRBackend) UpsertCalls(ctx context.Context, records []cdr.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -191,7 +158,7 @@ func (r *CDRRepository) UpsertCalls(ctx context.Context, records []cdr.Record) e
 // update so a late recording start cannot overwrite the final leg snapshot.
 // It takes the same per-call lock as UpsertCalls so the leg row is never
 // updated by two writers at once.
-func (r *CDRRepository) UpdateLegRecording(
+func (r *sqlCDRBackend) UpdateLegRecording(
 	ctx context.Context,
 	node, legID, recordingID string,
 ) error {
@@ -218,12 +185,12 @@ func (r *CDRRepository) UpdateLegRecording(
 }
 
 // UpsertQueueAttempt writes one queue attempt. It is idempotent by attempt ID.
-func (r *CDRRepository) UpsertQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
+func (r *sqlCDRBackend) UpsertQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
 	return r.UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
 }
 
 // UpsertQueueAttempts writes a batch of queue attempts in one transaction.
-func (r *CDRRepository) UpsertQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
+func (r *sqlCDRBackend) UpsertQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
 	if len(records) == 0 {
 		return nil
 	}

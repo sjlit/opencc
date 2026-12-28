@@ -9,6 +9,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/sjlit/opencc/internal/clickhouse"
+
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/store/model"
@@ -17,6 +19,13 @@ import (
 // autoMigrateModels is the authoritative schema during development. Order is
 // dependency-friendly: domains are created before every table that references
 // them. Foreign keys are declared explicitly on the models.
+var sqlCDRModels = []any{
+	&model.FlowRunStep{},
+	&model.CDRCall{},
+	&model.CDRLeg{},
+	&model.CDRQueueAttempt{},
+}
+
 var autoMigrateModels = []any{
 	&model.Domain{},
 	&model.Device{},
@@ -39,10 +48,6 @@ var autoMigrateModels = []any{
 	&model.InboundRoute{},
 	&model.OutboundRoute{},
 	&model.FlowRun{},
-	&model.FlowRunStep{},
-	&model.CDRCall{},
-	&model.CDRLeg{},
-	&model.CDRQueueAttempt{},
 	&model.Recording{},
 	&model.AgentStateInterval{},
 	&model.ReportCallRollup{},
@@ -51,7 +56,6 @@ var autoMigrateModels = []any{
 	&model.ReportAgentActivityRollup{},
 	&model.ReportBucket{},
 	&model.ReportWatermark{},
-	&model.ReportAnsweredCall{},
 }
 
 // Migrate creates or updates the schema from the models. It is a no-op when
@@ -60,11 +64,19 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("store is not open")
 	}
-	if !s.autoMigrate {
-		return nil
+	if s.autoMigrate {
+		models := append([]any{}, autoMigrateModels...)
+		if s.CDRBackendKind() == "sql" {
+			models = append(models, sqlCDRModels...)
+		}
+		if err := s.db.WithContext(ctx).AutoMigrate(models...); err != nil {
+			return fmt.Errorf("auto migrate: %w", err)
+		}
 	}
-	if err := s.db.WithContext(ctx).AutoMigrate(autoMigrateModels...); err != nil {
-		return fmt.Errorf("auto migrate: %w", err)
+	if s.CDRBackendKind() == "clickhouse" && s.chDB != nil {
+		if err := clickhouse.Migrate(ctx, s.chDB, s.chDatabase, s.chTimezone); err != nil {
+			return fmt.Errorf("migrate clickhouse: %w", err)
+		}
 	}
 	return nil
 }

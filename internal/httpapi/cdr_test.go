@@ -183,7 +183,7 @@ func TestCDRListAPIRejectsInvalidInput(t *testing.T) {
 		"/api/v1/cdr/calls?from=not-a-time",
 		"/api/v1/cdr/calls?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z",
 		"/api/v1/cdr/calls?from=2026-11-01T00:00:00Z&to=2026-12-22T00:00:00Z",
-		"/api/v1/cdr/calls?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
+		"/api/v1/cdr/calls?from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z",
 	}
 	for _, path := range cases {
 		rec := httptest.NewRecorder()

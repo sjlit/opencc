@@ -443,7 +443,15 @@ func (w *Writer) flush(pending map[string]Record) error {
 	var firstErr error
 	for _, key := range keys {
 		record := pending[key]
-		if err := w.repo.UpsertCall(ctx, record.Call, record.Legs); err != nil {
+		var err error
+		if single, ok := w.repo.(interface {
+			UpsertRecord(context.Context, Record) error
+		}); ok {
+			err = single.UpsertRecord(ctx, record)
+		} else {
+			err = w.repo.UpsertCall(ctx, record.Call, record.Legs)
+		}
+		if err != nil {
 			w.stats.AddFailed(1)
 			if firstErr == nil {
 				firstErr = err

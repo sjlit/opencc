@@ -23,7 +23,7 @@ Tag `v*` 推送会触发 `.github/workflows/release.yml`，产出
 
 ## 首次部署
 
-1. 准备 MySQL 8 或 PostgreSQL 16 数据库和账号；准备 FreeSWITCH 节点（当前推荐单节点）。
+1. 准备 MySQL 8 或 PostgreSQL 16 数据库和账号；如需大规模 CDR 存储，再准备 ClickHouse 数据库和账号（`cdr.backend=clickhouse`，默认库名 `opencc`，时区按本地 `Asia/Shanghai`）；准备 FreeSWITCH 节点（当前推荐单节点）。
 2. 解压发布包，把 `cc` 放到 `/opt/opencc/cc`，配置放到 `/etc/opencc/config.yaml`。
 3. 至少设置以下配置/环境变量（参考 `configs/config.example.yaml`）：
 
@@ -103,10 +103,39 @@ docker build -f deploy/Dockerfile -t opencc:dev .
 2. 启动并重复上面的健康检查与冒烟；
 3. 回滚后旧版本会按自身逻辑处理数据；不确定时先在测试环境验证。
 
+## CDR 存储后端与数据迁移
+
+CDR 事实存储由 `cdr.backend` 在部署时二选一：
+
+- `sql`：CDR 事实写入主库（MySQL 或 PostgreSQL）；
+- `clickhouse`：CDR 事实写入 ClickHouse，主库只保留配置、权限和报表汇总。
+
+**不支持不同 CDR 后端之间的数据迁移**，包括但不限于：
+
+- `sql` → `clickhouse`；
+- `clickhouse` → `sql`；
+- SQL 主库之间的 CDR 数据复制；
+- 运行时双写多个 CDR 后端。
+
+切换 `cdr.backend` 只会改变之后新产生 CDR 的写入目标和查询来源，不会自动导出、转换、
+复制或校验旧后端中的历史 CDR、legs、queue attempts、flow steps。切换后控制台和 CDR
+查询接口只读取新后端，旧后端的历史明细不会出现在查询结果中；已有 MySQL/PostgreSQL
+报表汇总表不会自动迁移或重新生成。
+
+因此：
+
+- 新部署应在初始化前确定 CDR 后端，不要在已有历史数据的部署上直接切换后端；
+- 如确需迁移历史 CDR，必须在停机维护窗口使用独立的一次性迁移工具完成导出、转换、
+  导入和核对，该工具和流程不在当前支持范围内；
+- 切换前必须自行备份旧后端数据，并确认业务可以接受旧 CDR 明细不再在线可查；
+- 禁止配置多个后端同时写入，也不要把切换后端当作在线扩容或数据迁移手段。
+
 ## 备份与数据保留
 
-- **数据库**：至少每日备份，升级/变更前手动备份；CDR 查询、报表、坐席状态历史、
-  录音元数据都在数据库中；
+- **数据库**：至少每日备份，升级/变更前手动备份；主库（MySQL/PostgreSQL）保存
+  配置、权限、报表汇总、坐席状态历史和录音元数据；`cdr.backend=sql` 时 CDR 明细也在
+  主库；`cdr.backend=clickhouse` 时 5 年 CDR 明细和 Flow 步骤存 ClickHouse，默认按
+  `clickhouse.retention_years` + `retention_grace` 通过整月分区删除；
 - **录音文件**：`recording.root` 目录独立备份；保留策略开启后由后台任务删除文件
   并标记元数据为 `purged`，不会删除备份副本；
 - **保留清理可观测**：`GET /api/v1/system/retention/status`（admin）或控制台系统状态页

@@ -12,151 +12,8 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var (
-	ErrCDRNotFound  = errors.New("cdr not found")
-	ErrCDRAmbiguous = errors.New("cdr call exists on multiple nodes")
-)
-
-const (
-	defaultCDRPageSize = 50
-	maxCDRPageSize     = 500
-)
-
-// CDRCallFilter selects persisted calls for the query API. Domain is required
-// and always applied; the rest are optional exact matches. From/To form a
-// half-open time range [From, To).
-type CDRCallFilter struct {
-	Domain                string
-	Node                  string
-	Caller                string
-	Callee                string
-	CallerDeviceNumber    string
-	LastAgentUserID       uint64
-	LastAgentDeviceNumber string
-	State                 string
-	EndReason             string
-	Direction             string
-	DispositionCode       string
-	From                  time.Time
-	To                    time.Time
-	Limit                 int
-	Offset                int
-}
-
-type CDRCall struct {
-	Node                  string
-	CallID                string
-	Domain                string
-	Direction             string
-	Caller                string
-	Callee                string
-	CallerDeviceNumber    string
-	LastAgentUserID       uint64
-	LastAgentUsername     string
-	LastAgentDeviceNumber string
-	LastQueueName         string
-	State                 string
-	EndReason             string
-	StartedAt             time.Time
-	AnsweredAt            time.Time
-	FirstAgentAnsweredAt  time.Time
-	HangupAt              time.Time
-	BillSeconds           int64
-	AgentTalkSeconds      int64
-	QueueWaitSeconds      int64
-	TransferCount         int
-	HangupCause           string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
-	// Disposition is the wrap-up outcome an agent filed for the call, if any.
-	Disposition *CallDisposition
-}
-
-type CDRLeg struct {
-	Node           string
-	CallID         string
-	LegID          string
-	Domain         string
-	DeviceNumber   string
-	UserID         uint64
-	LegRole        string
-	TrunkName      string
-	GatewayName    string
-	Direction      string
-	State          string
-	QueueAttemptID string
-	QueueName      string
-	RecordingID    string
-	Primary        bool
-	StartedAt      time.Time
-	AnsweredAt     time.Time
-	BridgedAt      time.Time
-	HangupAt       time.Time
-	BillSeconds    int64
-	HangupCause    string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-}
-
-// CDRQueueAttemptFilter selects queue attempts. Domain is required.
-type CDRQueueAttemptFilter struct {
-	Domain       string
-	Node         string
-	QueueName    string
-	UserID       uint64
-	DeviceNumber string
-	Result       string
-	From         time.Time
-	To           time.Time
-	Limit        int
-	Offset       int
-}
-
-type CDRQueueAttempt struct {
-	ID                        string
-	Domain                    string
-	Node                      string
-	CallID                    string
-	QueueName                 string
-	EnqueuedAt                time.Time
-	DequeuedAt                time.Time
-	WaitSeconds               int64
-	MaxWaitSeconds            int64
-	ServiceLevelTargetSeconds int64
-	Result                    string
-	AnsweredLegID             string
-	AnsweredDeviceNumber      string
-	AnsweredUserID            uint64
-	Finished                  bool
-	CreatedAt                 time.Time
-	UpdatedAt                 time.Time
-}
-
-type CDRFlow struct {
-	Node        string
-	RunID       string
-	FlowID      string
-	FlowVersion int
-	FlowNodeID  string
-	Seq         int
-	Title       string
-	Runnable    string
-	Arguments   string
-	Result      string
-	Error       string
-	StartedAt   time.Time
-	EndedAt     time.Time
-}
-
-type CDRCallDetail struct {
-	Call          CDRCall
-	Legs          []CDRLeg
-	QueueAttempts []CDRQueueAttempt
-	Flows         []CDRFlow
-}
-
 // ListCalls returns one page of calls plus the total number of matching rows.
-func (r *CDRRepository) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
+func (r *sqlCDRBackend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
 	var total int64
 	if err := cdrCallQuery(r.db.WithContext(ctx), filter).Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count cdr calls: %w", err)
@@ -194,7 +51,7 @@ func (r *CDRRepository) ListCalls(ctx context.Context, filter CDRCallFilter) ([]
 
 // populateDispositions attaches the agent-filed wrap-up outcome of the current
 // page's calls.
-func (r *CDRRepository) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
+func (r *sqlCDRBackend) populateDispositions(ctx context.Context, domain string, calls []CDRCall) error {
 	if len(calls) == 0 {
 		return nil
 	}
@@ -216,7 +73,7 @@ func (r *CDRRepository) populateDispositions(ctx context.Context, domain string,
 
 // populateQueueWaits fills the denormalized summary from the authoritative
 // queue attempt rows for the current page.
-func (r *CDRRepository) populateQueueWaits(
+func (r *sqlCDRBackend) populateQueueWaits(
 	ctx context.Context,
 	domain string,
 	calls []CDRCall,
@@ -316,7 +173,7 @@ func cdrCallQuery(db *gorm.DB, filter CDRCallFilter) *gorm.DB {
 }
 
 // GetCall returns a call with its legs, queue attempts and flow executions.
-func (r *CDRRepository) GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error) {
+func (r *sqlCDRBackend) GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error) {
 	domain = normalizeFlowDomain(domain)
 	callID = strings.TrimSpace(callID)
 	if callID == "" {
@@ -376,7 +233,7 @@ func (r *CDRRepository) GetCall(ctx context.Context, domain, node, callID string
 }
 
 // ListQueueAttempts returns one page of queue attempts plus the total count.
-func (r *CDRRepository) ListQueueAttempts(
+func (r *sqlCDRBackend) ListQueueAttempts(
 	ctx context.Context,
 	filter CDRQueueAttemptFilter,
 ) ([]CDRQueueAttempt, int64, error) {
@@ -457,7 +314,7 @@ func cdrQueueAttemptFromModel(row model.CDRQueueAttempt) CDRQueueAttempt {
 	}
 }
 
-func (r *CDRRepository) listLegs(ctx context.Context, domain, node, callID string) ([]CDRLeg, error) {
+func (r *sqlCDRBackend) listLegs(ctx context.Context, domain, node, callID string) ([]CDRLeg, error) {
 	query := r.db.WithContext(ctx).Model(&model.CDRLeg{}).
 		Where("domain = ? AND call_id = ?", domain, callID)
 	if node != "" {
@@ -498,7 +355,7 @@ func (r *CDRRepository) listLegs(ctx context.Context, domain, node, callID strin
 	return legs, nil
 }
 
-func (r *CDRRepository) listQueueAttempts(
+func (r *sqlCDRBackend) listQueueAttempts(
 	ctx context.Context,
 	domain, node, callID string,
 ) ([]CDRQueueAttempt, error) {
@@ -518,7 +375,7 @@ func (r *CDRRepository) listQueueAttempts(
 	return attempts, nil
 }
 
-func (r *CDRRepository) listFlows(ctx context.Context, domain, node, callID string) ([]CDRFlow, error) {
+func (r *sqlCDRBackend) listFlows(ctx context.Context, domain, node, callID string) ([]CDRFlow, error) {
 	query := r.db.WithContext(ctx).Model(&model.FlowRunStep{}).
 		Where("domain = ? AND call_id = ?", domain, callID)
 	if node != "" {

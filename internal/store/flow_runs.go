@@ -12,14 +12,15 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-// FlowRunRepository persists flow run summaries; node execution facts live in
-// flow_run_steps and are written through CDRRepository.InsertFlow.
+// FlowRunRepository persists flow run summaries in the primary database;
+// node execution facts live in the configured CDR backend (SQL or ClickHouse).
 type FlowRunRepository struct {
-	db *gorm.DB
+	db      *gorm.DB
+	backend CDRBackend
 }
 
 func (s *Store) FlowRuns() *FlowRunRepository {
-	return &FlowRunRepository{db: s.db}
+	return &FlowRunRepository{db: s.db, backend: s.CDR()}
 }
 
 func flowRunFromModel(row model.FlowRun) *ivr.FlowRun {
@@ -179,30 +180,10 @@ func (r *FlowRunRepository) ListRunsPage(ctx context.Context, filter ivr.FlowRun
 }
 
 func (r *FlowRunRepository) ListSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error) {
-	var rows []model.FlowRunStep
-	if err := r.db.WithContext(ctx).
-		Where("run_id = ?", runID).
-		Order("seq ASC").
-		Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list flow run steps %s: %w", runID, err)
+	if r.backend == nil {
+		return nil, fmt.Errorf("cdr backend is not configured")
 	}
-	result := make([]ivr.FlowRunStep, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, ivr.FlowRunStep{
-			ID:        row.ID,
-			RunID:     row.RunID,
-			Seq:       row.Seq,
-			NodeID:    row.NodeID,
-			Title:     row.Title,
-			Runnable:  row.Runnable,
-			Arguments: row.Arguments,
-			Result:    row.Result,
-			Error:     row.Error,
-			StartedAt: row.StartedAt,
-			EndedAt:   row.EndedAt,
-		})
-	}
-	return result, nil
+	return r.backend.ListFlowSteps(ctx, runID)
 }
 
 func (r *FlowRunRepository) MarkInterrupted(ctx context.Context) error {
@@ -251,21 +232,17 @@ func (r *FlowRunRepository) Stats(ctx context.Context, filter ivr.FlowRunStatFil
 	return result, nil
 }
 
-// PurgeBefore deletes finished runs (and their steps) ended before the cutoff.
+// PurgeBefore removes finished run summaries from the primary database. Flow
+// step facts are not removed here; they follow the CDR retention policy.
 func (r *FlowRunRepository) PurgeBefore(ctx context.Context, before time.Time) (int64, error) {
-	var deleted int64
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		runs := tx.Model(&model.FlowRun{}).Select("id").
-			Where("ended_at IS NOT NULL AND ended_at < ?", before)
-		if err := tx.Where("run_id IN (?)", runs).Delete(&model.FlowRunStep{}).Error; err != nil {
-			return fmt.Errorf("purge flow run steps: %w", err)
-		}
-		result := tx.Where("ended_at IS NOT NULL AND ended_at < ?", before).Delete(&model.FlowRun{})
-		if result.Error != nil {
-			return fmt.Errorf("purge flow runs: %w", result.Error)
-		}
-		deleted = result.RowsAffected
-		return nil
-	})
-	return deleted, err
+	// flow_run_retention controls only the short-lived run summary table. Flow
+	// step facts are retained with CDR facts and expire through the active
+	// CDR backend's retention policy.
+	result := r.db.WithContext(ctx).
+		Where("ended_at IS NOT NULL AND ended_at < ?", before).
+		Delete(&model.FlowRun{})
+	if result.Error != nil {
+		return 0, fmt.Errorf("purge flow runs: %w", result.Error)
+	}
+	return result.RowsAffected, nil
 }

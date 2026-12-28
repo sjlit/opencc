@@ -70,7 +70,7 @@ func bucketStarts(from, to time.Time, interval string, loc *time.Location) []tim
 				cursor = result[len(result)-1].Add(time.Hour)
 			}
 		}
-		if len(result) > 20000 {
+		if len(result) > 50000 {
 			break
 		}
 	}

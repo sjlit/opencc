@@ -85,6 +85,21 @@ type Database struct {
 	ConnMaxLifetime Duration `yaml:"conn_max_lifetime"`
 }
 
+// ClickHouse configures the optional ClickHouse CDR fact store. It is only
+// opened when cdr.backend=clickhouse. The DSN uses the Native protocol
+// (gorm.io/driver/clickhouse / clickhouse-go v2).
+type ClickHouse struct {
+	DSN             string   `yaml:"dsn"`
+	Database        string   `yaml:"database"`
+	Timezone        string   `yaml:"timezone"`
+	Timeout         Duration `yaml:"timeout"`
+	MaxOpenConns    int      `yaml:"max_open_conns"`
+	MaxIdleConns    int      `yaml:"max_idle_conns"`
+	ConnMaxLifetime Duration `yaml:"conn_max_lifetime"`
+	RetentionYears  int      `yaml:"retention_years"`
+	RetentionGrace  Duration `yaml:"retention_grace"`
+}
+
 type Node struct {
 	Name     string `yaml:"name"`
 	Addr     string `yaml:"addr"`
@@ -230,6 +245,10 @@ type FSXML struct {
 }
 
 type CDR struct {
+	// Backend selects the CDR fact store: "sql" uses the primary relational
+	// database (MySQL/PostgreSQL via GORM); "clickhouse" stores CDR facts in
+	// ClickHouse while the primary database keeps config and report rollups.
+	Backend         string   `yaml:"backend"`
 	StaleAfter      Duration `yaml:"stale_after"`
 	JanitorInterval Duration `yaml:"janitor_interval"`
 	// FlowRunRetention removes finished flow_runs/flow_run_steps older than
@@ -295,6 +314,7 @@ type Config struct {
 	HTTP       HTTP       `yaml:"http"`
 	Log        Log        `yaml:"log"`
 	Database   Database   `yaml:"database"`
+	ClickHouse ClickHouse `yaml:"clickhouse"`
 	State      State      `yaml:"state"`
 	FreeSWITCH FreeSWITCH `yaml:"freeswitch"`
 	Telephony  Telephony  `yaml:"telephony"`
@@ -337,6 +357,16 @@ func Default() *Config {
 			MaxIdleConns:    5,
 			ConnMaxLifetime: Duration{30 * time.Minute},
 		},
+		ClickHouse: ClickHouse{
+			Database:        "opencc",
+			Timezone:        "Asia/Shanghai",
+			Timeout:         Duration{30 * time.Second},
+			MaxOpenConns:    10,
+			MaxIdleConns:    2,
+			ConnMaxLifetime: Duration{30 * time.Minute},
+			RetentionYears:  5,
+			RetentionGrace:  Duration{35 * 24 * time.Hour},
+		},
 		State: State{
 			Backend:                "memory",
 			NodeLeaseTTL:           Duration{15 * time.Second},
@@ -362,6 +392,7 @@ func Default() *Config {
 			MaxCallDuration:    Duration{24 * time.Hour},
 		},
 		CDR: CDR{
+			Backend:              "sql",
 			StaleAfter:           Duration{2 * time.Hour},
 			JanitorInterval:      Duration{5 * time.Minute},
 			FlowRunRetention:     Duration{7 * 24 * time.Hour},
@@ -592,6 +623,51 @@ func (c *Config) Validate() error {
 	}
 	if c.Database.MaxIdleConns < 0 {
 		c.Database.MaxIdleConns = 0
+	}
+	c.CDR.Backend = strings.ToLower(strings.TrimSpace(c.CDR.Backend))
+	if c.CDR.Backend == "" {
+		c.CDR.Backend = "sql"
+	}
+	if c.CDR.Backend != "sql" && c.CDR.Backend != "clickhouse" {
+		return fmt.Errorf("cdr.backend must be sql or clickhouse")
+	}
+	if c.CDR.Backend == "clickhouse" {
+		c.ClickHouse.DSN = strings.TrimSpace(c.ClickHouse.DSN)
+		c.ClickHouse.Database = strings.TrimSpace(c.ClickHouse.Database)
+		c.ClickHouse.Timezone = strings.TrimSpace(c.ClickHouse.Timezone)
+		if c.ClickHouse.DSN == "" {
+			return fmt.Errorf("clickhouse.dsn is required when cdr.backend=clickhouse")
+		}
+		if c.ClickHouse.Database == "" {
+			return fmt.Errorf("clickhouse.database is required when cdr.backend=clickhouse")
+		}
+		if c.ClickHouse.Timezone == "" {
+			c.ClickHouse.Timezone = "Asia/Shanghai"
+		}
+		if _, err := time.LoadLocation(c.ClickHouse.Timezone); err != nil {
+			return fmt.Errorf("clickhouse.timezone is invalid: %w", err)
+		}
+		if c.ClickHouse.Timeout.Duration <= 0 {
+			c.ClickHouse.Timeout = Duration{30 * time.Second}
+		}
+		if c.ClickHouse.MaxOpenConns <= 0 {
+			c.ClickHouse.MaxOpenConns = 10
+		}
+		if c.ClickHouse.MaxIdleConns < 0 {
+			c.ClickHouse.MaxIdleConns = 0
+		}
+		if c.ClickHouse.ConnMaxLifetime.Duration <= 0 {
+			c.ClickHouse.ConnMaxLifetime = Duration{30 * time.Minute}
+		}
+		if c.ClickHouse.RetentionYears < 0 {
+			return fmt.Errorf("clickhouse.retention_years must not be negative")
+		}
+		if c.ClickHouse.RetentionYears == 0 {
+			c.ClickHouse.RetentionYears = 5
+		}
+		if c.ClickHouse.RetentionGrace.Duration < 0 {
+			return fmt.Errorf("clickhouse.retention_grace must not be negative")
+		}
 	}
 	if c.FreeSWITCH.EventBuffer <= 0 {
 		c.FreeSWITCH.EventBuffer = 4096

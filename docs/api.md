@@ -70,11 +70,11 @@ GET /api/v1/users?limit=20&offset=0&q=alice&role_id=2&department_id=3&include_ch
 
 | 资源 key | 默认 | 最大跨度 | 最早可查 | 快捷项 |
 |---|---|---|---|---|
-| `cdr_calls` | 最近 24h | 31 天 | 180 天 | 今天 / 最近24小时 / 最近7天 / 最近30天 |
-| `cdr_queue_attempts` | 最近 24h | 31 天 | 180 天 | 同上 |
+| `cdr_calls` | 最近 24h | 31 天 | 5 年 + 35 天 | 今天 / 最近24小时 / 最近7天 / 最近30天 |
+| `cdr_queue_attempts` | 最近 24h | 31 天 | 5 年 + 35 天 | 同上 |
 | `audit_logs` | 最近 7d | 30 天 | 90 天 | 最近24小时 / 最近7天 / 最近30天 |
 | `flow_runs` | 最近 7d | 30 天 | 31 天 | 最近24小时 / 最近7天 / 最近30天 |
-| `reports` | 今天 | 366 天 | 不限 | 今天 / 昨天 / 近7天 / 近30天 |
+| `reports` | 今天 | 5 年 + 35 天 | 不限 | 今天 / 昨天 / 近7天 / 近30天 |
 | `report_timeline` | 最近 7d | 7 天 | 不限 | 最近24小时 / 最近7天 |
 
 `max_lookback_seconds=0` 表示不限制最早时间。服务端校验是最终权威，前端仅用于交互限制。
@@ -1792,7 +1792,7 @@ GET  /api/v1/recordings/{recording_id}/stream?ticket=...&download=1
 ## 报表
 
 报表按 token domain 隔离，仅 `admin` / `supervisor` 可访问，时间窗遵循统一约定：
-主报表使用 `reports` 策略（默认当天 00:00 至当前时间，单次最大 366 天），状态时间线使用
+主报表使用 `reports` 策略（默认当天 00:00 至当前时间，单次最大 5 年 + 35 天），状态时间线使用
 `report_timeline` 策略（最大 7 天）；`from`/`to` 为 RFC3339 或 unix 秒，区间半开 `[from,to)`。
 报表时区固定为服务器系统时区（OS timezone / `time.Local`），不接受 `tz` 参数，
 不把浏览器时区传给后端；所有接口时间、分桶边界和 CSV 均按系统时区输出并带系统偏移。

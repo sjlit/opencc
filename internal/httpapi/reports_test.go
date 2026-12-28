@@ -155,7 +155,7 @@ func TestReportsHTTPValidationAndJSON(t *testing.T) {
 		"/api/v1/reports/calls?from=bad",
 		"/api/v1/reports/calls?from=" + to + "&to=" + from,
 		"/api/v1/reports/calls" + baseQuery + "&interval=minute",
-		"/api/v1/reports/calls?from=2025-01-01T00:00:00Z&to=2026-12-21T00:00:00Z",
+		"/api/v1/reports/calls?from=2019-01-01T00:00:00Z&to=2026-12-21T00:00:00Z",
 		"/api/v1/reports/agents/7/intervals?from=2026-12-01T00:00:00Z&to=2026-12-21T00:00:00Z",
 		"/api/v1/reports/agents" + baseQuery + "&user_id=abc",
 		"/api/v1/reports/agents/abc/intervals" + baseQuery,

@@ -29,19 +29,24 @@ type timeWindowPolicyResponse struct {
 	Presets            []string `json:"presets"`
 }
 
+// fiveYearLookback covers five calendar years plus the 35-day retention grace
+// used by ClickHouse partition retention. Interactive detail queries still cap
+// a single window; they can page backwards across the full retained history.
+const fiveYearLookback = (5*366 + 35) * 24 * time.Hour
+
 var (
 	policyCDRCalls = timeWindowPolicy{
 		DefaultPreset: "last24h",
 		DefaultSpan:   24 * time.Hour,
 		MaxSpan:       31 * 24 * time.Hour,
-		MaxLookback:   180 * 24 * time.Hour,
+		MaxLookback:   fiveYearLookback,
 		Presets:       []string{"today", "last24h", "last7d", "last30d"},
 	}
 	policyCDRQueueAttempts = timeWindowPolicy{
 		DefaultPreset: "last24h",
 		DefaultSpan:   24 * time.Hour,
 		MaxSpan:       31 * 24 * time.Hour,
-		MaxLookback:   180 * 24 * time.Hour,
+		MaxLookback:   fiveYearLookback,
 		Presets:       []string{"today", "last24h", "last7d", "last30d"},
 	}
 	policyAuditLogs = timeWindowPolicy{
@@ -63,7 +68,7 @@ var (
 	policyReports = timeWindowPolicy{
 		DefaultPreset: "today",
 		DefaultSpan:   24 * time.Hour,
-		MaxSpan:       366 * 24 * time.Hour,
+		MaxSpan:       fiveYearLookback,
 		Presets:       []string{"today", "yesterday", "last7d", "last30d"},
 	}
 	policyReportTimeline = timeWindowPolicy{

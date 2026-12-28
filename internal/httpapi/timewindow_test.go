@@ -104,7 +104,7 @@ func TestParseTimeWindowRejectsInvalidWindows(t *testing.T) {
 		{"reversed", "?from=2026-12-22T10:00:00Z&to=2026-12-22T09:00:00Z", "INVALID_TIME_RANGE"},
 		{"equal", "?from=2026-12-22T10:00:00Z&to=2026-12-22T10:00:00Z", "INVALID_TIME_RANGE"},
 		{"too large", "?from=2026-11-01T00:00:00Z&to=2026-12-22T10:00:00Z", "TIME_RANGE_TOO_LARGE"},
-		{"too old", "?from=2026-06-01T00:00:00Z&to=2026-06-02T00:00:00Z", "TIME_RANGE_OUT_OF_BOUNDS"},
+		{"too old", "?from=2020-01-01T00:00:00Z&to=2020-01-02T00:00:00Z", "TIME_RANGE_OUT_OF_BOUNDS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,7 +161,7 @@ func TestQueryPoliciesEndpoint(t *testing.T) {
 		t.Fatalf("missing cdr_calls policy: %+v", body.Policies)
 	}
 	if cdr.DefaultPreset != "last24h" || cdr.DefaultSpanSeconds != 86400 ||
-		cdr.MaxSpanSeconds != 31*86400 || cdr.MaxLookbackSeconds != 180*86400 {
+		cdr.MaxSpanSeconds != 31*86400 || cdr.MaxLookbackSeconds != int64(fiveYearLookback/time.Second) {
 		t.Fatalf("unexpected cdr policy: %+v", cdr)
 	}
 	if _, ok := body.Policies["audit_logs"]; !ok {

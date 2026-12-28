@@ -13,6 +13,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 )
 
@@ -23,6 +24,107 @@ type Store struct {
 	sqlDB       *sql.DB
 	autoMigrate bool
 	cdrLocks    *cdrCallLocks
+
+	cdrKind         string
+	cdrBackend      CDRBackend
+	chDB            *gorm.DB
+	chDatabase      string
+	chTimezone      string
+	maxCallLookback time.Duration
+}
+
+// SetMaxCallLookback sets the report attribution lookback used when finding
+// calls that may have started before a report bucket. Zero/negative means no
+// configured call-duration cap, so a conservative 30-day lookback is used.
+func (s *Store) SetMaxCallLookback(d time.Duration) {
+	if s == nil {
+		return
+	}
+	if d <= 0 {
+		d = 30 * 24 * time.Hour
+	}
+	s.maxCallLookback = d
+	if backend, ok := s.cdrBackend.(*sqlCDRBackend); ok {
+		backend.maxCallLookback = d
+	}
+	if backend, ok := s.cdrBackend.(*clickhouseCDRBackend); ok {
+		backend.maxCallLookback = d
+	}
+}
+
+func (s *Store) reportLookback() time.Duration {
+	if s != nil && s.maxCallLookback > 0 {
+		return s.maxCallLookback
+	}
+	return defaultMaxCallLookback
+}
+
+// CDRBackendKind reports the configured CDR fact backend ("sql" or
+// "clickhouse").
+func (s *Store) CDRBackendKind() string {
+	if s == nil || s.cdrKind == "" {
+		return "sql"
+	}
+	return s.cdrKind
+}
+
+// UseSQLCDR selects the primary relational database (MySQL/PostgreSQL via
+// GORM) for CDR facts.
+func (s *Store) UseSQLCDR() {
+	if s == nil {
+		return
+	}
+	if s.cdrLocks == nil {
+		s.cdrLocks = newCDRCallLocks()
+	}
+	s.cdrKind = "sql"
+	s.cdrBackend = &sqlCDRBackend{db: s.db, locks: s.cdrLocks, maxCallLookback: s.reportLookback()}
+}
+
+// UseClickHouseCDR selects ClickHouse for CDR facts. GORM's MySQL/PostgreSQL
+// handle remains the control-plane and report-rollup database.
+func (s *Store) UseClickHouseCDR(chDB *gorm.DB, database, timezone string) error {
+	if s == nil || chDB == nil {
+		return clickhouse.ErrNotConfigured
+	}
+	if _, err := time.LoadLocation(timezone); err != nil {
+		return fmt.Errorf("load clickhouse timezone %q: %w", timezone, err)
+	}
+	if s.cdrLocks == nil {
+		s.cdrLocks = newCDRCallLocks()
+	}
+	s.cdrKind = "clickhouse"
+	s.chDB = chDB
+	s.chDatabase = database
+	s.chTimezone = timezone
+	s.cdrBackend = newClickHouseCDRBackend(s.db, chDB, database, timezone, s.cdrLocks)
+	if backend, ok := s.cdrBackend.(*clickhouseCDRBackend); ok {
+		backend.maxCallLookback = s.reportLookback()
+	}
+	return nil
+}
+
+// CDR returns the configured CDR fact backend. The same handle satisfies the
+// writer, query, maintenance, report-source and retention interfaces.
+func (s *Store) CDR() CDRBackend {
+	if s == nil {
+		return nil
+	}
+	if s.cdrBackend == nil {
+		s.UseSQLCDR()
+	}
+	return s.cdrBackend
+}
+
+// DropExpiredClickHousePartitions enforces the local-calendar retention policy
+// on the active ClickHouse CDR backend.
+func (s *Store) DropExpiredClickHousePartitions(
+	ctx context.Context, now time.Time, years int, grace time.Duration,
+) ([]clickhouse.DroppedPartition, error) {
+	if s == nil || s.cdrKind != "clickhouse" || s.chDB == nil {
+		return nil, nil
+	}
+	return clickhouse.DropExpiredPartitions(ctx, s.chDB, s.chDatabase, s.chTimezone, now, years, grace)
 }
 
 // normalizeDSN forces the driver location to the operating system time zone
@@ -82,10 +184,12 @@ func OpenWithLogger(ctx context.Context, cfg config.Database, logger *slog.Logge
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 	return &Store{
-		db:          db,
-		sqlDB:       sqlDB,
-		autoMigrate: cfg.AutoMigrate,
-		cdrLocks:    newCDRCallLocks(),
+		db:              db,
+		sqlDB:           sqlDB,
+		autoMigrate:     cfg.AutoMigrate,
+		cdrLocks:        newCDRCallLocks(),
+		cdrKind:         "sql",
+		maxCallLookback: defaultMaxCallLookback,
 	}, nil
 }
 
@@ -107,8 +211,19 @@ func (s *Store) GORM() *gorm.DB {
 }
 
 func (s *Store) Close() error {
-	if s == nil || s.sqlDB == nil {
+	if s == nil {
 		return nil
 	}
-	return s.sqlDB.Close()
+	var firstErr error
+	if s.sqlDB != nil {
+		firstErr = s.sqlDB.Close()
+	}
+	if s.chDB != nil {
+		if chSQL, err := s.chDB.DB(); err == nil {
+			if closeErr := chSQL.Close(); firstErr == nil {
+				firstErr = closeErr
+			}
+		}
+	}
+	return firstErr
 }

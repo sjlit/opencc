@@ -23,6 +23,19 @@ database:
   max_idle_conns: 5
   conn_max_lifetime: 30m
 
+# 5 年 CDR 事实库（仅 cdr.backend=clickhouse 时启用）。时间统一使用本地时区。
+clickhouse:
+  dsn: "clickhouse://opencc:CHANGE_ME@127.0.0.1:9000/opencc?dial_timeout=5s&read_timeout=30s"
+  database: "opencc"
+  timezone: "Asia/Shanghai"
+  timeout: 30s
+  max_open_conns: 10
+  max_idle_conns: 2
+  conn_max_lifetime: 30m
+  # 明细至少保留 5 年，删除边界再加宽限期；按月分区到期后整分区删除。
+  retention_years: 5
+  retention_grace: 840h
+
 # 共享运行时状态后端。单实例保持 memory 即可；多实例部署共享注册状态和
 # 状态目录（通话/坐席/监听/排队快照）时使用 redis。
 state:
@@ -155,14 +168,20 @@ recording:
   purge_interval: 1h
 
 cdr:
+  # CDR 事实存储：sql 使用主库（MySQL/PostgreSQL，经 GORM）；clickhouse 使用 ClickHouse。
+  # 一个部署只能选择一个后端；不支持运行时双写，也不支持 sql 与 clickhouse 之间
+  # 自动迁移历史 CDR 数据。切换后端前请先看 docs/operations.md。
+  backend: sql
   # 超过该时长仍为 in_progress 的记录进入清理流程；清理前会用 ESL 核对通道。
   stale_after: 2h
   # 清理任务执行间隔；设为 0 关闭。
   janitor_interval: 5m
-  # finished flow_runs / flow_run_steps 保留时长；0 关闭清理。
+  # finished flow_runs 摘要表保留时长；flow_run_steps 事实表不受这里影响，
+  # 统一按 CDR 保留策略处理（ClickHouse 为分区到期删除）。0 关闭清理。
   flow_run_retention: 168h
   flow_run_purge_interval: 1h
-  # CDR calls/legs/queue_attempts 保留时长；0 关闭清理。
+  # 旧 MySQL CDR 逐行清理；使用 ClickHouse 时忽略此项，明细由
+  # clickhouse.retention_years / retention_grace 按月分区删除。
   call_retention: 0s
   call_purge_interval: 1h
   purge_batch_size: 1000

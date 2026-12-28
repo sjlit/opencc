@@ -16,6 +16,7 @@ import (
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
@@ -132,6 +133,21 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	st, err := store.OpenWithLogger(ctx, cfg.Database, logger)
 	if err != nil {
 		return nil, err
+	}
+	st.SetMaxCallLookback(cfg.Telephony.MaxCallDuration.Duration)
+	switch cfg.CDR.Backend {
+	case "clickhouse":
+		chDB, _, chErr := clickhouse.Open(ctx, cfg.ClickHouse)
+		if chErr != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("initialize clickhouse: %w", chErr)
+		}
+		if chErr = st.UseClickHouseCDR(chDB, cfg.ClickHouse.Database, cfg.ClickHouse.Timezone); chErr != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("configure clickhouse cdr backend: %w", chErr)
+		}
+	default:
+		st.UseSQLCDR()
 	}
 	if err = st.Migrate(ctx); err != nil {
 		_ = st.Close()
@@ -479,11 +495,22 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Logger:   logger,
 		Interval: time.Minute,
 	})
+	cdrRetention := cfg.CDR.CallRetention.Duration
+	cdrPurgeInterval := cfg.CDR.CallPurgeInterval.Duration
+	var retentionCDRStore retention.CDRStore
+	if st.CDRBackendKind() != "clickhouse" {
+		retentionCDRStore = cdrStore
+	} else {
+		// With ClickHouse enabled, five-year retention is enforced by whole
+		// monthly partition drops in clickHouseRetentionLoop.
+		cdrRetention = 0
+		cdrPurgeInterval = 0
+	}
 	retentionMgr := retention.New(retention.Options{
 		Logger:                logger,
-		CDRStore:              cdrStore,
-		CDRRetention:          cfg.CDR.CallRetention.Duration,
-		CDRInterval:           cfg.CDR.CallPurgeInterval.Duration,
+		CDRStore:              retentionCDRStore,
+		CDRRetention:          cdrRetention,
+		CDRInterval:           cdrPurgeInterval,
 		BatchSize:             cfg.CDR.PurgeBatchSize,
 		RecordingStore:        st.Recordings(),
 		RecordingRoot:         cfg.Recording.Root,
@@ -710,6 +737,9 @@ func (a *App) Run(ctx context.Context) error {
 	if a.store != nil && a.cfg.CDR.FlowRunPurgeInterval.Duration > 0 {
 		a.runLoop(func() { a.flowRunPurgeLoop(runCtx) })
 	}
+	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" && a.cfg.ClickHouse.RetentionYears > 0 {
+		a.runLoop(func() { a.clickHouseRetentionLoop(runCtx) })
+	}
 	if a.monitors != nil {
 		a.runLoop(func() { a.monitors.Run(runCtx) })
 	}
@@ -806,6 +836,44 @@ func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
+	}
+}
+
+// clickHouseRetentionLoop drops monthly ClickHouse partitions only after the
+// configured whole-year retention window and grace period have elapsed.
+func (a *App) clickHouseRetentionLoop(ctx context.Context) {
+	if a.store == nil || a.store.CDRBackendKind() != "clickhouse" {
+		return
+	}
+	interval := 24 * time.Hour
+	run := func() {
+		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		dropped, err := a.store.DropExpiredClickHousePartitions(
+			runCtx,
+			timebase.Now(),
+			a.cfg.ClickHouse.RetentionYears,
+			a.cfg.ClickHouse.RetentionGrace.Duration,
+		)
+		if err != nil {
+			a.logger.Warn("clickhouse partition retention failed", "error", err)
+			return
+		}
+		for _, item := range dropped {
+			a.logger.Info("clickhouse partition dropped",
+				"table", item.Table, "partition", item.Partition)
+		}
+	}
+	run()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
 	}
 }
 
