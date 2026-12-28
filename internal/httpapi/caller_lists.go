@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	callermodel "github.com/sjlit/opencc/internal/callerlist"
 	"io"
 	"net/http"
 	"strings"
@@ -15,16 +16,16 @@ import (
 
 // CallerListStore is the configuration surface for named number lists.
 type CallerListStore interface {
-	ListCallerLists(ctx context.Context, domain string, enabledOnly bool) ([]store.CallerList, error)
-	GetCallerList(ctx context.Context, domain, name string) (*store.CallerList, error)
-	CreateCallerList(ctx context.Context, list store.CallerList) (*store.CallerList, error)
-	CreateCallerListWithEntries(ctx context.Context, list store.CallerList, entries []store.CallerEntry) (*store.CallerList, error)
-	UpdateCallerList(ctx context.Context, list store.CallerList) error
+	ListCallerLists(ctx context.Context, domain string, enabledOnly bool) ([]callermodel.CallerList, error)
+	GetCallerList(ctx context.Context, domain, name string) (*callermodel.CallerList, error)
+	CreateCallerList(ctx context.Context, list callermodel.CallerList) (*callermodel.CallerList, error)
+	CreateCallerListWithEntries(ctx context.Context, list callermodel.CallerList, entries []callermodel.CallerEntry) (*callermodel.CallerList, error)
+	UpdateCallerList(ctx context.Context, list callermodel.CallerList) error
 	DeleteCallerList(ctx context.Context, domain, name string) error
-	ListCallerEntries(ctx context.Context, domain, name, query string, limit, offset int) ([]store.CallerEntry, int64, error)
-	AllCallerEntries(ctx context.Context, domain, name string) ([]store.CallerEntry, error)
-	ReplaceCallerEntries(ctx context.Context, domain, name string, entries []store.CallerEntry) error
-	AddCallerEntries(ctx context.Context, domain, name string, entries []store.CallerEntry) (int, int, error)
+	ListCallerEntries(ctx context.Context, domain, name, query string, limit, offset int) ([]callermodel.CallerEntry, int64, error)
+	AllCallerEntries(ctx context.Context, domain, name string) ([]callermodel.CallerEntry, error)
+	ReplaceCallerEntries(ctx context.Context, domain, name string, entries []callermodel.CallerEntry) error
+	AddCallerEntries(ctx context.Context, domain, name string, entries []callermodel.CallerEntry) (int, int, error)
 	DeleteCallerEntry(ctx context.Context, domain, name, number string) error
 }
 
@@ -60,7 +61,7 @@ type callerEntryResponse struct {
 	Note   string `json:"note,omitempty"`
 }
 
-func callerListResponseFrom(list store.CallerList) callerListResponse {
+func callerListResponseFrom(list callermodel.CallerList) callerListResponse {
 	return callerListResponse{
 		ID: list.ID, Domain: list.Domain, Name: list.Name, Kind: list.Kind,
 		Description: list.Description, Enabled: list.Enabled, Revision: list.Revision,
@@ -69,10 +70,10 @@ func callerListResponseFrom(list store.CallerList) callerListResponse {
 	}
 }
 
-func callerEntriesFromBody(items []callerEntryBody) []store.CallerEntry {
-	result := make([]store.CallerEntry, 0, len(items))
+func callerEntriesFromBody(items []callerEntryBody) []callermodel.CallerEntry {
+	result := make([]callermodel.CallerEntry, 0, len(items))
 	for _, item := range items {
-		result = append(result, store.CallerEntry{Number: item.Number, Note: item.Note})
+		result = append(result, callermodel.CallerEntry{Number: item.Number, Note: item.Note})
 	}
 	return result
 }
@@ -138,7 +139,7 @@ func (s *Server) handleCallerListCreate(w http.ResponseWriter, r *http.Request) 
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	created, err := s.callerLists.CreateCallerListWithEntries(r.Context(), store.CallerList{
+	created, err := s.callerLists.CreateCallerListWithEntries(r.Context(), callermodel.CallerList{
 		Domain: domain, Name: body.Name, Kind: body.Kind, Description: body.Description, Enabled: enabled,
 	}, callerEntriesFromBody(body.Entries))
 	if err != nil {
@@ -177,7 +178,7 @@ func (s *Server) handleCallerListUpdate(w http.ResponseWriter, r *http.Request) 
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	if err := s.callerLists.UpdateCallerList(r.Context(), store.CallerList{
+	if err := s.callerLists.UpdateCallerList(r.Context(), callermodel.CallerList{
 		Domain: domain, Name: existing.Name, Kind: body.Kind, Description: body.Description,
 		Enabled: enabled, Revision: body.Revision,
 	}); err != nil {
@@ -408,13 +409,13 @@ func (s *Server) handleCallerListExport(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) writeCallerListError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrCallerListNotFound):
+	case errors.Is(err, callermodel.ErrCallerListNotFound):
 		writeError(w, http.StatusNotFound, "CALLER_LIST_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrCallerEntryNotFound):
+	case errors.Is(err, callermodel.ErrCallerEntryNotFound):
 		writeError(w, http.StatusNotFound, "CALLER_ENTRY_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrCallerListExists):
+	case errors.Is(err, callermodel.ErrCallerListExists):
 		writeError(w, http.StatusConflict, "CALLER_LIST_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrCallerListInvalid):
+	case errors.Is(err, callermodel.ErrCallerListInvalid):
 		writeError(w, http.StatusBadRequest, "CALLER_LIST_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))

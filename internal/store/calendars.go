@@ -17,27 +17,7 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-var (
-	ErrCalendarNotFound = errors.New("calendar not found")
-	ErrCalendarExists   = errors.New("calendar already exists")
-	ErrCalendarInvalid  = errors.New("calendar rules are invalid")
-)
-
 var calendarNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-
-// Calendar is the API/configuration view of one named schedule. Rules is the
-// JSON document accepted by ValidateCalendarRules/EvaluateCalendar.
-type Calendar struct {
-	ID          uint64
-	Domain      string
-	Name        string
-	DisplayName string
-	Rules       string
-	Enabled     bool
-	Revision    uint64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
 
 // CalendarRules is the stored JSON shape. Weekday uses ISO numbering:
 // 1 = Monday ... 7 = Sunday. Times are server-time-zone "HH:MM" wall-clock

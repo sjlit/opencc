@@ -112,7 +112,11 @@ func TestPureModelPackagesDoNotDependOnRuntimeOrStorage(t *testing.T) {
 	}
 	for _, pkg := range []string{
 		"internal/cdr",
+		"internal/audit",
+		"internal/calendar",
+		"internal/callerlist",
 		"internal/cdr/query",
+		"internal/disposition",
 		"internal/flow",
 		"internal/identity",
 		"internal/queue",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	calendarmodel "github.com/sjlit/opencc/internal/calendar"
 	"net/http"
 	"strings"
 
@@ -13,10 +14,10 @@ import (
 
 // CalendarStore is the configuration surface for route calendars.
 type CalendarStore interface {
-	ListCalendars(ctx context.Context, domain string, enabledOnly bool) ([]store.Calendar, error)
-	GetCalendar(ctx context.Context, domain, name string) (*store.Calendar, error)
-	CreateCalendar(ctx context.Context, calendar store.Calendar) (*store.Calendar, error)
-	UpdateCalendar(ctx context.Context, calendar store.Calendar) error
+	ListCalendars(ctx context.Context, domain string, enabledOnly bool) ([]calendarmodel.Calendar, error)
+	GetCalendar(ctx context.Context, domain, name string) (*calendarmodel.Calendar, error)
+	CreateCalendar(ctx context.Context, calendar calendarmodel.Calendar) (*calendarmodel.Calendar, error)
+	UpdateCalendar(ctx context.Context, calendar calendarmodel.Calendar) error
 	DeleteCalendar(ctx context.Context, domain, name string) error
 }
 
@@ -40,7 +41,7 @@ type calendarResponse struct {
 	UpdatedAt   string          `json:"updated_at,omitempty"`
 }
 
-func calendarResponseFrom(calendar store.Calendar) calendarResponse {
+func calendarResponseFrom(calendar calendarmodel.Calendar) calendarResponse {
 	rules := json.RawMessage(strings.TrimSpace(calendar.Rules))
 	if len(rules) == 0 {
 		rules = json.RawMessage("{}")
@@ -133,7 +134,7 @@ func (s *Server) handleCalendarCreate(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	created, err := s.calendars.CreateCalendar(r.Context(), store.Calendar{
+	created, err := s.calendars.CreateCalendar(r.Context(), calendarmodel.Calendar{
 		Domain: domain, Name: body.Name, DisplayName: body.DisplayName,
 		Rules: rulesString(body.Rules), Enabled: enabled,
 	})
@@ -173,7 +174,7 @@ func (s *Server) handleCalendarUpdate(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	if err := s.calendars.UpdateCalendar(r.Context(), store.Calendar{
+	if err := s.calendars.UpdateCalendar(r.Context(), calendarmodel.Calendar{
 		Domain: domain, Name: existing.Name, DisplayName: body.DisplayName,
 		Rules: rulesString(body.Rules), Enabled: enabled, Revision: body.Revision,
 	}); err != nil {
@@ -209,11 +210,11 @@ func (s *Server) handleCalendarDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeCalendarError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrCalendarNotFound):
+	case errors.Is(err, calendarmodel.ErrCalendarNotFound):
 		writeError(w, http.StatusNotFound, "CALENDAR_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrCalendarExists):
+	case errors.Is(err, calendarmodel.ErrCalendarExists):
 		writeError(w, http.StatusConflict, "CALENDAR_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrCalendarInvalid):
+	case errors.Is(err, calendarmodel.ErrCalendarInvalid):
 		writeError(w, http.StatusBadRequest, "CALENDAR_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))

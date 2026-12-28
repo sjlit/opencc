@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 // ErrFlowNotFound is returned when a domain has no usable version of a flow.
@@ -139,4 +140,51 @@ func (e *ValidationError) Error() string {
 		builder.WriteString(issue.Message)
 	}
 	return builder.String()
+}
+
+// Flow read/model types used by the flow administration API.
+var (
+	ErrFlowExists                = errors.New("flow already exists")
+	ErrFlowVersionNotFound       = errors.New("flow version not found")
+	ErrFlowVersionActionMismatch = errors.New("flow version action does not match the active version")
+	ErrFlowInvalid               = errors.New("flow is invalid")
+)
+
+type FlowSummary struct {
+	FlowID        string
+	Name          string
+	LatestVersion int
+	ActiveVersion int
+	UpdatedAt     time.Time
+}
+
+type FlowVersionInfo struct {
+	Domain    string
+	FlowID    string
+	Name      string
+	Version   int
+	Active    bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type FlowVersion struct {
+	FlowVersionInfo
+	Definition FlowDef
+}
+
+// FlowRelease is the active revision pointer for one flow.
+type FlowRelease struct {
+	Domain        string
+	FlowID        string
+	ActiveVersion int
+	Revision      uint64
+	UpdatedAt     time.Time
+}
+
+type FlowListFilter struct {
+	Domain string
+	Query  string
+	Limit  int
+	Offset int
 }

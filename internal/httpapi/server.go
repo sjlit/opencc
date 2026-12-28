@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"context"
+	auditmodel "github.com/sjlit/opencc/internal/audit"
+	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -71,13 +74,13 @@ type CDRStore interface {
 
 // FlowStore is the persistence surface used by the flow CRUD API.
 type FlowStore interface {
-	ListFlows(ctx context.Context, domain string) ([]store.FlowSummary, error)
-	ListFlowsPage(ctx context.Context, filter store.FlowListFilter) ([]store.FlowSummary, int64, error)
-	ListFlowVersions(ctx context.Context, domain, flowID string) ([]store.FlowVersionInfo, error)
-	ListFlowVersionsPage(ctx context.Context, domain, flowID string, limit, offset int) ([]store.FlowVersionInfo, int64, error)
-	LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*store.FlowVersion, error)
-	CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*store.FlowVersion, error)
-	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error)
+	ListFlows(ctx context.Context, domain string) ([]flowmodel.FlowSummary, error)
+	ListFlowsPage(ctx context.Context, filter flowmodel.FlowListFilter) ([]flowmodel.FlowSummary, int64, error)
+	ListFlowVersions(ctx context.Context, domain, flowID string) ([]flowmodel.FlowVersionInfo, error)
+	ListFlowVersionsPage(ctx context.Context, domain, flowID string, limit, offset int) ([]flowmodel.FlowVersionInfo, int64, error)
+	LoadFlowVersion(ctx context.Context, domain, flowID string, version int) (*flowmodel.FlowVersion, error)
+	CreateFlow(ctx context.Context, domain string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error)
+	CreateFlowVersion(ctx context.Context, domain, flowID string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error)
 	PublishFlowVersion(ctx context.Context, domain, flowID string, version int) error
 	PublishFlowVersionChecked(ctx context.Context, domain, flowID string, version int, rollback bool) error
 }
@@ -150,18 +153,18 @@ type DepartmentStore interface {
 // DispositionStore manages wrap-up outcome codes and the dispositions agents
 // file for their calls.
 type DispositionStore interface {
-	ListDispositionCodes(ctx context.Context, filter store.DispositionCodeFilter) ([]store.DispositionCode, error)
-	CreateDispositionCode(ctx context.Context, code store.DispositionCode) (*store.DispositionCode, error)
-	UpdateDispositionCode(ctx context.Context, code store.DispositionCode) error
+	ListDispositionCodes(ctx context.Context, filter dispositionmodel.DispositionCodeFilter) ([]dispositionmodel.DispositionCode, error)
+	CreateDispositionCode(ctx context.Context, code dispositionmodel.DispositionCode) (*dispositionmodel.DispositionCode, error)
+	UpdateDispositionCode(ctx context.Context, code dispositionmodel.DispositionCode) error
 	DeleteDispositionCode(ctx context.Context, domain string, id uint64) error
-	UpsertCallDisposition(ctx context.Context, disposition store.CallDisposition) (*store.CallDisposition, error)
-	GetCallDisposition(ctx context.Context, domain, node, callID string) (*store.CallDisposition, error)
+	UpsertCallDisposition(ctx context.Context, disposition cdrquery.CallDisposition) (*cdrquery.CallDisposition, error)
+	GetCallDisposition(ctx context.Context, domain, node, callID string) (*cdrquery.CallDisposition, error)
 }
 
 // AuditStore persists and queries API audit records.
 type AuditStore interface {
-	Write(ctx context.Context, entry store.AuditLog) error
-	List(ctx context.Context, filter store.AuditLogFilter) ([]store.AuditLog, int64, error)
+	Write(ctx context.Context, entry auditmodel.Log) error
+	List(ctx context.Context, filter auditmodel.Filter) ([]auditmodel.Log, int64, error)
 }
 
 // MonitorService is the supervisor eavesdrop control surface.
@@ -296,7 +299,7 @@ type Server struct {
 	nodeReady          func() bool
 	nodeState          func(node string) string
 	recordingTickets   *recordingTicketStore
-	auditCh            chan store.AuditLog
+	auditCh            chan auditmodel.Log
 	auditStop          chan struct{}
 	auditDone          chan struct{}
 	auditCloseOnce     sync.Once
@@ -366,7 +369,7 @@ func New(deps Deps) *Server {
 	}
 	s.handler = s.routes()
 	if s.audit != nil {
-		s.auditCh = make(chan store.AuditLog, 1024)
+		s.auditCh = make(chan auditmodel.Log, 1024)
 		s.auditStop = make(chan struct{})
 		s.auditDone = make(chan struct{})
 		go s.runAuditWriter()
@@ -432,7 +435,7 @@ func (s *Server) runAuditWriter() {
 	}
 }
 
-func (s *Server) writeAudit(entry store.AuditLog) {
+func (s *Server) writeAudit(entry auditmodel.Log) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := s.audit.Write(ctx, entry); err != nil {

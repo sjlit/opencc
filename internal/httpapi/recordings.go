@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	auditmodel "github.com/sjlit/opencc/internal/audit"
 	"io"
 	"net/http"
 	"os"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/authz"
 	"github.com/sjlit/opencc/internal/recording"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 const recordingTicketTTL = 2 * time.Minute
@@ -473,7 +473,7 @@ func (s *Server) enqueueExplicitAudit(r *http.Request, principal auth.Principal,
 	if s == nil || s.audit == nil || s.auditCh == nil {
 		return
 	}
-	entry := store.AuditLog{
+	entry := auditmodel.Log{
 		RequestID:  requestID(r.Context()),
 		UserID:     principal.UserID,
 		Username:   principal.Username,

@@ -1,0 +1,38 @@
+// Package disposition contains the pure call disposition-code model.
+package disposition
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrCodeNotFound = errors.New("disposition code not found")
+	ErrCodeExists   = errors.New("disposition code already exists")
+	ErrCodeInvalid  = errors.New("disposition code is invalid")
+	ErrNotFound     = errors.New("call disposition not found")
+	ErrInvalid      = errors.New("call disposition is invalid")
+)
+
+// DispositionCode is the API view of one selectable call outcome.
+type DispositionCode struct {
+	ID          uint64
+	Domain      string
+	QueueName   string
+	Code        string
+	Label       string
+	RequireNote bool
+	Enabled     bool
+	Sort        int
+	Revision    uint64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// DispositionCodeFilter selects codes for the list and lookup endpoints.
+type DispositionCodeFilter struct {
+	Domain    string
+	QueueName string
+	// EnabledOnly drops disabled codes, as the agent workbench needs.
+	EnabledOnly bool
+}

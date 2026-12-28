@@ -17,45 +17,6 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var (
-	ErrFlowExists                = errors.New("flow already exists")
-	ErrFlowVersionNotFound       = errors.New("flow version not found")
-	ErrFlowVersionActionMismatch = errors.New("flow version action does not match the active version")
-	ErrFlowInvalid               = errors.New("flow is invalid")
-)
-
-type FlowSummary struct {
-	FlowID        string
-	Name          string
-	LatestVersion int
-	ActiveVersion int
-	UpdatedAt     time.Time
-}
-
-type FlowVersionInfo struct {
-	Domain    string
-	FlowID    string
-	Name      string
-	Version   int
-	Active    bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-type FlowVersion struct {
-	FlowVersionInfo
-	Definition flowmodel.FlowDef
-}
-
-// FlowRelease is the active revision pointer for one flow.
-type FlowRelease struct {
-	Domain        string
-	FlowID        string
-	ActiveVersion int
-	Revision      uint64
-	UpdatedAt     time.Time
-}
-
 type FlowRepository struct {
 	db *gorm.DB
 }
@@ -232,13 +193,6 @@ func (r *FlowRepository) ListFlows(ctx context.Context, domain string) ([]FlowSu
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].FlowID < result[j].FlowID })
 	return result, nil
-}
-
-type FlowListFilter struct {
-	Domain string
-	Query  string
-	Limit  int
-	Offset int
 }
 
 // ListFlowsPage returns one page of flow summaries ordered by flow_id. Each

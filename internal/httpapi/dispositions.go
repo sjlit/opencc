@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
+	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,7 +41,7 @@ type dispositionCodeResponse struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-func dispositionCodeResponseFrom(code store.DispositionCode) dispositionCodeResponse {
+func dispositionCodeResponseFrom(code dispositionmodel.DispositionCode) dispositionCodeResponse {
 	return dispositionCodeResponse{
 		ID: code.ID, Domain: code.Domain, QueueName: code.QueueName, Code: code.Code, Label: code.Label,
 		RequireNote: code.RequireNote, Enabled: code.Enabled, Sort: code.Sort, Revision: code.Revision,
@@ -68,7 +70,7 @@ func (s *Server) handleDispositionCodes(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	codes, err := s.dispositions.ListDispositionCodes(r.Context(), store.DispositionCodeFilter{
+	codes, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{
 		Domain: domain, QueueName: strings.TrimSpace(r.URL.Query().Get("queue_name")), EnabledOnly: enabledOnly != nil && *enabledOnly,
 	})
 	if err != nil {
@@ -108,7 +110,7 @@ func (s *Server) handleOwnDispositionCodes(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	codes, err := s.dispositions.ListDispositionCodes(r.Context(), store.DispositionCodeFilter{
+	codes, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{
 		Domain: domain, QueueName: queueName, EnabledOnly: true,
 	})
 	if err != nil {
@@ -139,7 +141,7 @@ func (s *Server) handleDispositionCodeCreate(w http.ResponseWriter, r *http.Requ
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	code, err := s.dispositions.CreateDispositionCode(r.Context(), store.DispositionCode{
+	code, err := s.dispositions.CreateDispositionCode(r.Context(), dispositionmodel.DispositionCode{
 		Domain: domain, QueueName: strings.TrimSpace(body.QueueName), Code: body.Code, Label: body.Label,
 		RequireNote: body.RequireNote, Enabled: enabled, Sort: body.Sort,
 	})
@@ -176,7 +178,7 @@ func (s *Server) handleDispositionCodeUpdate(w http.ResponseWriter, r *http.Requ
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	if err := s.dispositions.UpdateDispositionCode(r.Context(), store.DispositionCode{
+	if err := s.dispositions.UpdateDispositionCode(r.Context(), dispositionmodel.DispositionCode{
 		ID: id, Domain: domain, QueueName: strings.TrimSpace(body.QueueName), Code: body.Code, Label: body.Label,
 		RequireNote: body.RequireNote, Enabled: enabled, Sort: body.Sort, Revision: body.Revision,
 	}); err != nil {
@@ -207,7 +209,7 @@ func (s *Server) handleDispositionCodeDelete(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) writeDispositionCode(w http.ResponseWriter, r *http.Request, domain string, id uint64) {
-	code, err := s.dispositions.ListDispositionCodes(r.Context(), store.DispositionCodeFilter{Domain: domain})
+	code, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{Domain: domain})
 	if err != nil {
 		s.writeDispositionError(w, r, err)
 		return
@@ -218,7 +220,7 @@ func (s *Server) writeDispositionCode(w http.ResponseWriter, r *http.Request, do
 			return
 		}
 	}
-	s.writeDispositionError(w, r, store.ErrDispositionCodeNotFound)
+	s.writeDispositionError(w, r, dispositionmodel.ErrCodeNotFound)
 }
 
 // handleOwnAgentWrapUp files a disposition for the agent's latest call and by
@@ -252,7 +254,7 @@ func (s *Server) handleOwnAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		if label, ok = s.validateDisposition(w, r, view.Domain, queue, body.Code, body.Note); !ok {
 			return
 		}
-		if _, err := s.dispositions.UpsertCallDisposition(r.Context(), store.CallDisposition{
+		if _, err := s.dispositions.UpsertCallDisposition(r.Context(), cdrquery.CallDisposition{
 			Domain: view.Domain, Node: node, CallID: callID, UserID: principal.UserID,
 			QueueName: queue, Code: body.Code, Label: label, Note: body.Note,
 		}); err != nil {
@@ -286,7 +288,7 @@ func (s *Server) handleOwnAgentWrapUpDone(w http.ResponseWriter, r *http.Request
 	}
 	if view.WrapUpCallID != "" && s.queueRequiresDisposition(r.Context(), view.Domain, queue) {
 		_, err := s.dispositions.GetCallDisposition(r.Context(), view.Domain, node, callID)
-		if errors.Is(err, store.ErrDispositionNotFound) {
+		if errors.Is(err, dispositionmodel.ErrNotFound) {
 			writeError(w, http.StatusBadRequest, "DISPOSITION_REQUIRED", "this queue requires a disposition code", requestID(r.Context()))
 			return
 		}
@@ -362,7 +364,7 @@ func (s *Server) validateDisposition(
 		}
 		return "", true
 	}
-	codes, err := s.dispositions.ListDispositionCodes(r.Context(), store.DispositionCodeFilter{
+	codes, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{
 		Domain: domain, QueueName: queue, EnabledOnly: true,
 	})
 	if err != nil {
@@ -404,11 +406,11 @@ func (s *Server) dispositionsReady(w http.ResponseWriter, r *http.Request) bool 
 
 func (s *Server) writeDispositionError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrDispositionCodeNotFound), errors.Is(err, store.ErrDispositionNotFound):
+	case errors.Is(err, dispositionmodel.ErrCodeNotFound), errors.Is(err, dispositionmodel.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DISPOSITION_CODE_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrDispositionCodeExists):
+	case errors.Is(err, dispositionmodel.ErrCodeExists):
 		writeError(w, http.StatusConflict, "DISPOSITION_CODE_EXISTS", "disposition code already exists", requestID(r.Context()))
-	case errors.Is(err, store.ErrDispositionCodeInvalid), errors.Is(err, store.ErrDispositionInvalid):
+	case errors.Is(err, dispositionmodel.ErrCodeInvalid), errors.Is(err, dispositionmodel.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, queue.ErrQueueNotFound):
 		writeError(w, http.StatusBadRequest, "QUEUE_NOT_FOUND", "queue does not exist in this domain", requestID(r.Context()))

@@ -15,31 +15,8 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var (
-	ErrDispositionCodeNotFound = errors.New("disposition code not found")
-	ErrDispositionCodeExists   = errors.New("disposition code already exists")
-	ErrDispositionCodeInvalid  = errors.New("disposition code is invalid")
-	ErrDispositionNotFound     = errors.New("call disposition not found")
-	ErrDispositionInvalid      = errors.New("call disposition is invalid")
-)
-
 // dispositionCodePattern keeps codes safe as API and report keys.
 var dispositionCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-
-// DispositionCode is the API view of one selectable call outcome.
-type DispositionCode struct {
-	ID          uint64
-	Domain      string
-	QueueName   string
-	Code        string
-	Label       string
-	RequireNote bool
-	Enabled     bool
-	Sort        int
-	Revision    uint64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
 
 type DispositionRepository struct {
 	db               *gorm.DB
@@ -51,14 +28,6 @@ func (s *Store) Dispositions() *DispositionRepository {
 		db:               s.db,
 		annotationOutbox: s.CDRBackendKind() == "clickhouse",
 	}
-}
-
-// DispositionCodeFilter selects codes for the list and lookup endpoints.
-type DispositionCodeFilter struct {
-	Domain    string
-	QueueName string
-	// EnabledOnly drops disabled codes, as the agent workbench needs.
-	EnabledOnly bool
 }
 
 func (r *DispositionRepository) ListDispositionCodes(ctx context.Context, filter DispositionCodeFilter) ([]DispositionCode, error) {

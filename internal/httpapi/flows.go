@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	calendarmodel "github.com/sjlit/opencc/internal/calendar"
+	callermodel "github.com/sjlit/opencc/internal/callerlist"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"net/http"
 	"regexp"
 	"sort"
@@ -84,7 +87,7 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	flows, total, err := s.flows.ListFlowsPage(r.Context(), store.FlowListFilter{
+	flows, total, err := s.flows.ListFlowsPage(r.Context(), flowmodel.FlowListFilter{
 		Domain: domain, Query: queryString(r, "q"), Limit: limit, Offset: offset,
 	})
 	if err != nil {
@@ -118,7 +121,7 @@ func (s *Server) handleFlowOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	flows, total, err := s.flows.ListFlowsPage(r.Context(), store.FlowListFilter{
+	flows, total, err := s.flows.ListFlowsPage(r.Context(), flowmodel.FlowListFilter{
 		Domain: domain, Query: queryString(r, "q"), Limit: limit, Offset: offset,
 	})
 	if err != nil {
@@ -315,7 +318,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 	if s.calendars != nil {
 		for _, ref := range calendarRefs(def) {
 			if _, err := s.calendars.GetCalendar(ctx, domain, ref.name); err != nil {
-				if errors.Is(err, store.ErrCalendarNotFound) {
+				if errors.Is(err, calendarmodel.ErrCalendarNotFound) {
 					lint.Errors = append(lint.Errors, ivr.Issue{
 						NodeID:  ref.nodeID,
 						Field:   "calendar",
@@ -331,7 +334,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 	if s.callerLists != nil {
 		for _, ref := range callerListRefs(def) {
 			if _, err := s.callerLists.GetCallerList(ctx, domain, ref.name); err != nil {
-				if errors.Is(err, store.ErrCallerListNotFound) {
+				if errors.Is(err, callermodel.ErrCallerListNotFound) {
 					lint.Errors = append(lint.Errors, ivr.Issue{
 						NodeID:  ref.nodeID,
 						Field:   "expression",
@@ -356,7 +359,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 				switch {
 				case err == nil:
 					child = &item.Definition
-				case errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound):
+				case errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, flowmodel.ErrFlowVersionNotFound):
 					child = def
 				default:
 					return lint, err
@@ -364,7 +367,7 @@ func (s *Server) compileFlow(ctx context.Context, domain string, def *ivr.FlowDe
 			default:
 				item, err := s.flows.LoadFlowVersion(ctx, domain, ref.flowID, ref.version)
 				if err != nil {
-					if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
+					if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, flowmodel.ErrFlowVersionNotFound) {
 						lint.Errors = append(lint.Errors, ivr.Issue{
 							NodeID:  ref.nodeID,
 							Field:   "flow_id",
@@ -734,20 +737,20 @@ func flowVersionPath(w http.ResponseWriter, r *http.Request) (int, bool) {
 
 func (s *Server) flowFromBody(ctx context.Context, domain, flowID string, body flowBody, requireName bool) (ivr.FlowDef, ivr.LintResult, error) {
 	if !flowIDPattern.MatchString(flowID) {
-		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: invalid flow_id", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: invalid flow_id", flowmodel.ErrFlowInvalid)
 	}
 	name := strings.TrimSpace(body.Name)
 	if requireName && name == "" {
-		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: name is required", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: name is required", flowmodel.ErrFlowInvalid)
 	}
 	if len(name) > 128 {
-		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: name is too long", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: name is too long", flowmodel.ErrFlowInvalid)
 	}
 	if len(body.Nodes) == 0 {
-		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: nodes are required", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: nodes are required", flowmodel.ErrFlowInvalid)
 	}
 	if len(body.Nodes) > ivr.MaxFlowNodes {
-		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: too many nodes", store.ErrFlowInvalid)
+		return ivr.FlowDef{}, ivr.LintResult{}, fmt.Errorf("%w: too many nodes", flowmodel.ErrFlowInvalid)
 	}
 	def := ivr.FlowDef{
 		ID:        flowID,
@@ -765,12 +768,12 @@ func (s *Server) flowFromBody(ctx context.Context, domain, flowID string, body f
 		return def, lint, err
 	}
 	if !lint.Valid() {
-		return def, lint, fmt.Errorf("%w: %v", store.ErrFlowInvalid, &ivr.ValidationError{Issues: lint.Errors})
+		return def, lint, fmt.Errorf("%w: %v", flowmodel.ErrFlowInvalid, &ivr.ValidationError{Issues: lint.Errors})
 	}
 	return def, lint, nil
 }
 
-func flowResponseFrom(item store.FlowVersion) flowResponse {
+func flowResponseFrom(item flowmodel.FlowVersion) flowResponse {
 	return flowResponse{
 		Domain:     item.Domain,
 		FlowID:     item.FlowID,
@@ -783,7 +786,7 @@ func flowResponseFrom(item store.FlowVersion) flowResponse {
 	}
 }
 
-func flowResponseWithWarnings(item store.FlowVersion, warnings []ivr.Issue) flowResponse {
+func flowResponseWithWarnings(item flowmodel.FlowVersion, warnings []ivr.Issue) flowResponse {
 	response := flowResponseFrom(item)
 	response.Warnings = warnings
 	return response
@@ -797,15 +800,15 @@ func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err erro
 	switch {
 	case errors.Is(err, ivr.ErrFlowNotFound):
 		writeError(w, http.StatusNotFound, "FLOW_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrFlowVersionNotFound):
+	case errors.Is(err, flowmodel.ErrFlowVersionNotFound):
 		writeError(w, http.StatusNotFound, "FLOW_VERSION_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrFlowVersionActionMismatch):
+	case errors.Is(err, flowmodel.ErrFlowVersionActionMismatch):
 		writeError(w, http.StatusConflict, "FLOW_VERSION_ACTION_MISMATCH", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrFlowExists):
+	case errors.Is(err, flowmodel.ErrFlowExists):
 		writeError(w, http.StatusConflict, "FLOW_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrDomainNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrFlowInvalid):
+	case errors.Is(err, flowmodel.ErrFlowInvalid):
 		writeError(w, http.StatusBadRequest, "FLOW_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("flow store timeout", "request_id", requestID(r.Context()), "error", err)

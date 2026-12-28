@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	auditmodel "github.com/sjlit/opencc/internal/audit"
 	"net/http"
 	"strings"
 	"time"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 func (s *Server) auditMiddleware(next http.Handler) http.Handler {
@@ -28,7 +28,7 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 		if principal.Username == "" && r.URL.Path != "/api/v1/auth/login" && r.URL.Path != "/api/v1/auth/refresh" {
 			return
 		}
-		entry := store.AuditLog{
+		entry := auditmodel.Log{
 			RequestID:  requestID(r.Context()),
 			UserID:     principal.UserID,
 			Username:   principal.Username,
@@ -116,7 +116,7 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	logs, total, err := s.audit.List(r.Context(), store.AuditLogFilter{
+	logs, total, err := s.audit.List(r.Context(), auditmodel.Filter{
 		Domain:   principal.Domain,
 		Username: strings.TrimSpace(r.URL.Query().Get("username")),
 		Method:   strings.TrimSpace(r.URL.Query().Get("method")),

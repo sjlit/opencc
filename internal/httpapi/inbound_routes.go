@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"net/http"
 	"regexp"
 	"strings"
@@ -95,7 +96,7 @@ func (s *Server) validateInboundRouteFlow(ctx context.Context, route routing.Inb
 		return nil
 	}
 	if _, err := s.flows.LoadFlowVersion(ctx, route.Domain, route.FlowID, route.FlowVersion); err != nil {
-		if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, store.ErrFlowVersionNotFound) {
+		if errors.Is(err, ivr.ErrFlowNotFound) || errors.Is(err, flowmodel.ErrFlowVersionNotFound) {
 			return fmt.Errorf("flow %s version %d not found", route.FlowID, route.FlowVersion)
 		}
 		return err
