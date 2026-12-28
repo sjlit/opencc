@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/authz"
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/identity"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 var roleCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
@@ -335,7 +335,7 @@ func (s *Server) writeRoleError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusConflict, "ROLE_IN_USE", "role is assigned to users", requestID(r.Context()))
 	case errors.Is(err, identity.ErrRoleRequiresPageView):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "ROLE_REVISION_CONFLICT", "role was modified by another request", requestID(r.Context()))
 	case errors.Is(err, identity.ErrLastRoleManager):
 		writeError(w, http.StatusConflict, "LAST_ROLE_MANAGER", "at least one enabled user must retain organize.role.edit", requestID(r.Context()))

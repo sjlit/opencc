@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/configstate"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 var inboundDestinationPattern = regexp.MustCompile(`^[A-Za-z0-9_+*#.@\-]{1,64}$`)
@@ -303,9 +304,9 @@ func (s *Server) writeInboundRouteError(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusNotFound, "INBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, routing.ErrInboundRouteExists):
 		writeError(w, http.StatusConflict, "INBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
-	case errors.Is(err, store.ErrDomainNotFound):
+	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("inbound route store timeout", "request_id", requestID(r.Context()), "error", err)

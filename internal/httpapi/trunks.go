@@ -8,8 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/configstate"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 var trunkResourceNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -304,7 +305,7 @@ func trunkFromBody(domain string, body trunkBody, existing *routing.Trunk) (rout
 			trunk.Revision = *body.Revision
 		}
 	}
-	if err := store.NormalizeTrunk(&trunk); err != nil {
+	if err := routing.NormalizeTrunk(&trunk); err != nil {
 		return routing.Trunk{}, err
 	}
 	return trunk, nil
@@ -415,11 +416,11 @@ func (s *Server) writeTrunkError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusConflict, "TRUNK_IN_USE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, routing.ErrTrunkInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
-	case errors.Is(err, store.ErrDirectoryUserExists):
+	case errors.Is(err, routing.ErrDirectoryUserExists):
 		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
-	case errors.Is(err, store.ErrDomainNotFound):
+	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("trunk store timeout", "request_id", requestID(r.Context()), "error", err)

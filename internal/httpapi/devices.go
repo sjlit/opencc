@@ -8,8 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/configstate"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -412,11 +413,11 @@ func (s *Server) writeDeviceError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, http.StatusConflict, "DEVICE_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, routing.ErrDeviceInUse):
 		writeError(w, http.StatusConflict, "DEVICE_IN_USE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrDomainNotFound):
+	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
-	case errors.Is(err, store.ErrDirectoryUserExists):
+	case errors.Is(err, routing.ErrDirectoryUserExists):
 		writeError(w, http.StatusConflict, "DIRECTORY_USER_EXISTS", "directory user already exists", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("device store timeout", "request_id", requestID(r.Context()), "error", err)

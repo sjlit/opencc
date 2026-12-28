@@ -13,7 +13,7 @@ var (
 )
 
 // Calendar is the API/configuration view of one named schedule. Rules is the
-// JSON document accepted by ValidateCalendarRules/EvaluateCalendar.
+// JSON document accepted by ValidateRules/Evaluate.
 type Calendar struct {
 	ID          uint64
 	Domain      string

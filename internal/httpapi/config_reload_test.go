@@ -10,20 +10,20 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
 )
 
 type fakeConfigController struct {
-	status   store.ConfigStatus
-	current  *store.ConfigSnapshot
+	status   configstate.ConfigStatus
+	current  *configstate.ConfigSnapshot
 	notifies int
 }
 
 func (f *fakeConfigController) Notify() { f.notifies++ }
-func (f *fakeConfigController) Status() store.ConfigStatus {
+func (f *fakeConfigController) Status() configstate.ConfigStatus {
 	return f.status
 }
-func (f *fakeConfigController) Current() *store.ConfigSnapshot {
+func (f *fakeConfigController) Current() *configstate.ConfigSnapshot {
 	return f.current
 }
 
@@ -51,7 +51,7 @@ func TestConfigStatusExposesConvergenceState(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	attempt := time.Unix(1_700_000_000, 0)
-	controller := &fakeConfigController{status: store.ConfigStatus{
+	controller := &fakeConfigController{status: configstate.ConfigStatus{
 		Generation:                3,
 		RoutingGeneration:         3,
 		QueuesAppliedGeneration:   2,

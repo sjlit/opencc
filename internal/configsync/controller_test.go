@@ -9,18 +9,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	"github.com/sjlit/opencc/internal/queue"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 type fakeConfigLoader struct {
 	mu        sync.Mutex
-	snapshot  *store.ConfigSnapshot
+	snapshot  *configstate.ConfigSnapshot
 	err       error
 	loadCount int
 }
 
-func (f *fakeConfigLoader) LoadConfigSnapshot(context.Context) (*store.ConfigSnapshot, error) {
+func (f *fakeConfigLoader) LoadConfigSnapshot(context.Context) (*configstate.ConfigSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.loadCount++
@@ -34,10 +35,10 @@ type fakeQueueApplier struct {
 	mu      sync.Mutex
 	err     error
 	gens    []uint64
-	lastDef []acd.QueueDefinition
+	lastDef []queue.QueueDefinition
 }
 
-func (f *fakeQueueApplier) ReloadAll(_ context.Context, defs []acd.QueueDefinition, gen uint64) error {
+func (f *fakeQueueApplier) ReloadAll(_ context.Context, defs []queue.QueueDefinition, gen uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gens = append(f.gens, gen)
@@ -48,10 +49,10 @@ func (f *fakeQueueApplier) ReloadAll(_ context.Context, defs []acd.QueueDefiniti
 type fakeGatewayApplier struct {
 	mu      sync.Mutex
 	desired uint64
-	status  store.GatewayStatus
+	status  configstate.GatewayStatus
 }
 
-func (f *fakeGatewayApplier) SetDesired(gen uint64, _ []store.Trunk) {
+func (f *fakeGatewayApplier) SetDesired(gen uint64, _ []routing.Trunk) {
 	f.mu.Lock()
 	f.desired = gen
 	f.status.DesiredGeneration = gen
@@ -59,14 +60,15 @@ func (f *fakeGatewayApplier) SetDesired(gen uint64, _ []store.Trunk) {
 	f.status.Pending = false
 	f.mu.Unlock()
 }
-func (f *fakeGatewayApplier) Status() store.GatewayStatus {
+func (f *fakeGatewayApplier) Status() configstate.GatewayStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.status
 }
 
-func testConfigSnapshot(gen uint64) *store.ConfigSnapshot {
-	snapshot := &store.ConfigSnapshot{Generation: gen}
+func testConfigSnapshot(gen uint64) *configstate.ConfigSnapshot {
+	snapshot := configstate.BuildSnapshot(configstate.SnapshotInput{})
+	snapshot.Generation = gen
 	return snapshot
 }
 

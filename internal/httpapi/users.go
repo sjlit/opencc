@@ -12,9 +12,10 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/configstate"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -561,7 +562,7 @@ func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 	case errors.Is(err, identity.ErrUserExists):
 		writeError(w, http.StatusConflict, "USER_EXISTS", "username already exists", requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "USER_REVISION_CONFLICT", "user was modified by another request", requestID(r.Context()))
 	case errors.Is(err, identity.ErrLastRoleManager):
 		writeError(w, http.StatusConflict, "LAST_ROLE_MANAGER", "at least one enabled user must retain organize.role.edit", requestID(r.Context()))
@@ -571,7 +572,7 @@ func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusBadRequest, "ROLE_NOT_FOUND", "role not found in domain", requestID(r.Context()))
 	case errors.Is(err, identity.ErrDepartmentNotFound):
 		writeError(w, http.StatusBadRequest, "DEPARTMENT_NOT_FOUND", "department not found in domain", requestID(r.Context()))
-	case errors.Is(err, store.ErrDomainNotFound):
+	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, routing.ErrDeviceNotFound):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device not found", requestID(r.Context()))

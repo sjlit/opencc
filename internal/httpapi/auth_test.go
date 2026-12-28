@@ -11,11 +11,11 @@ import (
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 type fakeAuthService struct {
-	user               *store.User
+	user               *identity.User
 	pair               auth.TokenPair
 	principal          auth.Principal
 	principalErr       error
@@ -33,11 +33,11 @@ type fakeAuthService struct {
 
 func (f *fakeAuthService) Middleware(next http.Handler) http.Handler { return next }
 
-func (f *fakeAuthService) Login(context.Context, string, string, auth.SessionMeta) (*store.User, auth.TokenPair, error) {
+func (f *fakeAuthService) Login(context.Context, string, string, auth.SessionMeta) (*identity.User, auth.TokenPair, error) {
 	return f.user, f.pair, f.loginErr
 }
 
-func (f *fakeAuthService) Refresh(context.Context, string) (*store.User, auth.TokenPair, error) {
+func (f *fakeAuthService) Refresh(context.Context, string) (*identity.User, auth.TokenPair, error) {
 	return f.user, f.pair, f.refreshErr
 }
 
@@ -88,7 +88,7 @@ func newAuthTestServer(svc AuthService) *Server {
 }
 
 func TestLoginHandler(t *testing.T) {
-	user := &store.User{
+	user := &identity.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
 		RoleID: 1, RoleCode: "agent", RoleName: "agent", PrimaryDeviceNumber: "1001", Enabled: true,
 	}
@@ -129,7 +129,7 @@ func TestLoginHandler(t *testing.T) {
 
 func TestRefreshHandler(t *testing.T) {
 	svc := &fakeAuthService{
-		user: &store.User{ID: 1, Domain: testDomain, Username: "alice", RoleID: 3, RoleCode: "agent", RoleName: "agent", Enabled: true},
+		user: &identity.User{ID: 1, Domain: testDomain, Username: "alice", RoleID: 3, RoleCode: "agent", RoleName: "agent", Enabled: true},
 		pair: auth.TokenPair{AccessToken: "new-access", TokenType: "Bearer", RefreshToken: "new-refresh"},
 	}
 	s := newAuthTestServer(svc)

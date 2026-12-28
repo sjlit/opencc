@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/ivr"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 func TestUserListPaginationFiltersAndOptions(t *testing.T) {
@@ -20,7 +20,7 @@ func TestUserListPaginationFiltersAndOptions(t *testing.T) {
 		if role == "agent" {
 			roleID = 2
 		}
-		if err := users.CreateUser(ctx, store.User{
+		if err := users.CreateUser(ctx, identity.User{
 			Domain: testDomain, Username: []string{"admin1", "agent1", "agent2"}[i],
 			DisplayName: "User", RoleID: roleID, RoleCode: role, RoleName: role, Enabled: i != 0, ACDEnabled: role == "agent",
 		}); err != nil {

@@ -12,22 +12,23 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 type fakeTrunkStore struct {
 	mutex  sync.Mutex
-	trunks map[string]store.Trunk
+	trunks map[string]routing.Trunk
 }
 
 func newFakeTrunkStore() *fakeTrunkStore {
-	return &fakeTrunkStore{trunks: make(map[string]store.Trunk)}
+	return &fakeTrunkStore{trunks: make(map[string]routing.Trunk)}
 }
 
-func (f *fakeTrunkStore) ListTrunks(_ context.Context, domain string) ([]store.Trunk, error) {
+func (f *fakeTrunkStore) ListTrunks(_ context.Context, domain string) ([]routing.Trunk, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	result := make([]store.Trunk, 0)
+	result := make([]routing.Trunk, 0)
 	for key, trunk := range f.trunks {
 		if strings.HasPrefix(key, domain+"/") {
 			result = append(result, trunk)
@@ -36,22 +37,22 @@ func (f *fakeTrunkStore) ListTrunks(_ context.Context, domain string) ([]store.T
 	return result, nil
 }
 
-func (f *fakeTrunkStore) GetTrunk(_ context.Context, domain, name string) (*store.Trunk, error) {
+func (f *fakeTrunkStore) GetTrunk(_ context.Context, domain, name string) (*routing.Trunk, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	trunk, ok := f.trunks[domain+"/"+name]
 	if !ok {
-		return nil, store.ErrTrunkNotFound
+		return nil, routing.ErrTrunkNotFound
 	}
 	return &trunk, nil
 }
 
-func (f *fakeTrunkStore) CreateTrunk(_ context.Context, trunk store.Trunk) error {
+func (f *fakeTrunkStore) CreateTrunk(_ context.Context, trunk routing.Trunk) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := trunk.Domain + "/" + trunk.Name
 	if _, ok := f.trunks[key]; ok {
-		return store.ErrTrunkExists
+		return routing.ErrTrunkExists
 	}
 	trunk.Revision = 1
 	trunk.CreatedAt = time.Now()
@@ -60,16 +61,16 @@ func (f *fakeTrunkStore) CreateTrunk(_ context.Context, trunk store.Trunk) error
 	return nil
 }
 
-func (f *fakeTrunkStore) UpdateTrunk(_ context.Context, trunk store.Trunk) error {
+func (f *fakeTrunkStore) UpdateTrunk(_ context.Context, trunk routing.Trunk) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := trunk.Domain + "/" + trunk.Name
 	existing, ok := f.trunks[key]
 	if !ok {
-		return store.ErrTrunkNotFound
+		return routing.ErrTrunkNotFound
 	}
 	if trunk.Revision > 0 && trunk.Revision != existing.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	trunk.Revision = existing.Revision + 1
 	trunk.CreatedAt = existing.CreatedAt
@@ -83,7 +84,7 @@ func (f *fakeTrunkStore) DeleteTrunk(_ context.Context, domain, name string) err
 	defer f.mutex.Unlock()
 	key := domain + "/" + name
 	if _, ok := f.trunks[key]; !ok {
-		return store.ErrTrunkNotFound
+		return routing.ErrTrunkNotFound
 	}
 	delete(f.trunks, key)
 	return nil
@@ -91,17 +92,17 @@ func (f *fakeTrunkStore) DeleteTrunk(_ context.Context, domain, name string) err
 
 type fakeOutboundRouteStore struct {
 	mutex  sync.Mutex
-	routes map[string]store.OutboundRoute
+	routes map[string]routing.OutboundRoute
 }
 
 func newFakeOutboundRouteStore() *fakeOutboundRouteStore {
-	return &fakeOutboundRouteStore{routes: make(map[string]store.OutboundRoute)}
+	return &fakeOutboundRouteStore{routes: make(map[string]routing.OutboundRoute)}
 }
 
-func (f *fakeOutboundRouteStore) ListOutboundRoutes(_ context.Context, domain string) ([]store.OutboundRoute, error) {
+func (f *fakeOutboundRouteStore) ListOutboundRoutes(_ context.Context, domain string) ([]routing.OutboundRoute, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	result := make([]store.OutboundRoute, 0)
+	result := make([]routing.OutboundRoute, 0)
 	for key, route := range f.routes {
 		if strings.HasPrefix(key, domain+"/") {
 			result = append(result, route)
@@ -110,22 +111,22 @@ func (f *fakeOutboundRouteStore) ListOutboundRoutes(_ context.Context, domain st
 	return result, nil
 }
 
-func (f *fakeOutboundRouteStore) GetOutboundRoute(_ context.Context, domain, name string) (*store.OutboundRoute, error) {
+func (f *fakeOutboundRouteStore) GetOutboundRoute(_ context.Context, domain, name string) (*routing.OutboundRoute, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	route, ok := f.routes[domain+"/"+name]
 	if !ok {
-		return nil, store.ErrOutboundRouteNotFound
+		return nil, routing.ErrOutboundRouteNotFound
 	}
 	return &route, nil
 }
 
-func (f *fakeOutboundRouteStore) CreateOutboundRoute(_ context.Context, route store.OutboundRoute) error {
+func (f *fakeOutboundRouteStore) CreateOutboundRoute(_ context.Context, route routing.OutboundRoute) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := route.Domain + "/" + route.Name
 	if _, ok := f.routes[key]; ok {
-		return store.ErrOutboundRouteExists
+		return routing.ErrOutboundRouteExists
 	}
 	route.Revision = 1
 	route.CreatedAt = time.Now()
@@ -134,16 +135,16 @@ func (f *fakeOutboundRouteStore) CreateOutboundRoute(_ context.Context, route st
 	return nil
 }
 
-func (f *fakeOutboundRouteStore) UpdateOutboundRoute(_ context.Context, route store.OutboundRoute) error {
+func (f *fakeOutboundRouteStore) UpdateOutboundRoute(_ context.Context, route routing.OutboundRoute) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := route.Domain + "/" + route.Name
 	existing, ok := f.routes[key]
 	if !ok {
-		return store.ErrOutboundRouteNotFound
+		return routing.ErrOutboundRouteNotFound
 	}
 	if route.Revision > 0 && route.Revision != existing.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	route.Revision = existing.Revision + 1
 	route.CreatedAt = existing.CreatedAt
@@ -157,7 +158,7 @@ func (f *fakeOutboundRouteStore) DeleteOutboundRoute(_ context.Context, domain, 
 	defer f.mutex.Unlock()
 	key := domain + "/" + name
 	if _, ok := f.routes[key]; !ok {
-		return store.ErrOutboundRouteNotFound
+		return routing.ErrOutboundRouteNotFound
 	}
 	delete(f.routes, key)
 	return nil
@@ -228,8 +229,8 @@ func TestTrunkCRUDAndVersion(t *testing.T) {
 
 func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 	trunks := newFakeTrunkStore()
-	trunks.trunks["test.local/peer-a"] = store.Trunk{
-		Domain: "test.local", Name: "peer-a", TrunkMode: store.TrunkModePeer,
+	trunks.trunks["test.local/peer-a"] = routing.Trunk{
+		Domain: "test.local", Name: "peer-a", TrunkMode: routing.TrunkModePeer,
 		GatewayName: "cc_peer-a", Proxy: "192.0.2.10:5060", Enabled: true, Revision: 1,
 	}
 	routes := newFakeOutboundRouteStore()
@@ -272,12 +273,12 @@ func TestOutboundRouteCRUDAndVersion(t *testing.T) {
 	}
 }
 
-func (f *fakeTrunkStore) ListTrunksPage(_ context.Context, filter store.TrunkListFilter) ([]store.Trunk, int64, error) {
+func (f *fakeTrunkStore) ListTrunksPage(_ context.Context, filter routing.TrunkListFilter) ([]routing.Trunk, int64, error) {
 	trunks, err := f.ListTrunks(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err
 	}
-	result := make([]store.Trunk, 0, len(trunks))
+	result := make([]routing.Trunk, 0, len(trunks))
 	for _, trunk := range trunks {
 		if filter.Enabled != nil && trunk.Enabled != *filter.Enabled {
 			continue
@@ -294,12 +295,12 @@ func (f *fakeTrunkStore) ListTrunksPage(_ context.Context, filter store.TrunkLis
 	return items, total, nil
 }
 
-func (f *fakeOutboundRouteStore) ListOutboundRoutesPage(_ context.Context, filter store.OutboundRouteListFilter) ([]store.OutboundRoute, int64, error) {
+func (f *fakeOutboundRouteStore) ListOutboundRoutesPage(_ context.Context, filter routing.OutboundRouteListFilter) ([]routing.OutboundRoute, int64, error) {
 	routes, err := f.ListOutboundRoutes(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err
 	}
-	result := make([]store.OutboundRoute, 0, len(routes))
+	result := make([]routing.OutboundRoute, 0, len(routes))
 	for _, route := range routes {
 		if filter.Enabled != nil && route.Enabled != *filter.Enabled {
 			continue

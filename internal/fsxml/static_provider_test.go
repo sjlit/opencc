@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 func TestStaticProviderDialplanContexts(t *testing.T) {
@@ -109,23 +109,23 @@ func TestStaticProviderFallsBackToDefaultFlow(t *testing.T) {
 }
 
 type fakeDeviceProvider struct {
-	devices map[string]store.Device
-	list    []store.Device
+	devices map[string]routing.Device
+	list    []routing.Device
 	err     error
 }
 
-func (f fakeDeviceProvider) GetDevice(_ context.Context, domain, extension string) (*store.Device, error) {
+func (f fakeDeviceProvider) GetDevice(_ context.Context, domain, extension string) (*routing.Device, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	device, ok := f.devices[domain+"/"+extension]
 	if !ok {
-		return nil, store.ErrDeviceNotFound
+		return nil, routing.ErrDeviceNotFound
 	}
 	return &device, nil
 }
 
-func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]store.Device, error) {
+func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]routing.Device, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -134,7 +134,7 @@ func (f fakeDeviceProvider) ListDevices(context.Context, string) ([]store.Device
 
 func TestStaticProviderDynamicDirectory(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
-		devices: map[string]store.Device{
+		devices: map[string]routing.Device{
 			"test.local/15626585645": {
 				Domain:         "test.local",
 				Number:         "15626585645",
@@ -172,7 +172,7 @@ func TestStaticProviderDynamicDirectory(t *testing.T) {
 
 func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 	configured := NewProvider(nil, fakeDeviceProvider{
-		devices: map[string]store.Device{
+		devices: map[string]routing.Device{
 			"test.local/1001": {Domain: "test.local", Number: "1001", Password: "x", Enabled: true},
 		},
 	})
@@ -186,7 +186,7 @@ func TestStaticProviderDynamicDirectoryNotFound(t *testing.T) {
 	}
 
 	disabled := NewProvider(nil, fakeDeviceProvider{
-		devices: map[string]store.Device{
+		devices: map[string]routing.Device{
 			"test.local/1001": {Domain: "test.local", Number: "1001", Password: "x", Enabled: false},
 		},
 	})
@@ -228,7 +228,7 @@ func TestStaticProviderDynamicDirectoryEmptyDoesNotFallBack(t *testing.T) {
 
 func TestStaticProviderDynamicDirectoryListsEnabled(t *testing.T) {
 	provider := NewProvider(nil, fakeDeviceProvider{
-		list: []store.Device{
+		list: []routing.Device{
 			{Domain: "test.local", Number: "1001", Password: "a", Enabled: true},
 			{Domain: "test.local", Number: "1002", Password: "b", Enabled: false},
 		},
@@ -255,31 +255,31 @@ func TestStaticProviderDynamicDirectoryError(t *testing.T) {
 }
 
 type fakeTrunkProvider struct {
-	remote   map[string]store.Trunk
-	list     []store.Trunk
-	gateways []store.Trunk
+	remote   map[string]routing.Trunk
+	list     []routing.Trunk
+	gateways []routing.Trunk
 	err      error
 }
 
-func (f fakeTrunkProvider) GetRemoteRegister(_ context.Context, domain, user string) (*store.Trunk, error) {
+func (f fakeTrunkProvider) GetRemoteRegister(_ context.Context, domain, user string) (*routing.Trunk, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	trunk, ok := f.remote[domain+"/"+user]
 	if !ok {
-		return nil, store.ErrTrunkNotFound
+		return nil, routing.ErrTrunkNotFound
 	}
 	return &trunk, nil
 }
 
-func (f fakeTrunkProvider) ListRemoteRegisters(context.Context, string) ([]store.Trunk, error) {
+func (f fakeTrunkProvider) ListRemoteRegisters(context.Context, string) ([]routing.Trunk, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	return f.list, nil
 }
 
-func (f fakeTrunkProvider) ListGateways(context.Context) ([]store.Trunk, error) {
+func (f fakeTrunkProvider) ListGateways(context.Context) ([]routing.Trunk, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -287,30 +287,30 @@ func (f fakeTrunkProvider) ListGateways(context.Context) ([]store.Trunk, error) 
 }
 
 type fakeOutboundProvider struct {
-	route *store.OutboundRoute
-	trunk *store.Trunk
+	route *routing.OutboundRoute
+	trunk *routing.Trunk
 	err   error
 }
 
-func (f fakeOutboundProvider) LookupOutbound(context.Context, string, string) (*store.OutboundRoute, *store.Trunk, error) {
+func (f fakeOutboundProvider) LookupOutbound(context.Context, string, string) (*routing.OutboundRoute, *routing.Trunk, error) {
 	return f.route, f.trunk, f.err
 }
 
 func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 	trunks := fakeTrunkProvider{
-		list: []store.Trunk{{
+		list: []routing.Trunk{{
 			Domain:           "test.local",
 			Name:             "remote-a",
-			TrunkMode:        store.TrunkModeRemoteRegister,
+			TrunkMode:        routing.TrunkModeRemoteRegister,
 			RegisterUser:     "gw100",
 			RegisterPassword: "pwd100",
 			Enabled:          true,
 		}},
-		remote: map[string]store.Trunk{
+		remote: map[string]routing.Trunk{
 			"test.local/gw100": {
 				Domain:           "test.local",
 				Name:             "remote-a",
-				TrunkMode:        store.TrunkModeRemoteRegister,
+				TrunkMode:        routing.TrunkModeRemoteRegister,
 				RegisterUser:     "gw100",
 				RegisterPassword: "pwd100",
 				Enabled:          true,
@@ -332,7 +332,7 @@ func TestStaticProviderDirectoryIncludesRemoteRegisterTrunks(t *testing.T) {
 }
 
 func TestStaticProviderOutboundDialplan(t *testing.T) {
-	route := &store.OutboundRoute{
+	route := &routing.OutboundRoute{
 		Domain:       "test.local",
 		Name:         "nine",
 		MatchPrefix:  "9",
@@ -342,10 +342,10 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 		CallerIDMode: "trunk",
 		Enabled:      true,
 	}
-	trunk := &store.Trunk{
+	trunk := &routing.Trunk{
 		Domain:      "test.local",
 		Name:        "peer-a",
-		TrunkMode:   store.TrunkModePeer,
+		TrunkMode:   routing.TrunkModePeer,
 		GatewayName: "cc_peer-a",
 		Enabled:     true,
 	}
@@ -372,7 +372,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 		}
 	}
 
-	trunk.TrunkMode = store.TrunkModeRemoteRegister
+	trunk.TrunkMode = routing.TrunkModeRemoteRegister
 	trunk.GatewayName = ""
 	trunk.RegisterUser = "gw100"
 	body, err = provider.Dialplan(context.Background(), map[string]string{
@@ -386,7 +386,7 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 	if !strings.Contains(string(body), `data="user/gw100@test.local"`) {
 		t.Fatalf("remote-register outbound endpoint missing:\n%s", body)
 	}
-	body, err = NewFullProvider(nil, nil, nil, fakeOutboundProvider{err: store.ErrOutboundRouteNotFound}).Dialplan(context.Background(), map[string]string{
+	body, err = NewFullProvider(nil, nil, nil, fakeOutboundProvider{err: routing.ErrOutboundRouteNotFound}).Dialplan(context.Background(), map[string]string{
 		"context":     OutboundDialplanContext,
 		"domain":      "test.local",
 		"destination": "0000",
@@ -401,11 +401,11 @@ func TestStaticProviderOutboundDialplan(t *testing.T) {
 }
 
 func TestStaticProviderConfigurationGateways(t *testing.T) {
-	provider := NewFullProvider(nil, nil, fakeTrunkProvider{gateways: []store.Trunk{
+	provider := NewFullProvider(nil, nil, fakeTrunkProvider{gateways: []routing.Trunk{
 		{
 			Domain:      "test.local",
 			Name:        "peer-a",
-			TrunkMode:   store.TrunkModePeer,
+			TrunkMode:   routing.TrunkModePeer,
 			GatewayName: "cc_peer-a",
 			Proxy:       "192.0.2.10:5060",
 			Enabled:     true,
@@ -413,7 +413,7 @@ func TestStaticProviderConfigurationGateways(t *testing.T) {
 		{
 			Domain:        "test.local",
 			Name:          "register-a",
-			TrunkMode:     store.TrunkModeRegister,
+			TrunkMode:     routing.TrunkModeRegister,
 			GatewayName:   "cc_register-a",
 			Proxy:         "sip.example.com:5060",
 			Username:      "user",

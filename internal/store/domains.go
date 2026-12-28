@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,8 +12,6 @@ import (
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/store/model"
 )
-
-var ErrDomainNotFound = errors.New("domain not found")
 
 // Domain is one tenant boundary row.
 type Domain struct {

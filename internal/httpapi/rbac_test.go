@@ -8,14 +8,14 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 func TestRoleRestrictions(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey(testDomain, "1001")] = store.Device{Domain: testDomain, Number: "1001", Enabled: true}
+	devices.devices[deviceKey(testDomain, "1001")] = routing.Device{Domain: testDomain, Number: "1001", Enabled: true}
 	s := New(Deps{
 		Config:        cfg,
 		Logger:        logger,

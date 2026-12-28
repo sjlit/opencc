@@ -10,14 +10,14 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 func TestOriginateRejectsReservedVarsAndForeignUser(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	users := newFakeUserStore()
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomainAlt, Username: "foreign", PasswordHash: "x", RoleID: 1, RoleCode: "agent", RoleName: "agent", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)

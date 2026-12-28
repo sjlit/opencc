@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -109,7 +109,7 @@ func monitorTestRequest(method, path, body string) *http.Request {
 
 func TestMonitorCreateAPI(t *testing.T) {
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey("test.local", "1001")] = store.Device{
+	devices.devices[deviceKey("test.local", "1001")] = routing.Device{
 		Domain: "test.local", Number: "1001", Enabled: true,
 	}
 	monitors := newFakeMonitorService()
@@ -139,7 +139,7 @@ func TestMonitorCreateAPI(t *testing.T) {
 
 func TestMonitorCreateRejectsInvalidInput(t *testing.T) {
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey("test.local", "1001")] = store.Device{
+	devices.devices[deviceKey("test.local", "1001")] = routing.Device{
 		Domain: "test.local", Number: "1001", Enabled: true,
 	}
 	monitors := newFakeMonitorService()
@@ -175,7 +175,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 
 	t.Run("disabled", func(t *testing.T) {
 		devices := newFakeDeviceStore()
-		devices.devices[deviceKey("test.local", "1001")] = store.Device{
+		devices.devices[deviceKey("test.local", "1001")] = routing.Device{
 			Domain: "test.local", Number: "1001", Enabled: false,
 		}
 		server := newMonitorTestServer(devices, newFakeMonitorService())
@@ -190,7 +190,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 
 	t.Run("busy", func(t *testing.T) {
 		devices := newFakeDeviceStore()
-		devices.devices[deviceKey("test.local", "1001")] = store.Device{
+		devices.devices[deviceKey("test.local", "1001")] = routing.Device{
 			Domain: "test.local", Number: "1001", Enabled: true,
 		}
 		monitors := newFakeMonitorService()
@@ -247,7 +247,7 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 
 func TestMonitorErrorMapping(t *testing.T) {
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey("test.local", "1001")] = store.Device{
+	devices.devices[deviceKey("test.local", "1001")] = routing.Device{
 		Domain: "test.local", Number: "1001", Enabled: true,
 	}
 	for _, tc := range []struct {

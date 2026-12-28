@@ -10,7 +10,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -356,7 +357,7 @@ func (s *Server) handleCallerListImport(w http.ResponseWriter, r *http.Request) 
 		}
 		text = body.CSV
 	}
-	entries, err := store.ParseCallerEntriesCSV(text)
+	entries, err := callermodel.ParseEntriesCSV(text)
 	if err != nil {
 		s.writeCallerListError(w, r, err)
 		return
@@ -404,7 +405,7 @@ func (s *Server) handleCallerListExport(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name+".csv"))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(store.CallerEntriesCSV(entries)))
+	_, _ = w.Write([]byte(callermodel.EntriesCSV(entries)))
 }
 
 func (s *Server) writeCallerListError(w http.ResponseWriter, r *http.Request, err error) {
@@ -417,9 +418,9 @@ func (s *Server) writeCallerListError(w http.ResponseWriter, r *http.Request, er
 		writeError(w, http.StatusConflict, "CALLER_LIST_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, callermodel.ErrCallerListInvalid):
 		writeError(w, http.StatusBadRequest, "CALLER_LIST_INVALID", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
-	case errors.Is(err, store.ErrDomainNotFound):
+	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("caller list operation failed", "request_id", requestID(r.Context()), "error", err)

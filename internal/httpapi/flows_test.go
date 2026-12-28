@@ -13,44 +13,44 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/ivr"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 type fakeFlowStore struct {
 	mutex  sync.Mutex
-	flows  map[string]map[int]store.FlowVersion
+	flows  map[string]map[int]flowmodel.FlowVersion
 	active map[string]int
 }
 
 func newFakeFlowStore() *fakeFlowStore {
-	return &fakeFlowStore{flows: make(map[string]map[int]store.FlowVersion), active: make(map[string]int)}
+	return &fakeFlowStore{flows: make(map[string]map[int]flowmodel.FlowVersion), active: make(map[string]int)}
 }
 
 func flowStoreKey(domain, flowID string) string { return domain + "/" + flowID }
 
-func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.FlowDef) (*store.FlowVersion, error) {
+func (f *fakeFlowStore) CreateFlow(_ context.Context, domain string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flow.ID)
 	if len(f.flows[key]) > 0 {
-		return nil, store.ErrFlowExists
+		return nil, flowmodel.ErrFlowExists
 	}
 	now := time.Now()
 	flow.Version = 1
-	item := store.FlowVersion{
-		FlowVersionInfo: store.FlowVersionInfo{
+	item := flowmodel.FlowVersion{
+		FlowVersionInfo: flowmodel.FlowVersionInfo{
 			Domain: domain, FlowID: flow.ID, Name: flow.Name, Version: 1,
 			Active: true, CreatedAt: now, UpdatedAt: now,
 		},
 		Definition: flow,
 	}
-	f.flows[key] = map[int]store.FlowVersion{1: item}
+	f.flows[key] = map[int]flowmodel.FlowVersion{1: item}
 	f.active[key] = 1
 	return &item, nil
 }
 
-func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow ivr.FlowDef) (*store.FlowVersion, error) {
+func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID string, flow ivr.FlowDef) (*flowmodel.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flowID)
@@ -73,8 +73,8 @@ func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID stri
 	flow.Domain = domain
 	flow.Name = name
 	flow.Version = latest + 1
-	item := store.FlowVersion{
-		FlowVersionInfo: store.FlowVersionInfo{
+	item := flowmodel.FlowVersion{
+		FlowVersionInfo: flowmodel.FlowVersionInfo{
 			Domain: domain, FlowID: flowID, Name: name, Version: flow.Version,
 			Active: false, CreatedAt: now, UpdatedAt: now,
 		},
@@ -84,7 +84,7 @@ func (f *fakeFlowStore) CreateFlowVersion(_ context.Context, domain, flowID stri
 	return &item, nil
 }
 
-func (f *fakeFlowStore) LoadFlowVersion(_ context.Context, domain, flowID string, version int) (*store.FlowVersion, error) {
+func (f *fakeFlowStore) LoadFlowVersion(_ context.Context, domain, flowID string, version int) (*flowmodel.FlowVersion, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flowID)
@@ -106,17 +106,17 @@ func (f *fakeFlowStore) LoadFlowVersion(_ context.Context, domain, flowID string
 	return &item, nil
 }
 
-func (f *fakeFlowStore) ListFlows(_ context.Context, domain string) ([]store.FlowSummary, error) {
+func (f *fakeFlowStore) ListFlows(_ context.Context, domain string) ([]flowmodel.FlowSummary, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	result := make([]store.FlowSummary, 0)
+	result := make([]flowmodel.FlowSummary, 0)
 	for key, versions := range f.flows {
 		if !strings.HasPrefix(key, domain+"/") {
 			continue
 		}
 		latest := maxVersion(versions)
 		item := versions[latest]
-		result = append(result, store.FlowSummary{
+		result = append(result, flowmodel.FlowSummary{
 			FlowID: item.FlowID, Name: item.Name, LatestVersion: item.Version,
 			ActiveVersion: f.active[key], UpdatedAt: item.UpdatedAt,
 		})
@@ -124,7 +124,7 @@ func (f *fakeFlowStore) ListFlows(_ context.Context, domain string) ([]store.Flo
 	return result, nil
 }
 
-func (f *fakeFlowStore) ListFlowVersions(_ context.Context, domain, flowID string) ([]store.FlowVersionInfo, error) {
+func (f *fakeFlowStore) ListFlowVersions(_ context.Context, domain, flowID string) ([]flowmodel.FlowVersionInfo, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flowID)
@@ -132,7 +132,7 @@ func (f *fakeFlowStore) ListFlowVersions(_ context.Context, domain, flowID strin
 	if len(versions) == 0 {
 		return nil, ivr.ErrFlowNotFound
 	}
-	result := make([]store.FlowVersionInfo, 0, len(versions))
+	result := make([]flowmodel.FlowVersionInfo, 0, len(versions))
 	for version, item := range versions {
 		info := item.FlowVersionInfo
 		info.Active = version == f.active[key]
@@ -146,7 +146,7 @@ func (f *fakeFlowStore) PublishFlowVersion(_ context.Context, domain, flowID str
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flowID)
 	if _, ok := f.flows[key][version]; !ok {
-		return store.ErrFlowVersionNotFound
+		return flowmodel.ErrFlowVersionNotFound
 	}
 	f.active[key] = version
 	return nil
@@ -157,21 +157,21 @@ func (f *fakeFlowStore) PublishFlowVersionChecked(_ context.Context, domain, flo
 	defer f.mutex.Unlock()
 	key := flowStoreKey(domain, flowID)
 	if _, ok := f.flows[key][version]; !ok {
-		return store.ErrFlowVersionNotFound
+		return flowmodel.ErrFlowVersionNotFound
 	}
 	active := f.active[key]
 	if rollback {
 		if active == 0 || version >= active {
-			return store.ErrFlowVersionActionMismatch
+			return flowmodel.ErrFlowVersionActionMismatch
 		}
 	} else if active > 0 && version < active {
-		return store.ErrFlowVersionActionMismatch
+		return flowmodel.ErrFlowVersionActionMismatch
 	}
 	f.active[key] = version
 	return nil
 }
 
-func maxVersion(versions map[int]store.FlowVersion) int {
+func maxVersion(versions map[int]flowmodel.FlowVersion) int {
 	max := 0
 	for version := range versions {
 		if version > max {
@@ -597,12 +597,12 @@ func TestFlowAPIPersistsLayoutAndValidationLocation(t *testing.T) {
 	}
 }
 
-func (f *fakeFlowStore) ListFlowsPage(_ context.Context, filter store.FlowListFilter) ([]store.FlowSummary, int64, error) {
+func (f *fakeFlowStore) ListFlowsPage(_ context.Context, filter flowmodel.FlowListFilter) ([]flowmodel.FlowSummary, int64, error) {
 	flows, err := f.ListFlows(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err
 	}
-	result := make([]store.FlowSummary, 0, len(flows))
+	result := make([]flowmodel.FlowSummary, 0, len(flows))
 	for _, flow := range flows {
 		if filter.Query != "" {
 			q := strings.ToLower(filter.Query)
@@ -616,7 +616,7 @@ func (f *fakeFlowStore) ListFlowsPage(_ context.Context, filter store.FlowListFi
 	return items, total, nil
 }
 
-func (f *fakeFlowStore) ListFlowVersionsPage(_ context.Context, domain, flowID string, limit, offset int) ([]store.FlowVersionInfo, int64, error) {
+func (f *fakeFlowStore) ListFlowVersionsPage(_ context.Context, domain, flowID string, limit, offset int) ([]flowmodel.FlowVersionInfo, int64, error) {
 	versions, err := f.ListFlowVersions(context.Background(), domain, flowID)
 	if err != nil {
 		return nil, 0, err

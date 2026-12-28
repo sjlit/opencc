@@ -11,11 +11,11 @@ import (
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 func TestConsoleCookieLoginRefreshLogout(t *testing.T) {
-	user := &store.User{
+	user := &identity.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
 		RoleID: 1, RoleCode: "admin", RoleName: "admin", PrimaryDeviceNumber: "1001", Enabled: true,
 	}
@@ -173,7 +173,7 @@ func TestConsoleCookieLoginRefreshLogout(t *testing.T) {
 }
 
 func TestConsoleAllowedOriginsAndTrustedForwardedHost(t *testing.T) {
-	user := &store.User{
+	user := &identity.User{
 		ID: 1, Domain: testDomain, Username: "alice", DisplayName: "Alice",
 		RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}
@@ -249,7 +249,7 @@ func TestConsoleSecurityHeadersCSP(t *testing.T) {
 }
 
 func TestConsoleRefreshMissingCookieDoesNotConsumeRateLimit(t *testing.T) {
-	user := &store.User{
+	user := &identity.User{
 		ID: 1, Domain: testDomain, Username: "alice", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}
 	svc := &fakeAuthService{

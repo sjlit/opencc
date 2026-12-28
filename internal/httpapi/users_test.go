@@ -13,43 +13,45 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	"github.com/sjlit/opencc/internal/identity"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
 type fakeUserStore struct {
 	mu     sync.Mutex
 	nextID uint64
-	byID   map[uint64]store.User
+	byID   map[uint64]identity.User
 	byName map[string]uint64
 }
 
 func newFakeUserStore() *fakeUserStore {
-	return &fakeUserStore{byID: make(map[uint64]store.User), byName: make(map[string]uint64)}
+	return &fakeUserStore{byID: make(map[uint64]identity.User), byName: make(map[string]uint64)}
 }
 
-func (f *fakeUserStore) GetUserByID(_ context.Context, id uint64) (*store.User, error) {
+func (f *fakeUserStore) GetUserByID(_ context.Context, id uint64) (*identity.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	user, ok := f.byID[id]
 	if !ok {
-		return nil, store.ErrUserNotFound
+		return nil, identity.ErrUserNotFound
 	}
 	return &user, nil
 }
 
-func (f *fakeUserStore) GetUserByUsername(_ context.Context, username string) (*store.User, error) {
+func (f *fakeUserStore) GetUserByUsername(_ context.Context, username string) (*identity.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id, ok := f.byName[username]
 	if !ok {
-		return nil, store.ErrUserNotFound
+		return nil, identity.ErrUserNotFound
 	}
 	user := f.byID[id]
 	return &user, nil
 }
 
-func (f *fakeUserStore) GetUserByPrimaryDeviceNumber(_ context.Context, domain, number string) (*store.User, error) {
+func (f *fakeUserStore) GetUserByPrimaryDeviceNumber(_ context.Context, domain, number string) (*identity.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, user := range f.byID {
@@ -58,13 +60,13 @@ func (f *fakeUserStore) GetUserByPrimaryDeviceNumber(_ context.Context, domain, 
 			return &copy, nil
 		}
 	}
-	return nil, store.ErrUserNotFound
+	return nil, identity.ErrUserNotFound
 }
 
-func (f *fakeUserStore) ListUsers(_ context.Context, domain string) ([]store.User, error) {
+func (f *fakeUserStore) ListUsers(_ context.Context, domain string) ([]identity.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	result := make([]store.User, 0)
+	result := make([]identity.User, 0)
 	for _, user := range f.byID {
 		if user.Domain == domain {
 			result = append(result, user)
@@ -73,14 +75,14 @@ func (f *fakeUserStore) ListUsers(_ context.Context, domain string) ([]store.Use
 	return result, nil
 }
 
-func (f *fakeUserStore) CreateUser(_ context.Context, user store.User) error {
+func (f *fakeUserStore) CreateUser(_ context.Context, user identity.User) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.byName[user.Username]; ok {
-		return store.ErrUserExists
+		return identity.ErrUserExists
 	}
 	if f.extensionTakenLocked(user.Domain, user.PrimaryDeviceNumber, 0) {
-		return store.ErrUserPrimaryDeviceTaken
+		return identity.ErrUserPrimaryDeviceTaken
 	}
 	f.nextID++
 	user.ID = f.nextID
@@ -93,18 +95,18 @@ func (f *fakeUserStore) CreateUser(_ context.Context, user store.User) error {
 	return nil
 }
 
-func (f *fakeUserStore) UpdateUser(_ context.Context, user store.User) error {
+func (f *fakeUserStore) UpdateUser(_ context.Context, user identity.User) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	existing, ok := f.byID[user.ID]
 	if !ok {
-		return store.ErrUserNotFound
+		return identity.ErrUserNotFound
 	}
 	if user.Revision > 0 && user.Revision != existing.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	if f.extensionTakenLocked(user.Domain, user.PrimaryDeviceNumber, user.ID) {
-		return store.ErrUserPrimaryDeviceTaken
+		return identity.ErrUserPrimaryDeviceTaken
 	}
 	user.Revision = existing.Revision + 1
 	user.CreatedAt = existing.CreatedAt
@@ -118,7 +120,7 @@ func (f *fakeUserStore) DeleteUser(_ context.Context, id uint64) error {
 	defer f.mu.Unlock()
 	user, ok := f.byID[id]
 	if !ok {
-		return store.ErrUserNotFound
+		return identity.ErrUserNotFound
 	}
 	delete(f.byName, user.Username)
 	delete(f.byID, id)
@@ -152,7 +154,7 @@ func userRequest(method, path, body string, domain, role string) *http.Request {
 
 func TestUserCRUD(t *testing.T) {
 	users := newFakeUserStore()
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -216,7 +218,7 @@ func TestUserStoreRequiresAdmin(t *testing.T) {
 
 func TestUserDomainIsolation(t *testing.T) {
 	users := newFakeUserStore()
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomainAlt, Username: "bob", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -231,7 +233,7 @@ func TestUserDomainIsolation(t *testing.T) {
 
 func TestUserSelfProtectionAndLastAdmin(t *testing.T) {
 	users := newFakeUserStore()
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -257,8 +259,8 @@ func TestUserSelfProtectionAndLastAdmin(t *testing.T) {
 func TestUserExtensionValidation(t *testing.T) {
 	users := newFakeUserStore()
 	devices := newFakeDeviceStore()
-	devices.devices[deviceKey(testDomain, "1001")] = store.Device{Domain: testDomain, Number: "1001", Enabled: true}
-	devices.devices[deviceKey(testDomain, "1002")] = store.Device{Domain: testDomain, Number: "1002", Enabled: false}
+	devices.devices[deviceKey(testDomain, "1001")] = routing.Device{Domain: testDomain, Number: "1001", Enabled: true}
+	devices.devices[deviceKey(testDomain, "1002")] = routing.Device{Domain: testDomain, Number: "1002", Enabled: false}
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := New(Deps{Config: cfg, Logger: logger, Users: users, Devices: devices})
@@ -288,7 +290,7 @@ func TestUserExtensionValidation(t *testing.T) {
 
 func TestUserDuplicate(t *testing.T) {
 	users := newFakeUserStore()
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomain, Username: "alice", PasswordHash: "x", RoleID: 1, RoleCode: "agent", RoleName: "agent", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -315,12 +317,12 @@ func TestUserUpdateMissing(t *testing.T) {
 func newAgentACDTestServer(t *testing.T) (*Server, *telephony.Manager, uint64, *fakeUserStore) {
 	t.Helper()
 	users := newFakeUserStore()
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := users.CreateUser(context.Background(), store.User{
+	if err := users.CreateUser(context.Background(), identity.User{
 		Domain: testDomain, Username: "agent1", PasswordHash: "x", RoleID: 1, RoleCode: "agent", RoleName: "agent",
 		Enabled: true, ACDEnabled: true, PrimaryDeviceNumber: "1001",
 	}); err != nil {
@@ -397,12 +399,12 @@ func TestUserUpdateRejectionHasNoSideEffect(t *testing.T) {
 	assertStillLoggedIn("wrong revision")
 }
 
-func (f *fakeUserStore) ListUsersPage(_ context.Context, filter store.UserListFilter) ([]store.User, int64, error) {
+func (f *fakeUserStore) ListUsersPage(_ context.Context, filter identity.UserListFilter) ([]identity.User, int64, error) {
 	users, err := f.ListUsers(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err
 	}
-	result := make([]store.User, 0, len(users))
+	result := make([]identity.User, 0, len(users))
 	for _, user := range users {
 		if filter.RoleID > 0 && user.RoleID != filter.RoleID {
 			continue

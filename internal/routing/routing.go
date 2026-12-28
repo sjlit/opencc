@@ -20,6 +20,9 @@ var (
 	ErrOutboundRouteInvalid  = errors.New("outbound route is invalid")
 	ErrInboundRouteNotFound  = errors.New("inbound route not found")
 	ErrInboundRouteExists    = errors.New("inbound route already exists")
+	// ErrDirectoryUserExists is returned when a device number and a
+	// remote-register trunk username collide in the same domain.
+	ErrDirectoryUserExists = errors.New("directory user already exists")
 )
 
 // Device is the persisted directory configuration for one device number.

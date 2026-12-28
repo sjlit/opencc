@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/configstate"
+	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/queue"
-	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -414,9 +415,9 @@ func (s *Server) writeDispositionError(w http.ResponseWriter, r *http.Request, e
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, queue.ErrQueueNotFound):
 		writeError(w, http.StatusBadRequest, "QUEUE_NOT_FOUND", "queue does not exist in this domain", requestID(r.Context()))
-	case errors.Is(err, store.ErrRevisionConflict):
+	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "disposition code was modified by another request", requestID(r.Context()))
-	case errors.Is(err, store.ErrDomainNotFound):
+	case errors.Is(err, tenantdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("disposition operation failed", "error", err, "request_id", requestID(r.Context()))

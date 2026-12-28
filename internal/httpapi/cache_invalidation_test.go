@@ -10,17 +10,17 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 type fakeRoleStore struct {
 	mu     sync.Mutex
-	roles  map[uint64]store.Role
+	roles  map[uint64]identity.Role
 	nextID uint64
 }
 
-func newFakeRoleStore(roles ...store.Role) *fakeRoleStore {
-	f := &fakeRoleStore{roles: make(map[uint64]store.Role)}
+func newFakeRoleStore(roles ...identity.Role) *fakeRoleStore {
+	f := &fakeRoleStore{roles: make(map[uint64]identity.Role)}
 	for _, role := range roles {
 		if role.ID == 0 {
 			f.nextID++
@@ -34,10 +34,10 @@ func newFakeRoleStore(roles ...store.Role) *fakeRoleStore {
 	return f
 }
 
-func (f *fakeRoleStore) ListRoles(_ context.Context, domain string) ([]store.Role, error) {
+func (f *fakeRoleStore) ListRoles(_ context.Context, domain string) ([]identity.Role, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	result := make([]store.Role, 0, len(f.roles))
+	result := make([]identity.Role, 0, len(f.roles))
 	for _, role := range f.roles {
 		if role.Domain == domain {
 			result = append(result, role)
@@ -46,22 +46,22 @@ func (f *fakeRoleStore) ListRoles(_ context.Context, domain string) ([]store.Rol
 	return result, nil
 }
 
-func (f *fakeRoleStore) ListRolesPage(ctx context.Context, _ store.RoleListFilter) ([]store.Role, int64, error) {
+func (f *fakeRoleStore) ListRolesPage(ctx context.Context, _ identity.RoleListFilter) ([]identity.Role, int64, error) {
 	roles, err := f.ListRoles(ctx, testDomain)
 	return roles, int64(len(roles)), err
 }
 
-func (f *fakeRoleStore) GetRole(_ context.Context, id uint64) (*store.Role, error) {
+func (f *fakeRoleStore) GetRole(_ context.Context, id uint64) (*identity.Role, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	role, ok := f.roles[id]
 	if !ok {
-		return nil, store.ErrRoleNotFound
+		return nil, identity.ErrRoleNotFound
 	}
 	return &role, nil
 }
 
-func (f *fakeRoleStore) GetRoleByCode(_ context.Context, domain, code string) (*store.Role, error) {
+func (f *fakeRoleStore) GetRoleByCode(_ context.Context, domain, code string) (*identity.Role, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, role := range f.roles {
@@ -70,10 +70,10 @@ func (f *fakeRoleStore) GetRoleByCode(_ context.Context, domain, code string) (*
 			return &copy, nil
 		}
 	}
-	return nil, store.ErrRoleNotFound
+	return nil, identity.ErrRoleNotFound
 }
 
-func (f *fakeRoleStore) CreateRole(_ context.Context, role store.Role) error {
+func (f *fakeRoleStore) CreateRole(_ context.Context, role identity.Role) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nextID++
@@ -82,12 +82,12 @@ func (f *fakeRoleStore) CreateRole(_ context.Context, role store.Role) error {
 	return nil
 }
 
-func (f *fakeRoleStore) UpdateRole(_ context.Context, role store.Role) error {
+func (f *fakeRoleStore) UpdateRole(_ context.Context, role identity.Role) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	existing, ok := f.roles[role.ID]
 	if !ok {
-		return store.ErrRoleNotFound
+		return identity.ErrRoleNotFound
 	}
 	role.Revision = existing.Revision + 1
 	f.roles[role.ID] = role
@@ -98,7 +98,7 @@ func (f *fakeRoleStore) DeleteRole(_ context.Context, id uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.roles[id]; !ok {
-		return store.ErrRoleNotFound
+		return identity.ErrRoleNotFound
 	}
 	delete(f.roles, id)
 	return nil
@@ -116,7 +116,7 @@ func newInvalidationTestServer(users UserStore, roles RoleStore, authService Aut
 
 func TestUserMutationsInvalidateAuthCache(t *testing.T) {
 	users := newFakeUserStore()
-	for _, user := range []store.User{
+	for _, user := range []identity.User{
 		{Domain: testDomain, Username: "admin", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true},
 		{Domain: testDomain, Username: "alice", PasswordHash: "x", RoleID: 1, RoleCode: "admin", RoleName: "admin", Enabled: true},
 	} {
@@ -149,7 +149,7 @@ func TestUserMutationsInvalidateAuthCache(t *testing.T) {
 }
 
 func TestRoleMutationsInvalidateAuthCache(t *testing.T) {
-	roles := newFakeRoleStore(store.Role{
+	roles := newFakeRoleStore(identity.Role{
 		ID:          1,
 		Domain:      testDomain,
 		Code:        "ops",

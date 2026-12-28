@@ -4,17 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"gorm.io/gorm"
 
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store/model"
-)
-
-var (
-	outboundPrefixPattern = regexp.MustCompile(`^[0-9+]{1,32}$`)
-	outboundNamePattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
 type OutboundRouteRepository struct {
@@ -23,49 +18,6 @@ type OutboundRouteRepository struct {
 
 func (s *Store) OutboundRoutes() *OutboundRouteRepository {
 	return &OutboundRouteRepository{db: s.db}
-}
-
-func NormalizeOutboundRoute(route *OutboundRoute) error {
-	if route == nil {
-		return fmt.Errorf("%w: nil route", ErrOutboundRouteInvalid)
-	}
-	route.Domain = normalizeFlowDomain(route.Domain)
-	route.Name = strings.TrimSpace(route.Name)
-	route.MatchPrefix = strings.TrimSpace(route.MatchPrefix)
-	route.Prepend = strings.TrimSpace(route.Prepend)
-	route.TrunkName = strings.TrimSpace(route.TrunkName)
-	route.CallerIDMode = strings.ToLower(strings.TrimSpace(route.CallerIDMode))
-	route.CallerIDNumber = strings.TrimSpace(route.CallerIDNumber)
-	if route.CallerIDMode == "" {
-		route.CallerIDMode = "trunk"
-	}
-	switch route.CallerIDMode {
-	case "trunk", "device", "custom":
-	default:
-		return fmt.Errorf("%w: caller_id_mode must be trunk/device/custom", ErrOutboundRouteInvalid)
-	}
-	if !outboundNamePattern.MatchString(route.Name) {
-		return fmt.Errorf("%w: invalid route name", ErrOutboundRouteInvalid)
-	}
-	if !outboundPrefixPattern.MatchString(route.MatchPrefix) {
-		return fmt.Errorf("%w: match_prefix must be digits or +", ErrOutboundRouteInvalid)
-	}
-	if route.Priority < 0 || route.Priority > 1000 {
-		return fmt.Errorf("%w: priority out of range", ErrOutboundRouteInvalid)
-	}
-	if route.StripDigits < 0 || route.StripDigits > len(route.MatchPrefix) {
-		return fmt.Errorf("%w: strip_digits out of range", ErrOutboundRouteInvalid)
-	}
-	if route.Prepend != "" && !outboundPrefixPattern.MatchString(route.Prepend) {
-		return fmt.Errorf("%w: prepend must be digits or +", ErrOutboundRouteInvalid)
-	}
-	if route.TrunkName == "" {
-		return fmt.Errorf("%w: trunk_name is required", ErrOutboundRouteInvalid)
-	}
-	if route.CallerIDMode == "custom" && route.CallerIDNumber == "" {
-		return fmt.Errorf("%w: caller_id_number is required for custom mode", ErrOutboundRouteInvalid)
-	}
-	return nil
 }
 
 func (r *OutboundRouteRepository) GetOutboundRoute(ctx context.Context, domain, name string) (*OutboundRoute, error) {
@@ -171,7 +123,7 @@ func (r *OutboundRouteRepository) trunkForRoute(ctx context.Context, route *Outb
 }
 
 func (r *OutboundRouteRepository) CreateOutboundRoute(ctx context.Context, route OutboundRoute) error {
-	if err := NormalizeOutboundRoute(&route); err != nil {
+	if err := routing.NormalizeOutboundRoute(&route); err != nil {
 		return err
 	}
 	if err := r.ensureTrunk(ctx, route); err != nil {
@@ -194,7 +146,7 @@ func (r *OutboundRouteRepository) CreateOutboundRoute(ctx context.Context, route
 }
 
 func (r *OutboundRouteRepository) UpdateOutboundRoute(ctx context.Context, route OutboundRoute) error {
-	if err := NormalizeOutboundRoute(&route); err != nil {
+	if err := routing.NormalizeOutboundRoute(&route); err != nil {
 		return err
 	}
 	if err := r.ensureTrunk(ctx, route); err != nil {

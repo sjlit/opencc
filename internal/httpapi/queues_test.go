@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	queuemodel "github.com/sjlit/opencc/internal/queue"
 )
 
 type fakeQueueStore struct {
@@ -80,7 +81,7 @@ func (f *fakeQueueStore) UpdateQueue(_ context.Context, def acd.QueueDefinition)
 		return acd.ErrQueueNotFound
 	}
 	if def.Revision > 0 && def.Revision != existing.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	def.Revision = existing.Revision + 1
 	f.defs[key] = def
@@ -98,7 +99,7 @@ func (f *fakeQueueStore) ReplaceMembers(_ context.Context, domain, name string, 
 		return acd.ErrQueueNotFound
 	}
 	if expectedVersion > 0 && expectedVersion != def.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	def.Members = members
 	def.Revision++
@@ -432,7 +433,7 @@ func TestQueueWaitingRESTFallback(t *testing.T) {
 	}
 }
 
-func (f *fakeQueueStore) ListQueuesPage(_ context.Context, filter store.QueueListFilter) ([]acd.QueueDefinition, int64, error) {
+func (f *fakeQueueStore) ListQueuesPage(_ context.Context, filter queuemodel.QueueListFilter) ([]acd.QueueDefinition, int64, error) {
 	queues, err := f.ListQueues(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err

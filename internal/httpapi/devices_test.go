@@ -12,22 +12,23 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 type fakeDeviceStore struct {
 	mutex   sync.Mutex
-	devices map[string]store.Device
+	devices map[string]routing.Device
 	err     error
 }
 
 func newFakeDeviceStore() *fakeDeviceStore {
-	return &fakeDeviceStore{devices: make(map[string]store.Device)}
+	return &fakeDeviceStore{devices: make(map[string]routing.Device)}
 }
 
 func deviceKey(domain, extension string) string { return domain + "/" + extension }
 
-func (f *fakeDeviceStore) GetDevice(_ context.Context, domain, extension string) (*store.Device, error) {
+func (f *fakeDeviceStore) GetDevice(_ context.Context, domain, extension string) (*routing.Device, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	if f.err != nil {
@@ -35,18 +36,18 @@ func (f *fakeDeviceStore) GetDevice(_ context.Context, domain, extension string)
 	}
 	device, ok := f.devices[deviceKey(domain, extension)]
 	if !ok {
-		return nil, store.ErrDeviceNotFound
+		return nil, routing.ErrDeviceNotFound
 	}
 	return &device, nil
 }
 
-func (f *fakeDeviceStore) ListDevices(_ context.Context, domain string) ([]store.Device, error) {
+func (f *fakeDeviceStore) ListDevices(_ context.Context, domain string) ([]routing.Device, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
-	result := make([]store.Device, 0)
+	result := make([]routing.Device, 0)
 	for _, device := range f.devices {
 		if device.Domain == domain {
 			result = append(result, device)
@@ -55,7 +56,7 @@ func (f *fakeDeviceStore) ListDevices(_ context.Context, domain string) ([]store
 	return result, nil
 }
 
-func (f *fakeDeviceStore) CreateDevice(_ context.Context, device store.Device) error {
+func (f *fakeDeviceStore) CreateDevice(_ context.Context, device routing.Device) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	if f.err != nil {
@@ -63,7 +64,7 @@ func (f *fakeDeviceStore) CreateDevice(_ context.Context, device store.Device) e
 	}
 	key := deviceKey(device.Domain, device.Number)
 	if _, ok := f.devices[key]; ok {
-		return store.ErrDeviceExists
+		return routing.ErrDeviceExists
 	}
 	now := time.Now()
 	device.Revision = 1
@@ -73,7 +74,7 @@ func (f *fakeDeviceStore) CreateDevice(_ context.Context, device store.Device) e
 	return nil
 }
 
-func (f *fakeDeviceStore) UpdateDevice(_ context.Context, device store.Device) error {
+func (f *fakeDeviceStore) UpdateDevice(_ context.Context, device routing.Device) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	if f.err != nil {
@@ -82,10 +83,10 @@ func (f *fakeDeviceStore) UpdateDevice(_ context.Context, device store.Device) e
 	key := deviceKey(device.Domain, device.Number)
 	existing, ok := f.devices[key]
 	if !ok {
-		return store.ErrDeviceNotFound
+		return routing.ErrDeviceNotFound
 	}
 	if device.Revision > 0 && device.Revision != existing.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	device.Revision = existing.Revision + 1
 	device.CreatedAt = existing.CreatedAt
@@ -102,7 +103,7 @@ func (f *fakeDeviceStore) DeleteDevice(_ context.Context, domain, extension stri
 	}
 	key := deviceKey(domain, extension)
 	if _, ok := f.devices[key]; !ok {
-		return store.ErrDeviceNotFound
+		return routing.ErrDeviceNotFound
 	}
 	delete(f.devices, key)
 	return nil
@@ -204,12 +205,12 @@ func TestDeviceAPIErrors(t *testing.T) {
 	}
 }
 
-func (f *fakeDeviceStore) ListDevicesPage(_ context.Context, filter store.DeviceListFilter) ([]store.Device, int64, error) {
+func (f *fakeDeviceStore) ListDevicesPage(_ context.Context, filter routing.DeviceListFilter) ([]routing.Device, int64, error) {
 	devices, err := f.ListDevices(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err
 	}
-	result := make([]store.Device, 0, len(devices))
+	result := make([]routing.Device, 0, len(devices))
 	for _, device := range devices {
 		if filter.Enabled != nil && device.Enabled != *filter.Enabled {
 			continue

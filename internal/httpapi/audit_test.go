@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
+	auditmodel "github.com/sjlit/opencc/internal/audit"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 type fakeAuditStore struct {
 	mu      sync.Mutex
-	entries []store.AuditLog
+	entries []auditmodel.Log
 	err     error
 }
 
-func (f *fakeAuditStore) Write(_ context.Context, entry store.AuditLog) error {
+func (f *fakeAuditStore) Write(_ context.Context, entry auditmodel.Log) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -31,13 +31,13 @@ func (f *fakeAuditStore) Write(_ context.Context, entry store.AuditLog) error {
 	return nil
 }
 
-func (f *fakeAuditStore) List(_ context.Context, filter store.AuditLogFilter) ([]store.AuditLog, int64, error) {
+func (f *fakeAuditStore) List(_ context.Context, filter auditmodel.Filter) ([]auditmodel.Log, int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, 0, f.err
 	}
-	result := make([]store.AuditLog, 0)
+	result := make([]auditmodel.Log, 0)
 	for _, entry := range f.entries {
 		if entry.Domain == filter.Domain {
 			result = append(result, entry)
@@ -70,7 +70,7 @@ func TestAuditMiddlewareRecordsMutation(t *testing.T) {
 }
 
 func TestAuditLogQueryRequiresAdmin(t *testing.T) {
-	audit := &fakeAuditStore{entries: []store.AuditLog{
+	audit := &fakeAuditStore{entries: []auditmodel.Log{
 		{Domain: testDomain, Username: "tester", Method: http.MethodPost, Path: "/api/v1/devices", Status: 201},
 	}}
 	cfg := config.Default()
@@ -98,12 +98,12 @@ type slowAuditStore struct {
 	delay time.Duration
 }
 
-func (s slowAuditStore) Write(context.Context, store.AuditLog) error {
+func (s slowAuditStore) Write(context.Context, auditmodel.Log) error {
 	time.Sleep(s.delay)
 	return nil
 }
 
-func (s slowAuditStore) List(context.Context, store.AuditLogFilter) ([]store.AuditLog, int64, error) {
+func (s slowAuditStore) List(context.Context, auditmodel.Filter) ([]auditmodel.Log, int64, error) {
 	return nil, 0, nil
 }
 

@@ -11,7 +11,6 @@ import (
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 const (
@@ -23,7 +22,7 @@ const (
 // and its derived runtime consumers. Config writes commit to the database and
 // call Notify; Run loads one snapshot and applies queues and gateways in order.
 type configSnapshotLoader interface {
-	LoadConfigSnapshot(ctx context.Context) (*store.ConfigSnapshot, error)
+	LoadConfigSnapshot(ctx context.Context) (*configstate.ConfigSnapshot, error)
 }
 
 type queueReloader interface {
@@ -41,7 +40,7 @@ type ConfigController struct {
 	queues   queueReloader
 	gateways gatewayDesiredApplier
 
-	current atomic.Pointer[store.ConfigSnapshot]
+	current atomic.Pointer[configstate.ConfigSnapshot]
 	wake    chan struct{}
 	dirty   atomic.Bool
 
@@ -300,7 +299,7 @@ func (c *ConfigController) recordFailure(at time.Time, err error) {
 }
 
 // Current returns the latest desired snapshot used by /fs/xml and flows.
-func (c *ConfigController) Current() *store.ConfigSnapshot {
+func (c *ConfigController) Current() *configstate.ConfigSnapshot {
 	if c == nil {
 		return nil
 	}
@@ -367,11 +366,11 @@ func (c *ConfigController) Status() configstate.ConfigStatus {
 // The controller implements the fsxml provider interfaces and the IVR active
 // flow resolver by delegating to the current immutable snapshot.
 
-func (c *ConfigController) GetDevice(_ context.Context, domain, number string) (*store.Device, error) {
+func (c *ConfigController) GetDevice(_ context.Context, domain, number string) (*routing.Device, error) {
 	return c.Current().GetDevice(domain, number)
 }
 
-func (c *ConfigController) ListDevices(_ context.Context, domain string) ([]store.Device, error) {
+func (c *ConfigController) ListDevices(_ context.Context, domain string) ([]routing.Device, error) {
 	return c.Current().ListDevices(domain), nil
 }
 
@@ -391,7 +390,7 @@ func (c *ConfigController) LookupInbound(_ context.Context, domain, destination 
 	return c.Current().LookupInbound(domain, destination)
 }
 
-func (c *ConfigController) LookupOutbound(_ context.Context, domain, destination string) (*store.OutboundRoute, *routing.Trunk, error) {
+func (c *ConfigController) LookupOutbound(_ context.Context, domain, destination string) (*routing.OutboundRoute, *routing.Trunk, error) {
 	return c.Current().LookupOutbound(domain, destination)
 }
 

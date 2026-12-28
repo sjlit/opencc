@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/ivr"
 )
 
@@ -70,26 +69,6 @@ func TestLoadConfigSnapshot(t *testing.T) {
 	}
 	if gateways := snapshot.ListGateways(); len(gateways) != 1 || gateways[0].Name != "peer" {
 		t.Fatalf("gateways = %+v", gateways)
-	}
-}
-
-func TestConfigSnapshotDerivedLists(t *testing.T) {
-	snapshot := &ConfigSnapshot{
-		gateways: []Trunk{
-			{Name: "b", Profile: "edge"},
-			{Name: "a", Profile: "default"},
-		},
-		queues: map[string]map[string]acd.QueueDefinition{
-			"b.example.com": {"support": {Domain: "b.example.com", Name: "support"}},
-			"a.example.com": {"sales": {Domain: "a.example.com", Name: "sales"}},
-		},
-	}
-	if gateways := snapshot.ListGateways(); len(gateways) != 2 || gateways[0].Name != "b" {
-		t.Fatalf("gateways = %+v", gateways)
-	}
-	queues := snapshot.QueueDefinitions()
-	if len(queues) != 2 || queues[0].Name != "sales" || queues[1].Name != "support" {
-		t.Fatalf("queues = %+v", queues)
 	}
 }
 

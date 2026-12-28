@@ -12,25 +12,26 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/ivr"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 type fakeInboundRouteStore struct {
 	mutex  sync.Mutex
-	routes map[string]store.InboundRoute
+	routes map[string]routing.InboundRoute
 }
 
 func newFakeInboundRouteStore() *fakeInboundRouteStore {
-	return &fakeInboundRouteStore{routes: make(map[string]store.InboundRoute)}
+	return &fakeInboundRouteStore{routes: make(map[string]routing.InboundRoute)}
 }
 
 func inboundRouteKey(domain, destination string) string { return domain + "/" + destination }
 
-func (f *fakeInboundRouteStore) ListInboundRoutes(_ context.Context, domain string) ([]store.InboundRoute, error) {
+func (f *fakeInboundRouteStore) ListInboundRoutes(_ context.Context, domain string) ([]routing.InboundRoute, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	result := make([]store.InboundRoute, 0)
+	result := make([]routing.InboundRoute, 0)
 	for _, route := range f.routes {
 		if route.Domain == domain {
 			result = append(result, route)
@@ -39,22 +40,22 @@ func (f *fakeInboundRouteStore) ListInboundRoutes(_ context.Context, domain stri
 	return result, nil
 }
 
-func (f *fakeInboundRouteStore) GetInboundRoute(_ context.Context, domain, destination string) (*store.InboundRoute, error) {
+func (f *fakeInboundRouteStore) GetInboundRoute(_ context.Context, domain, destination string) (*routing.InboundRoute, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	route, ok := f.routes[inboundRouteKey(domain, destination)]
 	if !ok {
-		return nil, store.ErrInboundRouteNotFound
+		return nil, routing.ErrInboundRouteNotFound
 	}
 	return &route, nil
 }
 
-func (f *fakeInboundRouteStore) CreateInboundRoute(_ context.Context, route store.InboundRoute) error {
+func (f *fakeInboundRouteStore) CreateInboundRoute(_ context.Context, route routing.InboundRoute) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := inboundRouteKey(route.Domain, route.Destination)
 	if _, ok := f.routes[key]; ok {
-		return store.ErrInboundRouteExists
+		return routing.ErrInboundRouteExists
 	}
 	now := time.Now()
 	route.Revision = 1
@@ -64,16 +65,16 @@ func (f *fakeInboundRouteStore) CreateInboundRoute(_ context.Context, route stor
 	return nil
 }
 
-func (f *fakeInboundRouteStore) UpdateInboundRoute(_ context.Context, route store.InboundRoute) error {
+func (f *fakeInboundRouteStore) UpdateInboundRoute(_ context.Context, route routing.InboundRoute) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	key := inboundRouteKey(route.Domain, route.Destination)
 	existing, ok := f.routes[key]
 	if !ok {
-		return store.ErrInboundRouteNotFound
+		return routing.ErrInboundRouteNotFound
 	}
 	if route.Revision > 0 && route.Revision != existing.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	route.Revision = existing.Revision + 1
 	route.CreatedAt = existing.CreatedAt
@@ -87,7 +88,7 @@ func (f *fakeInboundRouteStore) DeleteInboundRoute(_ context.Context, domain, de
 	defer f.mutex.Unlock()
 	key := inboundRouteKey(domain, destination)
 	if _, ok := f.routes[key]; !ok {
-		return store.ErrInboundRouteNotFound
+		return routing.ErrInboundRouteNotFound
 	}
 	delete(f.routes, key)
 	return nil
@@ -205,12 +206,12 @@ func TestInboundRouteAPIUnavailable(t *testing.T) {
 	}
 }
 
-func (f *fakeInboundRouteStore) ListInboundRoutesPage(_ context.Context, filter store.InboundRouteListFilter) ([]store.InboundRoute, int64, error) {
+func (f *fakeInboundRouteStore) ListInboundRoutesPage(_ context.Context, filter routing.InboundRouteListFilter) ([]routing.InboundRoute, int64, error) {
 	routes, err := f.ListInboundRoutes(context.Background(), filter.Domain)
 	if err != nil {
 		return nil, 0, err
 	}
-	result := make([]store.InboundRoute, 0, len(routes))
+	result := make([]routing.InboundRoute, 0, len(routes))
 	for _, route := range routes {
 		if filter.Enabled != nil && route.Enabled != *filter.Enabled {
 			continue

@@ -12,27 +12,29 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
+	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/configstate"
+	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // fakeDispositionStore keeps disposition codes and filed call dispositions in
 // memory with the same uniqueness rules as the database.
 type fakeDispositionStore struct {
-	codes  map[uint64]store.DispositionCode
-	filed  map[string]store.CallDisposition
+	codes  map[uint64]dispositionmodel.DispositionCode
+	filed  map[string]cdrquery.CallDisposition
 	nextID uint64
 }
 
 func newFakeDispositionStore() *fakeDispositionStore {
-	return &fakeDispositionStore{codes: map[uint64]store.DispositionCode{}, filed: map[string]store.CallDisposition{}}
+	return &fakeDispositionStore{codes: map[uint64]dispositionmodel.DispositionCode{}, filed: map[string]cdrquery.CallDisposition{}}
 }
 
 func (f *fakeDispositionStore) key(node, callID string) string { return node + "/" + callID }
 
-func (f *fakeDispositionStore) ListDispositionCodes(_ context.Context, filter store.DispositionCodeFilter) ([]store.DispositionCode, error) {
-	result := make([]store.DispositionCode, 0, len(f.codes))
+func (f *fakeDispositionStore) ListDispositionCodes(_ context.Context, filter dispositionmodel.DispositionCodeFilter) ([]dispositionmodel.DispositionCode, error) {
+	result := make([]dispositionmodel.DispositionCode, 0, len(f.codes))
 	for _, code := range f.codes {
 		if code.Domain != filter.Domain {
 			continue
@@ -48,10 +50,10 @@ func (f *fakeDispositionStore) ListDispositionCodes(_ context.Context, filter st
 	return result, nil
 }
 
-func (f *fakeDispositionStore) CreateDispositionCode(_ context.Context, code store.DispositionCode) (*store.DispositionCode, error) {
+func (f *fakeDispositionStore) CreateDispositionCode(_ context.Context, code dispositionmodel.DispositionCode) (*dispositionmodel.DispositionCode, error) {
 	for _, existing := range f.codes {
 		if existing.Domain == code.Domain && existing.QueueName == code.QueueName && existing.Code == code.Code {
-			return nil, store.ErrDispositionCodeExists
+			return nil, dispositionmodel.ErrCodeExists
 		}
 	}
 	f.nextID++
@@ -61,13 +63,13 @@ func (f *fakeDispositionStore) CreateDispositionCode(_ context.Context, code sto
 	return &created, nil
 }
 
-func (f *fakeDispositionStore) UpdateDispositionCode(_ context.Context, code store.DispositionCode) error {
+func (f *fakeDispositionStore) UpdateDispositionCode(_ context.Context, code dispositionmodel.DispositionCode) error {
 	current, ok := f.codes[code.ID]
 	if !ok {
-		return store.ErrDispositionCodeNotFound
+		return dispositionmodel.ErrCodeNotFound
 	}
 	if current.Revision != code.Revision {
-		return store.ErrRevisionConflict
+		return configstate.ErrRevisionConflict
 	}
 	code.Revision = current.Revision + 1
 	f.codes[code.ID] = code
@@ -76,25 +78,25 @@ func (f *fakeDispositionStore) UpdateDispositionCode(_ context.Context, code sto
 
 func (f *fakeDispositionStore) DeleteDispositionCode(_ context.Context, _ string, id uint64) error {
 	if _, ok := f.codes[id]; !ok {
-		return store.ErrDispositionCodeNotFound
+		return dispositionmodel.ErrCodeNotFound
 	}
 	delete(f.codes, id)
 	return nil
 }
 
-func (f *fakeDispositionStore) UpsertCallDisposition(_ context.Context, disposition store.CallDisposition) (*store.CallDisposition, error) {
+func (f *fakeDispositionStore) UpsertCallDisposition(_ context.Context, disposition cdrquery.CallDisposition) (*cdrquery.CallDisposition, error) {
 	if disposition.CallID == "" || disposition.UserID == 0 {
-		return nil, store.ErrDispositionInvalid
+		return nil, dispositionmodel.ErrInvalid
 	}
 	filed := disposition
 	f.filed[f.key(disposition.Node, disposition.CallID)] = filed
 	return &filed, nil
 }
 
-func (f *fakeDispositionStore) GetCallDisposition(_ context.Context, _, node, callID string) (*store.CallDisposition, error) {
+func (f *fakeDispositionStore) GetCallDisposition(_ context.Context, _, node, callID string) (*cdrquery.CallDisposition, error) {
 	disposition, ok := f.filed[f.key(node, callID)]
 	if !ok {
-		return nil, store.ErrDispositionNotFound
+		return nil, dispositionmodel.ErrNotFound
 	}
 	return &disposition, nil
 }
@@ -119,7 +121,7 @@ func newWrapUpHarness(t *testing.T, queue acd.QueueDefinition) *wrapUpHarness {
 		t.Fatal(err)
 	}
 	for _, code := range []string{"sold", "callback"} {
-		if _, err := h.store.CreateDispositionCode(context.Background(), store.DispositionCode{
+		if _, err := h.store.CreateDispositionCode(context.Background(), dispositionmodel.DispositionCode{
 			Domain: testDomain, QueueName: queue.Name, Code: code, Label: code + "-label",
 			RequireNote: code == "callback", Enabled: true,
 		}); err != nil {
@@ -255,7 +257,7 @@ func TestOwnWrapUpWithoutRecentCall(t *testing.T) {
 
 func TestOwnDispositionCodesListEnabledQueueCodes(t *testing.T) {
 	h := newWrapUpHarness(t, wrapUpQueue(false))
-	if _, err := h.store.CreateDispositionCode(context.Background(), store.DispositionCode{
+	if _, err := h.store.CreateDispositionCode(context.Background(), dispositionmodel.DispositionCode{
 		Domain: testDomain, Code: "other", Label: "other", Enabled: false,
 	}); err != nil {
 		t.Fatal(err)
@@ -270,7 +272,7 @@ func TestOwnDispositionCodesListEnabledQueueCodes(t *testing.T) {
 
 	// Without queue_name the queue of the latest call decides, so a code that
 	// only belongs to another queue is not offered.
-	if _, err := h.store.CreateDispositionCode(context.Background(), store.DispositionCode{
+	if _, err := h.store.CreateDispositionCode(context.Background(), dispositionmodel.DispositionCode{
 		Domain: testDomain, QueueName: "support", Code: "ticket", Label: "ticket", Enabled: true,
 	}); err != nil {
 		t.Fatal(err)

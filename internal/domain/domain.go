@@ -18,6 +18,9 @@ const (
 // ErrInvalid is returned when a tenant domain is empty, too long or malformed.
 var ErrInvalid = errors.New("invalid domain")
 
+// ErrNotFound is returned when a referenced tenant domain does not exist.
+var ErrNotFound = errors.New("domain not found")
+
 // Pattern matches one canonical lower-case tenant domain.
 var Pattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$`)
 

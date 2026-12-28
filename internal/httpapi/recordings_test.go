@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/recording"
 )
 
 type recordingTicketResponse struct {
@@ -24,14 +24,14 @@ type recordingTicketResponse struct {
 }
 
 type fakeRecordingStore struct {
-	records map[string]*store.Recording
+	records map[string]*recording.Recording
 	missing []string
 }
 
-func (f *fakeRecordingStore) GetRecording(_ context.Context, domain, id string) (*store.Recording, error) {
+func (f *fakeRecordingStore) GetRecording(_ context.Context, domain, id string) (*recording.Recording, error) {
 	rec, ok := f.records[domain+"/"+id]
 	if !ok {
-		return nil, store.ErrRecordingNotFound
+		return nil, recording.ErrRecordingNotFound
 	}
 	copy := *rec
 	return &copy, nil
@@ -40,18 +40,18 @@ func (f *fakeRecordingStore) GetRecording(_ context.Context, domain, id string) 
 func (f *fakeRecordingStore) MarkRecordingMissing(_ context.Context, domain, id string) error {
 	f.missing = append(f.missing, domain+"/"+id)
 	if rec := f.records[domain+"/"+id]; rec != nil {
-		rec.Status = store.RecordingStatusMissing
+		rec.Status = recording.StatusMissing
 	}
 	return nil
 }
 
-func newRecordingsTestServer(t *testing.T, root string, records []*store.Recording) (*Server, *fakeRecordingStore) {
+func newRecordingsTestServer(t *testing.T, root string, records []*recording.Recording) (*Server, *fakeRecordingStore) {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Recording.Root = root
 	cfg.Recording.Enabled = true
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	fake := &fakeRecordingStore{records: make(map[string]*store.Recording)}
+	fake := &fakeRecordingStore{records: make(map[string]*recording.Recording)}
 	for _, rec := range records {
 		fake.records[rec.Domain+"/"+rec.RecordingID] = rec
 	}
@@ -79,12 +79,12 @@ func TestRecordingMetadataAndTicketPlayback(t *testing.T) {
 	root := t.TempDir()
 	rel := "example.com/fs1/20261221/call-1/rec-1.wav"
 	writeRecordingFixture(t, root, rel)
-	rec := &store.Recording{
+	rec := &recording.Recording{
 		RecordingID: "rec-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
-		LegID: "leg-1", FilePath: rel, Status: store.RecordingStatusCompleted,
+		LegID: "leg-1", FilePath: rel, Status: recording.StatusCompleted,
 		StartedAt: time.Now().Add(-time.Minute), SizeBytes: 16,
 	}
-	server, fake := newRecordingsTestServer(t, root, []*store.Recording{rec})
+	server, fake := newRecordingsTestServer(t, root, []*recording.Recording{rec})
 
 	// Metadata
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/recordings/rec-1", nil)
@@ -98,7 +98,7 @@ func TestRecordingMetadataAndTicketPlayback(t *testing.T) {
 	if err := decodeAPIData(t, recorder, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if !meta.Available || meta.RecordingID != "rec-1" || meta.Status != store.RecordingStatusCompleted {
+	if !meta.Available || meta.RecordingID != "rec-1" || meta.Status != recording.StatusCompleted {
 		t.Fatalf("unexpected metadata: %+v", meta)
 	}
 
@@ -189,10 +189,10 @@ func TestRecordingMetadataAndTicketPlayback(t *testing.T) {
 
 func TestRecordingTicketErrors(t *testing.T) {
 	root := t.TempDir()
-	server, _ := newRecordingsTestServer(t, root, []*store.Recording{
-		{RecordingID: "in-progress", Domain: "example.com", FilePath: "x.wav", Status: store.RecordingStatusRecording},
-		{RecordingID: "purged", Domain: "example.com", FilePath: "y.wav", Status: store.RecordingStatusPurged},
-		{RecordingID: "missing", Domain: "example.com", FilePath: "gone.wav", Status: store.RecordingStatusCompleted},
+	server, _ := newRecordingsTestServer(t, root, []*recording.Recording{
+		{RecordingID: "in-progress", Domain: "example.com", FilePath: "x.wav", Status: recording.StatusRecording},
+		{RecordingID: "purged", Domain: "example.com", FilePath: "y.wav", Status: recording.StatusPurged},
+		{RecordingID: "missing", Domain: "example.com", FilePath: "gone.wav", Status: recording.StatusCompleted},
 	})
 
 	cases := []struct {
@@ -227,12 +227,12 @@ func TestRecordingTicketErrors(t *testing.T) {
 func TestRecordingStorageErrorsDoNotMarkMissing(t *testing.T) {
 	// Missing root is storage unavailability, not a missing recording file.
 	root := filepath.Join(t.TempDir(), "not-mounted")
-	rec := &store.Recording{
+	rec := &recording.Recording{
 		RecordingID: "rec-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
 		LegID: "leg-1", FilePath: "example.com/fs1/20261221/call-1/rec-1.wav",
-		Status: store.RecordingStatusCompleted,
+		Status: recording.StatusCompleted,
 	}
-	server, fake := newRecordingsTestServer(t, root, []*store.Recording{rec})
+	server, fake := newRecordingsTestServer(t, root, []*recording.Recording{rec})
 	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/recordings/rec-1/ticket", strings.NewReader(`{}`)), "example.com")
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, req)
@@ -268,9 +268,9 @@ func TestRecordingStorageErrorsDoNotMarkMissing(t *testing.T) {
 	if err := os.Symlink(outsideFile, linkPath); err != nil {
 		t.Fatal(err)
 	}
-	server, fake = newRecordingsTestServer(t, root, []*store.Recording{{
+	server, fake = newRecordingsTestServer(t, root, []*recording.Recording{{
 		RecordingID: "rec-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
-		LegID: "leg-1", FilePath: rel, Status: store.RecordingStatusCompleted,
+		LegID: "leg-1", FilePath: rel, Status: recording.StatusCompleted,
 	}})
 	req = authorizeTestRequest(httptest.NewRequest(http.MethodGet, "/api/v1/recordings/rec-1", nil), "example.com")
 	recorder = httptest.NewRecorder()
@@ -287,12 +287,12 @@ func TestRecordingTicketRevalidatesCurrentPermissionAndSession(t *testing.T) {
 	root := t.TempDir()
 	rel := "example.com/fs1/20261221/call-1/rec-1.wav"
 	writeRecordingFixture(t, root, rel)
-	rec := &store.Recording{
+	rec := &recording.Recording{
 		RecordingID: "rec-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
-		LegID: "leg-1", FilePath: rel, Status: store.RecordingStatusCompleted,
+		LegID: "leg-1", FilePath: rel, Status: recording.StatusCompleted,
 		StartedAt: time.Now().Add(-time.Minute), SizeBytes: 16,
 	}
-	server, _ := newRecordingsTestServer(t, root, []*store.Recording{rec})
+	server, _ := newRecordingsTestServer(t, root, []*recording.Recording{rec})
 	authSvc := server.authService.(*fakeAuthService)
 
 	req := authorizeTestRequest(httptest.NewRequest(http.MethodPost, "/api/v1/recordings/rec-1/ticket", strings.NewReader(`{}`)), "example.com")

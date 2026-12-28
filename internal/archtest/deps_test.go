@@ -62,10 +62,11 @@ func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
 	assertNoDeps(t, "internal/registration", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/gatewayreload", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/noderecovery", []string{"internal/store", "internal/app", "internal/httpapi"})
-	assertNoDeps(t, "internal/configsync", []string{"internal/app", "internal/httpapi"})
+	assertNoDeps(t, "internal/configsync", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/reports", []string{"internal/store", "internal/telephony", "internal/esl", "internal/httpapi"})
 	assertNoDeps(t, "internal/agentstate", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/httpapi", []string{
+		"internal/store",
 		"internal/cdr/sqlstore",
 		"internal/cdr/chstore",
 		"internal/cdr/pipeline",

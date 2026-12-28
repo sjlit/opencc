@@ -20,6 +20,9 @@ var (
 	ErrQueueFull        = errors.New("queue is full")
 	ErrQueueTimeout     = errors.New("queue wait timeout")
 	ErrQueueCanceled    = errors.New("queue wait canceled")
+	// ErrQueueMemberInvalid is returned when a queue member references a missing
+	// user or a user from a different domain.
+	ErrQueueMemberInvalid = errors.New("queue member must belong to the queue domain")
 )
 
 // QueueMember is one user in a queue. Penalty is ordered ascending: a lower

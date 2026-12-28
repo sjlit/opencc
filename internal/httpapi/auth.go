@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 type loginBody struct {
@@ -220,7 +220,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 			return
 		}
-		if errors.Is(err, store.ErrRevisionConflict) {
+		if errors.Is(err, configstate.ErrRevisionConflict) {
 			writeError(w, http.StatusConflict, "USER_REVISION_CONFLICT", "user was modified by another request", requestID(r.Context()))
 			return
 		}

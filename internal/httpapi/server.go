@@ -29,7 +29,6 @@ import (
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -105,7 +104,7 @@ type TrunkStore interface {
 }
 
 type ConfigController interface {
-	Current() *store.ConfigSnapshot
+	Current() *configstate.ConfigSnapshot
 	Notify()
 	Status() configstate.ConfigStatus
 }
