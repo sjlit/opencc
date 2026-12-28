@@ -16,6 +16,7 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configstate"
 	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
+	"github.com/sjlit/opencc/internal/dispositionservice"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -128,9 +129,13 @@ func newWrapUpHarness(t *testing.T, queue acd.QueueDefinition) *wrapUpHarness {
 			t.Fatal(err)
 		}
 	}
+	queueService := newQueueTestService(h.queues, nil, nil)
+	dispositionService := dispositionservice.New(dispositionservice.Options{
+		Store: h.store, Queues: queueService, Agents: h.calls.Devices(), WrapUp: h.device,
+	})
 	h.server = New(Deps{
 		Config: config.Default(), Logger: logger, Calls: h.calls,
-		DeviceControl: h.device, Queues: newQueueTestService(h.queues, nil, nil), Dispositions: h.store,
+		DeviceControl: h.device, Queues: queueService, Dispositions: dispositionService,
 	})
 	return h
 }

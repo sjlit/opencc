@@ -1,20 +1,16 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
-	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
-	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/configstate"
+	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/queue"
-	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -97,23 +93,13 @@ func (s *Server) handleOwnDispositionCodes(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	domain := telephony.NormalizeDomain(principal.Domain)
+	domain := tenantdomain.Normalize(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return
 	}
 	queueName := strings.TrimSpace(r.URL.Query().Get("queue_name"))
-	if queueName == "" && s.calls != nil {
-		if view, found := s.calls.Devices().AgentInfo(domain, principal.UserID); found {
-			queueName = view.WrapUpQueueName
-			if queueName == "" {
-				queueName = view.LastQueueName
-			}
-		}
-	}
-	codes, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{
-		Domain: domain, QueueName: queueName, EnabledOnly: true,
-	})
+	codes, err := s.dispositions.OwnDispositionCodes(r.Context(), domain, principal.UserID, queueName)
 	if err != nil {
 		s.writeDispositionError(w, r, err)
 		return
@@ -210,18 +196,12 @@ func (s *Server) handleDispositionCodeDelete(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) writeDispositionCode(w http.ResponseWriter, r *http.Request, domain string, id uint64) {
-	code, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{Domain: domain})
+	code, err := s.dispositions.GetDispositionCode(r.Context(), domain, id)
 	if err != nil {
 		s.writeDispositionError(w, r, err)
 		return
 	}
-	for _, item := range code {
-		if item.ID == id {
-			writeJSON(w, http.StatusOK, dispositionCodeResponseFrom(item))
-			return
-		}
-	}
-	s.writeDispositionError(w, r, dispositionmodel.ErrCodeNotFound)
+	writeJSON(w, http.StatusOK, dispositionCodeResponseFrom(*code))
 }
 
 // handleOwnAgentWrapUp files a disposition for the agent's latest call and by
@@ -239,39 +219,18 @@ func (s *Server) handleOwnAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	view, callID, node, queue, ok := s.ownWrapUpTarget(w, r, principal)
-	if !ok {
-		return
-	}
-	body.Code = strings.TrimSpace(body.Code)
-	body.Note = strings.TrimSpace(body.Note)
-	if len(body.Note) > 2000 {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "note must be at most 2000 bytes", requestID(r.Context()))
-		return
-	}
-	label := ""
-	if body.Code != "" || body.Note != "" {
-		var ok bool
-		if label, ok = s.validateDisposition(w, r, view.Domain, queue, body.Code, body.Note); !ok {
-			return
-		}
-		if _, err := s.dispositions.UpsertCallDisposition(r.Context(), cdrquery.CallDisposition{
-			Domain: view.Domain, Node: node, CallID: callID, UserID: principal.UserID,
-			QueueName: queue, Code: body.Code, Label: label, Note: body.Note,
-		}); err != nil {
-			s.writeDispositionError(w, r, err)
-			return
-		}
-	} else if s.queueRequiresDisposition(r.Context(), view.Domain, queue) {
-		writeError(w, http.StatusBadRequest, "DISPOSITION_REQUIRED", "this queue requires a disposition code", requestID(r.Context()))
+	domain := tenantdomain.Normalize(principal.Domain)
+	if domain == "" {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return
 	}
 	finish := body.Finish == nil || *body.Finish
-	if finish {
-		s.finishOwnWrapUp(w, r, principal, view.Domain)
+	result, agent, err := s.dispositions.SubmitWrapUp(r.Context(), domain, principal.UserID, body.Code, body.Note, finish)
+	if err != nil {
+		s.writeWrapUpError(w, r, err)
 		return
 	}
-	s.writeOwnAgentView(w, principal, view.Domain, "wrap_up_recorded")
+	s.writeWrapUpResult(w, result, agent)
 }
 
 // handleOwnAgentWrapUpDone ends the wrap-up without recording anything new.
@@ -283,118 +242,46 @@ func (s *Server) handleOwnAgentWrapUpDone(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	view, callID, node, queue, ok := s.ownWrapUpTarget(w, r, principal)
-	if !ok {
-		return
-	}
-	if view.WrapUpCallID != "" && s.queueRequiresDisposition(r.Context(), view.Domain, queue) {
-		_, err := s.dispositions.GetCallDisposition(r.Context(), view.Domain, node, callID)
-		if errors.Is(err, dispositionmodel.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "DISPOSITION_REQUIRED", "this queue requires a disposition code", requestID(r.Context()))
-			return
-		}
-		if err != nil {
-			s.writeDispositionError(w, r, err)
-			return
-		}
-	}
-	s.finishOwnWrapUp(w, r, principal, view.Domain)
-}
-
-// ownWrapUpTarget resolves the call a wrap-up submission belongs to: the call
-// whose wrap-up is running, else the most recent call so the outcome can still
-// be filed after the wrap-up timer expired.
-func (s *Server) ownWrapUpTarget(
-	w http.ResponseWriter, r *http.Request, principal auth.Principal,
-) (view telephony.AgentView, callID, node, queue string, ok bool) {
-	if s.calls == nil || s.deviceControl == nil {
-		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
-		return telephony.AgentView{}, "", "", "", false
-	}
-	domain := telephony.NormalizeDomain(principal.Domain)
+	domain := tenantdomain.Normalize(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
-		return telephony.AgentView{}, "", "", "", false
-	}
-	current, found := s.calls.Devices().AgentInfo(domain, principal.UserID)
-	if !found {
-		writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "agent state not found", requestID(r.Context()))
-		return telephony.AgentView{}, "", "", "", false
-	}
-	if current.WrapUpCallID != "" {
-		return current, current.WrapUpCallID, current.LastCallNode, current.WrapUpQueueName, true
-	}
-	if current.LastCallID == "" {
-		writeError(w, http.StatusConflict, "WRAPUP_NOT_ACTIVE", "no recent call to file a disposition for", requestID(r.Context()))
-		return telephony.AgentView{}, "", "", "", false
-	}
-	return current, current.LastCallID, current.LastCallNode, current.LastQueueName, true
-}
-
-// finishOwnWrapUp ends the wrap-up. It is idempotent: by the time a late
-// disposition is filed the wrap-up timer may already have expired, and that is
-// not an error for the agent.
-func (s *Server) finishOwnWrapUp(
-	w http.ResponseWriter, r *http.Request, principal auth.Principal, domain string,
-) {
-	if _, err := s.deviceControl.AgentFinishWrapUp(r.Context(), domain, principal.UserID); err != nil && !errors.Is(err, telephony.ErrAgentNotInWrapUp) {
-		s.writeDeviceControlError(w, r, err)
 		return
 	}
-	s.writeOwnAgentView(w, principal, domain, "wrap_up_finished")
-}
-
-func (s *Server) writeOwnAgentView(w http.ResponseWriter, principal auth.Principal, domain, result string) {
-	if s.calls == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"result": result})
-		return
-	}
-	view, _ := s.calls.Devices().AgentInfo(domain, principal.UserID)
-	writeJSON(w, http.StatusOK, map[string]any{"result": result, "agent": view})
-}
-
-// validateDisposition checks a submitted code and note against the codes the
-// queue offers. An empty code is allowed unless the queue requires one.
-func (s *Server) validateDisposition(
-	w http.ResponseWriter, r *http.Request, domain, queue, code, note string,
-) (label string, ok bool) {
-	if code == "" {
-		if s.queueRequiresDisposition(r.Context(), domain, queue) {
-			writeError(w, http.StatusBadRequest, "DISPOSITION_REQUIRED", "this queue requires a disposition code", requestID(r.Context()))
-			return "", false
-		}
-		return "", true
-	}
-	codes, err := s.dispositions.ListDispositionCodes(r.Context(), dispositionmodel.DispositionCodeFilter{
-		Domain: domain, QueueName: queue, EnabledOnly: true,
-	})
+	result, agent, err := s.dispositions.SubmitWrapUpDone(r.Context(), domain, principal.UserID)
 	if err != nil {
+		s.writeWrapUpError(w, r, err)
+		return
+	}
+	s.writeWrapUpResult(w, result, agent)
+}
+
+func (s *Server) writeWrapUpResult(w http.ResponseWriter, result string, agent any) {
+	payload := map[string]any{"result": result}
+	if agent != nil {
+		payload["agent"] = agent
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) writeWrapUpError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, dispositionmodel.ErrAgentControlUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrAgentNotFound):
+		writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrWrapUpNotActive):
+		writeError(w, http.StatusConflict, "WRAPUP_NOT_ACTIVE", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrDispositionRequired):
+		writeError(w, http.StatusBadRequest, "DISPOSITION_REQUIRED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrDispositionNoteRequired):
+		writeError(w, http.StatusBadRequest, "DISPOSITION_NOTE_REQUIRED", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrDispositionCodeInvalid):
+		writeError(w, http.StatusBadRequest, "DISPOSITION_CODE_INVALID", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrNoteTooLong):
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+	default:
 		s.writeDispositionError(w, r, err)
-		return "", false
 	}
-	for _, item := range codes {
-		if item.Code != code {
-			continue
-		}
-		if item.RequireNote && note == "" {
-			writeError(w, http.StatusBadRequest, "DISPOSITION_NOTE_REQUIRED", "disposition code requires a note", requestID(r.Context()))
-			return "", false
-		}
-		return item.Label, true
-	}
-	writeError(w, http.StatusBadRequest, "DISPOSITION_CODE_INVALID", "disposition code is not available for this queue", requestID(r.Context()))
-	return "", false
-}
-
-func (s *Server) queueRequiresDisposition(ctx context.Context, domain, queue string) bool {
-	if s.queues == nil || queue == "" {
-		return false
-	}
-	def, err := s.queues.LoadQueue(ctx, domain, queue)
-	if err != nil {
-		return false
-	}
-	return def.DispositionRequired
 }
 
 func (s *Server) dispositionsReady(w http.ResponseWriter, r *http.Request) bool {

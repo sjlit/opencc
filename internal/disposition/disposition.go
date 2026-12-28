@@ -12,6 +12,14 @@ var (
 	ErrCodeInvalid  = errors.New("disposition code is invalid")
 	ErrNotFound     = errors.New("call disposition not found")
 	ErrInvalid      = errors.New("call disposition is invalid")
+
+	ErrAgentNotFound           = errors.New("agent state not found")
+	ErrAgentControlUnavailable = errors.New("device control is not configured")
+	ErrWrapUpNotActive         = errors.New("no recent call to file a disposition for")
+	ErrDispositionRequired     = errors.New("this queue requires a disposition code")
+	ErrDispositionNoteRequired = errors.New("disposition code requires a note")
+	ErrDispositionCodeInvalid  = errors.New("disposition code is not available for this queue")
+	ErrNoteTooLong             = errors.New("note must be at most 2000 bytes")
 )
 
 // DispositionCode is the API view of one selectable call outcome.

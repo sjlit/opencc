@@ -150,15 +150,18 @@ type DepartmentStore interface {
 	DeleteDepartment(ctx context.Context, id uint64) error
 }
 
-// DispositionStore manages wrap-up outcome codes and the dispositions agents
-// file for their calls.
-type DispositionStore interface {
+// DispositionService is the disposition-code and agent wrap-up surface used by
+// HTTP handlers. The production implementation lives in
+// internal/dispositionservice.
+type DispositionService interface {
 	ListDispositionCodes(ctx context.Context, filter dispositionmodel.DispositionCodeFilter) ([]dispositionmodel.DispositionCode, error)
+	GetDispositionCode(ctx context.Context, domain string, id uint64) (*dispositionmodel.DispositionCode, error)
 	CreateDispositionCode(ctx context.Context, code dispositionmodel.DispositionCode) (*dispositionmodel.DispositionCode, error)
 	UpdateDispositionCode(ctx context.Context, code dispositionmodel.DispositionCode) error
 	DeleteDispositionCode(ctx context.Context, domain string, id uint64) error
-	UpsertCallDisposition(ctx context.Context, disposition cdrquery.CallDisposition) (*cdrquery.CallDisposition, error)
-	GetCallDisposition(ctx context.Context, domain, node, callID string) (*cdrquery.CallDisposition, error)
+	OwnDispositionCodes(ctx context.Context, domain string, userID uint64, queueName string) ([]dispositionmodel.DispositionCode, error)
+	SubmitWrapUp(ctx context.Context, domain string, userID uint64, code, note string, finish bool) (string, *telephony.AgentView, error)
+	SubmitWrapUpDone(ctx context.Context, domain string, userID uint64) (string, *telephony.AgentView, error)
 }
 
 // AuditStore persists and queries API audit records.
@@ -241,7 +244,7 @@ type Deps struct {
 	Users             UserStore
 	Roles             RoleStore
 	Departments       DepartmentStore
-	Dispositions      DispositionStore
+	Dispositions      DispositionService
 	Calendars         CalendarStore
 	CallerLists       CallerListStore
 	Audit             AuditStore
@@ -285,7 +288,7 @@ type Server struct {
 	users              UserStore
 	roles              RoleStore
 	departments        DepartmentStore
-	dispositions       DispositionStore
+	dispositions       DispositionService
 	calendars          CalendarStore
 	callerLists        CallerListStore
 	audit              AuditStore

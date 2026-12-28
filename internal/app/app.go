@@ -23,6 +23,7 @@ import (
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configsync"
+	"github.com/sjlit/opencc/internal/dispositionservice"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
@@ -533,6 +534,12 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			return user.Domain, user.Enabled, true, nil
 		},
 	})
+	dispositionService := dispositionservice.New(dispositionservice.Options{
+		Store:  st.Dispositions(),
+		Queues: queueService,
+		Agents: calls.Devices(),
+		WrapUp: control,
+	})
 	eventDomains := pushDomains(cfg)
 	reportRepo := st.Reports()
 	reportHistory := agentstate.NewStateRecorder(reportRepo, logger)
@@ -642,7 +649,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Users:             st.Users(),
 		Roles:             st.Roles(),
 		Departments:       st.Departments(),
-		Dispositions:      st.Dispositions(),
+		Dispositions:      dispositionService,
 		Calendars:         st.Calendars(),
 		CallerLists:       st.CallerLists(),
 		Audit:             st.AuditLogs(),
