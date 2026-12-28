@@ -9,7 +9,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 var (
@@ -45,7 +45,7 @@ func NewTokens(secret, issuer, audience string, accessTTL time.Duration) *Tokens
 	}
 }
 
-func (t *Tokens) Issue(user store.User, sessionID string) (string, time.Time, error) {
+func (t *Tokens) Issue(user identity.User, sessionID string) (string, time.Time, error) {
 	now := time.Now()
 	expiresAt := now.Add(t.accessTTL)
 	claims := Claims{

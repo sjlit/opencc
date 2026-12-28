@@ -12,50 +12,6 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var (
-	ErrSessionNotFound = errors.New("session not found")
-	ErrSessionExpired  = errors.New("session expired")
-	ErrSessionRevoked  = errors.New("session revoked")
-	ErrSessionReuse    = errors.New("refresh token reuse detected")
-)
-
-// SessionOwnerError wraps a session failure that also revoked every session
-// for one user. Callers can errors.Is against the wrapped error and target
-// cache invalidation at UserID without clearing unrelated users' state.
-type SessionOwnerError struct {
-	Err    error
-	UserID uint64
-}
-
-func (e *SessionOwnerError) Error() string {
-	if e == nil || e.Err == nil {
-		return "session owner error"
-	}
-	return e.Err.Error()
-}
-
-func (e *SessionOwnerError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
-
-// AuthSession is one login session. Refresh tokens are stored as SHA-256
-// hashes only; the raw token is returned to the client once.
-type AuthSession struct {
-	ID                string
-	UserID            uint64
-	TokenHash         string
-	PreviousTokenHash string
-	UserAgent         string
-	RemoteAddr        string
-	ExpiresAt         time.Time
-	RevokedAt         *time.Time
-	LastUsedAt        *time.Time
-	CreatedAt         time.Time
-}
-
 type SessionRepository struct {
 	db *gorm.DB
 }

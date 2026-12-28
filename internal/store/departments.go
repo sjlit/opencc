@@ -14,6 +14,15 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
+var (
+	ErrDepartmentNotFound      = errors.New("department not found")
+	ErrDepartmentNameExists    = errors.New("department name already exists under parent")
+	ErrDepartmentInUse         = errors.New("department has users")
+	ErrDepartmentHasChildren   = errors.New("department has children")
+	ErrDepartmentCycle         = errors.New("department move would create a cycle")
+	ErrDepartmentParentInvalid = errors.New("invalid department parent")
+)
+
 type Department struct {
 	ID        uint64
 	Domain    string

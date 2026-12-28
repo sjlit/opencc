@@ -16,19 +16,6 @@ import (
 
 var ErrRoleRequiresPageView = errors.New("role must grant at least one page view permission")
 
-type Role struct {
-	ID          uint64
-	Domain      string
-	Code        string
-	Name        string
-	Description string
-	Revision    uint64
-	Permissions []string
-	UserCount   int64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
 type RoleListFilter struct {
 	Domain string
 	Query  string

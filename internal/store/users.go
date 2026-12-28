@@ -14,48 +14,7 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var (
-	ErrUserNotFound = errors.New("user not found")
-	ErrUserExists   = errors.New("user already exists")
-	// ErrUserPrimaryDeviceTaken is returned when a non-empty primary device is
-	// already bound to another account in the same domain.
-	ErrUserPrimaryDeviceTaken  = errors.New("primary device already bound to another user")
-	ErrRoleNotFound            = errors.New("role not found")
-	ErrRoleCodeExists          = errors.New("role code already exists")
-	ErrRoleInUse               = errors.New("role is in use")
-	ErrLastRoleManager         = errors.New("at least one enabled user with organize.role.edit is required")
-	ErrDepartmentNotFound      = errors.New("department not found")
-	ErrDepartmentNameExists    = errors.New("department name already exists under parent")
-	ErrDepartmentInUse         = errors.New("department has users")
-	ErrDepartmentHasChildren   = errors.New("department has children")
-	ErrDepartmentCycle         = errors.New("department move would create a cycle")
-	ErrDepartmentParentInvalid = errors.New("invalid department parent")
-)
-
 const roleManagerPermission = authz.PermOrganizeRoleEdit
-
-// User is an API login account. PrimaryDeviceNumber and ACDEnabled decide
-// whether the user can act as an ACD agent on a device.
-type User struct {
-	ID                  uint64
-	Domain              string
-	Username            string
-	DisplayName         string
-	PasswordHash        string
-	RoleID              uint64
-	RoleCode            string
-	RoleName            string
-	Permissions         []string
-	DepartmentID        *uint64
-	DepartmentName      string
-	PrimaryDeviceNumber string
-	ACDEnabled          bool
-	Enabled             bool
-	Revision            uint64
-	LastLoginAt         *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-}
 
 type UserRepository struct {
 	db *gorm.DB

@@ -16,6 +16,7 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/push"
@@ -191,8 +192,8 @@ type ReportService interface {
 // AuthService is the authentication surface used by HTTP handlers.
 type AuthService interface {
 	Middleware(http.Handler) http.Handler
-	Login(ctx context.Context, username, password string, meta auth.SessionMeta) (*store.User, auth.TokenPair, error)
-	Refresh(ctx context.Context, refreshToken string) (*store.User, auth.TokenPair, error)
+	Login(ctx context.Context, username, password string, meta auth.SessionMeta) (*identity.User, auth.TokenPair, error)
+	Refresh(ctx context.Context, refreshToken string) (*identity.User, auth.TokenPair, error)
 	Authenticate(ctx context.Context, rawToken string) (auth.Principal, error)
 	PrincipalBySession(ctx context.Context, sessionID string) (auth.Principal, error)
 	Logout(ctx context.Context, sessionID string) error

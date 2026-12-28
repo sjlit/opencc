@@ -8,14 +8,14 @@ import (
 
 	"github.com/sjlit/opencc/internal/authz"
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 var ErrBootstrapRequired = errors.New("no users exist and auth.bootstrap is not configured")
 
 // BootstrapRoleRepository ensures the explicitly configured initial role.
 type BootstrapRoleRepository interface {
-	EnsureBootstrapRole(ctx context.Context, domain, code, name string, permissions []string) (*store.Role, error)
+	EnsureBootstrapRole(ctx context.Context, domain, code, name string, permissions []string) (*identity.Role, error)
 }
 
 // Bootstrap creates the first administrator and its role when the users table
@@ -46,7 +46,7 @@ func Bootstrap(ctx context.Context, users UserRepository, roles BootstrapRoleRep
 	if err != nil {
 		return fmt.Errorf("bootstrap password: %w", err)
 	}
-	if err := users.CreateUser(ctx, store.User{
+	if err := users.CreateUser(ctx, identity.User{
 		Domain:              cfg.Domain,
 		Username:            cfg.Username,
 		DisplayName:         cfg.DisplayName,
@@ -56,7 +56,7 @@ func Bootstrap(ctx context.Context, users UserRepository, roles BootstrapRoleRep
 		Enabled:             true,
 	}); err != nil {
 		// Another instance may have won the empty-table bootstrap race.
-		if errors.Is(err, store.ErrUserExists) {
+		if errors.Is(err, identity.ErrUserExists) {
 			return nil
 		}
 		return fmt.Errorf("create bootstrap admin: %w", err)

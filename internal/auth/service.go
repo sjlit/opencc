@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 var (
@@ -24,10 +24,10 @@ var (
 )
 
 type UserRepository interface {
-	GetUserByID(ctx context.Context, id uint64) (*store.User, error)
-	GetUserByUsername(ctx context.Context, username string) (*store.User, error)
-	CreateUser(ctx context.Context, user store.User) error
-	UpdateUser(ctx context.Context, user store.User) error
+	GetUserByID(ctx context.Context, id uint64) (*identity.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*identity.User, error)
+	CreateUser(ctx context.Context, user identity.User) error
+	UpdateUser(ctx context.Context, user identity.User) error
 	CountUsers(ctx context.Context) (int64, error)
 	UpdateLastLogin(ctx context.Context, id uint64) error
 }
@@ -38,9 +38,9 @@ type PermissionsRepository interface {
 }
 
 type SessionRepository interface {
-	CreateSession(ctx context.Context, session store.AuthSession) error
-	ValidateSession(ctx context.Context, id string) (*store.AuthSession, *store.User, error)
-	ConsumeRefreshToken(ctx context.Context, tokenHash, newTokenHash string) (*store.AuthSession, *store.User, error)
+	CreateSession(ctx context.Context, session identity.AuthSession) error
+	ValidateSession(ctx context.Context, id string) (*identity.AuthSession, *identity.User, error)
+	ConsumeRefreshToken(ctx context.Context, tokenHash, newTokenHash string) (*identity.AuthSession, *identity.User, error)
 	RevokeSession(ctx context.Context, id string) error
 	RevokeRefreshToken(ctx context.Context, tokenHash string) error
 	SessionIDByRefreshToken(ctx context.Context, tokenHash string) (string, error)
@@ -83,10 +83,10 @@ func NewService(tokens *Tokens, users UserRepository, roles PermissionsRepositor
 	}
 }
 
-func (s *Service) Login(ctx context.Context, username, password string, meta SessionMeta) (*store.User, TokenPair, error) {
+func (s *Service) Login(ctx context.Context, username, password string, meta SessionMeta) (*identity.User, TokenPair, error) {
 	user, err := s.users.GetUserByUsername(ctx, username)
 	if err != nil {
-		if errors.Is(err, store.ErrUserNotFound) {
+		if errors.Is(err, identity.ErrUserNotFound) {
 			CompareDummyPassword(password)
 			return nil, TokenPair{}, ErrInvalidCredentials
 		}
@@ -102,7 +102,7 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Ses
 	}
 	sessionID := uuid.NewString()
 	expiresAt := time.Now().Add(s.refreshTTL)
-	if err := s.sessions.CreateSession(ctx, store.AuthSession{
+	if err := s.sessions.CreateSession(ctx, identity.AuthSession{
 		ID:         sessionID,
 		UserID:     user.ID,
 		TokenHash:  refreshHash,
@@ -132,7 +132,7 @@ func (s *Service) Login(ctx context.Context, username, password string, meta Ses
 	}, nil
 }
 
-func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User, TokenPair, error) {
+func (s *Service) Refresh(ctx context.Context, refreshToken string) (*identity.User, TokenPair, error) {
 	if refreshToken == "" {
 		return nil, TokenPair{}, ErrInvalidRefreshToken
 	}
@@ -146,24 +146,24 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User
 		// owning user inside ConsumeRefreshToken. Invalidate only that user so
 		// unrelated tenants' cached principals stay warm. The fallback keeps
 		// safety for repository implementations that do not return the owner.
-		var ownerErr *store.SessionOwnerError
+		var ownerErr *identity.SessionOwnerError
 		if errors.As(err, &ownerErr) && ownerErr.UserID != 0 {
 			s.cache.invalidateUser(ownerErr.UserID, "")
-		} else if errors.Is(err, store.ErrSessionRevoked) || errors.Is(err, store.ErrSessionReuse) {
+		} else if errors.Is(err, identity.ErrSessionRevoked) || errors.Is(err, identity.ErrSessionReuse) {
 			s.cache.invalidateAll()
 		}
-		if errors.Is(err, store.ErrSessionNotFound) ||
-			errors.Is(err, store.ErrSessionExpired) ||
-			errors.Is(err, store.ErrSessionRevoked) ||
-			errors.Is(err, store.ErrSessionReuse) ||
-			errors.Is(err, store.ErrUserNotFound) {
+		if errors.Is(err, identity.ErrSessionNotFound) ||
+			errors.Is(err, identity.ErrSessionExpired) ||
+			errors.Is(err, identity.ErrSessionRevoked) ||
+			errors.Is(err, identity.ErrSessionReuse) ||
+			errors.Is(err, identity.ErrUserNotFound) {
 			return nil, TokenPair{}, ErrInvalidRefreshToken
 		}
 		return nil, TokenPair{}, err
 	}
 	// Rotation keeps the session id, but the user's role or profile may have
 	// changed since the principal was cached. Force the next request to
-	// reload it from the authoritative store.
+	// reload it from the authoritative identity.
 	s.cache.invalidateSession(session.ID)
 	accessToken, _, err := s.tokens.Issue(*user, session.ID)
 	if err != nil {
@@ -235,7 +235,7 @@ func (s *Service) principalForSession(ctx context.Context, sessionID string) (Pr
 	generation := s.cache.loadGeneration()
 	session, user, err := s.sessions.ValidateSession(ctx, sessionID)
 	if err != nil {
-		if errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrUserNotFound) {
+		if errors.Is(err, identity.ErrSessionNotFound) || errors.Is(err, identity.ErrUserNotFound) {
 			return Principal{}, ErrTokenInvalid
 		}
 		return Principal{}, err
@@ -272,7 +272,7 @@ func (s *Service) principalForSession(ctx context.Context, sessionID string) (Pr
 	return principal, nil
 }
 
-func (s *Service) withPermissions(ctx context.Context, user *store.User) error {
+func (s *Service) withPermissions(ctx context.Context, user *identity.User) error {
 	user.Permissions = []string{}
 	if s.roles == nil {
 		return nil
@@ -377,7 +377,7 @@ func (s *Service) ValidateSessionID(ctx context.Context, sessionID string) bool 
 	// Transient database failures must not disconnect healthy clients; the
 	// next validation tick retries. Only authoritative revocation/disable
 	// errors close the connection.
-	if errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrUserNotFound) {
+	if errors.Is(err, identity.ErrSessionNotFound) || errors.Is(err, identity.ErrUserNotFound) {
 		return false
 	}
 	return true
