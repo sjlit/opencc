@@ -19,6 +19,28 @@ var (
 	ErrSessionReuse    = errors.New("refresh token reuse detected")
 )
 
+// SessionOwnerError wraps a session failure that also revoked every session
+// for one user. Callers can errors.Is against the wrapped error and target
+// cache invalidation at UserID without clearing unrelated users' state.
+type SessionOwnerError struct {
+	Err    error
+	UserID uint64
+}
+
+func (e *SessionOwnerError) Error() string {
+	if e == nil || e.Err == nil {
+		return "session owner error"
+	}
+	return e.Err.Error()
+}
+
+func (e *SessionOwnerError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // AuthSession is one login session. Refresh tokens are stored as SHA-256
 // hashes only; the raw token is returned to the client once.
 type AuthSession struct {
@@ -107,7 +129,7 @@ func (r *SessionRepository) ConsumeRefreshToken(ctx context.Context, tokenHash, 
 			if err := revokeUserSessions(ctx, tx, row.UserID, ""); err != nil {
 				return fmt.Errorf("revoke reused session: %w", err)
 			}
-			resultErr = ErrSessionRevoked
+			resultErr = &SessionOwnerError{Err: ErrSessionRevoked, UserID: row.UserID}
 			return nil
 		}
 		if !row.ExpiresAt.After(now) {
@@ -117,7 +139,7 @@ func (r *SessionRepository) ConsumeRefreshToken(ctx context.Context, tokenHash, 
 			if err := revokeUserSessions(ctx, tx, row.UserID, ""); err != nil {
 				return fmt.Errorf("revoke reused sessions: %w", err)
 			}
-			resultErr = ErrSessionReuse
+			resultErr = &SessionOwnerError{Err: ErrSessionReuse, UserID: row.UserID}
 			return nil
 		}
 		if err := tx.Model(&model.AuthSession{}).

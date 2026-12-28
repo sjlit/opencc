@@ -177,7 +177,7 @@ func (f *fakeSessions) ConsumeRefreshToken(_ context.Context, tokenHash, newToke
 		return nil, nil, store.ErrSessionNotFound
 	}
 	if matched.RevokedAt != nil {
-		return nil, nil, store.ErrSessionRevoked
+		return nil, nil, &store.SessionOwnerError{Err: store.ErrSessionRevoked, UserID: matched.UserID}
 	}
 	if !matched.ExpiresAt.After(time.Now()) {
 		return nil, nil, store.ErrSessionExpired
@@ -189,7 +189,7 @@ func (f *fakeSessions) ConsumeRefreshToken(_ context.Context, tokenHash, newToke
 				session.RevokedAt = &now
 			}
 		}
-		return nil, nil, store.ErrSessionReuse
+		return nil, nil, &store.SessionOwnerError{Err: store.ErrSessionReuse, UserID: matched.UserID}
 	}
 	matched.PreviousTokenHash = matched.TokenHash
 	matched.TokenHash = newTokenHash
@@ -264,7 +264,7 @@ func (f *fakeRoles) EnsureBootstrapRole(_ context.Context, domain, code, name st
 	return &role, nil
 }
 
-func testService(t *testing.T) (*Service, *fakeUsers, *fakeSessions, *store.User) {
+func testService(t testing.TB) (*Service, *fakeUsers, *fakeSessions, *store.User) {
 	t.Helper()
 	users := newFakeUsers()
 	roles := newFakeRoles()

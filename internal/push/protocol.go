@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjlit/opencc/internal/events"
 )
@@ -271,6 +272,130 @@ func marshalFrame(value any) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// appendJSONString writes a JSON string without the reflection and temporary
+// allocations of encoding/json. Invalid UTF-8 is replaced like encoding/json.
+func appendJSONString(dst []byte, value string) []byte {
+	dst = append(dst, '"')
+	for i := 0; i < len(value); {
+		c := value[i]
+		if c < utf8.RuneSelf {
+			switch c {
+			case '"', '\\':
+				dst = append(dst, '\\', c)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				if c < 0x20 {
+					const hex = "0123456789abcdef"
+					dst = append(dst, '\\', 'u', '0', '0', hex[c>>4], hex[c&0x0f])
+				} else {
+					dst = append(dst, c)
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(value[i:])
+		if r == utf8.RuneError && size == 1 {
+			dst = append(dst, `\ufffd`...)
+			i++
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			const hex = "0123456789abcdef"
+			dst = append(dst, '\\', 'u', '2', '0', '2', hex[r&0x0f])
+			i += size
+			continue
+		}
+		dst = append(dst, value[i:i+size]...)
+		i += size
+	}
+	return append(dst, '"')
+}
+
+// appendDeltaFrame encodes a delta frame directly. frame.Data.Upsert must
+// contain valid JSON; ApplyState validates items once at ingress so this inner
+// encoder can append them verbatim. Unlike encoding/json it does not escape
+// HTML-sensitive characters (<, >, &); the output remains valid JSON.
+func appendDeltaFrame(dst []byte, frame deltaFrame) []byte {
+	return appendDeltaFrameAt(dst, frame, frame.Time.Format(time.RFC3339Nano))
+}
+
+func appendDeltaFrameAt(dst []byte, frame deltaFrame, ts string) []byte {
+	size := 80 + len(frame.ID) + len(frame.Type) + len(ts)
+	for _, item := range frame.Data.Upsert {
+		size += len(item) + 1
+	}
+	for _, key := range frame.Data.Remove {
+		size += len(key) + 3
+	}
+	if cap(dst)-len(dst) < size {
+		grown := make([]byte, len(dst), len(dst)+size)
+		copy(grown, dst)
+		dst = grown
+	}
+	dst = append(dst, `{"op":"delta","id":`...)
+	dst = appendJSONString(dst, frame.ID)
+	dst = append(dst, `,"type":`...)
+	dst = appendJSONString(dst, frame.Type)
+	dst = append(dst, `,"ts":`...)
+	dst = appendJSONString(dst, ts)
+	if frame.Revision != 0 {
+		dst = append(dst, `,"revision":`...)
+		dst = appendUint(dst, frame.Revision)
+	}
+	dst = append(dst, `,"data":{`...)
+	first := true
+	if len(frame.Data.Upsert) > 0 {
+		dst = append(dst, `"upsert":[`...)
+		for i, item := range frame.Data.Upsert {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, item...)
+		}
+		dst = append(dst, ']')
+		first = false
+	}
+	if len(frame.Data.Remove) > 0 {
+		if !first {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, `"remove":[`...)
+		for i, key := range frame.Data.Remove {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendJSONString(dst, key)
+		}
+		dst = append(dst, ']')
+	}
+	dst = append(dst, `}}`...)
+	return dst
+}
+
+func appendUint(dst []byte, value uint64) []byte {
+	if value == 0 {
+		return append(dst, '0')
+	}
+	var buf [20]byte
+	pos := len(buf)
+	for value > 0 {
+		pos--
+		buf[pos] = byte('0' + value%10)
+		value /= 10
+	}
+	return append(dst, buf[pos:]...)
 }
 
 func errorFrameFor(err error) errorFrame {

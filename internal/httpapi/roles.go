@@ -225,9 +225,15 @@ func (s *Server) handleRoleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	role.ID = current.ID
 	role.Revision = body.Revision
+	if s.authService != nil {
+		s.authService.InvalidateRole(current.ID)
+	}
 	if err := s.roles.UpdateRole(r.Context(), role); err != nil {
 		s.writeRoleError(w, r, err)
 		return
+	}
+	if s.authService != nil {
+		s.authService.InvalidateRole(current.ID)
 	}
 	s.disconnectPushRole(current.ID, "role_permissions_changed")
 	updated, err := s.roles.GetRole(r.Context(), current.ID)
@@ -251,9 +257,15 @@ func (s *Server) handleRoleDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.authService != nil {
+		s.authService.InvalidateRole(role.ID)
+	}
 	if err := s.roles.DeleteRole(r.Context(), role.ID); err != nil {
 		s.writeRoleError(w, r, err)
 		return
+	}
+	if s.authService != nil {
+		s.authService.InvalidateRole(role.ID)
 	}
 	s.disconnectPushRole(role.ID, "role_deleted")
 	writeJSON(w, http.StatusOK, nil)

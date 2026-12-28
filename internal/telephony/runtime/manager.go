@@ -53,7 +53,7 @@ type Manager struct {
 	maxCallDuration    time.Duration
 	defaultDomain      string
 	sink               CallSink
-	eventSinks         []CallEventSink
+	eventSinks         atomic.Pointer[[]CallEventSink]
 	forceHangup        func(CallInfo)
 	nodeFault          func(node, reason string)
 	stateChanged       atomic.Pointer[func()]
@@ -130,7 +130,8 @@ func NewManager(ctx context.Context, logger *slog.Logger, opts ...ManagerOptions
 		nodeUnowned:        make(map[string]bool),
 	}
 	if cfg.EventSink != nil {
-		m.eventSinks = append(m.eventSinks, cfg.EventSink)
+		sinks := []CallEventSink{cfg.EventSink}
+		m.eventSinks.Store(&sinks)
 	}
 	if cfg.OnStateChanged != nil {
 		m.SetStateChangedHandler(cfg.OnStateChanged)
@@ -203,8 +204,14 @@ func (m *Manager) endOp() {
 	m.mu.Unlock()
 }
 
+type eventHistogramKey struct {
+	name  string
+	node  string
+	event string
+}
+
 func (m *Manager) eventHistogram(name, node, event string) *metrics.Histogram {
-	key := name + "\x00" + node + "\x00" + event
+	key := eventHistogramKey{name: name, node: node, event: event}
 	if cached, ok := m.eventHistograms.Load(key); ok {
 		return cached.(*metrics.Histogram)
 	}
@@ -568,10 +575,11 @@ func (m *Manager) setRecording(key CallKey, legID, recordingID string) error {
 
 func (m *Manager) SetEventSink(sink CallEventSink) {
 	m.mu.Lock()
-	m.eventSinks = nil
+	var sinks []CallEventSink
 	if sink != nil {
-		m.eventSinks = append(m.eventSinks, sink)
+		sinks = []CallEventSink{sink}
 	}
+	m.eventSinks.Store(&sinks)
 	m.mu.Unlock()
 }
 
@@ -580,7 +588,11 @@ func (m *Manager) AddEventSink(sink CallEventSink) {
 		return
 	}
 	m.mu.Lock()
-	m.eventSinks = append(m.eventSinks, sink)
+	current := m.eventSinksRef()
+	sinks := make([]CallEventSink, len(current), len(current)+1)
+	copy(sinks, current)
+	sinks = append(sinks, sink)
+	m.eventSinks.Store(&sinks)
 	m.mu.Unlock()
 }
 
@@ -605,10 +617,13 @@ func (m *Manager) reportNodeFault(node, reason string) {
 	}
 }
 
+// eventSinksRef returns the current immutable sink slice. Mutations publish a
+// new slice so the per-event notification path needs no manager lock or copy.
 func (m *Manager) eventSinksRef() []CallEventSink {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]CallEventSink(nil), m.eventSinks...)
+	if sinks := m.eventSinks.Load(); sinks != nil {
+		return *sinks
+	}
+	return nil
 }
 
 func (m *Manager) notifyCallEvent(key CallKey, event *esl.Event) {

@@ -16,6 +16,7 @@ const (
 	defaultCDRFinalSize     = 1024
 	defaultCDRBatchSize     = 100
 	defaultCDRFlushInterval = time.Second
+	defaultCDRFinalDelay    = 20 * time.Millisecond
 	defaultCDRWriteTimeout  = 5 * time.Second
 	maxCDRBackoff           = 30 * time.Second
 	shutdownFlushTimeout    = 10 * time.Second
@@ -33,6 +34,7 @@ type WriterOptions struct {
 	QueueSize         int
 	BatchSize         int
 	FlushInterval     time.Duration
+	FinalFlushDelay   time.Duration
 	WriteTimeout      time.Duration
 	MaxPendingRecords int
 	MaxFlushRecords   int
@@ -59,6 +61,7 @@ type Writer struct {
 
 	batchSize     int
 	flushInterval time.Duration
+	finalDelay    time.Duration
 	writeTimeout  time.Duration
 	maxPending    int
 	maxFlush      int
@@ -108,6 +111,9 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 	if opts.FlushInterval <= 0 {
 		opts.FlushInterval = defaultCDRFlushInterval
 	}
+	if opts.FinalFlushDelay <= 0 {
+		opts.FinalFlushDelay = defaultCDRFinalDelay
+	}
 	if opts.WriteTimeout <= 0 {
 		opts.WriteTimeout = defaultCDRWriteTimeout
 	}
@@ -126,6 +132,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 		done:          make(chan struct{}),
 		batchSize:     opts.BatchSize,
 		flushInterval: opts.FlushInterval,
+		finalDelay:    opts.FinalFlushDelay,
 		writeTimeout:  opts.WriteTimeout,
 		maxPending:    opts.MaxPendingRecords,
 		maxFlush:      opts.MaxFlushRecords,
@@ -222,20 +229,56 @@ func (w *Writer) run() {
 		return true
 	}
 
+	// Final records are no longer flushed one transaction at a time. A short
+	// coalescing window lets concurrent call completions share a batch while
+	// still providing near-real-time CDR visibility. Large volumes flush as
+	// soon as batchSize is reached.
+	var finalTimer *time.Timer
+	var finalC <-chan time.Time
+	stopFinalTimer := func() {
+		if finalC == nil {
+			return
+		}
+		if !finalTimer.Stop() {
+			select {
+			case <-finalTimer.C:
+			default:
+			}
+		}
+		finalC = nil
+	}
+	scheduleFinalTimer := func() {
+		if finalC != nil {
+			return
+		}
+		if finalTimer == nil {
+			finalTimer = time.NewTimer(w.finalDelay)
+		} else {
+			finalTimer.Reset(w.finalDelay)
+		}
+		finalC = finalTimer.C
+	}
+	defer stopFinalTimer()
+
 	for {
 		select {
 		case record := <-w.finalQueue:
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
+				stopFinalTimer()
 				flush(false)
-			} else if record.Final {
-				flush(false)
+			} else {
+				scheduleFinalTimer()
 			}
 		case record := <-w.queue:
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
+				stopFinalTimer()
 				flush(false)
 			}
+		case <-finalC:
+			finalC = nil
+			flush(false)
 		case <-ticker.C:
 			if flush(false) {
 				// After a database outage, drain the backlog continuously
@@ -248,6 +291,7 @@ func (w *Writer) run() {
 				}
 			}
 		case <-w.stop:
+			stopFinalTimer()
 			w.drain(pending)
 			w.flushOnStop(pending)
 			return

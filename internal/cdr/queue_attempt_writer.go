@@ -12,13 +12,14 @@ import (
 )
 
 const (
-	defaultQueueAttemptQueueSize = 4096
-	defaultQueueAttemptFinalSize = 1024
-	defaultQueueAttemptBatchSize = 100
-	defaultQueueAttemptFlush     = time.Second
-	defaultQueueAttemptTimeout   = 5 * time.Second
-	maxQueueAttemptPending       = 50000
-	maxQueueAttemptFlushRecords  = 500
+	defaultQueueAttemptQueueSize  = 4096
+	defaultQueueAttemptFinalSize  = 1024
+	defaultQueueAttemptBatchSize  = 100
+	defaultQueueAttemptFlush      = time.Second
+	defaultQueueAttemptFinalDelay = 20 * time.Millisecond
+	defaultQueueAttemptTimeout    = 5 * time.Second
+	maxQueueAttemptPending        = 50000
+	maxQueueAttemptFlushRecords   = 500
 )
 
 // QueueAttemptWriter persists queue attempt lifecycle records asynchronously.
@@ -41,6 +42,7 @@ type QueueAttemptWriter struct {
 	stats           *delivery.Stats
 	batchSize       int
 	flushInterval   time.Duration
+	finalDelay      time.Duration
 	writeTimeout    time.Duration
 	maxPending      int
 	maxFlushRecords int
@@ -51,6 +53,7 @@ type QueueAttemptWriterOptions struct {
 	QueueSize         int
 	BatchSize         int
 	FlushInterval     time.Duration
+	FinalFlushDelay   time.Duration
 	WriteTimeout      time.Duration
 	MaxPendingRecords int
 	MaxFlushRecords   int
@@ -78,6 +81,9 @@ func NewQueueAttemptWriter(
 	if opts.FlushInterval <= 0 {
 		opts.FlushInterval = defaultQueueAttemptFlush
 	}
+	if opts.FinalFlushDelay <= 0 {
+		opts.FinalFlushDelay = defaultQueueAttemptFinalDelay
+	}
 	if opts.WriteTimeout <= 0 {
 		opts.WriteTimeout = defaultQueueAttemptTimeout
 	}
@@ -96,6 +102,7 @@ func NewQueueAttemptWriter(
 		done:            make(chan struct{}),
 		batchSize:       opts.BatchSize,
 		flushInterval:   opts.FlushInterval,
+		finalDelay:      opts.FinalFlushDelay,
 		writeTimeout:    opts.WriteTimeout,
 		maxPending:      opts.MaxPendingRecords,
 		maxFlushRecords: opts.MaxFlushRecords,
@@ -182,23 +189,56 @@ func (w *QueueAttemptWriter) run() {
 		return true
 	}
 
+	var finalTimer *time.Timer
+	var finalC <-chan time.Time
+	stopFinalTimer := func() {
+		if finalC == nil {
+			return
+		}
+		if !finalTimer.Stop() {
+			select {
+			case <-finalTimer.C:
+			default:
+			}
+		}
+		finalC = nil
+	}
+	scheduleFinalTimer := func() {
+		if finalC != nil {
+			return
+		}
+		if finalTimer == nil {
+			finalTimer = time.NewTimer(w.finalDelay)
+		} else {
+			finalTimer.Reset(w.finalDelay)
+		}
+		finalC = finalTimer.C
+	}
+	defer stopFinalTimer()
+
 	for {
 		select {
 		case record := <-w.finalQueue:
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
+				stopFinalTimer()
 				flush(false)
-			} else if record.Finished {
-				flush(false)
+			} else {
+				scheduleFinalTimer()
 			}
 		case record := <-w.queue:
 			w.storePending(pending, record)
 			if len(pending) >= w.batchSize {
+				stopFinalTimer()
 				flush(false)
 			}
+		case <-finalC:
+			finalC = nil
+			flush(false)
 		case <-ticker.C:
 			flush(false)
 		case <-w.stop:
+			stopFinalTimer()
 			w.drain(pending)
 			w.flushOnStop(pending)
 			return

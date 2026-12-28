@@ -46,6 +46,12 @@ type FlowRepository interface {
 	InsertFlow(ctx context.Context, record FlowRecord) error
 }
 
+// FlowBatchRepository is an optional capability for repositories that can
+// persist several flow steps in one round trip.
+type FlowBatchRepository interface {
+	InsertFlows(ctx context.Context, records []FlowRecord) error
+}
+
 type FlowWriterOptions struct {
 	SpoolDir string
 }
@@ -174,6 +180,20 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 		metrics.ObserveDuration("cdr_flush_duration_seconds", map[string]string{"kind": "flow_steps"}, time.Since(started))
 	}()
 	total := len(pending)
+	if batch, ok := w.repo.(FlowBatchRepository); ok && len(pending) > 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), flowWriteTimeout)
+		err := batch.InsertFlows(ctx, pending)
+		cancel()
+		if err == nil {
+			for _, record := range pending {
+				delete(w.attempts, flowRecordKey(record))
+				w.spool.Forget(flowRecordKey(record))
+			}
+			return pending[:0], true
+		}
+		// Fall back to per-record writes below. This both persists good rows
+		// around a poison row and stops after the first transient failure.
+	}
 	for processed := 0; processed < total && len(pending) > 0; processed++ {
 		record := pending[0]
 		ctx, cancel := context.WithTimeout(context.Background(), flowWriteTimeout)

@@ -67,6 +67,8 @@ type Service struct {
 	roles      PermissionsRepository
 	sessions   SessionRepository
 	refreshTTL time.Duration
+	cache      *principalCache
+	claims     *claimsCache
 }
 
 func NewService(tokens *Tokens, users UserRepository, roles PermissionsRepository, sessions SessionRepository, refreshTTL time.Duration) *Service {
@@ -76,6 +78,8 @@ func NewService(tokens *Tokens, users UserRepository, roles PermissionsRepositor
 		roles:      roles,
 		sessions:   sessions,
 		refreshTTL: refreshTTL,
+		cache:      newPrincipalCache(),
+		claims:     newClaimsCache(),
 	}
 }
 
@@ -138,6 +142,16 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User
 	}
 	session, user, err := s.sessions.ConsumeRefreshToken(ctx, hashToken(refreshToken), newHash)
 	if err != nil {
+		// A revoked or replayed refresh token revokes every session for its
+		// owning user inside ConsumeRefreshToken. Invalidate only that user so
+		// unrelated tenants' cached principals stay warm. The fallback keeps
+		// safety for repository implementations that do not return the owner.
+		var ownerErr *store.SessionOwnerError
+		if errors.As(err, &ownerErr) && ownerErr.UserID != 0 {
+			s.cache.invalidateUser(ownerErr.UserID, "")
+		} else if errors.Is(err, store.ErrSessionRevoked) || errors.Is(err, store.ErrSessionReuse) {
+			s.cache.invalidateAll()
+		}
 		if errors.Is(err, store.ErrSessionNotFound) ||
 			errors.Is(err, store.ErrSessionExpired) ||
 			errors.Is(err, store.ErrSessionRevoked) ||
@@ -147,9 +161,14 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*store.User
 		}
 		return nil, TokenPair{}, err
 	}
+	// Rotation keeps the session id, but the user's role or profile may have
+	// changed since the principal was cached. Force the next request to
+	// reload it from the authoritative store.
+	s.cache.invalidateSession(session.ID)
 	accessToken, _, err := s.tokens.Issue(*user, session.ID)
 	if err != nil {
 		_ = s.sessions.RevokeSession(ctx, session.ID)
+		s.cache.invalidateSession(session.ID)
 		return nil, TokenPair{}, err
 	}
 	if err := s.withPermissions(ctx, user); err != nil {
@@ -175,9 +194,17 @@ func (s *Service) CleanupSessions(ctx context.Context, before time.Time) error {
 }
 
 func (s *Service) Authenticate(ctx context.Context, rawToken string) (Principal, error) {
-	claims, err := s.tokens.Parse(rawToken)
-	if err != nil {
-		return Principal{}, err
+	now := time.Now()
+	claims, ok := s.claims.get(rawToken, now)
+	if !ok {
+		parsed, err := s.tokens.Parse(rawToken)
+		if err != nil {
+			return Principal{}, err
+		}
+		claims = parsed
+		if claims.ExpiresAt != nil {
+			s.claims.put(rawToken, claims, claims.ExpiresAt.Time)
+		}
 	}
 	principal, err := s.principalForSession(ctx, claims.SessionID)
 	if err != nil {
@@ -201,6 +228,11 @@ func (s *Service) principalForSession(ctx context.Context, sessionID string) (Pr
 	if sessionID == "" {
 		return Principal{}, ErrTokenInvalid
 	}
+	now := time.Now()
+	if principal, ok := s.cache.get(sessionID, now); ok {
+		return principal, nil
+	}
+	generation := s.cache.loadGeneration()
 	session, user, err := s.sessions.ValidateSession(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrUserNotFound) {
@@ -215,7 +247,7 @@ func (s *Service) principalForSession(ctx context.Context, sessionID string) (Pr
 	for _, code := range user.Permissions {
 		permissions[code] = struct{}{}
 	}
-	return Principal{
+	principal := Principal{
 		UserID:              user.ID,
 		Username:            user.Username,
 		DisplayName:         user.DisplayName,
@@ -229,7 +261,15 @@ func (s *Service) principalForSession(ctx context.Context, sessionID string) (Pr
 		PrimaryDeviceNumber: user.PrimaryDeviceNumber,
 		Enabled:             user.Enabled,
 		SessionID:           session.ID,
-	}, nil
+	}
+	if session.ExpiresAt.After(now) {
+		expiresAt := session.ExpiresAt
+		if maxTTL := now.Add(principalCacheTTL); expiresAt.After(maxTTL) {
+			expiresAt = maxTTL
+		}
+		s.cache.put(sessionID, principal, expiresAt, generation)
+	}
+	return principal, nil
 }
 
 func (s *Service) withPermissions(ctx context.Context, user *store.User) error {
@@ -249,17 +289,70 @@ func (s *Service) Logout(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	return s.sessions.RevokeSession(ctx, sessionID)
+	// Clear both before and after the database write. Pre-invalidation stops
+	// a slow request from caching the outgoing state after commit; the second
+	// pass removes anything a concurrent loader inserted during the write.
+	s.cache.invalidateSession(sessionID)
+	if err := s.sessions.RevokeSession(ctx, sessionID); err != nil {
+		return err
+	}
+	s.cache.invalidateSession(sessionID)
+	return nil
+}
+
+// InvalidateSession removes a single session from the authentication cache.
+// Callers use it after mutating session state outside the session repository.
+func (s *Service) InvalidateSession(sessionID string) {
+	if s == nil {
+		return
+	}
+	s.cache.invalidateSession(sessionID)
+}
+
+// InvalidateUser removes cached principals for a user. It must be called
+// after any user profile, role, enabled-state or password change succeeds.
+func (s *Service) InvalidateUser(userID uint64) {
+	if s == nil {
+		return
+	}
+	s.cache.invalidateUser(userID, "")
+}
+
+// InvalidateRole removes cached principals for every session holding the role.
+// It must be called after a role's permissions or metadata change.
+func (s *Service) InvalidateRole(roleID uint64) {
+	if s == nil {
+		return
+	}
+	s.cache.invalidateRole(roleID)
 }
 
 // LogoutRefreshToken revokes the session that owns a raw refresh token. It is
 // used by the embedded console whose refresh token lives only in an HttpOnly
 // cookie; the operation is idempotent and does not rotate the token.
 func (s *Service) LogoutRefreshToken(ctx context.Context, refreshToken string) error {
-	if strings.TrimSpace(refreshToken) == "" {
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
 		return nil
 	}
-	return s.sessions.RevokeRefreshToken(ctx, hashToken(strings.TrimSpace(refreshToken)))
+	tokenHash := hashToken(refreshToken)
+	sessionID, lookupErr := s.sessions.SessionIDByRefreshToken(ctx, tokenHash)
+	invalidate := func() {
+		switch {
+		case lookupErr != nil:
+			// The session id could not be resolved. Clear all entries rather
+			// than risk keeping the logged-out session cached.
+			s.cache.invalidateAll()
+		case sessionID != "":
+			s.cache.invalidateSession(sessionID)
+		}
+	}
+	invalidate()
+	if err := s.sessions.RevokeRefreshToken(ctx, tokenHash); err != nil {
+		return err
+	}
+	invalidate()
+	return nil
 }
 
 // SessionIDForRefreshToken resolves the session owning a raw refresh token so
@@ -293,7 +386,12 @@ func (s *Service) ValidateSessionID(ctx context.Context, sessionID string) bool 
 // RevokeUserSessions invalidates all sessions for a user, optionally keeping
 // one session id (for example the current admin session).
 func (s *Service) RevokeUserSessions(ctx context.Context, userID uint64, exceptSessionID string) error {
-	return s.sessions.RevokeUserSessions(ctx, userID, exceptSessionID)
+	s.cache.invalidateUser(userID, exceptSessionID)
+	if err := s.sessions.RevokeUserSessions(ctx, userID, exceptSessionID); err != nil {
+		return err
+	}
+	s.cache.invalidateUser(userID, exceptSessionID)
+	return nil
 }
 
 func (s *Service) ChangePassword(ctx context.Context, userID uint64, currentSessionID, oldPassword, newPassword string) error {
@@ -310,9 +408,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID uint64, currentSess
 	}
 	// Revoke other sessions first. If this fails we abort before changing the
 	// password, so a stale session can never survive a password change.
+	s.cache.invalidateUser(user.ID, currentSessionID)
 	if err := s.sessions.RevokeUserSessions(ctx, user.ID, currentSessionID); err != nil {
 		return err
 	}
+	s.cache.invalidateUser(user.ID, currentSessionID)
 	user.PasswordHash = hash
 	return s.users.UpdateUser(ctx, *user)
 }

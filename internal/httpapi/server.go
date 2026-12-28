@@ -197,6 +197,8 @@ type AuthService interface {
 	Logout(ctx context.Context, sessionID string) error
 	ChangePassword(ctx context.Context, userID uint64, currentSessionID, oldPassword, newPassword string) error
 	RevokeUserSessions(ctx context.Context, userID uint64, exceptSessionID string) error
+	InvalidateUser(userID uint64)
+	InvalidateRole(roleID uint64)
 }
 
 // DirectoryNotifier receives non-blocking user-directory change notifications

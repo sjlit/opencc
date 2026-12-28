@@ -430,10 +430,16 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	user.Revision = *body.Revision
+	if s.authService != nil {
+		s.authService.InvalidateUser(user.ID)
+	}
 	if err := s.users.UpdateUser(r.Context(), *user); err != nil {
 		restoreACD()
 		s.writeUserError(w, r, err)
 		return
+	}
+	if s.authService != nil {
+		s.authService.InvalidateUser(user.ID)
 	}
 	if revokesACD {
 		s.logoutAgent(r, domain, user.ID)
@@ -509,9 +515,15 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.authService != nil {
+		s.authService.InvalidateUser(user.ID)
+	}
 	if err := s.users.DeleteUser(r.Context(), user.ID); err != nil {
 		s.writeUserError(w, r, err)
 		return
+	}
+	if s.authService != nil {
+		s.authService.InvalidateUser(user.ID)
 	}
 	s.notifyDirectoryChanged(domain)
 	s.disconnectPushUser(user.ID, "", "account_deleted")

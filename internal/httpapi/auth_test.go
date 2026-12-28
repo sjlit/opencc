@@ -26,6 +26,8 @@ type fakeAuthService struct {
 	changedOld         string
 	changedNew         string
 	revokedUser        uint64
+	invalidatedUser    uint64
+	invalidatedRole    uint64
 	logoutRefreshToken string
 }
 
@@ -69,6 +71,14 @@ func (f *fakeAuthService) ChangePassword(_ context.Context, _ uint64, _ string, 
 func (f *fakeAuthService) RevokeUserSessions(_ context.Context, userID uint64, _ string) error {
 	f.revokedUser = userID
 	return nil
+}
+
+func (f *fakeAuthService) InvalidateUser(userID uint64) {
+	f.invalidatedUser = userID
+}
+
+func (f *fakeAuthService) InvalidateRole(roleID uint64) {
+	f.invalidatedRole = roleID
 }
 
 func newAuthTestServer(svc AuthService) *Server {

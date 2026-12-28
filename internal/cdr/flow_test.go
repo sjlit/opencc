@@ -3,6 +3,7 @@ package cdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -159,5 +160,80 @@ func TestFlowWriterReplaysSpoolAfterRestart(t *testing.T) {
 	entries, err = os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("spool entries after commit = %d err=%v, want 0", len(entries), err)
+	}
+}
+
+type fakeFlowBatchRepo struct {
+	*fakeFlowRepo
+	batches int
+}
+
+func (r *fakeFlowBatchRepo) InsertFlows(_ context.Context, records []FlowRecord) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.attempts++
+	r.batches++
+	if r.failures > 0 {
+		r.failures--
+		return errors.New("batch write failed")
+	}
+	for _, record := range records {
+		if record.FlowNodeID == r.permanentFlowNodeID {
+			return &mysql.MySQLError{Number: 1406, Message: "Data too long"}
+		}
+		if record.FlowNodeID == r.failFlowNodeID {
+			return errors.New("poison record")
+		}
+	}
+	r.records = append(r.records, records...)
+	return nil
+}
+
+func TestFlowWriterBatchesMultipleRecords(t *testing.T) {
+	repo := &fakeFlowBatchRepo{fakeFlowRepo: &fakeFlowRepo{}}
+	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	writer.Start()
+	for i := 0; i < 100; i++ {
+		writer.Enqueue(FlowRecord{
+			CallID:     "call-1",
+			FlowNodeID: fmt.Sprintf("node-%03d", i),
+			Title:      "node",
+			Runnable:   "playback",
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := writer.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repo.mutex.Lock()
+	defer repo.mutex.Unlock()
+	if len(repo.records) != 100 {
+		t.Fatalf("records = %d, want 100", len(repo.records))
+	}
+	if repo.batches > 4 {
+		t.Fatalf("batches = %d, want at most 4", repo.batches)
+	}
+}
+
+func TestFlowWriterBatchFailureFallsBackToPerRecord(t *testing.T) {
+	repo := &fakeFlowBatchRepo{fakeFlowRepo: &fakeFlowRepo{permanentFlowNodeID: "bad"}}
+	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	writer.Start()
+	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "good-1"})
+	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "bad"})
+	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "good-2"})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := writer.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repo.mutex.Lock()
+	defer repo.mutex.Unlock()
+	if len(repo.records) != 2 {
+		t.Fatalf("records = %+v, want two good records", repo.records)
+	}
+	if repo.batches == 0 {
+		t.Fatal("expected batch attempt before per-record fallback")
 	}
 }

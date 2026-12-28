@@ -3,6 +3,7 @@ package cdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -210,5 +211,43 @@ func TestQueueAttemptWriterReplaysFinalFromSpool(t *testing.T) {
 	entries, err = os.ReadDir(spoolDir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("spool not cleared: %d err=%v", len(entries), err)
+	}
+}
+
+func TestQueueAttemptWriterCoalescesFinishedRecords(t *testing.T) {
+	repo := newFakeQueueAttemptRepo()
+	writer := NewQueueAttemptWriter(repo, nil, QueueAttemptWriterOptions{
+		BatchSize:       100,
+		FlushInterval:   time.Hour,
+		FinalFlushDelay: 50 * time.Millisecond,
+		WriteTimeout:    time.Second,
+	})
+	writer.Start()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = writer.Close(ctx)
+	})
+
+	const count = 50
+	for i := 0; i < count; i++ {
+		writer.Enqueue(QueueAttemptRecord{
+			ID:        fmt.Sprintf("attempt-%02d", i),
+			CallID:    fmt.Sprintf("call-%02d", i),
+			QueueName: "support",
+			Result:    "answered",
+			Finished:  true,
+		})
+	}
+	waitFor(t, 2*time.Second, func() bool {
+		repo.mutex.Lock()
+		defer repo.mutex.Unlock()
+		return len(repo.records) == count
+	})
+	repo.mutex.Lock()
+	batches := repo.batches
+	repo.mutex.Unlock()
+	if batches > 3 {
+		t.Fatalf("finished attempts used %d database batches, want at most 3", batches)
 	}
 }

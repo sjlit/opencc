@@ -421,7 +421,11 @@ func baseName(key string) string {
 	return key
 }
 
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
 func escapeLabel(value string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
-	return replacer.Replace(value)
+	if !strings.ContainsAny(value, "\\\"\n") {
+		return value
+	}
+	return labelEscaper.Replace(value)
 }

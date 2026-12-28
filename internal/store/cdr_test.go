@@ -626,3 +626,66 @@ func TestCDRCallUpsertKeepsQueueWaitSummary(t *testing.T) {
 		t.Fatalf("unexpected derived queue summary: %+v", detail.Call)
 	}
 }
+
+func TestCDRFlowBatchInsertAndDedup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st := openTestStore(t, ctx)
+	repo := st.CDR()
+	node := cdrTestNode(t)
+	domain := "cdr-test.example.com"
+	t.Cleanup(func() {
+		cleanupCDRTest(t, st, node)
+		testExec(t, st, ctx, "DELETE FROM flow_run_steps WHERE node = ?", node)
+	})
+
+	if err := repo.UpsertCall(ctx, cdr.CallRecord{
+		Node:      node,
+		CallID:    "call-batch",
+		Domain:    domain,
+		State:     "ended",
+		StartedAt: time.Unix(1700000000, 0),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	records := []cdr.FlowRecord{
+		{
+			Domain: domain, Node: node, CallID: "call-batch", ExecID: "exec-batch-1",
+			FlowID: "support", FlowVersion: 1, FlowNodeID: "menu", Title: "menu",
+			Runnable: "menu", Result: "old", StartedAt: time.Unix(1700000000, 0),
+			EndedAt: time.Unix(1700000001, 0),
+		},
+		{
+			Domain: domain, Node: node, CallID: "call-batch", ExecID: "exec-batch-2",
+			FlowID: "support", FlowVersion: 1, FlowNodeID: "queue", Title: "queue",
+			Runnable: "queue", Result: "done", StartedAt: time.Unix(1700000001, 0),
+			EndedAt: time.Unix(1700000002, 0),
+		},
+		{
+			Domain: domain, Node: node, CallID: "call-batch", ExecID: "exec-batch-1",
+			FlowID: "support", FlowVersion: 1, FlowNodeID: "menu", Title: "menu",
+			Runnable: "menu", Result: "new", StartedAt: time.Unix(1700000000, 0),
+			EndedAt: time.Unix(1700000003, 0),
+		},
+	}
+	if err := repo.InsertFlows(ctx, records); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := repo.GetCall(ctx, domain, node, "call-batch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Flows) != 2 {
+		t.Fatalf("flows = %d, want 2 (duplicate exec_id must be deduplicated)", len(detail.Flows))
+	}
+	byNode := make(map[string]CDRFlow, len(detail.Flows))
+	for _, flow := range detail.Flows {
+		byNode[flow.FlowNodeID] = flow
+	}
+	if got := byNode["menu"]; got.Result != "new" {
+		t.Fatalf("duplicate exec_id result = %+v, want latest record", got)
+	}
+	if got := byNode["queue"]; got.Result != "done" {
+		t.Fatalf("second exec_id = %+v, want done", got)
+	}
+}

@@ -83,7 +83,44 @@ func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 	if record.ExecID == "" {
 		return fmt.Errorf("insert flow run step: missing exec_id")
 	}
-	row := model.FlowRunStep{
+	row := flowRunStepRow(record)
+	err := r.db.WithContext(ctx).Clauses(flowRunStepUpsertClause()).Create(&row).Error
+	if err != nil {
+		return fmt.Errorf("insert flow run step %s/%s: %w", record.CallID, record.FlowNodeID, err)
+	}
+	return nil
+}
+
+// InsertFlows persists a batch of flow steps in one upsert. Rows are
+// deduplicated by id because some databases reject updating the same conflict
+// key twice in one statement.
+func (r *CDRRepository) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	rows := make([]model.FlowRunStep, 0, len(records))
+	index := make(map[string]int, len(records))
+	for _, record := range records {
+		if record.ExecID == "" {
+			return fmt.Errorf("insert flow run step: missing exec_id")
+		}
+		row := flowRunStepRow(record)
+		if pos, ok := index[row.ID]; ok {
+			rows[pos] = row
+			continue
+		}
+		index[row.ID] = len(rows)
+		rows = append(rows, row)
+	}
+	if err := r.db.WithContext(ctx).Clauses(flowRunStepUpsertClause()).
+		CreateInBatches(rows, cdrChunkSize).Error; err != nil {
+		return fmt.Errorf("insert %d flow run steps: %w", len(rows), err)
+	}
+	return nil
+}
+
+func flowRunStepRow(record cdr.FlowRecord) model.FlowRunStep {
+	return model.FlowRunStep{
 		ID:          record.ExecID,
 		RunID:       record.RunID,
 		Domain:      record.Domain,
@@ -101,18 +138,17 @@ func (r *CDRRepository) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 		StartedAt:   timebase.In(record.StartedAt),
 		EndedAt:     timebase.In(record.EndedAt),
 	}
-	err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+}
+
+func flowRunStepUpsertClause() clause.OnConflict {
+	return clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"run_id", "domain", "node", "call_id", "seq", "flow_id", "flow_version",
 			"node_id", "title", "runnable", "arguments", "result", "error",
 			"started_at", "ended_at",
 		}),
-	}).Create(&row).Error
-	if err != nil {
-		return fmt.Errorf("insert flow run step %s/%s: %w", record.CallID, record.FlowNodeID, err)
 	}
-	return nil
 }
 
 // UpsertCall writes one call and its current leg snapshots. It is a thin

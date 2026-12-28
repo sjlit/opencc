@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
@@ -72,15 +73,17 @@ type Hub struct {
 	validateSession      func(ctx context.Context, sessionID string) bool
 	sessionCheckInterval time.Duration
 
-	mu        sync.Mutex
-	clients   map[*Client]struct{}
-	states    map[stateKey]*stateCollection
-	started   bool
-	closed    bool
-	ctx       context.Context
-	cancel    context.CancelFunc
-	schedWG   sync.WaitGroup
-	closeOnce sync.Once
+	mu              sync.Mutex
+	clients         map[*Client]struct{}
+	domainClients   map[string]map[*Client]struct{}
+	states          map[stateKey]*stateCollection
+	started         bool
+	closed          bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	schedWG         sync.WaitGroup
+	closeOnce       sync.Once
+	invalidStateLog atomic.Int64
 }
 
 type stateKey struct {
@@ -183,6 +186,7 @@ func NewHub(opts HubOptions) *Hub {
 		validateSession:      opts.ValidateSession,
 		sessionCheckInterval: sessionInterval,
 		clients:              make(map[*Client]struct{}),
+		domainClients:        make(map[string]map[*Client]struct{}),
 		states:               make(map[stateKey]*stateCollection),
 	}
 }
@@ -287,6 +291,12 @@ func (h *Hub) Connect(ctx context.Context, principal auth.Principal) (*Client, e
 		subs:      make(map[string]*subscription),
 	}
 	h.clients[client] = struct{}{}
+	domainClients := h.domainClients[client.domain]
+	if domainClients == nil {
+		domainClients = make(map[*Client]struct{})
+		h.domainClients[client.domain] = domainClients
+	}
+	domainClients[client] = struct{}{}
 	metrics.Gauge("push_connections", nil).Add(1)
 	return client, nil
 }
@@ -378,9 +388,15 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 	}
 	coalesced := make([]events.StateChange, 0, len(changes))
 	index := make(map[string]int, len(changes))
+	invalid := 0
 	for _, change := range changes {
 		change.Key = strings.TrimSpace(change.Key)
 		if change.Key == "" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(change.Action)) != events.ActionRemove &&
+			(len(change.Item) == 0 || !json.Valid(change.Item)) {
+			invalid++
 			continue
 		}
 		if pos, ok := index[change.Key]; ok {
@@ -389,6 +405,15 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 		}
 		index[change.Key] = len(coalesced)
 		coalesced = append(coalesced, change)
+	}
+	if invalid > 0 {
+		metrics.Counter("push_invalid_state_total", nil).Add(uint64(invalid))
+		now := time.Now().UnixNano()
+		last := h.invalidStateLog.Load()
+		if now-last >= int64(time.Minute) && h.invalidStateLog.CompareAndSwap(last, now) {
+			h.logger.Warn("dropped invalid push state changes",
+				"domain", domain, "event_type", eventType, "count", invalid)
+		}
 	}
 	if len(coalesced) == 0 {
 		return
@@ -444,19 +469,53 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 	st.revision++
 	revision := st.revision
 
-	for client := range h.clients {
-		if client.closed || client.domain != domain {
+	// Reused across subscriptions. sendDeltaLocked marshals synchronously, so
+	// the slices never escape the current subscription iteration.
+	upserts := make([]json.RawMessage, 0, len(effective))
+	removes := make([]string, 0, len(effective))
+	timestamp := h.now().Format(time.RFC3339Nano)
+	for client := range h.domainClients[domain] {
+		if client.closed {
 			continue
 		}
 		for _, sub := range client.subs {
 			if !sub.matchesType(eventType) {
 				continue
 			}
-			upserts := make([]json.RawMessage, 0)
-			removes := make([]string, 0)
+			upserts = upserts[:0]
+			removes = removes[:0]
+			matched := false
+			var buf *stateBuffer
 			for _, item := range effective {
 				oldMatched := item.hadOld && entryMatches(eventType, item.old, sub.filter)
 				newMatched := item.hasNew && entryMatches(eventType, item.next, sub.filter)
+				if !oldMatched && !newMatched {
+					continue
+				}
+				if !matched {
+					matched = true
+					if sub.interval > 0 {
+						buf = sub.buffers[eventType]
+						if buf == nil {
+							buf = &stateBuffer{
+								upsert: make(map[string]json.RawMessage),
+								remove: make(map[string]struct{}),
+							}
+							sub.buffers[eventType] = buf
+						}
+					}
+				}
+				if buf != nil {
+					switch {
+					case oldMatched && !newMatched:
+						delete(buf.upsert, item.key)
+						buf.remove[item.key] = struct{}{}
+					case newMatched:
+						delete(buf.remove, item.key)
+						buf.upsert[item.key] = item.next.raw
+					}
+					continue
+				}
 				switch {
 				case oldMatched && !newMatched:
 					removes = append(removes, item.key)
@@ -464,37 +523,17 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 					upserts = append(upserts, item.next.raw)
 				}
 			}
-			if len(upserts) == 0 && len(removes) == 0 {
+			if !matched {
 				continue
 			}
-			if sub.interval <= 0 {
-				h.sendDeltaLocked(client, sub.id, eventType, revision, upserts, removes)
-				if client.closed {
-					break
-				}
+			if buf != nil {
+				buf.maxRev = revision
 				continue
 			}
-			buf := sub.buffers[eventType]
-			if buf == nil {
-				buf = &stateBuffer{
-					upsert: make(map[string]json.RawMessage),
-					remove: make(map[string]struct{}),
-				}
-				sub.buffers[eventType] = buf
+			h.sendDeltaLocked(client, sub.id, eventType, revision, upserts, removes, timestamp)
+			if client.closed {
+				break
 			}
-			for _, item := range effective {
-				oldMatched := item.hadOld && entryMatches(eventType, item.old, sub.filter)
-				newMatched := item.hasNew && entryMatches(eventType, item.next, sub.filter)
-				switch {
-				case oldMatched && !newMatched:
-					delete(buf.upsert, item.key)
-					buf.remove[item.key] = struct{}{}
-				case newMatched:
-					delete(buf.remove, item.key)
-					buf.upsert[item.key] = item.next.raw
-				}
-			}
-			buf.maxRev = revision
 		}
 		if client.closed {
 			continue
@@ -545,8 +584,8 @@ func (h *Hub) Publish(ctx context.Context, event events.Event) error {
 	if h.closed {
 		return ErrHubClosed
 	}
-	for client := range h.clients {
-		if client.closed || client.domain != domain {
+	for client := range h.domainClients[domain] {
+		if client.closed {
 			continue
 		}
 		matched := false
@@ -959,10 +998,16 @@ func (h *Hub) dropClientLocked(client *Client, code int, reason string) {
 		metrics.Counter("push_policy_clients_closed_total", nil).Add(1)
 	}
 	delete(h.clients, client)
+	if domainClients := h.domainClients[client.domain]; domainClients != nil {
+		delete(domainClients, client)
+		if len(domainClients) == 0 {
+			delete(h.domainClients, client.domain)
+		}
+	}
 	close(client.done)
 }
 
-func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uint64, upserts []json.RawMessage, removes []string) {
+func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uint64, upserts []json.RawMessage, removes []string, timestamp string) {
 	delta := events.Delta{}
 	if len(upserts) > 0 {
 		delta.Upsert = upserts
@@ -970,14 +1015,14 @@ func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uin
 	if len(removes) > 0 {
 		delta.Remove = removes
 	}
-	h.enqueueLocked(client, deltaFrame{
+	data := appendDeltaFrameAt(nil, deltaFrame{
 		Op:       opDelta,
 		ID:       id,
 		Type:     eventType,
-		Time:     h.now(),
 		Revision: revision,
 		Data:     delta,
-	})
+	}, timestamp)
+	h.enqueueBytesLocked(client, data)
 }
 
 func (h *Hub) schedulerLoop(ctx context.Context) {
