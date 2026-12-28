@@ -7,6 +7,7 @@ type (
 	TrunkMode     = routing.TrunkMode
 	Trunk         = routing.Trunk
 	OutboundRoute = routing.OutboundRoute
+	InboundRoute  = routing.InboundRoute
 )
 
 const (
@@ -26,4 +27,6 @@ var (
 	ErrOutboundRouteNotFound = routing.ErrOutboundRouteNotFound
 	ErrOutboundRouteExists   = routing.ErrOutboundRouteExists
 	ErrOutboundRouteInvalid  = routing.ErrOutboundRouteInvalid
+	ErrInboundRouteNotFound  = routing.ErrInboundRouteNotFound
+	ErrInboundRouteExists    = routing.ErrInboundRouteExists
 )

@@ -18,6 +18,8 @@ var (
 	ErrOutboundRouteNotFound = errors.New("outbound route not found")
 	ErrOutboundRouteExists   = errors.New("outbound route already exists")
 	ErrOutboundRouteInvalid  = errors.New("outbound route is invalid")
+	ErrInboundRouteNotFound  = errors.New("inbound route not found")
+	ErrInboundRouteExists    = errors.New("inbound route already exists")
 )
 
 // Device is the persisted directory configuration for one device number.
@@ -89,4 +91,15 @@ type OutboundRoute struct {
 	Revision       uint64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+type InboundRoute struct {
+	Domain      string
+	Destination string
+	FlowID      string
+	FlowVersion int
+	Enabled     bool
+	Revision    uint64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/identity"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -285,7 +287,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	if body.ACDEnabled != nil {
 		acdEnabled = *body.ACDEnabled
 	}
-	user := store.User{
+	user := identity.User{
 		Domain:              domain,
 		Username:            username,
 		DisplayName:         displayName,
@@ -531,7 +533,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nil)
 }
 
-func (s *Server) loadDomainUser(w http.ResponseWriter, r *http.Request, domain string) (*store.User, bool) {
+func (s *Server) loadDomainUser(w http.ResponseWriter, r *http.Request, domain string) (*identity.User, bool) {
 	id, err := strconv.ParseUint(strings.TrimSpace(r.PathValue("id")), 10, 64)
 	if err != nil || id == 0 {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid user id", requestID(r.Context()))
@@ -539,7 +541,7 @@ func (s *Server) loadDomainUser(w http.ResponseWriter, r *http.Request, domain s
 	}
 	user, err := s.users.GetUserByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrUserNotFound) {
+		if errors.Is(err, identity.ErrUserNotFound) {
 			writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 			return nil, false
 		}
@@ -555,23 +557,23 @@ func (s *Server) loadDomainUser(w http.ResponseWriter, r *http.Request, domain s
 
 func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrUserNotFound):
+	case errors.Is(err, identity.ErrUserNotFound):
 		writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
-	case errors.Is(err, store.ErrUserExists):
+	case errors.Is(err, identity.ErrUserExists):
 		writeError(w, http.StatusConflict, "USER_EXISTS", "username already exists", requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "USER_REVISION_CONFLICT", "user was modified by another request", requestID(r.Context()))
-	case errors.Is(err, store.ErrLastRoleManager):
+	case errors.Is(err, identity.ErrLastRoleManager):
 		writeError(w, http.StatusConflict, "LAST_ROLE_MANAGER", "at least one enabled user must retain organize.role.edit", requestID(r.Context()))
-	case errors.Is(err, store.ErrUserPrimaryDeviceTaken):
+	case errors.Is(err, identity.ErrUserPrimaryDeviceTaken):
 		writeError(w, http.StatusConflict, "PRIMARY_DEVICE_IN_USE", "primary device is already bound to another user", requestID(r.Context()))
-	case errors.Is(err, store.ErrRoleNotFound):
+	case errors.Is(err, identity.ErrRoleNotFound):
 		writeError(w, http.StatusBadRequest, "ROLE_NOT_FOUND", "role not found in domain", requestID(r.Context()))
-	case errors.Is(err, store.ErrDepartmentNotFound):
+	case errors.Is(err, identity.ErrDepartmentNotFound):
 		writeError(w, http.StatusBadRequest, "DEPARTMENT_NOT_FOUND", "department not found in domain", requestID(r.Context()))
 	case errors.Is(err, store.ErrDomainNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrDeviceNotFound):
+	case errors.Is(err, routing.ErrDeviceNotFound):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device not found", requestID(r.Context()))
 	default:
 		s.logger.Error("user operation failed", "error", err, "request_id", requestID(r.Context()))
@@ -585,7 +587,7 @@ func (s *Server) validatePrimaryDevice(w http.ResponseWriter, r *http.Request, d
 	}
 	device, err := s.devices.GetDevice(r.Context(), domain, number)
 	if err != nil {
-		if errors.Is(err, store.ErrDeviceNotFound) {
+		if errors.Is(err, routing.ErrDeviceNotFound) {
 			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device not found", requestID(r.Context()))
 			return false
 		}
@@ -599,7 +601,7 @@ func (s *Server) validatePrimaryDevice(w http.ResponseWriter, r *http.Request, d
 	return true
 }
 
-func userResponseFrom(user store.User) userResponse {
+func userResponseFrom(user identity.User) userResponse {
 	resp := userResponse{
 		ID:                  user.ID,
 		Domain:              user.Domain,
@@ -623,7 +625,7 @@ func userResponseFrom(user store.User) userResponse {
 	return resp
 }
 
-func userOptionItemFromUser(user store.User, label string) userOptionItem {
+func userOptionItemFromUser(user identity.User, label string) userOptionItem {
 	item := userOptionItem{
 		Value: user.ID, Label: label, Enabled: user.Enabled, ACDEnabled: user.ACDEnabled,
 		RoleID: user.RoleID, Role: roleRefResponse{ID: user.RoleID, Code: user.RoleCode, Name: user.RoleName},

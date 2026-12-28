@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
@@ -226,7 +227,7 @@ func (s *Server) validateQueueMembers(ctx context.Context, domain string, member
 	for _, member := range members {
 		user, err := s.users.GetUserByID(ctx, member.UserID)
 		if err != nil {
-			if errors.Is(err, store.ErrUserNotFound) {
+			if errors.Is(err, identity.ErrUserNotFound) {
 				return fmt.Errorf("queue member user %d not found", member.UserID)
 			}
 			return err

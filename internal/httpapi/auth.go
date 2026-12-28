@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/store"
 )
@@ -215,7 +216,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "INVALID_OLD_PASSWORD", "old password is incorrect", requestID(r.Context()))
 			return
 		}
-		if errors.Is(err, store.ErrUserNotFound) {
+		if errors.Is(err, identity.ErrUserNotFound) {
 			writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 			return
 		}
@@ -239,7 +240,7 @@ func permissionSet(codes []string) map[string]struct{} {
 	return set
 }
 
-func authUserFromStore(user store.User) authUserResponse {
+func authUserFromStore(user identity.User) authUserResponse {
 	permissions := user.Permissions
 	if permissions == nil {
 		permissions = []string{}
@@ -263,7 +264,7 @@ func authUserFromStore(user store.User) authUserResponse {
 	return resp
 }
 
-func setAuditPrincipal(r *http.Request, user store.User) {
+func setAuditPrincipal(r *http.Request, user identity.User) {
 	auth.SetPrincipal(r.Context(), auth.Principal{
 		UserID:              user.ID,
 		Username:            user.Username,

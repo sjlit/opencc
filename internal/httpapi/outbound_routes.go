@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -210,8 +211,8 @@ func outboundRouteName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return name, true
 }
 
-func outboundRouteFromBody(domain string, body outboundRouteBody, existing *store.OutboundRoute) (store.OutboundRoute, error) {
-	route := store.OutboundRoute{
+func outboundRouteFromBody(domain string, body outboundRouteBody, existing *routing.OutboundRoute) (routing.OutboundRoute, error) {
+	route := routing.OutboundRoute{
 		Domain:         domain,
 		Name:           strings.TrimSpace(body.Name),
 		Priority:       body.Priority,
@@ -235,12 +236,12 @@ func outboundRouteFromBody(domain string, body outboundRouteBody, existing *stor
 		}
 	}
 	if err := store.NormalizeOutboundRoute(&route); err != nil {
-		return store.OutboundRoute{}, err
+		return routing.OutboundRoute{}, err
 	}
 	return route, nil
 }
 
-func outboundRouteResponseFrom(route store.OutboundRoute) outboundRouteResponse {
+func outboundRouteResponseFrom(route routing.OutboundRoute) outboundRouteResponse {
 	return outboundRouteResponse{
 		Domain:         route.Domain,
 		Name:           route.Name,
@@ -265,11 +266,11 @@ func writeOutboundRouteUnavailable(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeOutboundRouteError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrOutboundRouteNotFound), errors.Is(err, store.ErrTrunkNotFound):
+	case errors.Is(err, routing.ErrOutboundRouteNotFound), errors.Is(err, routing.ErrTrunkNotFound):
 		writeError(w, http.StatusNotFound, "OUTBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrOutboundRouteExists):
+	case errors.Is(err, routing.ErrOutboundRouteExists):
 		writeError(w, http.StatusConflict, "OUTBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrOutboundRouteInvalid), errors.Is(err, store.ErrTrunkInvalid):
+	case errors.Is(err, routing.ErrOutboundRouteInvalid), errors.Is(err, routing.ErrTrunkInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))

@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -69,7 +70,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		s.writeDeviceControlError(w, r, err)
 		return
 	}
-	userNames := map[uint64]store.User{}
+	userNames := map[uint64]identity.User{}
 	if s.users != nil {
 		if users, err := s.users.ListUsers(r.Context(), domain); err == nil {
 			for _, user := range users {
@@ -189,7 +190,7 @@ func (s *Server) handleDeviceAgentLogin(w http.ResponseWriter, r *http.Request) 
 	}
 	user, err := s.users.GetUserByID(r.Context(), body.UserID)
 	if err != nil {
-		if errors.Is(err, store.ErrUserNotFound) {
+		if errors.Is(err, identity.ErrUserNotFound) {
 			writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 			return
 		}
@@ -583,7 +584,7 @@ func (s *Server) handleOwnAgentLogin(w http.ResponseWriter, r *http.Request) {
 	if s.users != nil {
 		user, err := s.users.GetUserByID(r.Context(), principal.UserID)
 		if err != nil {
-			if errors.Is(err, store.ErrUserNotFound) {
+			if errors.Is(err, identity.ErrUserNotFound) {
 				writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 				return
 			}
@@ -715,7 +716,7 @@ func (s *Server) validateDeviceNumber(w http.ResponseWriter, r *http.Request, do
 	}
 	device, err := s.devices.GetDevice(r.Context(), domain, number)
 	if err != nil {
-		if errors.Is(err, store.ErrDeviceNotFound) {
+		if errors.Is(err, routing.ErrDeviceNotFound) {
 			writeError(w, http.StatusNotFound, "DEVICE_NOT_FOUND", "device not found", requestID(r.Context()))
 			return false
 		}

@@ -14,8 +14,6 @@ import (
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
-var ErrRoleRequiresPageView = errors.New("role must grant at least one page view permission")
-
 type RoleListFilter struct {
 	Domain string
 	Query  string

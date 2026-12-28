@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/authz"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -52,7 +53,7 @@ type roleOptionItem struct {
 	Description string `json:"description"`
 }
 
-func roleResponseFrom(role store.Role, includePermissions bool) roleResponse {
+func roleResponseFrom(role identity.Role, includePermissions bool) roleResponse {
 	resp := roleResponse{
 		ID: role.ID, Domain: role.Domain, Code: role.Code, Name: role.Name,
 		Description: role.Description, Revision: role.Revision, UserCount: role.UserCount,
@@ -116,7 +117,7 @@ func (s *Server) handleRoleOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := strings.ToLower(queryString(r, "q"))
-	filtered := make([]store.Role, 0, len(roles))
+	filtered := make([]identity.Role, 0, len(roles))
 	for _, role := range roles {
 		if q != "" && !strings.Contains(strings.ToLower(role.Code+" "+role.Name), q) {
 			continue
@@ -271,26 +272,26 @@ func (s *Server) handleRoleDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nil)
 }
 
-func (s *Server) validateRoleBody(w http.ResponseWriter, r *http.Request, domain, rawCode, rawName, rawDesc string, permissions []string) (store.Role, bool) {
+func (s *Server) validateRoleBody(w http.ResponseWriter, r *http.Request, domain, rawCode, rawName, rawDesc string, permissions []string) (identity.Role, bool) {
 	code := strings.ToLower(strings.TrimSpace(rawCode))
 	if !roleCodePattern.MatchString(code) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "role code must match "+roleCodePattern.String(), requestID(r.Context()))
-		return store.Role{}, false
+		return identity.Role{}, false
 	}
 	name := strings.TrimSpace(rawName)
 	if name == "" || len(name) > 128 {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "role name is required and must be at most 128 bytes", requestID(r.Context()))
-		return store.Role{}, false
+		return identity.Role{}, false
 	}
 	desc := strings.TrimSpace(rawDesc)
 	if len(desc) > 512 {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "role description must be at most 512 bytes", requestID(r.Context()))
-		return store.Role{}, false
+		return identity.Role{}, false
 	}
 	normalized, err := authz.NormalizeGranted(permissions)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-		return store.Role{}, false
+		return identity.Role{}, false
 	}
 	hasView := false
 	for _, code := range normalized {
@@ -301,12 +302,12 @@ func (s *Server) validateRoleBody(w http.ResponseWriter, r *http.Request, domain
 	}
 	if len(normalized) == 0 || !hasView {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "role must grant at least one page view permission", requestID(r.Context()))
-		return store.Role{}, false
+		return identity.Role{}, false
 	}
-	return store.Role{Domain: domain, Code: code, Name: name, Description: desc, Permissions: normalized}, true
+	return identity.Role{Domain: domain, Code: code, Name: name, Description: desc, Permissions: normalized}, true
 }
 
-func (s *Server) loadDomainRole(w http.ResponseWriter, r *http.Request, domain string) (*store.Role, bool) {
+func (s *Server) loadDomainRole(w http.ResponseWriter, r *http.Request, domain string) (*identity.Role, bool) {
 	id, err := strconv.ParseUint(strings.TrimSpace(r.PathValue("id")), 10, 64)
 	if err != nil || id == 0 {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid role id", requestID(r.Context()))
@@ -326,17 +327,17 @@ func (s *Server) loadDomainRole(w http.ResponseWriter, r *http.Request, domain s
 
 func (s *Server) writeRoleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrRoleNotFound):
+	case errors.Is(err, identity.ErrRoleNotFound):
 		writeError(w, http.StatusNotFound, "ROLE_NOT_FOUND", "role not found", requestID(r.Context()))
-	case errors.Is(err, store.ErrRoleCodeExists):
+	case errors.Is(err, identity.ErrRoleCodeExists):
 		writeError(w, http.StatusConflict, "ROLE_CODE_EXISTS", "role code already exists in domain", requestID(r.Context()))
-	case errors.Is(err, store.ErrRoleInUse):
+	case errors.Is(err, identity.ErrRoleInUse):
 		writeError(w, http.StatusConflict, "ROLE_IN_USE", "role is assigned to users", requestID(r.Context()))
-	case errors.Is(err, store.ErrRoleRequiresPageView):
+	case errors.Is(err, identity.ErrRoleRequiresPageView):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "ROLE_REVISION_CONFLICT", "role was modified by another request", requestID(r.Context()))
-	case errors.Is(err, store.ErrLastRoleManager):
+	case errors.Is(err, identity.ErrLastRoleManager):
 		writeError(w, http.StatusConflict, "LAST_ROLE_MANAGER", "at least one enabled user must retain organize.role.edit", requestID(r.Context()))
 	default:
 		s.logger.Error("role operation failed", "error", err, "request_id", requestID(r.Context()))

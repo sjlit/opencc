@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -47,7 +48,7 @@ type departmentOptionItem struct {
 	Path     string  `json:"path"`
 }
 
-func departmentResponseFrom(dept store.Department) departmentResponse {
+func departmentResponseFrom(dept identity.Department) departmentResponse {
 	return departmentResponse{
 		ID: dept.ID, Domain: dept.Domain, ParentID: dept.ParentID, Name: dept.Name,
 		Path: dept.Path, Sort: dept.Sort, Revision: dept.Revision, UserCount: dept.UserCount,
@@ -96,7 +97,7 @@ func (s *Server) handleDepartmentOptions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	q := strings.ToLower(queryString(r, "q"))
-	filtered := make([]store.Department, 0, len(depts))
+	filtered := make([]identity.Department, 0, len(depts))
 	for _, dept := range depts {
 		if q != "" && !strings.Contains(strings.ToLower(dept.Name), q) {
 			continue
@@ -162,7 +163,7 @@ func (s *Server) handleDepartmentCreate(w http.ResponseWriter, r *http.Request) 
 		value := *body.ParentID
 		parentID = &value
 	}
-	dept := store.Department{Domain: domain, ParentID: parentID, Name: name, Sort: body.Sort}
+	dept := identity.Department{Domain: domain, ParentID: parentID, Name: name, Sort: body.Sort}
 	if err := s.departments.CreateDepartment(r.Context(), dept); err != nil {
 		s.writeDepartmentError(w, r, err)
 		return
@@ -211,7 +212,7 @@ func (s *Server) handleDepartmentUpdate(w http.ResponseWriter, r *http.Request) 
 			parentID = &value
 		}
 	}
-	dept := store.Department{Domain: domain, ID: current.ID, ParentID: parentID, Name: name, Sort: body.Sort, Revision: body.Revision}
+	dept := identity.Department{Domain: domain, ID: current.ID, ParentID: parentID, Name: name, Sort: body.Sort, Revision: body.Revision}
 	if err := s.departments.UpdateDepartment(r.Context(), dept); err != nil {
 		s.writeDepartmentError(w, r, err)
 		return
@@ -244,7 +245,7 @@ func (s *Server) handleDepartmentDelete(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, nil)
 }
 
-func (s *Server) loadDomainDepartment(w http.ResponseWriter, r *http.Request, domain string) (*store.Department, bool) {
+func (s *Server) loadDomainDepartment(w http.ResponseWriter, r *http.Request, domain string) (*identity.Department, bool) {
 	id, err := strconv.ParseUint(strings.TrimSpace(r.PathValue("id")), 10, 64)
 	if err != nil || id == 0 {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid department id", requestID(r.Context()))
@@ -262,7 +263,7 @@ func (s *Server) loadDomainDepartment(w http.ResponseWriter, r *http.Request, do
 	return dept, true
 }
 
-func (s *Server) findDepartmentByName(ctx context.Context, domain, name string, parentID *uint64) (*store.Department, error) {
+func (s *Server) findDepartmentByName(ctx context.Context, domain, name string, parentID *uint64) (*identity.Department, error) {
 	depts, err := s.departments.ListDepartments(ctx, domain)
 	if err != nil {
 		return nil, err
@@ -274,22 +275,22 @@ func (s *Server) findDepartmentByName(ctx context.Context, domain, name string, 
 			return &dept, nil
 		}
 	}
-	return nil, store.ErrDepartmentNotFound
+	return nil, identity.ErrDepartmentNotFound
 }
 
 func (s *Server) writeDepartmentError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrDepartmentNotFound):
+	case errors.Is(err, identity.ErrDepartmentNotFound):
 		writeError(w, http.StatusNotFound, "DEPARTMENT_NOT_FOUND", "department not found", requestID(r.Context()))
-	case errors.Is(err, store.ErrDepartmentParentInvalid):
+	case errors.Is(err, identity.ErrDepartmentParentInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "parent department is invalid", requestID(r.Context()))
-	case errors.Is(err, store.ErrDepartmentNameExists):
+	case errors.Is(err, identity.ErrDepartmentNameExists):
 		writeError(w, http.StatusConflict, "DEPARTMENT_NAME_EXISTS", "department name already exists under parent", requestID(r.Context()))
-	case errors.Is(err, store.ErrDepartmentCycle):
+	case errors.Is(err, identity.ErrDepartmentCycle):
 		writeError(w, http.StatusConflict, "DEPARTMENT_CYCLE", "moving department under its descendant is not allowed", requestID(r.Context()))
-	case errors.Is(err, store.ErrDepartmentHasChildren):
+	case errors.Is(err, identity.ErrDepartmentHasChildren):
 		writeError(w, http.StatusConflict, "DEPARTMENT_HAS_CHILDREN", "department has child departments", requestID(r.Context()))
-	case errors.Is(err, store.ErrDepartmentInUse):
+	case errors.Is(err, identity.ErrDepartmentInUse):
 		writeError(w, http.StatusConflict, "DEPARTMENT_IN_USE", "department is assigned to users", requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "DEPARTMENT_REVISION_CONFLICT", "department was modified by another request", requestID(r.Context()))

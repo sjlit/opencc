@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -95,7 +95,7 @@ func (s *Server) createMonitor(w http.ResponseWriter, r *http.Request, forcedMod
 	}
 	device, err := s.devices.GetDevice(r.Context(), domain, req.SupervisorDeviceNumber)
 	if err != nil {
-		if errors.Is(err, store.ErrDeviceNotFound) {
+		if errors.Is(err, routing.ErrDeviceNotFound) {
 			writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor device not found", requestID(r.Context()))
 			return
 		}

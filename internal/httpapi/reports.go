@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/reports"
-	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -274,7 +274,7 @@ func (s *Server) handleReportAgentIntervals(w http.ResponseWriter, r *http.Reque
 	if s.users != nil {
 		user, err := s.users.GetUserByID(r.Context(), userID)
 		if err != nil {
-			if errors.Is(err, store.ErrUserNotFound) {
+			if errors.Is(err, identity.ErrUserNotFound) {
 				writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 				return
 			}

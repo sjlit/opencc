@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -89,7 +90,7 @@ func (s *Server) handleInboundRoute(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, inboundRouteResponseFrom(*route))
 }
 
-func (s *Server) validateInboundRouteFlow(ctx context.Context, route store.InboundRoute) error {
+func (s *Server) validateInboundRouteFlow(ctx context.Context, route routing.InboundRoute) error {
 	if s.flows == nil {
 		return nil
 	}
@@ -116,7 +117,7 @@ func (s *Server) handleInboundRouteCreate(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	route, err := inboundRouteFromBody(domain, body, true, store.InboundRoute{})
+	route, err := inboundRouteFromBody(domain, body, true, routing.InboundRoute{})
 	if err != nil {
 		s.writeInboundRouteError(w, r, err)
 		return
@@ -213,20 +214,20 @@ func (s *Server) handleInboundRouteDelete(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, nil)
 }
 
-func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, existing store.InboundRoute) (store.InboundRoute, error) {
+func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, existing routing.InboundRoute) (routing.InboundRoute, error) {
 	destination := strings.TrimSpace(body.Destination)
 	if destination == "" && !creating {
 		destination = existing.Destination
 	}
 	if !inboundDestinationPattern.MatchString(destination) {
-		return store.InboundRoute{}, errInboundRouteInvalid("invalid destination")
+		return routing.InboundRoute{}, errInboundRouteInvalid("invalid destination")
 	}
 	flowID := strings.TrimSpace(body.FlowID)
 	if flowID == "" {
 		flowID = existing.FlowID
 	}
 	if !flowIDPattern.MatchString(flowID) {
-		return store.InboundRoute{}, errInboundRouteInvalid("invalid flow_id")
+		return routing.InboundRoute{}, errInboundRouteInvalid("invalid flow_id")
 	}
 	version := body.FlowVersion
 	if version == 0 && !creating && body.FlowVersion == 0 && existing.FlowVersion != 0 && body.FlowID == "" {
@@ -234,7 +235,7 @@ func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, e
 		version = existing.FlowVersion
 	}
 	if version < 0 {
-		return store.InboundRoute{}, errInboundRouteInvalid("flow_version must be >= 0")
+		return routing.InboundRoute{}, errInboundRouteInvalid("flow_version must be >= 0")
 	}
 	enabled := true
 	if body.Enabled != nil {
@@ -246,7 +247,7 @@ func inboundRouteFromBody(domain string, body inboundRouteBody, creating bool, e
 	if body.Revision != nil {
 		routeVersion = *body.Revision
 	}
-	return store.InboundRoute{
+	return routing.InboundRoute{
 		Domain:      domain,
 		Destination: destination,
 		FlowID:      flowID,
@@ -265,7 +266,7 @@ func inboundRouteDestination(w http.ResponseWriter, r *http.Request) (string, bo
 	return destination, true
 }
 
-func inboundRouteResponseFrom(route store.InboundRoute) inboundRouteResponse {
+func inboundRouteResponseFrom(route routing.InboundRoute) inboundRouteResponse {
 	return inboundRouteResponse{
 		Domain:      route.Domain,
 		Destination: route.Destination,
@@ -297,9 +298,9 @@ func (s *Server) writeInboundRouteError(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", invalid.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrInboundRouteNotFound):
+	case errors.Is(err, routing.ErrInboundRouteNotFound):
 		writeError(w, http.StatusNotFound, "INBOUND_ROUTE_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrInboundRouteExists):
+	case errors.Is(err, routing.ErrInboundRouteExists):
 		writeError(w, http.StatusConflict, "INBOUND_ROUTE_EXISTS", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))

@@ -5,28 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/store/model"
 )
-
-var (
-	ErrInboundRouteNotFound = errors.New("inbound route not found")
-	ErrInboundRouteExists   = errors.New("inbound route already exists")
-)
-
-type InboundRoute struct {
-	Domain      string
-	Destination string
-	FlowID      string
-	FlowVersion int
-	Enabled     bool
-	Revision    uint64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
 
 type InboundRouteRepository struct {
 	db *gorm.DB

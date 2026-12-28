@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -264,11 +265,11 @@ func trunkName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return name, true
 }
 
-func trunkFromBody(domain string, body trunkBody, existing *store.Trunk) (store.Trunk, error) {
-	trunk := store.Trunk{
+func trunkFromBody(domain string, body trunkBody, existing *routing.Trunk) (routing.Trunk, error) {
+	trunk := routing.Trunk{
 		Domain:           domain,
 		Name:             strings.TrimSpace(body.Name),
-		TrunkMode:        store.TrunkMode(strings.TrimSpace(body.TrunkMode)),
+		TrunkMode:        routing.TrunkMode(strings.TrimSpace(body.TrunkMode)),
 		Profile:          body.Profile,
 		GatewayName:      body.GatewayName,
 		Proxy:            body.Proxy,
@@ -304,12 +305,12 @@ func trunkFromBody(domain string, body trunkBody, existing *store.Trunk) (store.
 		}
 	}
 	if err := store.NormalizeTrunk(&trunk); err != nil {
-		return store.Trunk{}, err
+		return routing.Trunk{}, err
 	}
 	return trunk, nil
 }
 
-func trunkResponseFrom(trunk store.Trunk) trunkResponse {
+func trunkResponseFrom(trunk routing.Trunk) trunkResponse {
 	return trunkResponse{
 		Domain:              trunk.Domain,
 		Name:                trunk.Name,
@@ -361,7 +362,7 @@ func (s *Server) handleTrunkState(w http.ResponseWriter, r *http.Request) {
 		"enabled":    trunk.Enabled,
 	}
 	switch trunk.TrunkMode {
-	case store.TrunkModeRemoteRegister:
+	case routing.TrunkModeRemoteRegister:
 		result["register_user"] = trunk.RegisterUser
 		if s.deviceControl != nil {
 			info, err := s.deviceControl.Device(r.Context(), domain, trunk.RegisterUser)
@@ -372,7 +373,7 @@ func (s *Server) handleTrunkState(w http.ResponseWriter, r *http.Request) {
 				result["registration"] = info.Registration
 			}
 		}
-	case store.TrunkModeRegister:
+	case routing.TrunkModeRegister:
 		result["gateway_name"] = trunk.GatewayName
 		if s.nodes != nil {
 			for _, stats := range s.nodes.Stats() {
@@ -406,13 +407,13 @@ func writeTrunkUnavailable(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeTrunkError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, store.ErrTrunkNotFound):
+	case errors.Is(err, routing.ErrTrunkNotFound):
 		writeError(w, http.StatusNotFound, "TRUNK_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrTrunkExists):
+	case errors.Is(err, routing.ErrTrunkExists):
 		writeError(w, http.StatusConflict, "TRUNK_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrTrunkInUse):
+	case errors.Is(err, routing.ErrTrunkInUse):
 		writeError(w, http.StatusConflict, "TRUNK_IN_USE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrTrunkInvalid):
+	case errors.Is(err, routing.ErrTrunkInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))

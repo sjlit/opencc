@@ -24,6 +24,7 @@ import (
 	"github.com/sjlit/opencc/internal/recording"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -51,11 +52,11 @@ type QueueWaitingProvider interface {
 }
 
 type DeviceStore interface {
-	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
-	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
-	ListDevicesPage(ctx context.Context, filter store.DeviceListFilter) ([]store.Device, int64, error)
-	CreateDevice(ctx context.Context, device store.Device) error
-	UpdateDevice(ctx context.Context, device store.Device) error
+	GetDevice(ctx context.Context, domain, number string) (*routing.Device, error)
+	ListDevices(ctx context.Context, domain string) ([]routing.Device, error)
+	ListDevicesPage(ctx context.Context, filter store.DeviceListFilter) ([]routing.Device, int64, error)
+	CreateDevice(ctx context.Context, device routing.Device) error
+	UpdateDevice(ctx context.Context, device routing.Device) error
 	DeleteDevice(ctx context.Context, domain, number string) error
 }
 
@@ -82,20 +83,20 @@ type FlowStore interface {
 }
 
 type InboundRouteStore interface {
-	ListInboundRoutes(ctx context.Context, domain string) ([]store.InboundRoute, error)
-	ListInboundRoutesPage(ctx context.Context, filter store.InboundRouteListFilter) ([]store.InboundRoute, int64, error)
-	GetInboundRoute(ctx context.Context, domain, destination string) (*store.InboundRoute, error)
-	CreateInboundRoute(ctx context.Context, route store.InboundRoute) error
-	UpdateInboundRoute(ctx context.Context, route store.InboundRoute) error
+	ListInboundRoutes(ctx context.Context, domain string) ([]routing.InboundRoute, error)
+	ListInboundRoutesPage(ctx context.Context, filter store.InboundRouteListFilter) ([]routing.InboundRoute, int64, error)
+	GetInboundRoute(ctx context.Context, domain, destination string) (*routing.InboundRoute, error)
+	CreateInboundRoute(ctx context.Context, route routing.InboundRoute) error
+	UpdateInboundRoute(ctx context.Context, route routing.InboundRoute) error
 	DeleteInboundRoute(ctx context.Context, domain, destination string) error
 }
 
 type TrunkStore interface {
-	ListTrunks(ctx context.Context, domain string) ([]store.Trunk, error)
-	ListTrunksPage(ctx context.Context, filter store.TrunkListFilter) ([]store.Trunk, int64, error)
-	GetTrunk(ctx context.Context, domain, name string) (*store.Trunk, error)
-	CreateTrunk(ctx context.Context, trunk store.Trunk) error
-	UpdateTrunk(ctx context.Context, trunk store.Trunk) error
+	ListTrunks(ctx context.Context, domain string) ([]routing.Trunk, error)
+	ListTrunksPage(ctx context.Context, filter store.TrunkListFilter) ([]routing.Trunk, int64, error)
+	GetTrunk(ctx context.Context, domain, name string) (*routing.Trunk, error)
+	CreateTrunk(ctx context.Context, trunk routing.Trunk) error
+	UpdateTrunk(ctx context.Context, trunk routing.Trunk) error
 	DeleteTrunk(ctx context.Context, domain, name string) error
 }
 
@@ -106,43 +107,43 @@ type ConfigController interface {
 }
 
 type OutboundRouteStore interface {
-	ListOutboundRoutes(ctx context.Context, domain string) ([]store.OutboundRoute, error)
-	ListOutboundRoutesPage(ctx context.Context, filter store.OutboundRouteListFilter) ([]store.OutboundRoute, int64, error)
-	GetOutboundRoute(ctx context.Context, domain, name string) (*store.OutboundRoute, error)
-	CreateOutboundRoute(ctx context.Context, route store.OutboundRoute) error
-	UpdateOutboundRoute(ctx context.Context, route store.OutboundRoute) error
+	ListOutboundRoutes(ctx context.Context, domain string) ([]routing.OutboundRoute, error)
+	ListOutboundRoutesPage(ctx context.Context, filter store.OutboundRouteListFilter) ([]routing.OutboundRoute, int64, error)
+	GetOutboundRoute(ctx context.Context, domain, name string) (*routing.OutboundRoute, error)
+	CreateOutboundRoute(ctx context.Context, route routing.OutboundRoute) error
+	UpdateOutboundRoute(ctx context.Context, route routing.OutboundRoute) error
 	DeleteOutboundRoute(ctx context.Context, domain, name string) error
 }
 
 // UserStore is the persistence surface used by the user management API.
 type UserStore interface {
-	GetUserByID(ctx context.Context, id uint64) (*store.User, error)
-	GetUserByUsername(ctx context.Context, username string) (*store.User, error)
-	GetUserByPrimaryDeviceNumber(ctx context.Context, domain, number string) (*store.User, error)
-	ListUsers(ctx context.Context, domain string) ([]store.User, error)
-	ListUsersPage(ctx context.Context, filter store.UserListFilter) ([]store.User, int64, error)
-	CreateUser(ctx context.Context, user store.User) error
-	UpdateUser(ctx context.Context, user store.User) error
+	GetUserByID(ctx context.Context, id uint64) (*identity.User, error)
+	GetUserByUsername(ctx context.Context, username string) (*identity.User, error)
+	GetUserByPrimaryDeviceNumber(ctx context.Context, domain, number string) (*identity.User, error)
+	ListUsers(ctx context.Context, domain string) ([]identity.User, error)
+	ListUsersPage(ctx context.Context, filter store.UserListFilter) ([]identity.User, int64, error)
+	CreateUser(ctx context.Context, user identity.User) error
+	UpdateUser(ctx context.Context, user identity.User) error
 	DeleteUser(ctx context.Context, id uint64) error
 }
 
 // RoleStore is the persistence surface for roles and role permissions.
 type RoleStore interface {
-	ListRoles(ctx context.Context, domain string) ([]store.Role, error)
-	ListRolesPage(ctx context.Context, filter store.RoleListFilter) ([]store.Role, int64, error)
-	GetRole(ctx context.Context, id uint64) (*store.Role, error)
-	GetRoleByCode(ctx context.Context, domain, code string) (*store.Role, error)
-	CreateRole(ctx context.Context, role store.Role) error
-	UpdateRole(ctx context.Context, role store.Role) error
+	ListRoles(ctx context.Context, domain string) ([]identity.Role, error)
+	ListRolesPage(ctx context.Context, filter store.RoleListFilter) ([]identity.Role, int64, error)
+	GetRole(ctx context.Context, id uint64) (*identity.Role, error)
+	GetRoleByCode(ctx context.Context, domain, code string) (*identity.Role, error)
+	CreateRole(ctx context.Context, role identity.Role) error
+	UpdateRole(ctx context.Context, role identity.Role) error
 	DeleteRole(ctx context.Context, id uint64) error
 }
 
 // DepartmentStore is the persistence surface for the department tree.
 type DepartmentStore interface {
-	ListDepartments(ctx context.Context, domain string) ([]store.Department, error)
-	GetDepartment(ctx context.Context, id uint64) (*store.Department, error)
-	CreateDepartment(ctx context.Context, dept store.Department) error
-	UpdateDepartment(ctx context.Context, dept store.Department) error
+	ListDepartments(ctx context.Context, domain string) ([]identity.Department, error)
+	GetDepartment(ctx context.Context, id uint64) (*identity.Department, error)
+	CreateDepartment(ctx context.Context, dept identity.Department) error
+	UpdateDepartment(ctx context.Context, dept identity.Department) error
 	DeleteDepartment(ctx context.Context, id uint64) error
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -145,7 +146,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	device, err := s.devices.GetDevice(r.Context(), domain, number)
 	if err != nil {
-		if errors.Is(err, store.ErrDeviceNotFound) && s.deviceControl != nil {
+		if errors.Is(err, routing.ErrDeviceNotFound) && s.deviceControl != nil {
 			info, runtimeErr := s.deviceControl.Device(r.Context(), domain, number)
 			if runtimeErr == nil {
 				writeJSON(w, http.StatusOK, info)
@@ -302,52 +303,52 @@ func (s *Server) handleDeviceDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func deviceFromBody(domain string, body deviceBody, existing *store.Device) (store.Device, error) {
+func deviceFromBody(domain string, body deviceBody, existing *routing.Device) (routing.Device, error) {
 	number := strings.TrimSpace(body.Number)
 	if number == "" && existing != nil {
 		number = existing.Number
 	}
 	if !deviceNumberPattern.MatchString(number) {
-		return store.Device{}, &deviceError{message: "invalid number"}
+		return routing.Device{}, &deviceError{message: "invalid number"}
 	}
 	password := body.Password
 	if password == "" && existing != nil {
 		password = existing.Password
 	}
 	if password == "" {
-		return store.Device{}, &deviceError{message: "password is required"}
+		return routing.Device{}, &deviceError{message: "password is required"}
 	}
 	if len(password) > 128 || strings.ContainsAny(password, "\r\n") {
-		return store.Device{}, &deviceError{message: "invalid password"}
+		return routing.Device{}, &deviceError{message: "invalid password"}
 	}
 	displayName := strings.TrimSpace(body.DisplayName)
 	if displayName == "" {
 		displayName = number
 	}
 	if len(displayName) > 128 || strings.ContainsAny(displayName, "\r\n") {
-		return store.Device{}, &deviceError{message: "invalid display_name"}
+		return routing.Device{}, &deviceError{message: "invalid display_name"}
 	}
 	userContext := strings.TrimSpace(body.UserContext)
 	if userContext == "" {
 		userContext = "default"
 	}
 	if !deviceContextPattern.MatchString(userContext) {
-		return store.Device{}, &deviceError{message: "invalid user_context"}
+		return routing.Device{}, &deviceError{message: "invalid user_context"}
 	}
 	callerIDName := strings.TrimSpace(body.CallerIDName)
 	if len(callerIDName) > 128 || strings.ContainsAny(callerIDName, "\r\n") {
-		return store.Device{}, &deviceError{message: "invalid caller_id_name"}
+		return routing.Device{}, &deviceError{message: "invalid caller_id_name"}
 	}
 	callerIDNumber := strings.TrimSpace(body.CallerIDNumber)
 	if len(callerIDNumber) > 64 || strings.ContainsAny(callerIDNumber, "\r\n") {
-		return store.Device{}, &deviceError{message: "invalid caller_id_number"}
+		return routing.Device{}, &deviceError{message: "invalid caller_id_number"}
 	}
 	callTimeout := body.CallTimeout
 	if callTimeout == 0 {
 		callTimeout = 30
 	}
 	if callTimeout < 0 || callTimeout > 3600 {
-		return store.Device{}, &deviceError{message: "call_timeout must be between 1 and 3600"}
+		return routing.Device{}, &deviceError{message: "call_timeout must be between 1 and 3600"}
 	}
 	enabled := true
 	if body.Enabled != nil {
@@ -359,7 +360,7 @@ func deviceFromBody(domain string, body deviceBody, existing *store.Device) (sto
 	if body.Revision != nil {
 		revision = *body.Revision
 	}
-	return store.Device{
+	return routing.Device{
 		Domain:         domain,
 		Number:         number,
 		DisplayName:    displayName,
@@ -373,7 +374,7 @@ func deviceFromBody(domain string, body deviceBody, existing *store.Device) (sto
 	}, nil
 }
 
-func deviceResponseFrom(device store.Device) deviceResponse {
+func deviceResponseFrom(device routing.Device) deviceResponse {
 	return deviceResponse{
 		Domain:         device.Domain,
 		Number:         device.Number,
@@ -405,11 +406,11 @@ func (s *Server) writeDeviceError(w http.ResponseWriter, r *http.Request, err er
 	switch {
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", invalid.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrDeviceNotFound):
+	case errors.Is(err, routing.ErrDeviceNotFound):
 		writeError(w, http.StatusNotFound, "DEVICE_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrDeviceExists):
+	case errors.Is(err, routing.ErrDeviceExists):
 		writeError(w, http.StatusConflict, "DEVICE_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, store.ErrDeviceInUse):
+	case errors.Is(err, routing.ErrDeviceInUse):
 		writeError(w, http.StatusConflict, "DEVICE_IN_USE", err.Error(), requestID(r.Context()))
 	case errors.Is(err, store.ErrDomainNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
