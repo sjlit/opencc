@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjlit/opencc/internal/store"
+	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -135,7 +135,7 @@ func (s *Server) handleCDRCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	calls, total, err := s.cdr.ListCalls(r.Context(), store.CDRCallFilter{
+	calls, total, err := s.cdr.ListCalls(r.Context(), cdrquery.CDRCallFilter{
 		Domain:                domain,
 		Node:                  strings.TrimSpace(r.URL.Query().Get("node")),
 		Caller:                strings.TrimSpace(r.URL.Query().Get("caller")),
@@ -183,7 +183,7 @@ func (s *Server) handleCDRQueueAttempts(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	attempts, total, err := s.cdr.ListQueueAttempts(r.Context(), store.CDRQueueAttemptFilter{
+	attempts, total, err := s.cdr.ListQueueAttempts(r.Context(), cdrquery.CDRQueueAttemptFilter{
 		Domain:       domain,
 		Node:         strings.TrimSpace(r.URL.Query().Get("node")),
 		QueueName:    strings.TrimSpace(r.URL.Query().Get("queue_name")),
@@ -226,7 +226,7 @@ func (s *Server) handleCDRCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if detail == nil {
-		s.writeCDRError(w, r, store.ErrCDRNotFound)
+		s.writeCDRError(w, r, cdrquery.ErrCDRNotFound)
 		return
 	}
 	legs := make([]cdrLegResponse, 0, len(detail.Legs))
@@ -281,7 +281,7 @@ func (s *Server) enrichCDRCall(r *http.Request, call *cdrCallResponse) {
 	call.LastAgentUsername = user.Username
 }
 
-func cdrCallResponseFrom(call store.CDRCall) cdrCallResponse {
+func cdrCallResponseFrom(call cdrquery.CDRCall) cdrCallResponse {
 	return cdrCallResponse{
 		Node:                  call.Node,
 		CallID:                call.CallID,
@@ -311,7 +311,7 @@ func cdrCallResponseFrom(call store.CDRCall) cdrCallResponse {
 	}
 }
 
-func cdrDispositionResponseFrom(disposition *store.CallDisposition) *cdrDispositionResponse {
+func cdrDispositionResponseFrom(disposition *cdrquery.CallDisposition) *cdrDispositionResponse {
 	if disposition == nil {
 		return nil
 	}
@@ -326,7 +326,7 @@ func cdrDispositionResponseFrom(disposition *store.CallDisposition) *cdrDisposit
 	}
 }
 
-func cdrLegResponseFrom(leg store.CDRLeg) cdrLegResponse {
+func cdrLegResponseFrom(leg cdrquery.CDRLeg) cdrLegResponse {
 	return cdrLegResponse{
 		Node:           leg.Node,
 		CallID:         leg.CallID,
@@ -354,7 +354,7 @@ func cdrLegResponseFrom(leg store.CDRLeg) cdrLegResponse {
 	}
 }
 
-func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptResponse {
+func cdrQueueAttemptResponseFrom(attempt cdrquery.CDRQueueAttempt) cdrQueueAttemptResponse {
 	return cdrQueueAttemptResponse{
 		ID:                        attempt.ID,
 		Domain:                    attempt.Domain,
@@ -376,7 +376,7 @@ func cdrQueueAttemptResponseFrom(attempt store.CDRQueueAttempt) cdrQueueAttemptR
 	}
 }
 
-func cdrFlowResponseFrom(flow store.CDRFlow) cdrFlowResponse {
+func cdrFlowResponseFrom(flow cdrquery.CDRFlow) cdrFlowResponse {
 	return cdrFlowResponse{
 		Node:        flow.Node,
 		RunID:       flow.RunID,
@@ -419,9 +419,9 @@ func (s *Server) writeCDRError(w http.ResponseWriter, r *http.Request, err error
 		"error", err,
 	)
 	switch {
-	case errors.Is(err, store.ErrCDRNotFound):
+	case errors.Is(err, cdrquery.ErrCDRNotFound):
 		writeError(w, http.StatusNotFound, "CDR_NOT_FOUND", "cdr call not found", requestID(r.Context()))
-	case errors.Is(err, store.ErrCDRAmbiguous):
+	case errors.Is(err, cdrquery.ErrCDRAmbiguous):
 		writeError(w, http.StatusConflict, "CDR_AMBIGUOUS",
 			"call uuid exists on multiple nodes; specify the node query parameter", requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

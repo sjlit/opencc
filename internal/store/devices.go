@@ -5,35 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/store/model"
 )
-
-var (
-	ErrDeviceNotFound = errors.New("device not found")
-	ErrDeviceExists   = errors.New("device already exists")
-	ErrDeviceInUse    = errors.New("device is in use")
-)
-
-// Device is the persisted directory configuration for one device number.
-// Runtime registration/ACD state lives in the telephony Runtime, not here.
-type Device struct {
-	Domain         string
-	Number         string
-	DisplayName    string
-	Password       string
-	CallTimeout    int
-	UserContext    string
-	CallerIDName   string
-	CallerIDNumber string
-	Enabled        bool
-	Revision       uint64
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-}
 
 type DeviceRepository struct {
 	db *gorm.DB

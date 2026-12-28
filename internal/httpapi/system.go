@@ -18,10 +18,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	if s.store != nil {
+	if s.pingDB != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if err := s.store.DB().PingContext(ctx); err != nil {
+		if err := s.pingDB(ctx); err != nil {
 			writeRawJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "DB_UNAVAILABLE", "message": err.Error()})
 			return
 		}

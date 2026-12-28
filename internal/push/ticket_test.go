@@ -6,14 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 func TestTicketStoreOneTimeAndExpiry(t *testing.T) {
 	store := NewTicketStore(time.Minute)
 	base := time.Now()
 	store.now = func() time.Time { return base }
-	principal := auth.Principal{UserID: 9, Username: "alice", Domain: "example.com"}
+	principal := identity.Principal{UserID: 9, Username: "alice", Domain: "example.com"}
 
 	token, expires, err := store.Issue(principal)
 	if err != nil {
@@ -42,7 +42,7 @@ func TestTicketStoreOneTimeAndExpiry(t *testing.T) {
 
 func TestTicketStoreConcurrentConsume(t *testing.T) {
 	store := NewTicketStore(time.Minute)
-	token, _, err := store.Issue(auth.Principal{UserID: 1})
+	token, _, err := store.Issue(identity.Principal{UserID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

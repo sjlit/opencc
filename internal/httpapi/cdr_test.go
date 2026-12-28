@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,25 +13,24 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/store"
 )
 
 type fakeCDRStore struct {
-	calls           []store.CDRCall
+	calls           []cdrquery.CDRCall
 	total           int64
-	detail          *store.CDRCallDetail
-	attempts        []store.CDRQueueAttempt
+	detail          *cdrquery.CDRCallDetail
+	attempts        []cdrquery.CDRQueueAttempt
 	attemptsTotal   int64
 	listErr         error
 	getErr          error
-	lastFilter      store.CDRCallFilter
-	lastQueueFilter store.CDRQueueAttemptFilter
+	lastFilter      cdrquery.CDRCallFilter
+	lastQueueFilter cdrquery.CDRQueueAttemptFilter
 	lastDomain      string
 	lastNode        string
 	lastUUID        string
 }
 
-func (f *fakeCDRStore) ListCalls(_ context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error) {
+func (f *fakeCDRStore) ListCalls(_ context.Context, filter cdrquery.CDRCallFilter) ([]cdrquery.CDRCall, int64, error) {
 	f.lastFilter = filter
 	if f.listErr != nil {
 		return nil, 0, f.listErr
@@ -38,7 +38,7 @@ func (f *fakeCDRStore) ListCalls(_ context.Context, filter store.CDRCallFilter) 
 	return f.calls, f.total, nil
 }
 
-func (f *fakeCDRStore) GetCall(_ context.Context, domain, node, callUUID string) (*store.CDRCallDetail, error) {
+func (f *fakeCDRStore) GetCall(_ context.Context, domain, node, callUUID string) (*cdrquery.CDRCallDetail, error) {
 	f.lastDomain = domain
 	f.lastNode = node
 	f.lastUUID = callUUID
@@ -50,8 +50,8 @@ func (f *fakeCDRStore) GetCall(_ context.Context, domain, node, callUUID string)
 
 func (f *fakeCDRStore) ListQueueAttempts(
 	_ context.Context,
-	filter store.CDRQueueAttemptFilter,
-) ([]store.CDRQueueAttempt, int64, error) {
+	filter cdrquery.CDRQueueAttemptFilter,
+) ([]cdrquery.CDRQueueAttempt, int64, error) {
 	f.lastQueueFilter = filter
 	if f.listErr != nil {
 		return nil, 0, f.listErr
@@ -75,7 +75,7 @@ func TestCDRListAPI(t *testing.T) {
 	created := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
 	storeFake := &fakeCDRStore{
 		total: 3,
-		calls: []store.CDRCall{{
+		calls: []cdrquery.CDRCall{{
 			Node:               "fs1",
 			CallID:             "call-1",
 			Domain:             "test.local",
@@ -138,7 +138,7 @@ func TestCDRListAPI(t *testing.T) {
 func TestCDRQueueAttemptsAPI(t *testing.T) {
 	storeFake := &fakeCDRStore{
 		attemptsTotal: 1,
-		attempts: []store.CDRQueueAttempt{{
+		attempts: []cdrquery.CDRQueueAttempt{{
 			ID:          "attempt-1",
 			Domain:      "test.local",
 			Node:        "fs1",
@@ -196,8 +196,8 @@ func TestCDRListAPIRejectsInvalidInput(t *testing.T) {
 
 func TestCDRDetailAPI(t *testing.T) {
 	created := time.Now()
-	storeFake := &fakeCDRStore{detail: &store.CDRCallDetail{
-		Call: store.CDRCall{
+	storeFake := &fakeCDRStore{detail: &cdrquery.CDRCallDetail{
+		Call: cdrquery.CDRCall{
 			Node:      "fs1",
 			CallID:    "call-1",
 			Domain:    "test.local",
@@ -206,7 +206,7 @@ func TestCDRDetailAPI(t *testing.T) {
 			CreatedAt: created,
 			UpdatedAt: created,
 		},
-		Legs: []store.CDRLeg{{
+		Legs: []cdrquery.CDRLeg{{
 			Node:           "fs1",
 			LegID:          "leg-1",
 			DeviceNumber:   "1001",
@@ -217,7 +217,7 @@ func TestCDRDetailAPI(t *testing.T) {
 			CreatedAt:      created,
 			UpdatedAt:      created,
 		}},
-		QueueAttempts: []store.CDRQueueAttempt{{
+		QueueAttempts: []cdrquery.CDRQueueAttempt{{
 			ID:          "attempt-1",
 			Domain:      "test.local",
 			Node:        "fs1",
@@ -231,7 +231,7 @@ func TestCDRDetailAPI(t *testing.T) {
 			CreatedAt:   created,
 			UpdatedAt:   created,
 		}},
-		Flows: []store.CDRFlow{{
+		Flows: []cdrquery.CDRFlow{{
 			Node:        "fs1",
 			RunID:       "run-1",
 			FlowID:      "support",
@@ -291,8 +291,8 @@ func TestCDRDetailAPIErrors(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"not found", store.ErrCDRNotFound, http.StatusNotFound, "CDR_NOT_FOUND"},
-		{"ambiguous", store.ErrCDRAmbiguous, http.StatusConflict, "CDR_AMBIGUOUS"},
+		{"not found", cdrquery.ErrCDRNotFound, http.StatusNotFound, "CDR_NOT_FOUND"},
+		{"ambiguous", cdrquery.ErrCDRAmbiguous, http.StatusConflict, "CDR_AMBIGUOUS"},
 		{"timeout", context.DeadlineExceeded, http.StatusGatewayTimeout, "CDR_STORE_TIMEOUT"},
 		{"store", errors.New("db down"), http.StatusInternalServerError, "CDR_STORE_ERROR"},
 	}

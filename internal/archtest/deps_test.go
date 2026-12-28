@@ -54,6 +54,16 @@ func TestStoreDoesNotDependOnRuntimePackages(t *testing.T) {
 	})
 }
 
+func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
+	assertNoDeps(t, "internal/push", []string{"internal/auth", "internal/store", "internal/config"})
+	assertNoDeps(t, "internal/fsxml", []string{"internal/store", "internal/app", "internal/httpapi"})
+	assertNoDeps(t, "internal/httpapi", []string{
+		"internal/cdr/sqlstore",
+		"internal/cdr/chstore",
+		"internal/cdr/pipeline",
+	})
+}
+
 func TestCDRAdaptersDoNotDependOnStoreRootOrRuntime(t *testing.T) {
 	for _, pkg := range []string{"internal/cdr/sqlstore", "internal/cdr/chstore"} {
 		assertNoDeps(t, pkg, []string{

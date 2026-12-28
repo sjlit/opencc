@@ -12,6 +12,7 @@ import (
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/authz"
+	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
@@ -56,12 +57,12 @@ type DeviceStore interface {
 }
 
 type CDRStore interface {
-	ListCalls(ctx context.Context, filter store.CDRCallFilter) ([]store.CDRCall, int64, error)
-	GetCall(ctx context.Context, domain, node, callID string) (*store.CDRCallDetail, error)
+	ListCalls(ctx context.Context, filter cdrquery.CDRCallFilter) ([]cdrquery.CDRCall, int64, error)
+	GetCall(ctx context.Context, domain, node, callID string) (*cdrquery.CDRCallDetail, error)
 	ListQueueAttempts(
 		ctx context.Context,
-		filter store.CDRQueueAttemptFilter,
-	) ([]store.CDRQueueAttempt, int64, error)
+		filter cdrquery.CDRQueueAttemptFilter,
+	) ([]cdrquery.CDRQueueAttempt, int64, error)
 }
 
 // FlowStore is the persistence surface used by the flow CRUD API.
@@ -227,7 +228,8 @@ type Deps struct {
 	Monitors          MonitorService
 	ConfigController  ConfigController
 	FSXML             fsxml.Provider
-	Store             *store.Store
+	Ping              func(context.Context) error
+	DomainExists      func(context.Context, string) (bool, error)
 	Auth              AuthService
 	Users             UserStore
 	Roles             RoleStore
@@ -270,7 +272,8 @@ type Server struct {
 	monitors           MonitorService
 	configController   ConfigController
 	fsxml              fsxml.Provider
-	store              *store.Store
+	pingDB             func(context.Context) error
+	domainExists       func(context.Context, string) (bool, error)
 	authService        AuthService
 	users              UserStore
 	roles              RoleStore
@@ -328,7 +331,8 @@ func New(deps Deps) *Server {
 		monitors:          deps.Monitors,
 		configController:  deps.ConfigController,
 		fsxml:             deps.FSXML,
-		store:             deps.Store,
+		pingDB:            deps.Ping,
+		domainExists:      deps.DomainExists,
 		authService:       deps.Auth,
 		users:             deps.Users,
 		roles:             deps.Roles,

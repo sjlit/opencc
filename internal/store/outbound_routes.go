@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -14,31 +13,9 @@ import (
 )
 
 var (
-	ErrOutboundRouteNotFound = errors.New("outbound route not found")
-	ErrOutboundRouteExists   = errors.New("outbound route already exists")
-	ErrOutboundRouteInvalid  = errors.New("outbound route is invalid")
-)
-
-var (
 	outboundPrefixPattern = regexp.MustCompile(`^[0-9+]{1,32}$`)
 	outboundNamePattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
-
-type OutboundRoute struct {
-	Domain         string
-	Name           string
-	Priority       int
-	MatchPrefix    string
-	StripDigits    int
-	Prepend        string
-	TrunkName      string
-	CallerIDMode   string
-	CallerIDNumber string
-	Enabled        bool
-	Revision       uint64
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-}
 
 type OutboundRouteRepository struct {
 	db *gorm.DB

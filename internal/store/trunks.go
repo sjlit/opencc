@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,55 +14,10 @@ import (
 )
 
 var (
-	ErrTrunkNotFound = errors.New("trunk not found")
-	ErrTrunkExists   = errors.New("trunk already exists")
-	ErrTrunkInvalid  = errors.New("trunk is invalid")
-	ErrTrunkInUse    = errors.New("trunk is referenced by an outbound route")
-)
-
-type TrunkMode string
-
-const (
-	TrunkModePeer           TrunkMode = "peer"
-	TrunkModeRegister       TrunkMode = "register"
-	TrunkModeRemoteRegister TrunkMode = "remote_register"
-)
-
-var (
 	trunkNamePattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	trunkProfilePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	trunkTransport      = regexp.MustCompile(`^(udp|tcp|tls)$`)
 )
-
-// Trunk is one outbound SIP line. Mode determines which fields are active:
-//
-//	peer            proxy + gateway, no registration
-//	register        proxy + gateway with SIP registration
-//	remote-register external gateway registers to FreeSWITCH
-type Trunk struct {
-	Domain           string
-	Name             string
-	TrunkMode        TrunkMode
-	Profile          string
-	GatewayName      string
-	Proxy            string
-	Transport        string
-	Username         string
-	Password         string
-	FromDomain       string
-	FromUser         string
-	RegisterUser     string
-	RegisterPassword string
-	CallerIDName     string
-	CallerIDNumber   string
-	ExpireSeconds    int
-	RetrySeconds     int
-	CodecPrefs       string
-	Enabled          bool
-	Revision         uint64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-}
 
 type TrunkRepository struct {
 	db *gorm.DB

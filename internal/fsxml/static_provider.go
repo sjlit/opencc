@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 //go:embed sofia_profile.xml
@@ -39,16 +39,16 @@ type FlowVersionResolver interface {
 // DeviceProvider supplies the directory configuration stored in MySQL. It is
 // kept as a small interface so fsxml tests do not need a database.
 type DeviceProvider interface {
-	GetDevice(ctx context.Context, domain, number string) (*store.Device, error)
-	ListDevices(ctx context.Context, domain string) ([]store.Device, error)
+	GetDevice(ctx context.Context, domain, number string) (*routing.Device, error)
+	ListDevices(ctx context.Context, domain string) ([]routing.Device, error)
 }
 
 // TrunkProvider supplies remote-register trunks, which also appear in the
 // FreeSWITCH directory so their gateways can register to us.
 type TrunkProvider interface {
-	GetRemoteRegister(ctx context.Context, domain, user string) (*store.Trunk, error)
-	ListRemoteRegisters(ctx context.Context, domain string) ([]store.Trunk, error)
-	ListGateways(ctx context.Context) ([]store.Trunk, error)
+	GetRemoteRegister(ctx context.Context, domain, user string) (*routing.Trunk, error)
+	ListRemoteRegisters(ctx context.Context, domain string) ([]routing.Trunk, error)
+	ListGateways(ctx context.Context) ([]routing.Trunk, error)
 }
 
 // DomainValidator reports whether a tenant domain is configured. It is
@@ -59,7 +59,7 @@ type DomainValidator interface {
 
 // OutboundRouteProvider resolves an external number to a trunk.
 type OutboundRouteProvider interface {
-	LookupOutbound(ctx context.Context, domain, destination string) (*store.OutboundRoute, *store.Trunk, error)
+	LookupOutbound(ctx context.Context, domain, destination string) (*routing.OutboundRoute, *routing.Trunk, error)
 }
 
 // StaticProvider serves the minimal opencc entry dialplan and, when a device
@@ -138,7 +138,7 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 				}
 				return marshalDirectory(domain, []directoryUserConfig{directoryUserFromDevice(*device)})
 			}
-			if !errors.Is(err, store.ErrDeviceNotFound) {
+			if !errors.Is(err, routing.ErrDeviceNotFound) {
 				return nil, err
 			}
 		}
@@ -147,7 +147,7 @@ func (p *StaticProvider) Directory(ctx context.Context, domain, user string) ([]
 			if err == nil {
 				return marshalDirectory(domain, []directoryUserConfig{directoryUserFromTrunk(*trunk)})
 			}
-			if !errors.Is(err, store.ErrTrunkNotFound) {
+			if !errors.Is(err, routing.ErrTrunkNotFound) {
 				return nil, err
 			}
 		}
@@ -185,7 +185,7 @@ func (p *StaticProvider) Configuration(ctx context.Context, name string) ([]byte
 		return []byte(emptyXML), nil
 	}
 	var (
-		trunks []store.Trunk
+		trunks []routing.Trunk
 		err    error
 	)
 	if p.trunks != nil {
@@ -196,7 +196,7 @@ func (p *StaticProvider) Configuration(ctx context.Context, name string) ([]byte
 	}
 	gateways := make([]string, 0, len(trunks))
 	for _, trunk := range trunks {
-		if trunk.TrunkMode != store.TrunkModePeer && trunk.TrunkMode != store.TrunkModeRegister {
+		if trunk.TrunkMode != routing.TrunkModePeer && trunk.TrunkMode != routing.TrunkModeRegister {
 			continue
 		}
 		gateways = append(gateways, gatewayXML(trunk))
@@ -236,9 +236,9 @@ func injectGateways(profile string, gateways []string) string {
 	return profile[:start] + body.String() + profile[end:]
 }
 
-func gatewayXML(trunk store.Trunk) string {
+func gatewayXML(trunk routing.Trunk) string {
 	register := "false"
-	if trunk.TrunkMode == store.TrunkModeRegister {
+	if trunk.TrunkMode == routing.TrunkModeRegister {
 		register = "true"
 	}
 	fromDomain := trunk.FromDomain
@@ -249,7 +249,7 @@ func gatewayXML(trunk store.Trunk) string {
 	if fromUser == "" {
 		fromUser = trunk.Username
 	}
-	if trunk.TrunkMode == store.TrunkModePeer && trunk.CallerIDNumber != "" {
+	if trunk.TrunkMode == routing.TrunkModePeer && trunk.CallerIDNumber != "" {
 		fromUser = trunk.CallerIDNumber
 	}
 	var b strings.Builder
@@ -258,7 +258,7 @@ func gatewayXML(trunk store.Trunk) string {
 	b.WriteString(`">`)
 	writeGatewayParam(&b, "proxy", trunk.Proxy)
 	writeGatewayParam(&b, "register", register)
-	if trunk.TrunkMode == store.TrunkModeRegister {
+	if trunk.TrunkMode == routing.TrunkModeRegister {
 		writeGatewayParam(&b, "username", trunk.Username)
 		writeGatewayParam(&b, "password", trunk.Password)
 		writeGatewayParam(&b, "from-domain", fromDomain)
@@ -388,7 +388,7 @@ func (p *StaticProvider) outboundDialplan(ctx context.Context, params map[string
 	}
 	route, trunk, err := p.outbound.LookupOutbound(ctx, domain, destination)
 	if err != nil {
-		if errors.Is(err, store.ErrOutboundRouteNotFound) || errors.Is(err, store.ErrTrunkNotFound) {
+		if errors.Is(err, routing.ErrOutboundRouteNotFound) || errors.Is(err, routing.ErrTrunkNotFound) {
 			return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
 		}
 		return nil, err
@@ -417,7 +417,7 @@ func (p *StaticProvider) outboundDialplan(ctx context.Context, params map[string
 		callerName = callerNumber
 	}
 	endpoint := ""
-	if trunk.TrunkMode == store.TrunkModeRemoteRegister {
+	if trunk.TrunkMode == routing.TrunkModeRemoteRegister {
 		if trunk.RegisterUser == "" {
 			return []byte(outboundHangupDialplan("UNALLOCATED_NUMBER")), nil
 		}
@@ -640,7 +640,7 @@ func directoryUserXML(config directoryUserConfig) directoryUser {
 	}
 }
 
-func directoryUserFromDevice(device store.Device) directoryUserConfig {
+func directoryUserFromDevice(device routing.Device) directoryUserConfig {
 	number := strings.TrimSpace(device.Number)
 	return directoryUserConfig{
 		ID:             number,
@@ -654,7 +654,7 @@ func directoryUserFromDevice(device store.Device) directoryUserConfig {
 	}
 }
 
-func directoryUserFromTrunk(trunk store.Trunk) directoryUserConfig {
+func directoryUserFromTrunk(trunk routing.Trunk) directoryUserConfig {
 	return directoryUserConfig{
 		ID:             strings.TrimSpace(trunk.RegisterUser),
 		Password:       trunk.RegisterPassword,

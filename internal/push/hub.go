@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/metrics"
 )
 
@@ -110,7 +110,7 @@ type stateEntry struct {
 // closed, then closes the WebSocket using CloseInfo.
 type Client struct {
 	hub       *Hub
-	principal auth.Principal
+	principal identity.Principal
 	domain    string
 	sessionID string
 	send      chan []byte
@@ -252,7 +252,7 @@ func (h *Hub) Close() {
 }
 
 // Connect registers a new client for an authenticated principal.
-func (h *Hub) Connect(ctx context.Context, principal auth.Principal) (*Client, error) {
+func (h *Hub) Connect(ctx context.Context, principal identity.Principal) (*Client, error) {
 	if h == nil {
 		return nil, ErrHubClosed
 	}
@@ -851,7 +851,7 @@ func entryMatches(eventType string, entry stateEntry, filter events.Filter) bool
 // A principal without monitoring view permissions may still subscribe to its
 // own device state for self-service; broader streams require the catalog view
 // permissions declared here.
-func authorizeSubscribe(principal auth.Principal, req validatedSubscribe) error {
+func authorizeSubscribe(principal identity.Principal, req validatedSubscribe) error {
 	if hasAny(principal, "monitor.agent.view", "monitor.realtime.view", "monitor.wallboard.view", "monitor.queue.view", "monitor.call.view") {
 		for _, pattern := range req.types {
 			pattern = strings.TrimSpace(pattern)
@@ -906,7 +906,7 @@ func selfServiceType(pattern string) bool {
 	return false
 }
 
-func hasAny(principal auth.Principal, codes ...string) bool {
+func hasAny(principal identity.Principal, codes ...string) bool {
 	for _, code := range codes {
 		if principal.HasPermission(code) {
 			return true
@@ -915,7 +915,7 @@ func hasAny(principal auth.Principal, codes ...string) bool {
 	return false
 }
 
-func authorizePrivilegedPattern(principal auth.Principal, pattern string) error {
+func authorizePrivilegedPattern(principal identity.Principal, pattern string) error {
 	checks := []struct {
 		typeName string
 		codes    []string

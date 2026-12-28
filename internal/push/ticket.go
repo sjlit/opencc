@@ -6,13 +6,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/identity"
 )
 
 const defaultTicketTTL = 30 * time.Second
 
 type ticketEntry struct {
-	principal auth.Principal
+	principal identity.Principal
 	expiresAt time.Time
 }
 
@@ -40,7 +40,7 @@ func NewTicketStore(ttl time.Duration) *TicketStore {
 }
 
 // Issue creates a new one-time ticket bound to the principal.
-func (s *TicketStore) Issue(principal auth.Principal) (string, time.Time, error) {
+func (s *TicketStore) Issue(principal identity.Principal) (string, time.Time, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", time.Time{}, err
@@ -58,9 +58,9 @@ func (s *TicketStore) Issue(principal auth.Principal) (string, time.Time, error)
 
 // Consume validates and removes a ticket. A ticket can be consumed at most
 // once, even when it has already expired.
-func (s *TicketStore) Consume(token string) (auth.Principal, bool) {
+func (s *TicketStore) Consume(token string) (identity.Principal, bool) {
 	if token == "" {
-		return auth.Principal{}, false
+		return identity.Principal{}, false
 	}
 	now := s.now()
 	s.mu.Lock()
@@ -70,7 +70,7 @@ func (s *TicketStore) Consume(token string) (auth.Principal, bool) {
 	}
 	s.mu.Unlock()
 	if !ok || !now.Before(entry.expiresAt) {
-		return auth.Principal{}, false
+		return identity.Principal{}, false
 	}
 	return entry.principal, true
 }
