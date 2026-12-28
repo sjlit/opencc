@@ -101,13 +101,14 @@ func executeQueue(_ context.Context, run *Run, args *queueArgs) (Step, error) {
 	}()
 	done := make(chan error, 1)
 	handle, err := queue.Enqueue(run.Context(), acd.Request{
-		CallKey:     run.Key(),
-		CallerLegID: run.LegID(),
-		Domain:      run.Call().Domain,
-		QueueName:   name,
-		MaxWait:     args.MaxWaitS.Duration(),
-		Priority:    args.Priority,
-		Vars:        exported,
+		CallKey:       run.Key(),
+		CallerLegID:   run.LegID(),
+		Domain:        run.Call().Domain,
+		QueueName:     name,
+		CallStartedAt: run.Call().CallStartedAt,
+		MaxWait:       args.MaxWaitS.Duration(),
+		Priority:      args.Priority,
+		Vars:          exported,
 		OnDone: func(err error) {
 			select {
 			case done <- err:

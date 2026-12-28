@@ -9,7 +9,7 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 )
 
-func BenchmarkCDRUpsertCalls(b *testing.B) {
+func BenchmarkCDRAppendFinalCalls(b *testing.B) {
 	dsn := testDSN()
 	if dsn == "" {
 		b.Skip("OPENCC_TEST_DSN is not set")
@@ -55,7 +55,7 @@ func BenchmarkCDRUpsertCalls(b *testing.B) {
 			}
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if err := repo.UpsertCalls(ctx, records); err != nil {
+				if err := repo.AppendFinalCalls(ctx, records); err != nil {
 					b.Fatal(err)
 				}
 			}

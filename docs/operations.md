@@ -49,8 +49,9 @@ OPENCC_DB_DSN=opencc:<db-password>@tcp(127.0.0.1:3306)/opencc?charset=utf8mb4&pa
 - `fsxml.enabled`：启用时必须配置 `fsxml.allowed_cidrs`（或仅开发环境 `allow_all`）；
 - `metrics.enabled`：建议内网启用并配置 `metrics.allowed_cidrs`；
 - `recording.enabled` 与 `recording.root`：确认运行用户对目录有读写权限，且是共享存储挂载（NFS/对象存储）；
-- 清理策略（默认关闭，按容量规划显式设置）：`cdr.call_retention`、`recording.retention`、
-  `reports.agent_state_retention`、`cdr.flow_run_retention`。
+- CDR 保留期强制至少 5 年（`cdr.call_retention` 0 表示默认 5 年）；
+  `recording.retention`、`reports.agent_state_retention` 默认关闭，按容量规划显式设置；
+  `cdr.flow_run_retention` 只清理短生命周期 `flow_runs` 摘要，`flow_run_steps` 跟随 CDR 保留。
 
 4. 安装服务：
 
@@ -107,8 +108,21 @@ docker build -f deploy/Dockerfile -t opencc:dev .
 
 CDR 事实存储由 `cdr.backend` 在部署时二选一：
 
-- `sql`：CDR 事实写入主库（MySQL 或 PostgreSQL）；
-- `clickhouse`：CDR 事实写入 ClickHouse，主库只保留配置、权限和报表汇总。
+- `sql`：终态 CDR 事实写入主库（MySQL 或 PostgreSQL）的按月分区表；
+- `clickhouse`：终态 CDR 事实写入 ClickHouse 的按月分区 `ReplacingMergeTree` 表。
+
+CDR 写链路只归档**不可变终态事实**：活跃呼叫的中间快照写入主库检查点表
+（`cdr_call_checkpoints` / `cdr_queue_attempt_checkpoints`），仅用于进程崩溃恢复；
+呼叫结束时生成一次终态事实，先写本地 `cdr.writer.spool_dir`，再由异步 writer 幂等追加到
+归档后端。SQL 与 ClickHouse 的事实表、flow steps 和工单分类注解表都按呼叫开始月份
+（`call_month`）分区；完整月份到期后整分区删除，至少保留 5 年（`cdr.call_retention`
+小于 5 年会被配置校验拒绝，0 表示默认 5 年）。
+
+报表控制状态（小时桶、水位和租约）与坐席状态历史仍在主库；CDR 呼叫、排队和坐席活动
+聚合结果存放在当前 CDR 后端（SQL 同库或 ClickHouse `report_bucket_rollups`），由报表
+worker 从事实重算。工单分类仍以主库 `call_dispositions` 为事实源，ClickHouse 后端通过
+`cdr_annotation_outbox` 异步投影到 `cdr_call_annotations` 供筛选。既有部署切换到
+ClickHouse 前需注意：本版本不迁移旧报表桶与旧 CDR 明细。
 
 **不支持不同 CDR 后端之间的数据迁移**，包括但不限于：
 
@@ -119,8 +133,8 @@ CDR 事实存储由 `cdr.backend` 在部署时二选一：
 
 切换 `cdr.backend` 只会改变之后新产生 CDR 的写入目标和查询来源，不会自动导出、转换、
 复制或校验旧后端中的历史 CDR、legs、queue attempts、flow steps。切换后控制台和 CDR
-查询接口只读取新后端，旧后端的历史明细不会出现在查询结果中；已有 MySQL/PostgreSQL
-报表汇总表不会自动迁移或重新生成。
+查询接口只读取新后端，旧后端的历史明细不会出现在查询结果中；既有 MySQL/PostgreSQL
+报表桶和汇总数据不会自动迁移或重新生成，ClickHouse 后端会从切换后的新事实重建报表。
 
 因此：
 
@@ -133,14 +147,17 @@ CDR 事实存储由 `cdr.backend` 在部署时二选一：
 ## 备份与数据保留
 
 - **数据库**：至少每日备份，升级/变更前手动备份；主库（MySQL/PostgreSQL）保存
-  配置、权限、报表汇总、坐席状态历史和录音元数据；`cdr.backend=sql` 时 CDR 明细也在
-  主库；`cdr.backend=clickhouse` 时 5 年 CDR 明细和 Flow 步骤存 ClickHouse，默认按
-  `clickhouse.retention_years` + `retention_grace` 通过整月分区删除；
+  配置、权限、活跃呼叫检查点、报表桶/水位/租约、坐席状态历史和录音元数据；
+  `cdr.backend=sql` 时 5 年 CDR 终态明细也在主库按月分区；`cdr.backend=clickhouse`
+  时 CDR 终态明细、Flow 步骤、工单分类投影和 CDR 报表聚合在 ClickHouse，默认按
+  `clickhouse.retention_years` + `retention_grace` 通过整月分区删除；主库和 ClickHouse
+  必须成对备份；
 - **录音文件**：`recording.root` 目录独立备份；保留策略开启后由后台任务删除文件
   并标记元数据为 `purged`，不会删除备份副本；
 - **保留清理可观测**：`GET /api/v1/system/retention/status`（admin）或控制台系统状态页
   查看最近运行/成功时间、删除行数/文件数与错误；
-- 清理任务关闭（retention 为 0）时表/文件会持续增长，需要容量监控和人工归档。
+- CDR 保留期是硬性下限（至少 5 年）；录音和坐席状态清理关闭（retention 为 0）时
+  表/文件会持续增长，需要容量监控和人工归档。
 
 ## 监控与排障
 

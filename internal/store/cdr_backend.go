@@ -49,23 +49,18 @@ type CDRAgentActivityAggregate struct {
 // CDRBackend is the complete fact persistence surface used by the CDR
 // writers, query API, janitor, report rollups and retention jobs.
 type CDRBackend interface {
-	UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error
-	UpsertRecord(ctx context.Context, record cdr.Record) error
-	UpsertCalls(ctx context.Context, records []cdr.Record) error
-	UpsertQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error
-	UpsertQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error
+	AppendFinalCall(ctx context.Context, record cdr.Record) error
+	AppendFinalCalls(ctx context.Context, records []cdr.Record) error
+	AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error
+	AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error
 	InsertFlow(ctx context.Context, record cdr.FlowRecord) error
 	InsertFlows(ctx context.Context, records []cdr.FlowRecord) error
-	UpdateLegRecording(ctx context.Context, node, legID, recordingID string) error
 
 	ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error)
 	GetCall(ctx context.Context, domain, node, callID string) (*CDRCallDetail, error)
 	ListQueueAttempts(ctx context.Context, filter CDRQueueAttemptFilter) ([]CDRQueueAttempt, int64, error)
 
-	ListStaleCalls(ctx context.Context, before time.Time, limit int) ([]cdr.StaleCall, error)
-	MarkCallInterrupted(ctx context.Context, node, callID string, at time.Time, cause string) (bool, error)
-	MarkStaleQueueAttempts(ctx context.Context, before, at time.Time) (int64, error)
-	MarkStartupInterrupted(ctx context.Context, at time.Time) (int64, error)
+	UpsertCallAnnotation(ctx context.Context, disposition CallDisposition) error
 
 	ListFlowSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error)
 	PurgeFlowStepsBefore(ctx context.Context, before time.Time) (int64, error)

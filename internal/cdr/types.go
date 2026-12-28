@@ -60,6 +60,7 @@ type QueueAttemptRecord struct {
 	Node                      string
 	CallID                    string
 	QueueName                 string
+	CallStartedAt             time.Time
 	EnqueuedAt                time.Time
 	DequeuedAt                time.Time
 	WaitSeconds               int64
@@ -70,32 +71,36 @@ type QueueAttemptRecord struct {
 	AnsweredDeviceNumber      string
 	AnsweredUserID            uint64
 	Finished                  bool
+	FinalizedAt               time.Time
 }
 
 type Record struct {
 	Call CallRecord
 	Legs []LegRecord
-	// Final marks the last snapshot of a call. Final records are never
-	// evicted when the in-memory retry buffer is full.
+	// Final marks the terminated call fact. Progress snapshots live in the
+	// control-plane checkpoint table and are never sent to the CDR archive.
 	Final bool
+	// FinalizedAt is the immutable event timestamp assigned once when the
+	// call reaches its terminal state. Retries reuse it so archive rows and
+	// versions stay byte-for-byte identical.
+	FinalizedAt time.Time
 }
 
-// Repository persists one call and its current legs. Implementations must be
-// idempotent: a call can be written multiple times as its state changes.
+// Repository appends one immutable final call fact and its final legs.
+// Implementations must be idempotent: retries of the same fact are ignored.
 type Repository interface {
-	UpsertCall(ctx context.Context, call CallRecord, legs []LegRecord) error
+	AppendFinalCall(ctx context.Context, record Record) error
 }
 
-// BatchRepository is an optional optimization. When implemented, the writer
-// persists a whole flush batch in one transaction instead of one transaction
-// per call.
+// BatchRepository appends a batch of immutable final call facts. When
+// implemented, the writer persists a whole flush batch at once.
 type BatchRepository interface {
-	UpsertCalls(ctx context.Context, records []Record) error
+	AppendFinalCalls(ctx context.Context, records []Record) error
 }
 
-// QueueAttemptRepository persists queue attempts. Implementations must be
-// idempotent because the async writer retries failed batches.
+// QueueAttemptRepository appends terminal queue attempt facts. Implementations
+// must be idempotent because the async writer retries failed batches.
 type QueueAttemptRepository interface {
-	UpsertQueueAttempt(ctx context.Context, record QueueAttemptRecord) error
-	UpsertQueueAttempts(ctx context.Context, records []QueueAttemptRecord) error
+	AppendFinalQueueAttempt(ctx context.Context, record QueueAttemptRecord) error
+	AppendFinalQueueAttempts(ctx context.Context, records []QueueAttemptRecord) error
 }

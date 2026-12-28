@@ -5,35 +5,58 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 )
 
-type fakeMaintenanceRepo struct {
-	stale      []StaleCall
-	listErr    error
-	markErr    error
-	markResult bool
-	listed     bool
-	before     time.Time
-	marked     []string
+type fakeCheckpointRepo struct {
+	mu           sync.Mutex
+	calls        []Record
+	attempts     []QueueAttemptRecord
+	deletedCalls []string
+	deletedAtts  []string
+	listErr      error
+	deleteErr    error
+	staleBefore  time.Time
+	listed       bool
 }
 
-func (f *fakeMaintenanceRepo) ListStaleCalls(_ context.Context, before time.Time, _ int) ([]StaleCall, error) {
+func (f *fakeCheckpointRepo) StaleCallCheckpoints(_ context.Context, before time.Time, _ int) ([]Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.listed = true
-	f.before = before
+	f.staleBefore = before
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return f.stale, nil
+	return append([]Record(nil), f.calls...), nil
 }
 
-func (f *fakeMaintenanceRepo) MarkCallInterrupted(_ context.Context, node, callUUID string, _ time.Time, _ string) (bool, error) {
-	if f.markErr != nil {
-		return false, f.markErr
+func (f *fakeCheckpointRepo) DeleteCallCheckpoint(_ context.Context, node, callID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
 	}
-	f.marked = append(f.marked, node+"/"+callUUID)
-	return f.markResult, nil
+	f.deletedCalls = append(f.deletedCalls, node+"/"+callID)
+	return nil
+}
+
+func (f *fakeCheckpointRepo) StaleQueueAttemptCheckpoints(_ context.Context, _ time.Time) ([]QueueAttemptRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]QueueAttemptRecord(nil), f.attempts...), nil
+}
+
+func (f *fakeCheckpointRepo) DeleteQueueAttemptCheckpoint(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	f.deletedAtts = append(f.deletedAtts, id)
+	return nil
 }
 
 type fakeChannelLister struct {
@@ -51,94 +74,153 @@ func (f *fakeChannelLister) Channels(_ context.Context, node string) ([]string, 
 	return channels, exists
 }
 
-func testJanitor(repo MaintenanceRepository, channels ChannelLister) *Janitor {
-	return NewJanitor(JanitorOptions{
-		Repository: repo,
-		Channels:   channels,
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		StaleAfter: time.Hour,
-		Interval:   time.Minute,
-		Now:        func() time.Time { return time.Unix(1700000000, 0) },
-	})
+type captureCallRepo struct {
+	mu      sync.Mutex
+	records map[string]Record
 }
 
-func TestJanitorMarksCallsMissingFromNode(t *testing.T) {
-	repo := &fakeMaintenanceRepo{
-		stale: []StaleCall{
-			{Node: "fs1", CallID: "alive", StartedAt: time.Unix(1, 0)},
-			{Node: "fs1", CallID: "gone", StartedAt: time.Unix(2, 0)},
-			{Node: "fs2", CallID: "gone-2", StartedAt: time.Unix(3, 0)},
+func newCaptureCallRepo() *captureCallRepo { return &captureCallRepo{records: map[string]Record{}} }
+
+func (r *captureCallRepo) AppendFinalCall(_ context.Context, record Record) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.records[record.Call.CallID] = record
+	return nil
+}
+
+func (r *captureCallRepo) get(id string) (Record, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record, ok := r.records[id]
+	return record, ok
+}
+
+type discardQueueRepo struct{}
+
+func (discardQueueRepo) AppendFinalQueueAttempt(context.Context, QueueAttemptRecord) error {
+	return nil
+}
+func (discardQueueRepo) AppendFinalQueueAttempts(context.Context, []QueueAttemptRecord) error {
+	return nil
+}
+
+func testJanitor(t *testing.T, checkpoints CheckpointRepository, channels ChannelLister) (*Janitor, *Writer, *captureCallRepo) {
+	t.Helper()
+	repo := newCaptureCallRepo()
+	writer := NewWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), WriterOptions{
+		FlushInterval: 5 * time.Millisecond, FinalFlushDelay: time.Millisecond,
+	})
+	writer.Start()
+	attempts := NewQueueAttemptWriter(discardQueueRepo{}, slog.New(slog.NewTextHandler(io.Discard, nil)), QueueAttemptWriterOptions{
+		FlushInterval: 5 * time.Millisecond, FinalFlushDelay: time.Millisecond,
+	})
+	attempts.Start()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = writer.Close(ctx)
+		_ = attempts.Close(ctx)
+	})
+	return NewJanitor(JanitorOptions{
+		Checkpoints: checkpoints,
+		Calls:       writer,
+		Attempts:    attempts,
+		Channels:    channels,
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StaleAfter:  time.Hour,
+		Interval:    time.Minute,
+		Now:         func() time.Time { return time.Unix(6000, 0) },
+	}), writer, repo
+}
+
+func activeRecord(node, callID string, started time.Time) Record {
+	return Record{
+		Call: CallRecord{
+			Node: node, CallID: callID, Domain: "example.com", State: "answered",
+			StartedAt: started, AnsweredAt: started.Add(time.Second),
 		},
-		markResult: true,
+		Legs: []LegRecord{{
+			Node: node, CallID: callID, LegID: "leg-" + callID, Domain: "example.com",
+			State: "answered", StartedAt: started.Add(time.Second),
+		}},
 	}
+}
+
+func waitCaptured(t *testing.T, repo *captureCallRepo, id string) Record {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if record, ok := repo.get(id); ok {
+			return record
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("record %s was not written", id)
+	return Record{}
+}
+
+func TestJanitorFinalizesStaleCheckpointsMissingFromNode(t *testing.T) {
+	repo := &fakeCheckpointRepo{calls: []Record{
+		activeRecord("fs1", "alive", time.Unix(1, 0)),
+		activeRecord("fs1", "gone", time.Unix(2, 0)),
+		activeRecord("fs2", "gone-2", time.Unix(3, 0)),
+	}}
 	channels := &fakeChannelLister{channels: map[string][]string{
 		"fs1": {"alive"},
 		"fs2": {},
 	}}
-	result, err := testJanitor(repo, channels).Once(context.Background())
+	janitor, _, calls := testJanitor(t, repo, channels)
+	result, err := janitor.Once(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Scanned != 3 || result.Live != 1 || result.Marked != 2 || result.Errors != 0 {
 		t.Fatalf("unexpected result: %+v", result)
 	}
-	if want := time.Unix(1700000000-3600, 0); !repo.before.Equal(want) {
-		t.Fatalf("before = %v, want %v", repo.before, want)
+	if want := time.Unix(6000-3600, 0); !repo.staleBefore.Equal(want) {
+		t.Fatalf("before = %v, want %v", repo.staleBefore, want)
 	}
-	marked := make(map[string]struct{}, len(repo.marked))
-	for _, value := range repo.marked {
-		marked[value] = struct{}{}
-	}
-	if len(marked) != 2 {
-		t.Fatalf("marked = %v", repo.marked)
-	}
-	for _, want := range []string{"fs1/gone", "fs2/gone-2"} {
-		if _, exists := marked[want]; !exists {
-			t.Fatalf("marked = %v, missing %s", repo.marked, want)
+	for _, id := range []string{"gone", "gone-2"} {
+		record := waitCaptured(t, calls, id)
+		if !record.Final || record.Call.EndReason != EndReasonInterrupted || record.Call.HangupCause != CauseStaleCleanup {
+			t.Fatalf("unexpected recovered record: %+v", record)
 		}
+		if record.Call.HangupAt.IsZero() || len(record.Legs) != 1 || record.Legs[0].State != "ended" {
+			t.Fatalf("unexpected recovered legs: %+v", record)
+		}
+	}
+	if _, ok := calls.get("alive"); ok {
+		t.Fatal("live call must not be finalized")
 	}
 }
 
 func TestJanitorSkipsUnavailableNode(t *testing.T) {
-	repo := &fakeMaintenanceRepo{
-		stale:      []StaleCall{{Node: "fs1", CallID: "call-1"}},
-		markResult: true,
-	}
+	repo := &fakeCheckpointRepo{calls: []Record{activeRecord("fs1", "call-1", time.Unix(1, 0))}}
 	channels := &fakeChannelLister{
 		channels: map[string][]string{"fs1": {}},
 		ok:       map[string]bool{"fs1": false},
 	}
-	result, err := testJanitor(repo, channels).Once(context.Background())
+	janitor, _, calls := testJanitor(t, repo, channels)
+	result, err := janitor.Once(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Marked != 0 || len(repo.marked) != 0 {
-		t.Fatalf("unexpected marks: %+v %v", result, repo.marked)
+	if result.Marked != 0 || len(repo.deletedCalls) != 0 {
+		t.Fatalf("unexpected marks: %+v %v", result, repo.deletedCalls)
+	}
+	if _, ok := calls.get("call-1"); ok {
+		t.Fatal("call on unavailable node must not be finalized")
 	}
 }
 
-func TestJanitorSkipsAlreadyFinalizedRace(t *testing.T) {
-	repo := &fakeMaintenanceRepo{
-		stale:      []StaleCall{{Node: "fs1", CallID: "call-1"}},
-		markResult: false,
+func TestJanitorCountsDeleteErrors(t *testing.T) {
+	repo := &fakeCheckpointRepo{
+		calls:     []Record{activeRecord("fs1", "call-1", time.Unix(1, 0))},
+		deleteErr: errors.New("db down"),
 	}
 	channels := &fakeChannelLister{channels: map[string][]string{"fs1": {}}}
-	result, err := testJanitor(repo, channels).Once(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Marked != 0 || result.Errors != 0 {
-		t.Fatalf("unexpected result: %+v", result)
-	}
-}
-
-func TestJanitorCountsMarkErrors(t *testing.T) {
-	repo := &fakeMaintenanceRepo{
-		stale:   []StaleCall{{Node: "fs1", CallID: "call-1"}},
-		markErr: errors.New("db down"),
-	}
-	channels := &fakeChannelLister{channels: map[string][]string{"fs1": {}}}
-	result, err := testJanitor(repo, channels).Once(context.Background())
+	janitor, _, _ := testJanitor(t, repo, channels)
+	result, err := janitor.Once(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,12 +229,28 @@ func TestJanitorCountsMarkErrors(t *testing.T) {
 	}
 }
 
+func TestJanitorRecoversStaleQueueAttempt(t *testing.T) {
+	repo := &fakeCheckpointRepo{attempts: []QueueAttemptRecord{{
+		ID: "attempt-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
+		QueueName: "support", EnqueuedAt: time.Unix(1, 0), Result: "in_progress",
+	}}}
+	channels := &fakeChannelLister{channels: map[string][]string{}}
+	janitor, _, _ := testJanitor(t, repo, channels)
+	result, err := janitor.Once(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Marked != 1 || len(repo.deletedAtts) != 1 {
+		t.Fatalf("unexpected result: %+v deleted=%v", result, repo.deletedAtts)
+	}
+}
+
 func TestJanitorDisabledWithoutThreshold(t *testing.T) {
-	repo := &fakeMaintenanceRepo{stale: []StaleCall{{Node: "fs1", CallID: "call-1"}}}
+	repo := &fakeCheckpointRepo{calls: []Record{activeRecord("fs1", "call-1", time.Unix(1, 0))}}
 	janitor := NewJanitor(JanitorOptions{
-		Repository: repo,
-		Channels:   &fakeChannelLister{},
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Checkpoints: repo,
+		Channels:    &fakeChannelLister{},
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	result, err := janitor.Once(context.Background())
 	if err != nil {

@@ -19,10 +19,15 @@ import (
 type ReportRepository struct {
 	db      *gorm.DB
 	backend CDRBackend
+	ch      *clickhouseCDRBackend
 }
 
 func (s *Store) Reports() *ReportRepository {
-	return &ReportRepository{db: s.db, backend: s.CDR()}
+	repo := &ReportRepository{db: s.db, backend: s.CDR()}
+	if ch, ok := s.CDR().(*clickhouseCDRBackend); ok {
+		repo.ch = ch
+	}
+	return repo
 }
 
 // --- reports.HistoryStore ---

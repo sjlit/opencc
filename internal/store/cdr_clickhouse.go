@@ -67,27 +67,22 @@ func chParseTime(t time.Time, loc *time.Location) time.Time {
 	return t.In(loc)
 }
 
-func chVersion(final bool, at time.Time) uint64 {
-	micro := uint64(at.UnixMicro()) &^ chFinalVersionBit
-	if final {
-		micro |= chFinalVersionBit
+// chVersion encodes a deterministic event version. Real terminal facts carry
+// the high bit so a synthetic "interrupted" recovery record can never
+// overwrite an already-archived real final fact, regardless of its timestamp.
+func chVersion(interrupted bool, at time.Time) uint64 {
+	if at.IsZero() {
+		at = time.Now()
 	}
-	return micro
-}
-
-func chNextVersion(previous uint64, final bool, at time.Time) uint64 {
 	micro := uint64(at.UnixMicro()) &^ chFinalVersionBit
-	prev := previous &^ chFinalVersionBit
-	if micro <= prev {
-		micro = prev + 1
-	}
-	if final || previous&chFinalVersionBit != 0 {
+	if !interrupted {
 		micro |= chFinalVersionBit
 	}
 	return micro
 }
 
 type chCallRow struct {
+	CallMonth             uint32    `gorm:"column:call_month"`
 	Domain                string    `gorm:"column:domain"`
 	Node                  string    `gorm:"column:node"`
 	CallID                string    `gorm:"column:call_id"`
@@ -116,17 +111,30 @@ type chCallRow struct {
 
 func (chCallRow) TableName() string { return "cdr_calls" }
 
-func chCallRowFromRecord(call cdr.CallRecord, final bool, now time.Time, loc *time.Location) chCallRow {
+func chCallRowFromRecord(record cdr.Record, loc *time.Location) chCallRow {
+	call := record.Call
 	started := timebase.In(call.StartedAt)
-	finalized := time.Time{}
-	if final {
-		finalized = now
+	finalized := timebase.In(record.FinalizedAt)
+	if finalized.IsZero() {
+		if !call.HangupAt.IsZero() {
+			finalized = timebase.In(call.HangupAt)
+		} else if !started.IsZero() {
+			finalized = started
+		} else {
+			finalized = timebase.Now()
+		}
 	}
 	created := started
 	if created.IsZero() {
-		created = now
+		created = finalized
+	}
+	interrupted := call.EndReason == cdr.EndReasonInterrupted
+	state := call.State
+	if state == "" {
+		state = "ended"
 	}
 	return chCallRow{
+		CallMonth:             uint32(timebase.MonthKey(started)),
 		Domain:                normalizeFlowDomain(call.Domain),
 		Node:                  call.Node,
 		CallID:                call.CallID,
@@ -137,7 +145,7 @@ func chCallRowFromRecord(call cdr.CallRecord, final bool, now time.Time, loc *ti
 		LastAgentUserID:       call.LastAgentUserID,
 		LastAgentUsername:     call.LastAgentUsername,
 		LastAgentDeviceNumber: call.LastAgentDeviceNumber,
-		State:                 call.State,
+		State:                 state,
 		EndReason:             call.EndReason,
 		StartedAt:             chTime(started, loc),
 		AnsweredAt:            chTime(call.AnsweredAt, loc),
@@ -149,8 +157,8 @@ func chCallRowFromRecord(call cdr.CallRecord, final bool, now time.Time, loc *ti
 		TransferCount:         int32(call.TransferCount),
 		HangupCause:           call.HangupCause,
 		CreatedAt:             chTime(created, loc),
-		UpdatedAt:             chTime(now, loc),
-		Version:               chVersion(final, now),
+		UpdatedAt:             chTime(finalized, loc),
+		Version:               chVersion(interrupted, finalized),
 	}
 }
 
@@ -182,6 +190,8 @@ func (row chCallRow) toCDRCall(loc *time.Location) CDRCall {
 }
 
 type chLegRow struct {
+	CallMonth      uint32    `gorm:"column:call_month"`
+	CallStartedAt  time.Time `gorm:"column:call_started_at"`
 	Domain         string    `gorm:"column:domain"`
 	Node           string    `gorm:"column:node"`
 	CallID         string    `gorm:"column:call_id"`
@@ -196,7 +206,7 @@ type chLegRow struct {
 	QueueAttemptID string    `gorm:"column:queue_attempt_id"`
 	QueueName      string    `gorm:"column:queue_name"`
 	RecordingID    string    `gorm:"column:recording_id"`
-	Primary        uint8     `gorm:"column:primary"`
+	Primary        uint8     `gorm:"column:is_primary"`
 	StartedAt      time.Time `gorm:"column:started_at"`
 	AnsweredAt     time.Time `gorm:"column:answered_at"`
 	BridgedAt      time.Time `gorm:"column:bridged_at"`
@@ -210,18 +220,38 @@ type chLegRow struct {
 
 func (chLegRow) TableName() string { return "cdr_legs" }
 
-func chLegRowFromRecord(leg cdr.LegRecord, final bool, now time.Time, loc *time.Location) chLegRow {
+func chLegRowFromRecord(record cdr.Record, leg cdr.LegRecord, loc *time.Location) chLegRow {
+	callStarted := timebase.In(record.Call.StartedAt)
 	started := timebase.In(leg.StartedAt)
+	finalized := timebase.In(record.FinalizedAt)
+	if finalized.IsZero() {
+		if !leg.HangupAt.IsZero() {
+			finalized = timebase.In(leg.HangupAt)
+		} else {
+			finalized = started
+		}
+	}
 	created := started
 	if created.IsZero() {
-		created = now
+		created = finalized
 	}
 	primary := uint8(0)
 	if leg.Primary {
 		primary = 1
 	}
+	domain := normalizeFlowDomain(leg.Domain)
+	if domain == "" {
+		domain = normalizeFlowDomain(record.Call.Domain)
+	}
+	interrupted := record.Call.EndReason == cdr.EndReasonInterrupted
+	state := leg.State
+	if state == "" || state == "ended" || state == "in_progress" || state == "ringing" || state == "answered" || state == "bridged" {
+		state = "ended"
+	}
 	return chLegRow{
-		Domain:         normalizeFlowDomain(leg.Domain),
+		CallMonth:      uint32(timebase.MonthKey(callStarted)),
+		CallStartedAt:  chTime(callStarted, loc),
+		Domain:         domain,
 		Node:           leg.Node,
 		CallID:         leg.CallID,
 		LegID:          leg.LegID,
@@ -231,7 +261,7 @@ func chLegRowFromRecord(leg cdr.LegRecord, final bool, now time.Time, loc *time.
 		TrunkName:      leg.TrunkName,
 		GatewayName:    leg.GatewayName,
 		Direction:      leg.Direction,
-		State:          leg.State,
+		State:          state,
 		QueueAttemptID: leg.QueueAttemptID,
 		QueueName:      leg.QueueName,
 		RecordingID:    leg.RecordingID,
@@ -243,8 +273,8 @@ func chLegRowFromRecord(leg cdr.LegRecord, final bool, now time.Time, loc *time.
 		BillSeconds:    leg.BillSeconds,
 		HangupCause:    leg.HangupCause,
 		CreatedAt:      chTime(created, loc),
-		UpdatedAt:      chTime(now, loc),
-		Version:        chVersion(final, now),
+		UpdatedAt:      chTime(finalized, loc),
+		Version:        chVersion(interrupted, finalized),
 	}
 }
 
@@ -277,6 +307,8 @@ func (row chLegRow) toCDRLeg(loc *time.Location) CDRLeg {
 }
 
 type chQueueAttemptRow struct {
+	CallMonth                 uint32    `gorm:"column:call_month"`
+	CallStartedAt             time.Time `gorm:"column:call_started_at"`
 	ID                        string    `gorm:"column:id"`
 	Domain                    string    `gorm:"column:domain"`
 	Node                      string    `gorm:"column:node"`
@@ -300,21 +332,28 @@ type chQueueAttemptRow struct {
 
 func (chQueueAttemptRow) TableName() string { return "cdr_queue_attempts" }
 
-func chQueueAttemptRowFromRecord(record cdr.QueueAttemptRecord, now time.Time, loc *time.Location) chQueueAttemptRow {
+func chQueueAttemptRowFromRecord(record cdr.QueueAttemptRecord, loc *time.Location) chQueueAttemptRow {
+	callStarted := timebase.In(record.CallStartedAt)
+	if callStarted.IsZero() {
+		callStarted = timebase.In(record.EnqueuedAt)
+	}
 	enqueued := timebase.In(record.EnqueuedAt)
+	finalized := timebase.In(record.FinalizedAt)
+	if finalized.IsZero() {
+		if !record.DequeuedAt.IsZero() {
+			finalized = timebase.In(record.DequeuedAt)
+		} else {
+			finalized = enqueued
+		}
+	}
 	created := enqueued
 	if created.IsZero() {
-		created = now
+		created = finalized
 	}
-	finalized := time.Time{}
-	if record.Finished {
-		finalized = now
-	}
-	finished := uint8(0)
-	if record.Finished {
-		finished = 1
-	}
+	interrupted := record.Result == cdr.ResultInterrupted
 	return chQueueAttemptRow{
+		CallMonth:                 uint32(timebase.MonthKey(callStarted)),
+		CallStartedAt:             chTime(callStarted, loc),
 		ID:                        record.ID,
 		Domain:                    normalizeFlowDomain(record.Domain),
 		Node:                      record.Node,
@@ -329,11 +368,11 @@ func chQueueAttemptRowFromRecord(record cdr.QueueAttemptRecord, now time.Time, l
 		AnsweredLegID:             record.AnsweredLegID,
 		AnsweredDeviceNumber:      record.AnsweredDeviceNumber,
 		AnsweredUserID:            record.AnsweredUserID,
-		Finished:                  finished,
+		Finished:                  1,
 		FinalizedAt:               chTime(finalized, loc),
 		CreatedAt:                 chTime(created, loc),
-		UpdatedAt:                 chTime(now, loc),
-		Version:                   chVersion(record.Finished, now),
+		UpdatedAt:                 chTime(finalized, loc),
+		Version:                   chVersion(interrupted, finalized),
 	}
 }
 
@@ -360,60 +399,67 @@ func (row chQueueAttemptRow) toCDRQueueAttempt(loc *time.Location) CDRQueueAttem
 }
 
 type chFlowStepRow struct {
-	ID          string    `gorm:"column:id"`
-	RunID       string    `gorm:"column:run_id"`
-	Domain      string    `gorm:"column:domain"`
-	Node        string    `gorm:"column:node"`
-	CallID      string    `gorm:"column:call_id"`
-	Seq         int32     `gorm:"column:seq"`
-	FlowID      string    `gorm:"column:flow_id"`
-	FlowVersion int32     `gorm:"column:flow_version"`
-	NodeID      string    `gorm:"column:node_id"`
-	Title       string    `gorm:"column:title"`
-	Runnable    string    `gorm:"column:runnable"`
-	Arguments   string    `gorm:"column:arguments"`
-	Result      string    `gorm:"column:result"`
-	Error       string    `gorm:"column:error"`
-	StartedAt   time.Time `gorm:"column:started_at"`
-	EndedAt     time.Time `gorm:"column:ended_at"`
-	Version     uint64    `gorm:"column:version"`
+	CallMonth     uint32    `gorm:"column:call_month"`
+	CallStartedAt time.Time `gorm:"column:call_started_at"`
+	ID            string    `gorm:"column:id"`
+	RunID         string    `gorm:"column:run_id"`
+	Domain        string    `gorm:"column:domain"`
+	Node          string    `gorm:"column:node"`
+	CallID        string    `gorm:"column:call_id"`
+	Seq           int32     `gorm:"column:seq"`
+	FlowID        string    `gorm:"column:flow_id"`
+	FlowVersion   int32     `gorm:"column:flow_version"`
+	NodeID        string    `gorm:"column:node_id"`
+	Title         string    `gorm:"column:title"`
+	Runnable      string    `gorm:"column:runnable"`
+	Arguments     string    `gorm:"column:arguments"`
+	Result        string    `gorm:"column:result"`
+	Error         string    `gorm:"column:error"`
+	StartedAt     time.Time `gorm:"column:started_at"`
+	EndedAt       time.Time `gorm:"column:ended_at"`
+	Version       uint64    `gorm:"column:version"`
 }
 
 func (chFlowStepRow) TableName() string { return "flow_run_steps" }
 
-func chFlowStepRowFromRecord(record cdr.FlowRecord, now time.Time, loc *time.Location) chFlowStepRow {
+func chFlowStepRowFromRecord(record cdr.FlowRecord, loc *time.Location) chFlowStepRow {
+	callStarted := timebase.In(record.CallStartedAt)
+	if callStarted.IsZero() {
+		callStarted = timebase.In(record.StartedAt)
+	}
 	started := timebase.In(record.StartedAt)
 	ended := timebase.In(record.EndedAt)
-	version := uint64(ended.UnixMicro())
-	if version == 0 {
-		version = chVersion(false, now)
+	versionAt := ended
+	if versionAt.IsZero() {
+		versionAt = started
 	}
 	return chFlowStepRow{
-		ID:          record.ExecID,
-		RunID:       record.RunID,
-		Domain:      normalizeFlowDomain(record.Domain),
-		Node:        record.Node,
-		CallID:      record.CallID,
-		Seq:         int32(record.Seq),
-		FlowID:      record.FlowID,
-		FlowVersion: int32(record.FlowVersion),
-		NodeID:      record.FlowNodeID,
-		Title:       record.Title,
-		Runnable:    record.Runnable,
-		Arguments:   record.Arguments,
-		Result:      record.Result,
-		Error:       record.Error,
-		StartedAt:   chTime(started, loc),
-		EndedAt:     chTime(ended, loc),
-		Version:     version,
+		CallMonth:     uint32(timebase.MonthKey(callStarted)),
+		CallStartedAt: chTime(callStarted, loc),
+		ID:            record.ExecID,
+		RunID:         record.RunID,
+		Domain:        normalizeFlowDomain(record.Domain),
+		Node:          record.Node,
+		CallID:        record.CallID,
+		Seq:           int32(record.Seq),
+		FlowID:        record.FlowID,
+		FlowVersion:   int32(record.FlowVersion),
+		NodeID:        record.FlowNodeID,
+		Title:         record.Title,
+		Runnable:      record.Runnable,
+		Arguments:     record.Arguments,
+		Result:        record.Result,
+		Error:         record.Error,
+		StartedAt:     chTime(started, loc),
+		EndedAt:       chTime(ended, loc),
+		Version:       chVersion(false, versionAt),
 	}
 }
 
 // chCreateChunk inserts one ClickHouse batch through a single GORM Create
 // call. The GORM ClickHouse driver creates a prepared batch and flushes it on
 // the implicit transaction commit, so chunking must be done with independent
-// Create calls rather than CreateInBatches (which keeps one outer transaction
-// and overwrites the pending batch between chunks).
+// Create calls rather than CreateInBatches.
 func chCreateChunk[T any](ctx context.Context, db *gorm.DB, rows []T) error {
 	if len(rows) == 0 {
 		return nil
@@ -454,19 +500,18 @@ func (r *clickhouseCDRBackend) InsertFlows(ctx context.Context, records []cdr.Fl
 	if len(records) == 0 {
 		return nil
 	}
-	now := timebase.Now()
 	index := make(map[string]int, len(records))
 	rows := make([]chFlowStepRow, 0, len(records))
 	for _, record := range records {
 		if record.ExecID == "" {
 			return fmt.Errorf("insert flow run step: missing exec_id")
 		}
-		row := chFlowStepRowFromRecord(record, now, r.loc)
-		if pos, ok := index[row.ID]; ok {
-			rows[pos] = row
+		row := chFlowStepRowFromRecord(record, r.loc)
+		key := fmt.Sprintf("%d\x00%s", row.CallMonth, row.ID)
+		if _, ok := index[key]; ok {
 			continue
 		}
-		index[row.ID] = len(rows)
+		index[key] = len(rows)
 		rows = append(rows, row)
 	}
 	if err := chCreateRows(ctx, r.ch, rows); err != nil {
@@ -475,56 +520,131 @@ func (r *clickhouseCDRBackend) InsertFlows(ctx context.Context, records []cdr.Fl
 	return nil
 }
 
-func (r *clickhouseCDRBackend) UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error {
-	return r.UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: legs}})
+type chAnnotationRow struct {
+	CallMonth uint32    `gorm:"column:call_month"`
+	Domain    string    `gorm:"column:domain"`
+	Node      string    `gorm:"column:node"`
+	CallID    string    `gorm:"column:call_id"`
+	UserID    uint64    `gorm:"column:user_id"`
+	QueueName string    `gorm:"column:queue_name"`
+	Code      string    `gorm:"column:code"`
+	Label     string    `gorm:"column:label"`
+	Note      string    `gorm:"column:note"`
+	CreatedAt time.Time `gorm:"column:created_at"`
+	UpdatedAt time.Time `gorm:"column:updated_at"`
+	Version   uint64    `gorm:"column:version"`
 }
 
-func (r *clickhouseCDRBackend) UpsertRecord(ctx context.Context, record cdr.Record) error {
-	return r.UpsertCalls(ctx, []cdr.Record{record})
+func (chAnnotationRow) TableName() string { return "cdr_call_annotations" }
+
+// UpsertCallAnnotation projects the primary database disposition into the
+// ClickHouse annotation table. The call month comes from the archived call so
+// annotations share its retention partition. If the call has not reached the
+// archive yet, ErrCDRNotFound keeps the outbox entry pending for retry.
+func (r *clickhouseCDRBackend) UpsertCallAnnotation(ctx context.Context, disposition CallDisposition) error {
+	domain := normalizeFlowDomain(disposition.Domain)
+	var monthRow struct {
+		CallMonth uint32 `gorm:"column:call_month"`
+	}
+	err := r.ch.WithContext(ctx).Raw(
+		"SELECT call_month FROM cdr_calls FINAL WHERE domain = ? AND node = ? AND call_id = ? ORDER BY started_at DESC LIMIT 1",
+		domain, disposition.Node, disposition.CallID,
+	).Scan(&monthRow).Error
+	if err != nil {
+		return fmt.Errorf("resolve cdr call month for annotation: %w", err)
+	}
+	if monthRow.CallMonth == 0 {
+		return ErrCDRNotFound
+	}
+	updatedAt := timebase.In(disposition.UpdatedAt)
+	if updatedAt.IsZero() {
+		updatedAt = timebase.Now()
+	}
+	createdAt := timebase.In(disposition.CreatedAt)
+	if createdAt.IsZero() {
+		createdAt = updatedAt
+	}
+	row := chAnnotationRow{
+		CallMonth: monthRow.CallMonth,
+		Domain:    domain,
+		Node:      disposition.Node,
+		CallID:    disposition.CallID,
+		UserID:    disposition.UserID,
+		QueueName: disposition.QueueName,
+		Code:      disposition.Code,
+		Label:     disposition.Label,
+		Note:      disposition.Note,
+		CreatedAt: chTime(createdAt, r.loc),
+		UpdatedAt: chTime(updatedAt, r.loc),
+		Version:   chVersion(false, updatedAt),
+	}
+	if err := chCreateRows(ctx, r.ch, []chAnnotationRow{row}); err != nil {
+		return fmt.Errorf("upsert cdr call annotation: %w", err)
+	}
+	return nil
 }
 
-func (r *clickhouseCDRBackend) UpsertCalls(ctx context.Context, records []cdr.Record) error {
+func (r *clickhouseCDRBackend) AppendFinalCall(ctx context.Context, record cdr.Record) error {
+	return r.AppendFinalCalls(ctx, []cdr.Record{record})
+}
+
+func (r *clickhouseCDRBackend) AppendFinalCalls(ctx context.Context, records []cdr.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(records))
+	finalRecords := make([]cdr.Record, 0, len(records))
 	for _, record := range records {
+		if !record.Final && record.Call.State != "ended" {
+			continue
+		}
+		if record.Call.Node == "" || record.Call.CallID == "" {
+			continue
+		}
+		if record.FinalizedAt.IsZero() {
+			switch {
+			case !record.Call.HangupAt.IsZero():
+				record.FinalizedAt = record.Call.HangupAt
+			case !record.Call.StartedAt.IsZero():
+				record.FinalizedAt = record.Call.StartedAt
+			default:
+				record.FinalizedAt = timebase.Now()
+			}
+		}
+		record.Final = true
+		record.Call.State = "ended"
+		finalRecords = append(finalRecords, record)
+	}
+	if len(finalRecords) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(finalRecords))
+	for _, record := range finalRecords {
 		keys = append(keys, record.Call.Node+"\x00"+record.Call.CallID)
 	}
 	unlock := r.locks.lock(keys)
 	defer unlock()
-	now := timebase.Now()
-	callIndex := make(map[string]int, len(records))
-	callRows := make([]chCallRow, 0, len(records))
+
+	callIndex := make(map[string]int, len(finalRecords))
+	callRows := make([]chCallRow, 0, len(finalRecords))
 	legIndex := make(map[string]int)
 	legRows := make([]chLegRow, 0)
-	for _, record := range records {
-		final := record.Final || record.Call.State == "ended"
+	for _, record := range finalRecords {
 		callKey := record.Call.Node + "\x00" + record.Call.CallID
-		callRow := chCallRowFromRecord(record.Call, final, now, r.loc)
-		if pos, ok := callIndex[callKey]; ok {
-			if callRows[pos].Version&chFinalVersionBit != 0 && !final {
-				continue
-			}
-			callRows[pos] = callRow
+		row := chCallRowFromRecord(record, r.loc)
+		if _, ok := callIndex[callKey]; ok {
+			// Append-only: the first delivery of an entity wins.
 		} else {
 			callIndex[callKey] = len(callRows)
-			callRows = append(callRows, callRow)
+			callRows = append(callRows, row)
 		}
 		for _, leg := range record.Legs {
 			if leg.Node == "" || leg.LegID == "" {
 				continue
 			}
-			if normalizeFlowDomain(leg.Domain) == "" {
-				leg.Domain = record.Call.Domain
-			}
-			legKey := leg.Node + "\x00" + leg.LegID
-			legRow := chLegRowFromRecord(leg, final, now, r.loc)
-			if pos, ok := legIndex[legKey]; ok {
-				if legRows[pos].Version&chFinalVersionBit != 0 && !final {
-					continue
-				}
-				legRows[pos] = legRow
+			legRow := chLegRowFromRecord(record, leg, r.loc)
+			legKey := fmt.Sprintf("%d\x00%s\x00%s", legRow.CallMonth, legRow.Node, legRow.LegID)
+			if _, ok := legIndex[legKey]; ok {
+				// Append-only: duplicate deliveries never overwrite.
 			} else {
 				legIndex[legKey] = len(legRows)
 				legRows = append(legRows, legRow)
@@ -533,17 +653,17 @@ func (r *clickhouseCDRBackend) UpsertCalls(ctx context.Context, records []cdr.Re
 	}
 	if len(legRows) > 0 {
 		if err := chCreateRows(ctx, r.ch, legRows); err != nil {
-			return fmt.Errorf("upsert cdr legs: %w", err)
+			return fmt.Errorf("append cdr legs: %w", err)
 		}
 	}
 	if len(callRows) > 0 {
 		if err := chCreateRows(ctx, r.ch, callRows); err != nil {
-			return fmt.Errorf("upsert cdr calls: %w", err)
+			return fmt.Errorf("append cdr calls: %w", err)
 		}
 	}
 	if r.db != nil {
 		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			return markCDRRecordsDirtyTx(tx, records)
+			return markCDRRecordsDirtyTx(tx, finalRecords)
 		}); err != nil {
 			return fmt.Errorf("mark cdr report dirty: %w", err)
 		}
@@ -551,75 +671,66 @@ func (r *clickhouseCDRBackend) UpsertCalls(ctx context.Context, records []cdr.Re
 	return nil
 }
 
-func (r *clickhouseCDRBackend) UpdateLegRecording(ctx context.Context, node, legID, recordingID string) error {
-	var current chLegRow
-	err := r.ch.WithContext(ctx).Raw(
-		"SELECT * FROM cdr_legs FINAL WHERE node = ? AND leg_id = ? ORDER BY version DESC LIMIT 1",
-		node, legID,
-	).Scan(&current).Error
-	if err != nil {
-		return fmt.Errorf("load cdr leg %s: %w", legID, err)
-	}
-	if current.CallID == "" {
-		return nil
-	}
-	unlock := r.locks.lock([]string{node + "\x00" + current.CallID})
-	defer unlock()
-	now := timebase.Now()
-	current.RecordingID = recordingID
-	current.UpdatedAt = chTime(now, r.loc)
-	current.Version = chNextVersion(current.Version, current.Version&chFinalVersionBit != 0, now)
-	if err := r.ch.WithContext(ctx).Create(&current).Error; err != nil {
-		return fmt.Errorf("update cdr leg recording %s: %w", legID, err)
-	}
-	return nil
+func (r *clickhouseCDRBackend) AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
+	return r.AppendFinalQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
 }
 
-func (r *clickhouseCDRBackend) UpsertQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
-	return r.UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
-}
-
-func (r *clickhouseCDRBackend) UpsertQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
+func (r *clickhouseCDRBackend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(records))
+	finalRecords := make([]cdr.QueueAttemptRecord, 0, len(records))
 	for _, record := range records {
+		if !record.Finished || record.ID == "" || record.CallID == "" {
+			continue
+		}
+		if record.FinalizedAt.IsZero() {
+			if !record.DequeuedAt.IsZero() {
+				record.FinalizedAt = record.DequeuedAt
+			} else if !record.EnqueuedAt.IsZero() {
+				record.FinalizedAt = record.EnqueuedAt
+			} else {
+				record.FinalizedAt = timebase.Now()
+			}
+		}
+		if record.CallStartedAt.IsZero() {
+			record.CallStartedAt = record.EnqueuedAt
+		}
+		finalRecords = append(finalRecords, record)
+	}
+	if len(finalRecords) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(finalRecords))
+	for _, record := range finalRecords {
 		if record.Node != "" && record.CallID != "" {
 			keys = append(keys, record.Node+"\x00"+record.CallID)
 		}
 	}
 	unlock := r.locks.lock(keys)
 	defer unlock()
-	now := timebase.Now()
-	index := make(map[string]int, len(records))
-	rows := make([]chQueueAttemptRow, 0, len(records))
-	rowRecords := make([]cdr.QueueAttemptRecord, 0, len(records))
-	for _, record := range records {
-		row := chQueueAttemptRowFromRecord(record, now, r.loc)
-		if pos, ok := index[record.ID]; ok {
-			if rows[pos].Version&chFinalVersionBit != 0 && !record.Finished {
-				continue
-			}
-			rows[pos] = row
-			rowRecords[pos] = record
-			continue
+
+	index := make(map[string]int, len(finalRecords))
+	rows := make([]chQueueAttemptRow, 0, len(finalRecords))
+	modelRows := make([]model.CDRQueueAttempt, 0, len(finalRecords))
+	for _, record := range finalRecords {
+		row := chQueueAttemptRowFromRecord(record, r.loc)
+		key := fmt.Sprintf("%d\x00%s", row.CallMonth, row.ID)
+		if _, ok := index[key]; ok {
+			// Append-only: duplicate deliveries never overwrite.
+		} else {
+			index[key] = len(rows)
+			rows = append(rows, row)
 		}
-		index[record.ID] = len(rows)
-		rows = append(rows, row)
-		rowRecords = append(rowRecords, record)
+		modelRows = append(modelRows, model.CDRQueueAttempt{
+			ID: record.ID, CallMonth: int(row.CallMonth), Domain: normalizeFlowDomain(record.Domain),
+			EnqueuedAt: timebase.In(record.EnqueuedAt), Finished: true,
+		})
 	}
 	if err := chCreateRows(ctx, r.ch, rows); err != nil {
-		return fmt.Errorf("upsert cdr queue attempts: %w", err)
+		return fmt.Errorf("append cdr queue attempts: %w", err)
 	}
 	if r.db != nil {
-		modelRows := make([]model.CDRQueueAttempt, 0, len(rowRecords))
-		for _, record := range rowRecords {
-			modelRows = append(modelRows, model.CDRQueueAttempt{
-				ID: record.ID, Domain: normalizeFlowDomain(record.Domain),
-				EnqueuedAt: timebase.In(record.EnqueuedAt), Finished: record.Finished,
-			})
-		}
 		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			return markQueueAttemptsDirtyTx(tx, modelRows)
 		}); err != nil {
@@ -639,6 +750,9 @@ func chTimeCondition(column string, from, to time.Time) (string, []any) {
 	if !to.IsZero() {
 		clauses = append(clauses, column+" < ?")
 		args = append(args, to)
+	}
+	if len(clauses) == 0 {
+		return "", args
 	}
 	return strings.Join(clauses, " AND "), args
 }

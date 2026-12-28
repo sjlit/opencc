@@ -20,6 +20,13 @@ type sqlCDRBackend struct {
 	maxCallLookback time.Duration
 }
 
+// UpsertCallAnnotation is a no-op for the SQL backend: disposition filters
+// join call_dispositions directly because both tables live in the same
+// primary database.
+func (r *sqlCDRBackend) UpsertCallAnnotation(context.Context, CallDisposition) error {
+	return nil
+}
+
 func (r *sqlCDRBackend) reportLookback() time.Duration {
 	if r.maxCallLookback > 0 {
 		return r.maxCallLookback
@@ -46,16 +53,12 @@ func (r *sqlCDRBackend) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 		return fmt.Errorf("insert flow run step: missing exec_id")
 	}
 	row := flowRunStepRow(record)
-	err := r.db.WithContext(ctx).Clauses(flowRunStepUpsertClause()).Create(&row).Error
-	if err != nil {
+	if err := r.db.WithContext(ctx).Clauses(flowRunStepInsertClause()).Create(&row).Error; err != nil {
 		return fmt.Errorf("insert flow run step %s/%s: %w", record.CallID, record.FlowNodeID, err)
 	}
 	return nil
 }
 
-// InsertFlows persists a batch of flow steps in one upsert. Rows are
-// deduplicated by id because some databases reject updating the same conflict
-// key twice in one statement.
 func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
 	if len(records) == 0 {
 		return nil
@@ -67,14 +70,14 @@ func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecor
 			return fmt.Errorf("insert flow run step: missing exec_id")
 		}
 		row := flowRunStepRow(record)
-		if pos, ok := index[row.ID]; ok {
-			rows[pos] = row
+		key := fmt.Sprintf("%d\x00%s", row.CallMonth, row.ID)
+		if _, ok := index[key]; ok {
 			continue
 		}
-		index[row.ID] = len(rows)
+		index[key] = len(rows)
 		rows = append(rows, row)
 	}
-	if err := r.db.WithContext(ctx).Clauses(flowRunStepUpsertClause()).
+	if err := r.db.WithContext(ctx).Clauses(flowRunStepInsertClause()).
 		CreateInBatches(rows, cdrChunkSize).Error; err != nil {
 		return fmt.Errorf("insert %d flow run steps: %w", len(rows), err)
 	}
@@ -82,10 +85,15 @@ func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecor
 }
 
 func flowRunStepRow(record cdr.FlowRecord) model.FlowRunStep {
+	monthAt := record.CallStartedAt
+	if monthAt.IsZero() {
+		monthAt = record.StartedAt
+	}
 	return model.FlowRunStep{
 		ID:          record.ExecID,
+		CallMonth:   timebase.MonthKey(monthAt),
 		RunID:       record.RunID,
-		Domain:      record.Domain,
+		Domain:      normalizeFlowDomain(record.Domain),
 		Node:        record.Node,
 		CallID:      record.CallID,
 		Seq:         record.Seq,
@@ -102,207 +110,128 @@ func flowRunStepRow(record cdr.FlowRecord) model.FlowRunStep {
 	}
 }
 
-func flowRunStepUpsertClause() clause.OnConflict {
+func flowRunStepInsertClause() clause.OnConflict {
 	return clause.OnConflict{
-		Columns: []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"run_id", "domain", "node", "call_id", "seq", "flow_id", "flow_version",
-			"node_id", "title", "runnable", "arguments", "result", "error",
-			"started_at", "ended_at",
-		}),
+		Columns:   []clause.Column{{Name: "id"}, {Name: "call_month"}},
+		DoNothing: true,
 	}
 }
 
-// UpsertCall writes one call and its current leg snapshots. It is a thin
-// wrapper around UpsertCalls so single and batch writes share the same code.
-func (r *sqlCDRBackend) UpsertCall(ctx context.Context, call cdr.CallRecord, legs []cdr.LegRecord) error {
-	return r.UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: legs}})
+// AppendFinalCall appends one immutable final call fact and its final legs.
+func (r *sqlCDRBackend) AppendFinalCall(ctx context.Context, record cdr.Record) error {
+	return r.AppendFinalCalls(ctx, []cdr.Record{record})
 }
 
-// UpsertRecord writes one complete record snapshot including its Final flag.
-func (r *sqlCDRBackend) UpsertRecord(ctx context.Context, record cdr.Record) error {
-	return r.UpsertCalls(ctx, []cdr.Record{record})
-}
-
-// UpsertCalls writes a batch of calls and legs in one transaction. Rows are
-// deduplicated by their conflict keys first: PostgreSQL rejects an
-// ON CONFLICT DO UPDATE statement that touches the same row twice.
-func (r *sqlCDRBackend) UpsertCalls(ctx context.Context, records []cdr.Record) error {
+// AppendFinalCalls appends a batch of final calls and legs. Existing rows are
+// never overwritten: duplicate deliveries are ignored by the primary key.
+func (r *sqlCDRBackend) AppendFinalCalls(ctx context.Context, records []cdr.Record) error {
 	if len(records) == 0 {
 		return nil
 	}
-	calls := dedupeCalls(records)
-	legs := dedupeLegs(records)
-	keys := make([]string, 0, len(calls))
-	for _, call := range calls {
-		keys = append(keys, call.Node+"\x00"+call.CallID)
+	finalRecords := make([]cdr.Record, 0, len(records))
+	for _, record := range records {
+		if !record.Final && record.Call.State != "ended" {
+			continue
+		}
+		if record.Call.Node == "" || record.Call.CallID == "" {
+			continue
+		}
+		if record.FinalizedAt.IsZero() {
+			switch {
+			case !record.Call.HangupAt.IsZero():
+				record.FinalizedAt = record.Call.HangupAt
+			case !record.Call.StartedAt.IsZero():
+				record.FinalizedAt = record.Call.StartedAt
+			default:
+				record.FinalizedAt = timebase.Now()
+			}
+		}
+		record.Final = true
+		record.Call.State = "ended"
+		finalRecords = append(finalRecords, record)
 	}
-	unlock := r.locks.lock(keys)
-	defer unlock()
+	if len(finalRecords) == 0 {
+		return nil
+	}
+	calls, legs := finalCallRows(finalRecords)
 	return r.transaction(ctx, func(tx *gorm.DB) error {
 		if len(calls) > 0 {
-			if err := tx.Clauses(callUpsertClause()).CreateInBatches(calls, cdrChunkSize).Error; err != nil {
-				return fmt.Errorf("upsert cdr calls: %w", err)
+			if err := tx.Clauses(callInsertClause()).CreateInBatches(calls, cdrChunkSize).Error; err != nil {
+				return fmt.Errorf("append cdr calls: %w", err)
 			}
 		}
 		if len(legs) > 0 {
-			if err := tx.Clauses(legUpsertClause()).CreateInBatches(legs, cdrChunkSize).Error; err != nil {
-				return fmt.Errorf("upsert cdr legs: %w", err)
+			if err := tx.Clauses(legInsertClause()).CreateInBatches(legs, cdrChunkSize).Error; err != nil {
+				return fmt.Errorf("append cdr legs: %w", err)
 			}
 		}
-		return markCDRRecordsDirtyTx(tx, records)
+		return markCDRRecordsDirtyTx(tx, finalRecords)
 	})
 }
 
-// UpdateLegRecording attaches a recording ID to one leg. It is a targeted
-// update so a late recording start cannot overwrite the final leg snapshot.
-// It takes the same per-call lock as UpsertCalls so the leg row is never
-// updated by two writers at once.
-func (r *sqlCDRBackend) UpdateLegRecording(
-	ctx context.Context,
-	node, legID, recordingID string,
-) error {
-	var callID string
-	if err := r.db.WithContext(ctx).
-		Model(&model.CDRLeg{}).
-		Where("node = ? AND leg_id = ?", node, legID).
-		Limit(1).
-		Pluck("call_id", &callID).Error; err != nil {
-		return fmt.Errorf("load cdr leg call %s: %w", legID, err)
+func callInsertClause() clause.OnConflict {
+	return clause.OnConflict{
+		Columns:   []clause.Column{{Name: "call_month"}, {Name: "node"}, {Name: "call_id"}},
+		DoNothing: true,
 	}
-	if callID != "" {
-		unlock := r.locks.lock([]string{node + "\x00" + callID})
-		defer unlock()
-	}
-	result := r.db.WithContext(ctx).
-		Model(&model.CDRLeg{}).
-		Where("node = ? AND leg_id = ?", node, legID).
-		Update("recording_id", nullableString(recordingID))
-	if result.Error != nil {
-		return fmt.Errorf("update cdr leg recording %s: %w", legID, result.Error)
-	}
-	return nil
 }
 
-// UpsertQueueAttempt writes one queue attempt. It is idempotent by attempt ID.
-func (r *sqlCDRBackend) UpsertQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
-	return r.UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
+func legInsertClause() clause.OnConflict {
+	return clause.OnConflict{
+		Columns:   []clause.Column{{Name: "call_month"}, {Name: "node"}, {Name: "leg_id"}},
+		DoNothing: true,
+	}
 }
 
-// UpsertQueueAttempts writes a batch of queue attempts in one transaction.
-func (r *sqlCDRBackend) UpsertQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
+func queueAttemptInsertClause() clause.OnConflict {
+	return clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}, {Name: "call_month"}},
+		DoNothing: true,
+	}
+}
+
+// AppendFinalQueueAttempt appends one terminal queue-attempt fact.
+func (r *sqlCDRBackend) AppendFinalQueueAttempt(ctx context.Context, record cdr.QueueAttemptRecord) error {
+	return r.AppendFinalQueueAttempts(ctx, []cdr.QueueAttemptRecord{record})
+}
+
+// AppendFinalQueueAttempts appends terminal queue attempts. Existing rows are
+// never overwritten.
+func (r *sqlCDRBackend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.QueueAttemptRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
-	rows := dedupeQueueAttempts(records)
+	rows := finalQueueAttemptRows(records)
+	if len(rows) == 0 {
+		return nil
+	}
 	return r.transaction(ctx, func(tx *gorm.DB) error {
-		rows, err := dropFinalQueueAttemptOverwrites(tx, rows)
-		if err != nil {
-			return err
-		}
-		if len(rows) > 0 {
-			if err := tx.Clauses(queueAttemptUpsertClause()).
-				CreateInBatches(rows, cdrChunkSize).Error; err != nil {
-				return fmt.Errorf("upsert cdr queue attempts: %w", err)
-			}
+		if err := tx.Clauses(queueAttemptInsertClause()).
+			CreateInBatches(rows, cdrChunkSize).Error; err != nil {
+			return fmt.Errorf("append cdr queue attempts: %w", err)
 		}
 		return markQueueAttemptsDirtyTx(tx, rows)
 	})
 }
 
-// dropFinalQueueAttemptOverwrites prevents a delayed in-progress update from
-// regressing a row that already reached a terminal result.
-func dropFinalQueueAttemptOverwrites(
-	tx *gorm.DB,
-	rows []model.CDRQueueAttempt,
-) ([]model.CDRQueueAttempt, error) {
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		if !row.Finished {
-			ids = append(ids, row.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return rows, nil
-	}
-	var finalIDs []string
-	if err := tx.Model(&model.CDRQueueAttempt{}).
-		Where("id IN ? AND finished = ?", ids, true).
-		Pluck("id", &finalIDs).Error; err != nil {
-		return nil, fmt.Errorf("check final cdr queue attempts: %w", err)
-	}
-	if len(finalIDs) == 0 {
-		return rows, nil
-	}
-	final := make(map[string]struct{}, len(finalIDs))
-	for _, id := range finalIDs {
-		final[id] = struct{}{}
-	}
-	filtered := make([]model.CDRQueueAttempt, 0, len(rows))
-	for _, row := range rows {
-		if _, ok := final[row.ID]; ok && !row.Finished {
-			continue
-		}
-		filtered = append(filtered, row)
-	}
-	return filtered, nil
-}
-
-func queueAttemptUpsertClause() clause.OnConflict {
-	return clause.OnConflict{
-		Columns: []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"domain", "node", "call_id", "queue_name", "enqueued_at",
-			"dequeued_at", "wait_seconds", "max_wait_seconds",
-			"service_level_target_seconds", "result", "answered_leg_id",
-			"answered_device_number", "answered_user_id", "finished",
-			"finalized_at", "updated_at",
-		}),
-	}
-}
-
-func callUpsertClause() clause.OnConflict {
-	return clause.OnConflict{
-		Columns: []clause.Column{{Name: "node"}, {Name: "call_id"}},
-		// queue_wait_seconds and last_queue_name are owned by
-		// UpsertQueueAttempts: they are summaries derived from
-		// cdr_queue_attempts and are not present in the Call snapshot.
-		// Updating them from every call snapshot would reset the values after
-		// the queue attempt writer had already stored them.
-		DoUpdates: clause.AssignmentColumns([]string{
-			"domain", "direction", "caller", "callee", "caller_device_number",
-			"last_agent_user_id", "last_agent_username", "last_agent_device_number",
-			"state", "end_reason", "started_at", "answered_at",
-			"first_agent_answered_at", "hangup_at", "finalized_at", "bill_seconds",
-			"agent_talk_seconds", "transfer_count",
-			"hangup_cause", "updated_at",
-		}),
-	}
-}
-
-func legUpsertClause() clause.OnConflict {
-	return clause.OnConflict{
-		Columns: []clause.Column{{Name: "node"}, {Name: "leg_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"call_id", "domain", "device_number", "user_id", "leg_role",
-			"trunk_name", "gateway_name", "direction", "state",
-			"queue_attempt_id", "queue_name", "primary",
-			"started_at", "answered_at", "bridged_at", "hangup_at",
-			"bill_seconds", "hangup_cause", "updated_at",
-		}),
-	}
-}
-
-func dedupeCalls(records []cdr.Record) []model.CDRCall {
-	index := make(map[string]int, len(records))
-	result := make([]model.CDRCall, 0, len(records))
+func finalCallRows(records []cdr.Record) ([]model.CDRCall, []model.CDRLeg) {
+	callIndex := make(map[string]int, len(records))
+	calls := make([]model.CDRCall, 0, len(records))
+	legIndex := make(map[string]int)
+	legs := make([]model.CDRLeg, 0)
 	for _, record := range records {
 		call := record.Call
-		key := call.Node + "\x00" + call.CallID
+		startedAt := timebase.In(call.StartedAt)
+		month := timebase.MonthKey(startedAt)
+		finalizedAt := timebase.In(record.FinalizedAt)
+		if finalizedAt.IsZero() {
+			finalizedAt = startedAt
+		}
 		row := model.CDRCall{
+			CallMonth:             month,
 			Node:                  call.Node,
 			CallID:                call.CallID,
-			Domain:                call.Domain,
+			Domain:                normalizeFlowDomain(call.Domain),
 			Direction:             call.Direction,
 			Caller:                call.Caller,
 			Callee:                call.Callee,
@@ -310,81 +239,41 @@ func dedupeCalls(records []cdr.Record) []model.CDRCall {
 			LastAgentUserID:       call.LastAgentUserID,
 			LastAgentUsername:     call.LastAgentUsername,
 			LastAgentDeviceNumber: call.LastAgentDeviceNumber,
-			State:                 call.State,
+			State:                 "ended",
 			EndReason:             call.EndReason,
-			StartedAt:             timebase.In(call.StartedAt),
+			StartedAt:             startedAt,
 			AnsweredAt:            timePtr(call.AnsweredAt),
 			FirstAgentAnsweredAt:  timePtr(call.FirstAgentAnsweredAt),
 			HangupAt:              timePtr(call.HangupAt),
+			FinalizedAt:           timePtr(finalizedAt),
 			BillSeconds:           call.BillSeconds,
 			AgentTalkSeconds:      call.AgentTalkSeconds,
 			TransferCount:         call.TransferCount,
 			HangupCause:           call.HangupCause,
+			CreatedAt:             startedAt,
+			UpdatedAt:             finalizedAt,
 		}
-		if record.Final || call.State == "ended" {
-			now := timebase.Now()
-			row.FinalizedAt = &now
+		key := fmt.Sprintf("%d\x00%s\x00%s", month, call.Node, call.CallID)
+		if _, ok := callIndex[key]; ok {
+			// Append-only: the first delivery of an entity wins.
+		} else {
+			callIndex[key] = len(calls)
+			calls = append(calls, row)
 		}
-		if pos, ok := index[key]; ok {
-			result[pos] = row
-			continue
-		}
-		index[key] = len(result)
-		result = append(result, row)
-	}
-	return result
-}
-
-func dedupeQueueAttempts(records []cdr.QueueAttemptRecord) []model.CDRQueueAttempt {
-	index := make(map[string]int, len(records))
-	result := make([]model.CDRQueueAttempt, 0, len(records))
-	for _, record := range records {
-		row := model.CDRQueueAttempt{
-			ID:                        record.ID,
-			Domain:                    record.Domain,
-			Node:                      record.Node,
-			CallID:                    record.CallID,
-			QueueName:                 record.QueueName,
-			EnqueuedAt:                timebase.In(record.EnqueuedAt),
-			DequeuedAt:                timePtr(record.DequeuedAt),
-			WaitSeconds:               record.WaitSeconds,
-			MaxWaitSeconds:            record.MaxWaitSeconds,
-			ServiceLevelTargetSeconds: record.ServiceLevelTargetSeconds,
-			Result:                    record.Result,
-			AnsweredLegID:             nullableString(record.AnsweredLegID),
-			AnsweredDeviceNumber:      record.AnsweredDeviceNumber,
-			AnsweredUserID:            record.AnsweredUserID,
-			Finished:                  record.Finished,
-		}
-		if record.Finished {
-			now := timebase.Now()
-			row.FinalizedAt = &now
-		}
-		if pos, ok := index[record.ID]; ok {
-			existing := result[pos]
-			if existing.Finished && !row.Finished {
+		for _, leg := range record.Legs {
+			if leg.Node == "" || leg.LegID == "" {
 				continue
 			}
-			result[pos] = row
-			continue
-		}
-		index[record.ID] = len(result)
-		result = append(result, row)
-	}
-	return result
-}
-
-func dedupeLegs(records []cdr.Record) []model.CDRLeg {
-	index := make(map[string]int)
-	result := make([]model.CDRLeg, 0)
-	for _, record := range records {
-		for _, leg := range record.Legs {
-			key := leg.Node + "\x00" + leg.LegID
-			row := model.CDRLeg{
+			domain := normalizeFlowDomain(leg.Domain)
+			if domain == "" {
+				domain = row.Domain
+			}
+			legRow := model.CDRLeg{
+				CallMonth:      month,
 				Node:           leg.Node,
 				CallID:         leg.CallID,
 				LegID:          leg.LegID,
-				Domain:         leg.Domain,
+				Domain:         domain,
 				DeviceNumber:   leg.DeviceNumber,
 				UserID:         leg.UserID,
 				LegRole:        leg.LegRole,
@@ -402,14 +291,69 @@ func dedupeLegs(records []cdr.Record) []model.CDRLeg {
 				HangupAt:       timePtr(leg.HangupAt),
 				BillSeconds:    leg.BillSeconds,
 				HangupCause:    leg.HangupCause,
+				CreatedAt:      timebase.In(leg.StartedAt),
+				UpdatedAt:      finalizedAt,
 			}
-			if pos, ok := index[key]; ok {
-				result[pos] = row
-				continue
+			legKey := fmt.Sprintf("%d\x00%s\x00%s", month, leg.Node, leg.LegID)
+			if _, ok := legIndex[legKey]; ok {
+				// Append-only: duplicate deliveries never overwrite.
+			} else {
+				legIndex[legKey] = len(legs)
+				legs = append(legs, legRow)
 			}
-			index[key] = len(result)
-			result = append(result, row)
 		}
+	}
+	return calls, legs
+}
+
+func finalQueueAttemptRows(records []cdr.QueueAttemptRecord) []model.CDRQueueAttempt {
+	index := make(map[string]int, len(records))
+	result := make([]model.CDRQueueAttempt, 0, len(records))
+	for _, record := range records {
+		if !record.Finished || record.ID == "" {
+			continue
+		}
+		monthAt := record.CallStartedAt
+		if monthAt.IsZero() {
+			monthAt = record.EnqueuedAt
+		}
+		month := timebase.MonthKey(monthAt)
+		enqueuedAt := timebase.In(record.EnqueuedAt)
+		finalizedAt := timebase.In(record.FinalizedAt)
+		if finalizedAt.IsZero() {
+			if !record.DequeuedAt.IsZero() {
+				finalizedAt = timebase.In(record.DequeuedAt)
+			} else {
+				finalizedAt = timebase.Now()
+			}
+		}
+		row := model.CDRQueueAttempt{
+			ID:                        record.ID,
+			CallMonth:                 month,
+			Domain:                    normalizeFlowDomain(record.Domain),
+			Node:                      record.Node,
+			CallID:                    record.CallID,
+			QueueName:                 record.QueueName,
+			EnqueuedAt:                enqueuedAt,
+			DequeuedAt:                timePtr(record.DequeuedAt),
+			WaitSeconds:               record.WaitSeconds,
+			MaxWaitSeconds:            record.MaxWaitSeconds,
+			ServiceLevelTargetSeconds: record.ServiceLevelTargetSeconds,
+			Result:                    record.Result,
+			AnsweredLegID:             nullableString(record.AnsweredLegID),
+			AnsweredDeviceNumber:      record.AnsweredDeviceNumber,
+			AnsweredUserID:            record.AnsweredUserID,
+			Finished:                  true,
+			FinalizedAt:               timePtr(finalizedAt),
+			CreatedAt:                 enqueuedAt,
+			UpdatedAt:                 finalizedAt,
+		}
+		key := fmt.Sprintf("%d\x00%s", month, record.ID)
+		if _, ok := index[key]; ok {
+			continue
+		}
+		index[key] = len(result)
+		result = append(result, row)
 	}
 	return result
 }

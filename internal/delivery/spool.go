@@ -47,6 +47,11 @@ func (s *Spool[T]) Save(key string, record T) error {
 	return s.disk.Put(key, record)
 }
 
+// Has reports whether a durable record exists for key.
+func (s *Spool[T]) Has(key string) bool {
+	return s != nil && s.disk != nil && s.disk.Has(key)
+}
+
 // Forget removes the durable copy after the consumer commit succeeds.
 func (s *Spool[T]) Forget(key string) {
 	if s == nil || s.disk == nil {

@@ -18,7 +18,7 @@ func cleanupReportTest(t *testing.T, st *Store, ctx context.Context, domain, nod
 	for _, table := range []string{
 		"report_agent_activity_rollups", "report_agent_state_rollups",
 		"report_queue_rollups", "report_call_rollups",
-		"report_buckets", "report_watermarks", "report_answered_calls",
+		"report_buckets", "report_watermarks",
 	} {
 		testExec(t, st, ctx, "DELETE FROM "+table+" WHERE domain = ?", domain)
 	}
@@ -48,7 +48,7 @@ func TestReportBucketsRebuildAndDirtyLifecycle(t *testing.T) {
 	answerAt := bucket1.Add(2 * time.Second)
 	hangupAt := bucket1.Add(2 * time.Minute)
 
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+	if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
 		Call: cdr.CallRecord{
 			Node: node, CallID: "c1", Domain: domain, Direction: "inbound",
 			Caller: "1000", Callee: "2000", State: "ended", EndReason: "normal",
@@ -66,7 +66,7 @@ func TestReportBucketsRebuildAndDirtyLifecycle(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CDR().UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{{
+	if err := st.CDR().AppendFinalQueueAttempts(ctx, []cdr.QueueAttemptRecord{{
 		ID: "a1", Domain: domain, Node: node, CallID: "c1", QueueName: "sales",
 		EnqueuedAt: bucket1.Add(time.Minute), DequeuedAt: hangupAt, WaitSeconds: 5,
 		MaxWaitSeconds: 30, ServiceLevelTargetSeconds: 10, Result: "answered",
@@ -155,7 +155,7 @@ func TestReportBucketsRebuildAndDirtyLifecycle(t *testing.T) {
 
 	// A late final snapshot for the same closed bucket must mark it dirty and
 	// the pending-bucket query must report it until rebuilt.
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+	if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
 		Call: cdr.CallRecord{
 			Node: node, CallID: "c2", Domain: domain, Direction: "outbound",
 			Caller: "2000", Callee: "3000", State: "ended",
@@ -206,7 +206,7 @@ func TestReportDirtyMarkerStartsDirtyRevision(t *testing.T) {
 	bucket := timebase.StartOfHour(timebase.Now())
 	upsert := func(callID string) {
 		t.Helper()
-		if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+		if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
 			Call: cdr.CallRecord{
 				Node: node, CallID: callID, Domain: domain, Direction: "inbound",
 				State: "ended", StartedAt: bucket.Add(time.Minute),
@@ -258,7 +258,7 @@ func TestReportBucketClaimLeaseAndOwnerGuard(t *testing.T) {
 	now := timebase.Now()
 	closed := timebase.StartOfHour(now)
 	bucket := closed.Add(-time.Hour)
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+	if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
 		Call: cdr.CallRecord{
 			Node: node, CallID: "lease-1", Domain: domain, Direction: "inbound",
 			State: "ended", StartedAt: bucket.Add(time.Minute),
@@ -342,24 +342,6 @@ func TestReportAnsweredCallsCrossBucketDeduplication(t *testing.T) {
 		AnsweredAt: bucket2.Add(time.Minute + time.Second),
 		HangupAt:   bucket2.Add(2 * time.Minute), BillSeconds: 30,
 	}
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: []cdr.LegRecord{legB}, Final: true}}); err != nil {
-		t.Fatal(err)
-	}
-	loadAttribution := func() model.ReportAnsweredCall {
-		t.Helper()
-		var row model.ReportAnsweredCall
-		if err := st.GORM().WithContext(ctx).
-			Where("domain = ? AND user_id = ? AND call_id = ?", domain, 7, call.CallID).
-			First(&row).Error; err != nil {
-			t.Fatal(err)
-		}
-		return row
-	}
-	if row := loadAttribution(); !row.BucketStart.Equal(bucket2) {
-		t.Fatalf("initial attribution bucket = %s, want %s",
-			timebase.Format(row.BucketStart), timebase.Format(bucket2))
-	}
-
 	legA := cdr.LegRecord{
 		Node: node, CallID: call.CallID, LegID: "leg-a", Domain: domain,
 		DeviceNumber: "1002", UserID: 7, LegRole: "agent", Direction: "outbound",
@@ -367,12 +349,13 @@ func TestReportAnsweredCallsCrossBucketDeduplication(t *testing.T) {
 		AnsweredAt: bucket1.Add(2*time.Minute + time.Second),
 		HangupAt:   bucket1.Add(3 * time.Minute), BillSeconds: 20,
 	}
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{Call: call, Legs: []cdr.LegRecord{legA}, Final: true}}); err != nil {
+	// The completed call carries both final legs once. Its many buckets are
+	// attributed to the earliest answered agent leg bucket at rollup time.
+	if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
+		Call: call, Legs: []cdr.LegRecord{legB, legA}, Final: true,
+		FinalizedAt: call.HangupAt,
+	}}); err != nil {
 		t.Fatal(err)
-	}
-	if row := loadAttribution(); !row.BucketStart.Equal(bucket1) {
-		t.Fatalf("moved attribution bucket = %s, want %s",
-			timebase.Format(row.BucketStart), timebase.Format(bucket1))
 	}
 
 	repo := st.Reports()
@@ -426,7 +409,7 @@ func TestReportBucketRollupExcludesOpenFacts(t *testing.T) {
 	bucket := timebase.StartOfHour(closed.Add(-2 * time.Hour))
 	// Non-final CDR snapshot should not be counted by report rollups and must
 	// not mark a bucket dirty.
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+	if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
 		Call: cdr.CallRecord{
 			Node: node, CallID: "open", Domain: domain, Direction: "inbound",
 			State: "answered", StartedAt: bucket.Add(time.Minute),
@@ -482,7 +465,7 @@ func TestReportRetentionPurgesOldBucketsAndKeepsWatermarksConsistent(t *testing.
 	cutoff := oldBucket.Add(90 * time.Minute)
 	cutoffBucket := timebase.StartOfHour(cutoff)
 
-	if err := st.CDR().UpsertCalls(ctx, []cdr.Record{{
+	if err := st.CDR().AppendFinalCalls(ctx, []cdr.Record{{
 		Call: cdr.CallRecord{
 			Node: node, CallID: "old-1", Domain: domain, Direction: "inbound",
 			State: "ended", StartedAt: oldBucket.Add(70 * time.Minute),
@@ -499,7 +482,7 @@ func TestReportRetentionPurgesOldBucketsAndKeepsWatermarksConsistent(t *testing.
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CDR().UpsertQueueAttempts(ctx, []cdr.QueueAttemptRecord{{
+	if err := st.CDR().AppendFinalQueueAttempts(ctx, []cdr.QueueAttemptRecord{{
 		ID: "old-attempt", Domain: domain, Node: node, CallID: "old-1", QueueName: "sales",
 		EnqueuedAt: oldBucket.Add(70 * time.Minute), DequeuedAt: oldBucket.Add(71 * time.Minute),
 		WaitSeconds: 1, Result: "answered", Finished: true,
@@ -542,13 +525,5 @@ func TestReportRetentionPurgesOldBucketsAndKeepsWatermarksConsistent(t *testing.
 	}
 	if len(pending) != 1 || !pending[0].Equal(cutoffBucket) {
 		t.Fatalf("crossing bucket pending = %v, want [%s]", pending, timebase.Format(cutoffBucket))
-	}
-	var attributions int64
-	if err := st.GORM().WithContext(ctx).Model(&model.ReportAnsweredCall{}).
-		Where("domain = ? AND call_id = ?", domain, "old-1").Count(&attributions).Error; err != nil {
-		t.Fatal(err)
-	}
-	if attributions != 0 {
-		t.Fatalf("answered call attribution left = %d", attributions)
 	}
 }

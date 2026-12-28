@@ -172,16 +172,17 @@ cdr:
   # 一个部署只能选择一个后端；不支持运行时双写，也不支持 sql 与 clickhouse 之间
   # 自动迁移历史 CDR 数据。切换后端前请先看 docs/operations.md。
   backend: sql
-  # 超过该时长仍为 in_progress 的记录进入清理流程；清理前会用 ESL 核对通道。
+  # 活跃呼叫检查点超过该时长未更新时，janitor 核对 ESL 通道后生成中断终态。
   stale_after: 2h
   # 清理任务执行间隔；设为 0 关闭。
   janitor_interval: 5m
   # finished flow_runs 摘要表保留时长；flow_run_steps 事实表不受这里影响，
-  # 统一按 CDR 保留策略处理（ClickHouse 为分区到期删除）。0 关闭清理。
+  # 统一按 CDR 保留策略按整月分区到期删除。0 关闭清理。
   flow_run_retention: 168h
   flow_run_purge_interval: 1h
-  # 旧 MySQL CDR 逐行清理；使用 ClickHouse 时忽略此项，明细由
-  # clickhouse.retention_years / retention_grace 按月分区删除。
+  # CDR 事实至少保留 5 年。SQL 后端按整月分区到期删除，ClickHouse 按
+  # clickhouse.retention_years + retention_grace 按月分区删除。0 表示默认
+  # 5 年；小于 5 年会被配置校验拒绝。
   call_retention: 0s
   call_purge_interval: 1h
   purge_batch_size: 1000
@@ -191,7 +192,8 @@ cdr:
     batch_size: 100
     flush_interval: 1s
     write_timeout: 5s
-    # 数据库故障期间保留的待写快照上限；final 记录优先保留。
+    # 归档写入失败时保留的待写终态事实上限；spool_dir 是终态 CDR 的
+    # 本地持久化边界，ClickHouse 后端必须配置非空目录。
     max_pending_records: 50000
     # 单次 flush 最多写入的记录数。
     max_flush_records: 500

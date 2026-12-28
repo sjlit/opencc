@@ -48,7 +48,6 @@ func TestJanitorIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repo := st.CDR()
 	node := "janitor-test-node"
 	domain := "janitor-test.example.com"
 	cleanup := func() {
@@ -57,6 +56,8 @@ func TestJanitorIntegration(t *testing.T) {
 		for _, statement := range []string{
 			"DELETE FROM cdr_legs WHERE node = ?",
 			"DELETE FROM cdr_calls WHERE node = ?",
+			"DELETE FROM cdr_call_checkpoints WHERE node = ?",
+			"DELETE FROM cdr_queue_attempt_checkpoints WHERE node = ?",
 		} {
 			_ = st.GORM().WithContext(cleanupCtx).Exec(statement, node).Error
 		}
@@ -65,28 +66,37 @@ func TestJanitorIntegration(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	now := time.Now()
-	for _, call := range []cdr.CallRecord{
-		{Node: node, CallID: "stale-call", Domain: domain, State: "answered", StartedAt: now.Add(-3 * time.Hour)},
-		{Node: node, CallID: "live-call", Domain: domain, State: "bridged", StartedAt: now.Add(-3 * time.Hour)},
-	} {
-		if err := repo.UpsertCall(ctx, call, []cdr.LegRecord{{
-			Node:      node,
-			CallID:    call.CallID,
-			LegID:     call.CallID + "-leg",
-			Domain:    domain,
-			State:     "answered",
-			StartedAt: call.StartedAt,
-		}}); err != nil {
+	writer := cdr.NewWriter(st.CDR(), slog.New(slog.NewTextHandler(io.Discard, nil)), cdr.WriterOptions{
+		FlushInterval: 5 * time.Millisecond, FinalFlushDelay: time.Millisecond,
+	})
+	writer.Start()
+	t.Cleanup(func() {
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer flushCancel()
+		_ = writer.Close(flushCtx)
+	})
+
+	for _, callID := range []string{"stale-call", "live-call"} {
+		record := cdr.Record{Call: cdr.CallRecord{
+			Node: node, CallID: callID, Domain: domain, State: "answered",
+			StartedAt: now.Add(-3 * time.Hour), AnsweredAt: now.Add(-3*time.Hour + time.Second),
+		}, Legs: []cdr.LegRecord{{
+			Node: node, CallID: callID, LegID: callID + "-leg", Domain: domain,
+			State: "answered", StartedAt: now.Add(-3*time.Hour + time.Second),
+		}}}
+		if err := st.SaveCallCheckpoint(ctx, record); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
-		Repository: repo,
-		Channels:   staticChannels{node: {"live-call"}},
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		StaleAfter: 2 * time.Hour,
-		Interval:   time.Minute,
+		Checkpoints: st,
+		Calls:       writer,
+		Channels:    staticChannels{node: {"live-call"}},
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StaleAfter:  2 * time.Hour,
+		Interval:    time.Minute,
+		Now:         func() time.Time { return now.Add(3 * time.Hour) },
 	})
 	result, err := janitor.Once(ctx)
 	if err != nil {
@@ -96,22 +106,33 @@ func TestJanitorIntegration(t *testing.T) {
 		t.Fatalf("unexpected janitor result: %+v", result)
 	}
 
-	stale, err := repo.GetCall(ctx, domain, node, "stale-call")
+	deadline := time.Now().Add(2 * time.Second)
+	var stale *store.CDRCallDetail
+	for time.Now().Before(deadline) {
+		stale, err = st.CDR().GetCall(ctx, domain, node, "stale-call")
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stale.Call.State != "ended" || stale.Call.EndReason != "interrupted" || stale.Call.HangupCause != "stale_cleanup" {
+	if stale.Call.State != "ended" || stale.Call.EndReason != "interrupted" || stale.Call.HangupCause != cdr.CauseStaleCleanup {
 		t.Fatalf("unexpected stale call: %+v", stale.Call)
 	}
 	if len(stale.Legs) != 1 || stale.Legs[0].State != "ended" {
 		t.Fatalf("unexpected stale legs: %+v", stale.Legs)
 	}
 
-	live, err := repo.GetCall(ctx, domain, node, "live-call")
+	if _, err := st.CDR().GetCall(ctx, domain, node, "live-call"); err == nil {
+		t.Fatal("live call must not be archived while still active")
+	}
+	checkpoints, err := st.ListCallCheckpoints(ctx, []string{node})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if live.Call.State != "bridged" {
-		t.Fatalf("live call was modified: %+v", live.Call)
+	if len(checkpoints) != 1 || checkpoints[0].Call.CallID != "live-call" {
+		t.Fatalf("unexpected remaining checkpoints: %+v", checkpoints)
 	}
 }

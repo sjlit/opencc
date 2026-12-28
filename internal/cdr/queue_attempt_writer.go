@@ -2,6 +2,8 @@ package cdr
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -22,15 +24,13 @@ const (
 	maxQueueAttemptFlushRecords   = 500
 )
 
-// QueueAttemptWriter persists queue attempt lifecycle records asynchronously.
-// Final records use a separate ingress queue so they are not dropped behind a
-// burst of in-progress updates.
+// QueueAttemptWriter appends terminal queue-attempt facts. In-progress
+// attempts are coalesced by CheckpointWriter and never enter the archive.
 type QueueAttemptWriter struct {
 	repo   QueueAttemptRepository
 	logger *slog.Logger
 	spool  *delivery.Spool[QueueAttemptRecord]
 
-	queue      chan QueueAttemptRecord
 	finalQueue chan QueueAttemptRecord
 	stop       chan struct{}
 	done       chan struct{}
@@ -96,7 +96,6 @@ func NewQueueAttemptWriter(
 	w := &QueueAttemptWriter{
 		repo:            repo,
 		logger:          logger,
-		queue:           make(chan QueueAttemptRecord, opts.QueueSize),
 		finalQueue:      make(chan QueueAttemptRecord, defaultQueueAttemptFinalSize),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
@@ -118,37 +117,49 @@ func NewQueueAttemptWriter(
 	return w
 }
 
-func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) {
+// Enqueue accepts only terminal queue attempts. Progress snapshots are routed
+// to CheckpointWriter by the caller.
+func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) error {
 	if w == nil || w.repo == nil || w.closed.Load() {
-		return
+		return errors.New("cdr queue attempt writer is closed")
 	}
 	if record.ID == "" || record.CallID == "" {
 		w.logger.Warn("cdr queue attempt without id or call uuid dropped",
 			"queue_name", record.QueueName, "call_id", record.CallID)
-		return
+		return errors.New("cdr queue attempt without id or call uuid")
 	}
-	if record.Finished {
-		if err := w.spool.Save(record.ID, record); err != nil {
-			w.logger.Error("write queue attempt spool failed", "attempt_id", record.ID, "error", err)
+	if !record.Finished {
+		return nil
+	}
+	if record.FinalizedAt.IsZero() {
+		if !record.DequeuedAt.IsZero() {
+			record.FinalizedAt = record.DequeuedAt
+		} else {
+			record.FinalizedAt = time.Now()
 		}
-		// Final queue attempts are never discarded. Apply backpressure to the
-		// ACD close path instead of losing the terminal result.
-		select {
-		case w.finalQueue <- record:
-			w.stats.AddEnqueued(1)
-			return
-		case <-w.stop:
-			return
-		}
+	}
+	if record.CallStartedAt.IsZero() {
+		record.CallStartedAt = record.EnqueuedAt
+	}
+	var spoolErr error
+	if err := w.spool.Save(record.ID, record); err != nil {
+		w.logger.Error("write queue attempt spool failed", "attempt_id", record.ID, "error", err)
+		spoolErr = fmt.Errorf("save queue attempt spool: %w", err)
 	}
 	select {
-	case w.queue <- record:
+	case w.finalQueue <- record:
 		w.stats.AddEnqueued(1)
-	default:
-		w.stats.AddDropped(1)
-		w.logger.Error("cdr queue attempt queue full, record dropped",
-			"attempt_id", record.ID, "call_id", record.CallID, "finished", record.Finished)
+		return spoolErr
+	case <-w.stop:
+		if spoolErr != nil {
+			return spoolErr
+		}
+		return errors.New("cdr queue attempt writer stopped")
 	}
+}
+
+func (w *QueueAttemptWriter) HasSpooled(id string) bool {
+	return w != nil && w.spool.Has(id)
 }
 
 func (w *QueueAttemptWriter) Start() {
@@ -226,12 +237,6 @@ func (w *QueueAttemptWriter) run() {
 			} else {
 				scheduleFinalTimer()
 			}
-		case record := <-w.queue:
-			w.storePending(pending, record)
-			if len(pending) >= w.batchSize {
-				stopFinalTimer()
-				flush(false)
-			}
 		case <-finalC:
 			finalC = nil
 			flush(false)
@@ -246,58 +251,19 @@ func (w *QueueAttemptWriter) run() {
 	}
 }
 
-func (w *QueueAttemptWriter) storePending(
-	pending map[string]QueueAttemptRecord,
-	record QueueAttemptRecord,
-) {
-	existing, exists := pending[record.ID]
-	if exists && existing.Finished && !record.Finished {
-		return
-	}
-	maxPending := w.maxPending
-	if maxPending <= 0 {
-		maxPending = maxQueueAttemptPending
-	}
-	if !exists && len(pending) >= maxPending {
-		if !record.Finished {
-			w.stats.AddDropped(1)
-			w.logger.Warn("cdr queue attempt pending full, record dropped",
-				"attempt_id", record.ID, "call_id", record.CallID)
-			return
-		}
-		evicted := false
-		for key, item := range pending {
-			if item.Finished {
-				continue
-			}
-			delete(pending, key)
-			evicted = true
-			break
-		}
-		if evicted {
-			w.stats.AddDropped(1)
-		} else {
-			w.logger.Warn("cdr queue attempt pending exceeds limit with final records",
-				"attempt_id", record.ID, "call_id", record.CallID, "pending", len(pending))
-		}
+func (w *QueueAttemptWriter) storePending(pending map[string]QueueAttemptRecord, record QueueAttemptRecord) {
+	if _, exists := pending[record.ID]; !exists && len(pending) >= w.maxPending {
+		w.logger.Warn("cdr queue attempt pending exceeds limit with final records",
+			"attempt_id", record.ID, "call_id", record.CallID, "pending", len(pending))
 	}
 	pending[record.ID] = record
 	w.stats.SetPending(int64(len(pending)))
 }
 
 func (w *QueueAttemptWriter) drain(pending map[string]QueueAttemptRecord) {
-drainFinal:
 	for {
 		select {
 		case record := <-w.finalQueue:
-			w.storePending(pending, record)
-		default:
-			break drainFinal
-		}
-	}
-	for {
-		select {
-		case record := <-w.queue:
 			w.storePending(pending, record)
 		default:
 			return
@@ -330,12 +296,10 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 		ids = append(ids, id)
 		records = append(records, record)
 	}
-	if err := w.repo.UpsertQueueAttempts(ctx, records); err != nil {
-		// Fall back to per-record writes so one bad attempt cannot block the
-		// rest of the batch. Failed rows stay in pending for the next retry.
+	if err := w.repo.AppendFinalQueueAttempts(ctx, records); err != nil {
 		var firstErr error
 		for _, record := range records {
-			if recordErr := w.repo.UpsertQueueAttempt(ctx, record); recordErr != nil {
+			if recordErr := w.repo.AppendFinalQueueAttempt(ctx, record); recordErr != nil {
 				w.stats.AddFailed(1)
 				if firstErr == nil {
 					firstErr = recordErr
@@ -344,18 +308,14 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 			}
 			w.stats.AddWritten(1)
 			delete(pending, record.ID)
-			if record.Finished {
-				w.spool.Forget(record.ID)
-			}
+			w.spool.Forget(record.ID)
 		}
 		return firstErr
 	}
 	w.stats.AddWritten(uint64(len(records)))
-	for i, id := range ids {
+	for _, id := range ids {
 		delete(pending, id)
-		if records[i].Finished {
-			w.spool.Forget(id)
-		}
+		w.spool.Forget(id)
 	}
 	return nil
 }

@@ -6,17 +6,13 @@ import (
 	"time"
 )
 
-// StaleCall identifies an in-progress CDR row older than the janitor threshold.
-type StaleCall struct {
-	Node      string
-	CallID    string
-	StartedAt time.Time
-}
-
-// MaintenanceRepository is the persistence surface used by the CDR janitor.
-type MaintenanceRepository interface {
-	ListStaleCalls(ctx context.Context, before time.Time, limit int) ([]StaleCall, error)
-	MarkCallInterrupted(ctx context.Context, node, callID string, at time.Time, cause string) (bool, error)
+// CheckpointRepository is the control-plane persistence used by the CDR
+// janitor. It only reads and removes short-lived active-call checkpoints.
+type CheckpointRepository interface {
+	StaleCallCheckpoints(ctx context.Context, before time.Time, limit int) ([]Record, error)
+	DeleteCallCheckpoint(ctx context.Context, node, callID string) error
+	StaleQueueAttemptCheckpoints(ctx context.Context, before time.Time) ([]QueueAttemptRecord, error)
+	DeleteQueueAttemptCheckpoint(ctx context.Context, id string) error
 }
 
 // ChannelLister returns live channel UUIDs for a FreeSWITCH node. ok is false
@@ -26,33 +22,31 @@ type ChannelLister interface {
 	Channels(ctx context.Context, node string) (uuids []string, ok bool)
 }
 
-// QueueAttemptMaintenanceRepository marks queue attempts that never received a
-// terminal update. It is optional so existing maintenance fakes keep working.
-type QueueAttemptMaintenanceRepository interface {
-	MarkStaleQueueAttempts(ctx context.Context, before, at time.Time) (int64, error)
-}
-
 type JanitorOptions struct {
-	Repository MaintenanceRepository
-	Channels   ChannelLister
-	Logger     *slog.Logger
-	StaleAfter time.Duration
-	Interval   time.Duration
-	BatchSize  int
-	Now        func() time.Time
+	Checkpoints CheckpointRepository
+	Calls       *Writer
+	Attempts    *QueueAttemptWriter
+	Channels    ChannelLister
+	Logger      *slog.Logger
+	StaleAfter  time.Duration
+	Interval    time.Duration
+	BatchSize   int
+	Now         func() time.Time
 }
 
-// Janitor marks CDR rows that stayed unfinished past the threshold as
-// interrupted, but only after checking FreeSWITCH for the channel. It never
-// deletes rows and skips nodes whose channel list is unavailable.
+// Janitor recovers stale active-call and queue-attempt checkpoints by
+// synthesizing interrupted final facts into the durable spool and deleting
+// the checkpoint. It never mutates an archived CDR fact.
 type Janitor struct {
-	repo       MaintenanceRepository
-	channels   ChannelLister
-	logger     *slog.Logger
-	staleAfter time.Duration
-	interval   time.Duration
-	batchSize  int
-	now        func() time.Time
+	checkpoints CheckpointRepository
+	calls       *Writer
+	attempts    *QueueAttemptWriter
+	channels    ChannelLister
+	logger      *slog.Logger
+	staleAfter  time.Duration
+	interval    time.Duration
+	batchSize   int
+	now         func() time.Time
 }
 
 type JanitorResult struct {
@@ -76,20 +70,21 @@ func NewJanitor(opts JanitorOptions) *Janitor {
 		batchSize = 500
 	}
 	return &Janitor{
-		repo:       opts.Repository,
-		channels:   opts.Channels,
-		logger:     logger,
-		staleAfter: opts.StaleAfter,
-		interval:   opts.Interval,
-		batchSize:  batchSize,
-		now:        now,
+		checkpoints: opts.Checkpoints,
+		calls:       opts.Calls,
+		attempts:    opts.Attempts,
+		channels:    opts.Channels,
+		logger:      logger,
+		staleAfter:  opts.StaleAfter,
+		interval:    opts.Interval,
+		batchSize:   batchSize,
+		now:         now,
 	}
 }
 
-// Run executes Once on each interval until ctx is cancelled. A non-positive
-// interval or stale threshold disables the janitor.
+// Run executes Once on each interval until ctx is cancelled.
 func (j *Janitor) Run(ctx context.Context) {
-	if j == nil || j.repo == nil || j.channels == nil || j.interval <= 0 || j.staleAfter <= 0 {
+	if j == nil || j.checkpoints == nil || j.channels == nil || j.interval <= 0 || j.staleAfter <= 0 {
 		return
 	}
 	ticker := time.NewTicker(j.interval)
@@ -118,28 +113,41 @@ func (j *Janitor) Run(ctx context.Context) {
 
 func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 	var result JanitorResult
-	if j == nil || j.repo == nil || j.channels == nil || j.staleAfter <= 0 {
+	if j == nil || j.checkpoints == nil || j.channels == nil || j.staleAfter <= 0 {
 		return result, nil
 	}
 	now := j.now()
 	before := now.Add(-j.staleAfter)
-	if queueRepo, ok := j.repo.(QueueAttemptMaintenanceRepository); ok {
-		marked, err := queueRepo.MarkStaleQueueAttempts(ctx, before, now)
+	if j.attempts != nil {
+		attempts, err := j.checkpoints.StaleQueueAttemptCheckpoints(ctx, before)
 		if err != nil {
-			j.logger.Warn("cdr queue attempt janitor failed", "error", err)
-		} else if marked > 0 {
-			j.logger.Info("cdr queue attempt janitor finished", "marked", marked)
+			j.logger.Warn("cdr queue attempt checkpoint scan failed", "error", err)
+		} else {
+			for _, record := range attempts {
+				if j.attempts.HasSpooled(record.ID) {
+					_ = j.checkpoints.DeleteQueueAttemptCheckpoint(ctx, record.ID)
+					continue
+				}
+				final := InterruptedQueueAttempt(record, now)
+				j.attempts.Enqueue(final)
+				if err := j.checkpoints.DeleteQueueAttemptCheckpoint(ctx, record.ID); err != nil {
+					result.Errors++
+					j.logger.Warn("cdr queue checkpoint delete failed", "attempt_id", record.ID, "error", err)
+					continue
+				}
+				result.Marked++
+			}
 		}
 	}
-	stale, err := j.repo.ListStaleCalls(ctx, before, j.batchSize)
+	stale, err := j.checkpoints.StaleCallCheckpoints(ctx, before, j.batchSize)
 	if err != nil {
 		return result, err
 	}
 	result.Scanned = len(stale)
 
-	byNode := make(map[string][]StaleCall, 4)
+	byNode := make(map[string][]Record, 4)
 	for _, call := range stale {
-		byNode[call.Node] = append(byNode[call.Node], call)
+		byNode[call.Call.Node] = append(byNode[call.Call.Node], call)
 	}
 	for node, calls := range byNode {
 		uuids, ok := j.channels.Channels(ctx, node)
@@ -152,23 +160,26 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 			live[uuid] = struct{}{}
 		}
 		for _, call := range calls {
-			if _, exists := live[call.CallID]; exists {
+			if _, exists := live[call.Call.CallID]; exists {
 				result.Live++
 				continue
 			}
-			marked, markErr := j.repo.MarkCallInterrupted(ctx, node, call.CallID, now, "stale_cleanup")
-			if markErr != nil {
-				result.Errors++
-				j.logger.Warn("cdr janitor mark failed",
-					"node", node,
-					"call_id", call.CallID,
-					"error", markErr,
-				)
+			if j.calls == nil {
 				continue
 			}
-			if marked {
-				result.Marked++
+			if j.calls.HasSpooled(call.Call.Node, call.Call.CallID) {
+				_ = j.checkpoints.DeleteCallCheckpoint(ctx, call.Call.Node, call.Call.CallID)
+				continue
 			}
+			final := InterruptedRecord(call, now, CauseStaleCleanup)
+			j.calls.Enqueue(final)
+			if err := j.checkpoints.DeleteCallCheckpoint(ctx, call.Call.Node, call.Call.CallID); err != nil {
+				result.Errors++
+				j.logger.Warn("cdr call checkpoint delete failed",
+					"node", call.Call.Node, "call_id", call.Call.CallID, "error", err)
+				continue
+			}
+			result.Marked++
 		}
 	}
 	return result, nil

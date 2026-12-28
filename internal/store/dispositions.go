@@ -57,10 +57,16 @@ type CallDisposition struct {
 }
 
 type DispositionRepository struct {
-	db *gorm.DB
+	db               *gorm.DB
+	annotationOutbox bool
 }
 
-func (s *Store) Dispositions() *DispositionRepository { return &DispositionRepository{db: s.db} }
+func (s *Store) Dispositions() *DispositionRepository {
+	return &DispositionRepository{
+		db:               s.db,
+		annotationOutbox: s.CDRBackendKind() == "clickhouse",
+	}
+}
 
 // DispositionCodeFilter selects codes for the list and lookup endpoints.
 type DispositionCodeFilter struct {
@@ -232,6 +238,11 @@ func (r *DispositionRepository) UpsertCallDisposition(ctx context.Context, dispo
 		disposition.ID = row.ID
 		disposition.CreatedAt = row.CreatedAt
 		disposition.UpdatedAt = now
+		if r.annotationOutbox {
+			if err := enqueueAnnotationOutboxTx(tx, disposition); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {

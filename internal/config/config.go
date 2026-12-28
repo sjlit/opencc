@@ -85,6 +85,11 @@ type Database struct {
 	ConnMaxLifetime Duration `yaml:"conn_max_lifetime"`
 }
 
+const (
+	// MinCDRRetention is the mandatory minimum CDR fact retention window.
+	MinCDRRetention = 5 * 366 * 24 * time.Hour
+)
+
 // ClickHouse configures the optional ClickHouse CDR fact store. It is only
 // opened when cdr.backend=clickhouse. The DSN uses the Native protocol
 // (gorm.io/driver/clickhouse / clickhouse-go v2).
@@ -665,6 +670,9 @@ func (c *Config) Validate() error {
 		if c.ClickHouse.RetentionYears == 0 {
 			c.ClickHouse.RetentionYears = 5
 		}
+		if c.ClickHouse.RetentionYears < 5 {
+			return fmt.Errorf("clickhouse.retention_years must be at least 5")
+		}
 		if c.ClickHouse.RetentionGrace.Duration < 0 {
 			return fmt.Errorf("clickhouse.retention_grace must not be negative")
 		}
@@ -698,6 +706,12 @@ func (c *Config) Validate() error {
 		c.CDR.FlowRunRetention.Duration < 0 || c.CDR.FlowRunPurgeInterval.Duration < 0 ||
 		c.CDR.CallRetention.Duration < 0 || c.CDR.CallPurgeInterval.Duration < 0 {
 		return fmt.Errorf("cdr durations must not be negative")
+	}
+	if c.CDR.CallRetention.Duration == 0 {
+		c.CDR.CallRetention = Duration{MinCDRRetention}
+	}
+	if c.CDR.CallRetention.Duration < MinCDRRetention {
+		return fmt.Errorf("cdr.call_retention must be at least 5 years")
 	}
 	if c.CDR.PurgeBatchSize == 0 {
 		c.CDR.PurgeBatchSize = 1000
@@ -740,6 +754,9 @@ func (c *Config) Validate() error {
 	}
 	if err := validateCDRWriter(&c.CDR.Writer); err != nil {
 		return err
+	}
+	if c.CDR.Backend == "clickhouse" && c.CDR.Writer.SpoolDir == "" {
+		return fmt.Errorf("cdr.writer.spool_dir is required when cdr.backend=clickhouse")
 	}
 	c.Recording.Root = strings.TrimSpace(c.Recording.Root)
 	if c.Recording.Enabled && c.Recording.Root == "" {

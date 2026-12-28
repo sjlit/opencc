@@ -6,6 +6,7 @@ import "time"
 // queues multiple times; each entry has its own row and lifecycle.
 type CDRQueueAttempt struct {
 	ID                        string     `gorm:"column:id;size:36;primaryKey"`
+	CallMonth                 int        `gorm:"column:call_month;primaryKey;autoIncrement:false"`
 	Domain                    string     `gorm:"column:domain;size:64;not null;index:idx_cdr_queue_attempts_domain_queue_enqueued,priority:1;index:idx_cdr_queue_attempts_domain_result,priority:1;index:idx_cdr_queue_attempts_domain_enqueued,priority:1"`
 	Node                      string     `gorm:"column:node;size:64;not null;index:idx_cdr_queue_attempts_node_call,priority:1"`
 	CallID                    string     `gorm:"column:call_id;size:64;not null;index:idx_cdr_queue_attempts_node_call,priority:2;index:idx_cdr_queue_attempts_call_id"`

@@ -43,16 +43,3 @@ type ReportWatermark struct {
 }
 
 func (ReportWatermark) TableName() string { return "report_watermarks" }
-
-// ReportAnsweredCall attributes one answered call to exactly one hourly bucket
-// per (domain,user,call) so multi-bucket reports can sum distinct answered
-// call counts without double counting.
-type ReportAnsweredCall struct {
-	Domain      string    `gorm:"column:domain;size:64;not null;primaryKey;index:idx_report_answered_calls_domain_call,priority:1"`
-	UserID      uint64    `gorm:"column:user_id;not null;primaryKey"`
-	CallID      string    `gorm:"column:call_id;size:64;not null;primaryKey;index:idx_report_answered_calls_domain_call,priority:2"`
-	BucketStart time.Time `gorm:"column:bucket_start;precision:6;not null;index:idx_report_answered_calls_bucket"`
-	UpdatedAt   time.Time `gorm:"column:updated_at;precision:6;not null"`
-}
-
-func (ReportAnsweredCall) TableName() string { return "report_answered_calls" }

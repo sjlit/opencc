@@ -113,6 +113,7 @@ type QueueAttempt struct {
 	Node          string
 	CallID        string
 	QueueName     string
+	CallStartedAt time.Time
 	EnqueuedAt    time.Time
 	DequeuedAt    time.Time
 	Wait          time.Duration
@@ -146,11 +147,12 @@ type QueueState struct {
 
 // Request asks the ACD manager to find an agent for one waiting caller.
 type Request struct {
-	CallKey     telephony.CallKey
-	CallerLegID string
-	Domain      string
-	QueueName   string
-	MaxWait     time.Duration
+	CallKey       telephony.CallKey
+	CallerLegID   string
+	Domain        string
+	QueueName     string
+	CallStartedAt time.Time
+	MaxWait       time.Duration
 	// Caller, Callee and Direction are captured from the call snapshot at
 	// enqueue time for waiting-call projections. Callers normally leave them
 	// empty; the manager fills them when the call snapshot is available.

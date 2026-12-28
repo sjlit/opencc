@@ -3,16 +3,18 @@ package ivr
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // CallAttributes are the read-only facts about the call a flow runs on. They
 // are exposed to templates and conditions as call.<name>.
 type CallAttributes struct {
-	ID           string `json:"id"`
-	Domain       string `json:"domain"`
-	CallerNumber string `json:"caller_number"`
-	CallerName   string `json:"caller_name"`
-	Destination  string `json:"destination"`
+	ID            string    `json:"id"`
+	Domain        string    `json:"domain"`
+	CallerNumber  string    `json:"caller_number"`
+	CallerName    string    `json:"caller_name"`
+	Destination   string    `json:"destination"`
+	CallStartedAt time.Time `json:"call_started_at,omitempty"`
 }
 
 var callAttributesByName = map[string]func(CallAttributes) string{

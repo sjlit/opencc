@@ -225,15 +225,16 @@ func (s *actorState) record(w *waiter) {
 
 func startedAttempt(w *waiter) QueueAttempt {
 	return QueueAttempt{
-		ID:           w.attemptID,
-		Domain:       w.req.Domain,
-		Node:         w.req.CallKey.Node,
-		CallID:       w.req.CallKey.ID,
-		QueueName:    w.req.QueueName,
-		EnqueuedAt:   w.enqueuedAt,
-		MaxWait:      w.maxWait,
-		ServiceLevel: w.serviceLevel,
-		Result:       QueueAttemptInProgress,
+		ID:            w.attemptID,
+		Domain:        w.req.Domain,
+		Node:          w.req.CallKey.Node,
+		CallID:        w.req.CallKey.ID,
+		QueueName:     w.req.QueueName,
+		CallStartedAt: w.req.CallStartedAt,
+		EnqueuedAt:    w.enqueuedAt,
+		MaxWait:       w.maxWait,
+		ServiceLevel:  w.serviceLevel,
+		Result:        QueueAttemptInProgress,
 	}
 }
 
@@ -248,6 +249,7 @@ func finishedAttempt(w *waiter) QueueAttempt {
 		Node:          w.req.CallKey.Node,
 		CallID:        w.req.CallKey.ID,
 		QueueName:     w.req.QueueName,
+		CallStartedAt: w.req.CallStartedAt,
 		EnqueuedAt:    w.enqueuedAt,
 		DequeuedAt:    w.dequeuedAt,
 		Wait:          wait,

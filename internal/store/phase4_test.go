@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/timebase"
 )
 
 func phase4TestDomain() string {
@@ -197,7 +198,8 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 
 	// CDR rows for report and purge.
 	call := model.CDRCall{
-		Node: node, CallID: "call-1", Domain: domain, Direction: "inbound",
+		CallMonth: timebase.MonthKey(base),
+		Node:      node, CallID: "call-1", Domain: domain, Direction: "inbound",
 		Caller: "1000", Callee: "2000", State: "ended",
 		StartedAt: base, AnsweredAt: timePtr(base.Add(time.Second)), FirstAgentAnsweredAt: timePtr(base.Add(2 * time.Second)),
 		HangupAt: timePtr(base.Add(30 * time.Second)), BillSeconds: 29, AgentTalkSeconds: 28,
@@ -207,7 +209,8 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	leg := model.CDRLeg{
-		Node: node, CallID: "call-1", LegID: "leg-1", Domain: domain, DeviceNumber: "1001",
+		CallMonth: timebase.MonthKey(base),
+		Node:      node, CallID: "call-1", LegID: "leg-1", Domain: domain, DeviceNumber: "1001",
 		UserID: user.ID, LegRole: "agent", Direction: "outbound", State: "ended",
 		QueueName: "sales", StartedAt: base.Add(2 * time.Second), AnsweredAt: timePtr(base.Add(2 * time.Second)),
 		HangupAt: timePtr(base.Add(30 * time.Second)), BillSeconds: 28, CreatedAt: time.Now(), UpdatedAt: time.Now(),
@@ -218,7 +221,7 @@ func TestReportRepositoryAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	attempt := model.CDRQueueAttempt{
-		ID: attemptID, Domain: domain, Node: node, CallID: "call-1", QueueName: "sales",
+		ID: attemptID, CallMonth: timebase.MonthKey(base), Domain: domain, Node: node, CallID: "call-1", QueueName: "sales",
 		EnqueuedAt: base, DequeuedAt: timePtr(base.Add(2 * time.Second)), WaitSeconds: 2,
 		MaxWaitSeconds: 30, ServiceLevelTargetSeconds: 20, Result: "answered",
 		Finished: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),

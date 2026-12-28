@@ -1815,7 +1815,7 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&limit=&offset=
 - 如果查询范围内某个历史小时因迟到 final 正在重算，接口返回 `409 REPORT_RECOMPUTING`（带 `Retry-After`），不返回旧 rollup；客户端稍后重试；CSV 在输出响应头前也会做 readiness 检查；
 - 话务报表：`report_call_rollups` 只聚合 `cdr_calls.finalized_at IS NOT NULL`；按 `started_at` 归属系统时区小时；`answered` 表示首次坐席应答（`first_agent_answered_at` 非空），`system_answered` 表示 `answered_at` 非空；`total_bill_seconds/total_agent_talk_seconds` 统计全部 final 通话，`answered_bill_seconds/answered_agent_talk_seconds` 只统计首次坐席应答的通话；平均时长 = 对应 answered 累计值 / `answered`；
 - 队列报表：`report_queue_rollups` 只聚合 `cdr_queue_attempts.finished = true`，按 `enqueued_at` 归属；`offered` 为已完成尝试数，`unfinished` 恒为 0；`service_level_pct = answered_within_target / answered`（`wait_seconds <= service_level_target_seconds`）；`answer_rate_pct = answered / offered`，`abandonment_rate_pct = abandoned / offered`；`avg_wait_seconds` 统计已结束尝试，`avg_answered_wait_seconds` 分母为 `answered`，`max_wait_seconds` 取已结束尝试最大等待秒数；未知结果归入 `other` 并保留 `by_result`；
-- 坐席报表：状态时长由运行时状态变更事件生成 `agent_state_intervals`（无 1 秒采样），`report_agent_state_rollups` 对已完成桶使用桶结束时间截断 open interval；`report_agent_activity_rollups` 只聚合所属 Call 已 final 的 agent leg（按 `started_at` 归属），`offered` 为这些 leg 数，`answered` 为 `answered_at` 非空，`talk_seconds` 为这些已应答 leg 的 `bill_seconds` 之和；`answered_calls` 由 `report_answered_calls` 按 `(domain,user,call_id)` 归因到首个应答 leg 所在小时，跨桶求和不会重复计数；`logged_in_seconds` 为全部非 `logged_out` 状态之和；`occupancy_pct = (ringing + talking + wrap_up) / logged_in`；暂停按 `pause_reason` 汇总；坐席报表同时依赖 `agent_state` 与 `agent_activity` 两个 kind 的 `data_until`，取更早者并在任一 kind 有待重算桶时返回 409；
+- 坐席报表：状态时长由运行时状态变更事件生成 `agent_state_intervals`（无 1 秒采样），`report_agent_state_rollups` 对已完成桶使用桶结束时间截断 open interval；`report_agent_activity_rollups` 只聚合所属 Call 已 final 的 agent leg（按 `started_at` 归属），`offered` 为这些 leg 数，`answered` 为 `answered_at` 非空，`talk_seconds` 为这些已应答 leg 的 `bill_seconds` 之和；`answered_calls` 在汇总时按 `(domain,user,call_id)` 查询计算并归因到首个应答 leg 所在小时，跨桶求和不会重复计数；`logged_in_seconds` 为全部非 `logged_out` 状态之和；`occupancy_pct = (ringing + talking + wrap_up) / logged_in`；暂停按 `pause_reason` 汇总；坐席报表同时依赖 `agent_state` 与 `agent_activity` 两个 kind 的 `data_until`，取更早者并在任一 kind 有待重算桶时返回 409；
 - 时间线接口返回单用户区间分页列表（`data` 包含 `user_id/from/to/items/total/limit/offset/window`），最大查询窗口 7 天；区间按 `[from,to)` 裁剪：
   `started_at` 截断到 `from`，`ended_at`/`duration_seconds` 截断到 `to`（未结束区间截到 `min(now,to)`，`open=true`、`ended_at` 为空）；
   用户不存在或不属于当前 domain 返回 `404 USER_NOT_FOUND`；
@@ -1828,7 +1828,7 @@ GET /api/v1/reports/agents/{user_id}/intervals?from=&to=&limit=&offset=
 
 ```yaml
 cdr:
-  call_retention: 0s          # cdr_calls/cdr_legs/cdr_queue_attempts
+  call_retention: 0s          # CDR 事实至少保留 5 年；0 = 默认 5 年，不可调低
   call_purge_interval: 1h
   purge_batch_size: 1000
 recording:
@@ -1839,12 +1839,12 @@ reports:
   agent_state_purge_interval: 1h
 ```
 
-所有 retention 为 `0s` 时关闭对应清理，默认不删除任何数据。清理按批执行，
-CDR 以一个 `(node, call_id)` 为单位在事务内整体删除 queue_attempts、legs 和 call；
-录音只在 `completed/failed/interrupted/missing` 且超过
+CDR 事实保留期至少 5 年：`cdr.call_retention` 为 `0s` 时使用默认 5 年，小于 5 年会被配置拒绝；
+SQL 后端按整月分区删除，ClickHouse 后端按 `clickhouse.retention_years` + `retention_grace`
+删除整月分区。`flow_run_steps` 跟随 CDR 保留策略；`cdr.flow_run_retention` 只清理
+短生命周期 `flow_runs` 摘要。录音只在 `completed/failed/interrupted/missing` 且超过
 保留期时删除文件并标记 `purged`（`recording` 状态永不清理，删除文件失败会保留
-行等待下次重试）；坐席历史只删除已结束区间。`flow_runs` / `flow_run_steps` 使用
-`cdr.flow_run_retention` 独立清理。
+行等待下次重试）；坐席历史只删除已结束区间。
 
 ```http
 GET /api/v1/system/retention/status   # admin

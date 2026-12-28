@@ -24,22 +24,23 @@ const (
 
 // FlowRecord is one node execution in the flow engine.
 type FlowRecord struct {
-	Domain      string
-	Node        string
-	CallID      string
-	RunID       string
-	ExecID      string
-	Seq         int
-	FlowID      string
-	FlowVersion int
-	FlowNodeID  string
-	Title       string
-	Runnable    string
-	Arguments   string
-	Result      string
-	Error       string
-	StartedAt   time.Time
-	EndedAt     time.Time
+	Domain        string
+	CallStartedAt time.Time
+	Node          string
+	CallID        string
+	RunID         string
+	ExecID        string
+	Seq           int
+	FlowID        string
+	FlowVersion   int
+	FlowNodeID    string
+	Title         string
+	Runnable      string
+	Arguments     string
+	Result        string
+	Error         string
+	StartedAt     time.Time
+	EndedAt       time.Time
 }
 
 type FlowRepository interface {

@@ -23,11 +23,13 @@ func (r *sqlCDRBackend) ForEachCallRow(
 		Where("domain = ?", normalizeFlowDomain(domain))
 	if !from.IsZero() {
 		query = query.Where("started_at >= ?", timebase.In(from))
+		query = query.Where("call_month >= ?", timebase.MonthKey(from))
 	}
 	if !to.IsZero() {
 		query = query.Where("started_at < ?", timebase.In(to))
+		query = query.Where("call_month <= ?", timebase.MonthKey(to.Add(-time.Nanosecond)))
 	}
-	rows, err := query.Order("started_at, id").Rows()
+	rows, err := query.Order("started_at, call_id").Rows()
 	if err != nil {
 		return fmt.Errorf("report call rows: %w", err)
 	}
@@ -70,9 +72,11 @@ func (r *sqlCDRBackend) ForEachQueueAttemptRow(
 		Where("domain = ?", normalizeFlowDomain(domain))
 	if !from.IsZero() {
 		query = query.Where("enqueued_at >= ?", timebase.In(from))
+		query = query.Where("call_month >= ?", timebase.MonthKey(from.AddDate(0, -2, 0)))
 	}
 	if !to.IsZero() {
 		query = query.Where("enqueued_at < ?", timebase.In(to))
+		query = query.Where("call_month <= ?", timebase.MonthKey(to))
 	}
 	if queueName != "" {
 		query = query.Where("queue_name = ?", queueName)
@@ -118,14 +122,16 @@ func (r *sqlCDRBackend) ForEachAgentLegRow(
 			normalizeFlowDomain(domain), "agent")
 	if !from.IsZero() {
 		query = query.Where("started_at >= ?", timebase.In(from))
+		query = query.Where("call_month >= ?", timebase.MonthKey(from.AddDate(0, -2, 0)))
 	}
 	if !to.IsZero() {
 		query = query.Where("started_at < ?", timebase.In(to))
+		query = query.Where("call_month <= ?", timebase.MonthKey(to))
 	}
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
-	rows, err := query.Order("started_at, id").Rows()
+	rows, err := query.Order("started_at, call_id").Rows()
 	if err != nil {
 		return fmt.Errorf("report agent leg rows: %w", err)
 	}
@@ -158,9 +164,9 @@ func (r *sqlCDRBackend) ForEachAgentLegRow(
 }
 
 // PurgeCDRBefore removes one batch of expired calls and their children from
-// the SQL backend, plus expired flow steps. It never touches the removed
-// report_answered_calls table: answered-call attribution is computed from
-// facts at rollup time for both backends.
+// the SQL backend, plus expired flow steps. Answered-call attribution is
+// computed from facts at rollup time for both backends; there is no separate
+// attribution table.
 func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error) {
 	if batch <= 0 {
 		batch = 1000
@@ -184,7 +190,7 @@ func (r *sqlCDRBackend) PurgeCDRBefore(ctx context.Context, cutoff time.Time, ba
 	q := nodeFilter(db.Model(&model.CDRCall{})).
 		Select("node", "call_id", "domain", "started_at").
 		Where("started_at < ?", cutoffAt).
-		Order("started_at, id").
+		Order("started_at, call_id").
 		Limit(batch)
 	if err := q.Find(&calls).Error; err != nil {
 		return 0, fmt.Errorf("list expired cdr calls: %w", err)

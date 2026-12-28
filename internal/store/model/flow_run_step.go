@@ -7,6 +7,7 @@ import "time"
 // queries.
 type FlowRunStep struct {
 	ID          string    `gorm:"column:id;primaryKey;size:36"`
+	CallMonth   int       `gorm:"column:call_month;primaryKey;autoIncrement:false"`
 	RunID       string    `gorm:"column:run_id;size:36;not null;index:idx_flow_run_steps_run_seq,priority:1"`
 	Domain      string    `gorm:"column:domain;size:64;not null;default:'';index:idx_flow_run_steps_domain_call,priority:1"`
 	Node        string    `gorm:"column:node;size:64;not null;default:'';index:idx_flow_run_steps_node_call,priority:1"`

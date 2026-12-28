@@ -18,16 +18,16 @@ func newBatchCountingRepository() *batchCountingRepository {
 	return &batchCountingRepository{records: make(map[string]Record)}
 }
 
-func (b *batchCountingRepository) UpsertCall(_ context.Context, call CallRecord, legs []LegRecord) error {
+func (b *batchCountingRepository) AppendFinalCall(_ context.Context, record Record) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	record := Record{Call: call, Legs: append([]LegRecord(nil), legs...)}
+	record.Legs = append([]LegRecord(nil), record.Legs...)
 	b.records[recordKey(record)] = record
 	b.batches = append(b.batches, 1)
 	return nil
 }
 
-func (b *batchCountingRepository) UpsertCalls(_ context.Context, records []Record) error {
+func (b *batchCountingRepository) AppendFinalCalls(_ context.Context, records []Record) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, record := range records {

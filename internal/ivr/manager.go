@@ -294,10 +294,12 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		return
 	}
 	domain := telephony.DomainFromEvent(park, m.defaultDomain)
-	if _, ok := m.calls.Get(key); !ok {
+	call, ok := m.calls.Get(key)
+	if !ok {
 		m.failStart(key, park.UniqueID(), "call not found")
 		return
 	}
+	callInfo := call.Snapshot()
 	node, ok := m.nodes.Get(key.Node)
 	if !ok || !node.Connected() || (m.calls != nil && !m.calls.NodeReady(key.Node)) {
 		m.failStart(key, park.UniqueID(), "node unavailable")
@@ -350,9 +352,13 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		m.logger.Warn("set flow run id failed", "call_id", key.ID, "run_id", run.ID, "error", err)
 	}
 
+	callAttrs := callAttributes(park, key.ID, domain)
+	if !callInfo.StartedAt.IsZero() {
+		callAttrs.CallStartedAt = callInfo.StartedAt
+	}
 	leg := flowLeg{
 		key:     key,
-		call:    callAttributes(park, key.ID, domain),
+		call:    callAttrs,
 		legID:   park.UniqueID(),
 		binding: parkBinding(park),
 		client:  node,

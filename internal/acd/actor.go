@@ -354,17 +354,18 @@ func (s *actorState) attach(w *waiter, qs *queueState) {
 func overflowAttempt(req *Request, maxWait, serviceLevel time.Duration) QueueAttempt {
 	now := time.Now()
 	return QueueAttempt{
-		ID:           uuid.NewString(),
-		Domain:       req.Domain,
-		Node:         req.CallKey.Node,
-		CallID:       req.CallKey.ID,
-		QueueName:    req.QueueName,
-		EnqueuedAt:   now,
-		DequeuedAt:   now,
-		MaxWait:      maxWait,
-		ServiceLevel: serviceLevel,
-		Result:       QueueAttemptOverflow,
-		Finished:     true,
+		ID:            uuid.NewString(),
+		Domain:        req.Domain,
+		Node:          req.CallKey.Node,
+		CallID:        req.CallKey.ID,
+		QueueName:     req.QueueName,
+		CallStartedAt: req.CallStartedAt,
+		EnqueuedAt:    now,
+		DequeuedAt:    now,
+		MaxWait:       maxWait,
+		ServiceLevel:  serviceLevel,
+		Result:        QueueAttemptOverflow,
+		Finished:      true,
 	}
 }
 

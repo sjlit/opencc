@@ -2,13 +2,15 @@ package model
 
 import "time"
 
-// CDRCall is the persisted snapshot of one call. Event timestamps are stored
-// with microsecond precision and are interpreted in the process system time
-// zone when rendered or bucketed.
+// CDRCall is the immutable terminal fact of one call. Event timestamps are
+// stored with microsecond precision in the process system time zone.
+// CallMonth is the local-calendar YYYYMM of StartedAt and is part of the
+// primary key so both SQL monthly partitions and ClickHouse share one
+// retention/completion key.
 type CDRCall struct {
-	ID                    uint64     `gorm:"column:id;primaryKey"`
-	Node                  string     `gorm:"column:node;size:64;not null;uniqueIndex:uk_cdr_calls_node_call_id,priority:1;index:idx_cdr_calls_domain_node_start,priority:2"`
-	CallID                string     `gorm:"column:call_id;size:64;not null;uniqueIndex:uk_cdr_calls_node_call_id,priority:2"`
+	CallMonth             int        `gorm:"column:call_month;primaryKey;autoIncrement:false"`
+	Node                  string     `gorm:"column:node;size:64;not null;primaryKey;index:idx_cdr_calls_domain_node_start,priority:2"`
+	CallID                string     `gorm:"column:call_id;size:64;not null;primaryKey"`
 	Domain                string     `gorm:"column:domain;size:64;not null;index:idx_cdr_calls_domain_start,priority:1;index:idx_cdr_calls_domain_node_start,priority:1"`
 	Direction             string     `gorm:"column:direction;size:32;not null"`
 	Caller                string     `gorm:"column:caller;size:64;not null;index:idx_cdr_calls_caller"`

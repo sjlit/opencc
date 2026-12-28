@@ -107,24 +107,32 @@ func TestDispositions(t *testing.T) {
 	}
 
 	now := time.Now()
-	if err := st.CDR().UpsertCall(ctx, cdr.CallRecord{
-		Node: "fs-test", CallID: callID, Domain: domain, Direction: "inbound",
-		Caller: "1000", Callee: "2000", State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
-	}, []cdr.LegRecord{{
-		Node: "fs-test", CallID: callID, LegID: callID + "-leg", Direction: "inbound",
-		State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
-	}}); err != nil {
+	if err := st.CDR().AppendFinalCall(ctx, cdr.Record{
+		Call: cdr.CallRecord{
+			Node: "fs-test", CallID: callID, Domain: domain, Direction: "inbound",
+			Caller: "1000", Callee: "2000", State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
+		},
+		Legs: []cdr.LegRecord{{
+			Node: "fs-test", CallID: callID, LegID: callID + "-leg", Direction: "inbound",
+			State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
+		}},
+		Final: true, FinalizedAt: now.Add(time.Minute),
+	}); err != nil {
 		t.Fatalf("write cdr: %v", err)
 	}
 	// Same call_id on another node without a disposition must not match the
 	// disposition filter of the fs-test call.
-	if err := st.CDR().UpsertCall(ctx, cdr.CallRecord{
-		Node: "fs-other", CallID: callID, Domain: domain, Direction: "inbound",
-		Caller: "1000", Callee: "2000", State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
-	}, []cdr.LegRecord{{
-		Node: "fs-other", CallID: callID, LegID: callID + "-leg-other", Direction: "inbound",
-		State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
-	}}); err != nil {
+	if err := st.CDR().AppendFinalCall(ctx, cdr.Record{
+		Call: cdr.CallRecord{
+			Node: "fs-other", CallID: callID, Domain: domain, Direction: "inbound",
+			Caller: "1000", Callee: "2000", State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
+		},
+		Legs: []cdr.LegRecord{{
+			Node: "fs-other", CallID: callID, LegID: callID + "-leg-other", Direction: "inbound",
+			State: "ended", StartedAt: now, HangupAt: now.Add(time.Minute),
+		}},
+		Final: true, FinalizedAt: now.Add(time.Minute),
+	}); err != nil {
 		t.Fatalf("write other-node cdr: %v", err)
 	}
 	t.Cleanup(func() {

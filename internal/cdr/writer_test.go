@@ -24,7 +24,7 @@ func newFakeRepository() *fakeRepository {
 	return &fakeRepository{records: make(map[string]Record)}
 }
 
-func (f *fakeRepository) UpsertCall(_ context.Context, call CallRecord, legs []LegRecord) error {
+func (f *fakeRepository) AppendFinalCall(_ context.Context, record Record) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.attempts++
@@ -32,7 +32,7 @@ func (f *fakeRepository) UpsertCall(_ context.Context, call CallRecord, legs []L
 		f.fail--
 		return errors.New("write failed")
 	}
-	record := Record{Call: call, Legs: append([]LegRecord(nil), legs...)}
+	record.Legs = append([]LegRecord(nil), record.Legs...)
 	f.records[recordKey(record)] = record
 	f.writes++
 	return nil
@@ -62,7 +62,7 @@ func testLogger() *slog.Logger {
 }
 
 func testRecord(status string) Record {
-	return Record{Call: CallRecord{
+	return Record{Final: true, Call: CallRecord{
 		Node:   "fs1",
 		CallID: "call-1",
 		State:  status,
@@ -92,8 +92,8 @@ func TestWriterOptions(t *testing.T) {
 		MaxPendingRecords: 9,
 		MaxFlushRecords:   3,
 	})
-	if cap(w.queue) != 7 {
-		t.Fatalf("queue capacity = %d", cap(w.queue))
+	if cap(w.finalQueue) != defaultCDRFinalSize {
+		t.Fatalf("final queue capacity = %d", cap(w.finalQueue))
 	}
 	if w.batchSize != 2 || w.maxPending != 9 || w.maxFlush != 3 {
 		t.Fatalf("options not applied: %+v", w)
@@ -105,8 +105,8 @@ func TestWriterOptions(t *testing.T) {
 
 func TestWriterOptionsDefaults(t *testing.T) {
 	w := NewWriter(newFakeRepository(), testLogger())
-	if cap(w.queue) != defaultCDRQueueSize || w.batchSize != defaultCDRBatchSize {
-		t.Fatalf("defaults not applied: cap=%d batch=%d", cap(w.queue), w.batchSize)
+	if cap(w.finalQueue) != defaultCDRFinalSize || w.batchSize != defaultCDRBatchSize {
+		t.Fatalf("defaults not applied: cap=%d batch=%d", cap(w.finalQueue), w.batchSize)
 	}
 	if w.maxFlush != maxFlushRecords || w.maxPending != maxPendingRecords {
 		t.Fatalf("default limits not applied: %+v", w)
@@ -119,13 +119,15 @@ func TestWriterKeepsLatestRecordAndFlushesOnClose(t *testing.T) {
 	w.flushInterval = 10 * time.Millisecond
 	w.Start()
 
+	final := testRecord("ended")
+	final.Final = true
 	w.Enqueue(testRecord("ringing"))
-	w.Enqueue(testRecord("completed"))
+	w.Enqueue(final)
 
-	key := recordKey(testRecord("completed"))
+	key := recordKey(final)
 	waitFor(t, time.Second, func() bool {
 		record, ok := repo.get(key)
-		return ok && record.Call.State == "completed"
+		return ok && record.Call.State == "ended"
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -187,7 +189,7 @@ type fakeBatchRepository struct {
 	batchErr   error
 }
 
-func (f *fakeBatchRepository) UpsertCalls(_ context.Context, records []Record) error {
+func (f *fakeBatchRepository) AppendFinalCalls(_ context.Context, records []Record) error {
 	f.mutex.Lock()
 	f.batchCalls++
 	err := f.batchErr
@@ -221,8 +223,10 @@ func TestWriterUsesBatchRepository(t *testing.T) {
 		_ = w.Close(ctx)
 	}()
 
-	first := testRecord("completed")
-	second := testRecord("completed")
+	first := testRecord("ended")
+	first.Final = true
+	second := testRecord("ended")
+	second.Final = true
 	second.Call.CallID = "call-2"
 	w.Enqueue(first)
 	w.Enqueue(second)
@@ -255,7 +259,8 @@ func TestWriterFallsBackWhenBatchFails(t *testing.T) {
 		_ = w.Close(ctx)
 	}()
 
-	record := testRecord("completed")
+	record := testRecord("ended")
+	record.Final = true
 	w.Enqueue(record)
 	waitFor(t, 2*time.Second, func() bool {
 		_, ok := repo.get(recordKey(record))
@@ -338,37 +343,6 @@ func TestWriterRunLoopKeepsRecordsBeyondFlushCap(t *testing.T) {
 	}
 }
 
-func TestWriterPendingCapPreservesFinalRecord(t *testing.T) {
-	w := NewWriter(newFakeRepository(), testLogger())
-	w.maxPending = 2
-	pending := make(map[string]Record)
-
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "a"}})
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "b"}})
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}})
-	if len(pending) != 2 {
-		t.Fatalf("pending = %d, want 2", len(pending))
-	}
-	if got := w.stats.Dropped.Load(); got != 1 {
-		t.Fatalf("dropped = %d, want 1", got)
-	}
-
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}, Final: true})
-	if len(pending) != 2 {
-		t.Fatalf("pending = %d after final insert, want 2", len(pending))
-	}
-	final, ok := pending["fs1\x00c"]
-	if !ok || !final.Final {
-		t.Fatalf("final record missing: %+v", final)
-	}
-
-	// A late non-final snapshot must not overwrite the final one.
-	w.storePending(pending, Record{Call: CallRecord{Node: "fs1", CallID: "c"}})
-	if !pending["fs1\x00c"].Final {
-		t.Fatal("final record was downgraded")
-	}
-}
-
 func TestWriterReplaysFinalRecordFromSpool(t *testing.T) {
 	dir := t.TempDir()
 	spoolDir := dir + "/spool"
@@ -435,7 +409,9 @@ func TestWriterIgnoresLateNonFinalAfterFinalFlushed(t *testing.T) {
 		got, ok := repo.get(key)
 		return ok && got.Call.State == "ended"
 	})
-	w.Enqueue(testRecord("ringing"))
+	late := testRecord("ringing")
+	late.Final = false
+	w.Enqueue(late)
 	time.Sleep(40 * time.Millisecond)
 	got, ok := repo.get(key)
 	if !ok || got.Call.State != "ended" {

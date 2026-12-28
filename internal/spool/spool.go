@@ -146,6 +146,15 @@ func syncDir(dir string) {
 	_ = f.Close()
 }
 
+// Has reports whether a durable record for key currently exists.
+func (s *Disk) Has(key string) bool {
+	if s == nil {
+		return false
+	}
+	_, err := os.Stat(s.path(key))
+	return err == nil
+}
+
 func (s *Disk) Remove(key string) {
 	if s == nil {
 		return

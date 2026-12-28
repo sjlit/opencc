@@ -7,30 +7,76 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-// Sink adapts telephony snapshots to the CDR writer. Both methods must be
+// Sink adapts telephony snapshots to the CDR archive writer and the
+// asynchronous control-plane checkpoint writer. Both callbacks must be
 // non-blocking because they run in the call actor.
 type Sink struct {
-	writer *Writer
+	writer      *Writer
+	checkpoints *CheckpointWriter
 }
 
-func NewSink(writer *Writer) *Sink {
-	return &Sink{writer: writer}
+func NewSink(writer *Writer, checkpoints ...*CheckpointWriter) *Sink {
+	s := &Sink{writer: writer}
+	if len(checkpoints) > 0 {
+		s.checkpoints = checkpoints[0]
+	}
+	return s
 }
 
+// CallUpdated only refreshes the short-lived crash-recovery checkpoint. It is
+// never written to the CDR archive.
 func (s *Sink) CallUpdated(info telephony.CallInfo) {
-	if s == nil || s.writer == nil {
+	if s == nil || s.checkpoints == nil {
 		return
 	}
-	s.writer.Enqueue(FromCallInfo(info))
+	record := FromCallInfo(info)
+	if record.Call.State == "ended" {
+		return
+	}
+	s.checkpoints.EnqueueCall(record)
 }
 
+// CallClosed emits the single immutable final call fact. The final record is
+// persisted to the spool before the checkpoint is cleared.
 func (s *Sink) CallClosed(info telephony.CallInfo) {
 	if s == nil || s.writer == nil {
 		return
 	}
 	record := FromCallInfo(info)
+	finalizeRecord(&record, record.Call.HangupAt, timebase.Now())
+	if err := s.writer.Enqueue(record); err == nil && s.checkpoints != nil {
+		s.checkpoints.ClearCall(record.Call.Node, record.Call.CallID)
+	}
+}
+
+func finalizeRecord(record *Record, hangupAt, fallback time.Time) {
+	if record == nil {
+		return
+	}
+	at := hangupAt
+	if at.IsZero() {
+		at = fallback
+	}
+	if at.IsZero() {
+		at = timebase.Now()
+	}
 	record.Final = true
-	s.writer.Enqueue(record)
+	if record.FinalizedAt.IsZero() {
+		record.FinalizedAt = at
+	}
+	record.Call.State = "ended"
+	if record.Call.HangupAt.IsZero() {
+		record.Call.HangupAt = record.FinalizedAt
+	}
+	for i := range record.Legs {
+		leg := &record.Legs[i]
+		if leg.HangupAt.IsZero() {
+			leg.HangupAt = record.FinalizedAt
+		}
+		if leg.State == "" || leg.State == "in_progress" || leg.State == "ringing" || leg.State == "answered" || leg.State == "bridged" {
+			leg.State = "ended"
+		}
+	}
 }
 
 func FromCallInfo(info telephony.CallInfo) Record {

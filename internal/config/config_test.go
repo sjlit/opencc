@@ -404,7 +404,7 @@ func TestValidatePhase4Config(t *testing.T) {
 	}
 
 	cfg = base()
-	cfg.CDR.CallRetention = Duration{time.Hour}
+	cfg.CDR.CallRetention = Duration{MinCDRRetention}
 	cfg.Recording.Root = "/var/lib/opencc/recordings"
 	cfg.Recording.Retention = Duration{24 * time.Hour}
 	cfg.Reports.AgentStateRetention = Duration{24 * time.Hour}

@@ -10,7 +10,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sjlit/opencc/internal/reports"
-	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -57,39 +56,24 @@ func (r *clickhouseCDRBackend) chCallFilterSQL(
 		args = append(args, value)
 	}
 	if value := strings.TrimSpace(filter.DispositionCode); value != "" {
-		refs, err := r.dispositionFilterRefs(ctx, filter.Domain, value)
-		if err != nil {
-			return "", nil, err
-		}
-		if len(refs) == 0 {
-			return "1 = 0", nil, nil
-		}
-		clauses := make([]string, 0, len(refs))
-		for _, ref := range refs {
-			clauses = append(clauses, "(node = ? AND call_id = ?)")
-			args = append(args, ref.Node, ref.CallID)
-		}
-		parts = append(parts, "("+strings.Join(clauses, " OR ")+")")
+		// Filter against the local annotation table so the query never leaves
+		// ClickHouse or builds an unbounded OR list from the primary DB.
+		parts = append(parts, "(node, call_id) IN (SELECT node, call_id FROM cdr_call_annotations FINAL WHERE domain = ? AND code = ?)")
+		args = append(args, normalizeFlowDomain(filter.Domain), value)
 	}
 	if cond, timeArgs := chTimeCondition("started_at", filter.From, filter.To); cond != "" {
 		parts = append(parts, cond)
 		args = append(args, timeArgs...)
 	}
+	if !filter.From.IsZero() {
+		parts = append(parts, "call_month >= ?")
+		args = append(args, uint32(timebase.MonthKey(filter.From)))
+	}
+	if !filter.To.IsZero() {
+		parts = append(parts, "call_month <= ?")
+		args = append(args, uint32(timebase.MonthKey(filter.To.Add(-time.Nanosecond))))
+	}
 	return strings.Join(parts, " AND "), args, nil
-}
-
-func (r *clickhouseCDRBackend) dispositionFilterRefs(ctx context.Context, domain, code string) ([]CallRef, error) {
-	if r.db == nil {
-		return nil, nil
-	}
-	var refs []CallRef
-	if err := r.db.WithContext(ctx).Model(&model.CallDisposition{}).
-		Select("node, call_id").
-		Where("domain = ? AND code = ?", normalizeFlowDomain(domain), strings.TrimSpace(code)).
-		Find(&refs).Error; err != nil {
-		return nil, fmt.Errorf("load disposition call refs: %w", err)
-	}
-	return refs, nil
 }
 
 func (r *clickhouseCDRBackend) ListCalls(ctx context.Context, filter CDRCallFilter) ([]CDRCall, int64, error) {
@@ -228,10 +212,11 @@ func (r *clickhouseCDRBackend) GetCall(ctx context.Context, domain, node, callID
 	boundNode := call.Node
 	from, to := chCallBounds(call.StartedAt, call.HangupAt, r.loc)
 	var err error
-	if detail.Legs, err = r.listLegs(ctx, domain, boundNode, callID, from, to); err != nil {
+	callMonth := rows[0].CallMonth
+	if detail.Legs, err = r.listLegs(ctx, domain, boundNode, callID, callMonth, from, to); err != nil {
 		return nil, err
 	}
-	if detail.QueueAttempts, err = r.listQueueAttempts(ctx, domain, boundNode, callID, from, to); err != nil {
+	if detail.QueueAttempts, err = r.listQueueAttempts(ctx, domain, boundNode, callID, callMonth, from, to); err != nil {
 		return nil, err
 	}
 	var queueWait int64
@@ -248,7 +233,7 @@ func (r *clickhouseCDRBackend) GetCall(ctx context.Context, domain, node, callID
 	if lastQueue != "" {
 		detail.Call.LastQueueName = lastQueue
 	}
-	if detail.Flows, err = r.listFlows(ctx, domain, boundNode, callID, from, to); err != nil {
+	if detail.Flows, err = r.listFlows(ctx, domain, boundNode, callID, callMonth, from, to); err != nil {
 		return nil, err
 	}
 	if r.db != nil {
@@ -293,6 +278,14 @@ func (r *clickhouseCDRBackend) ListQueueAttempts(
 		parts = append(parts, cond)
 		args = append(args, timeArgs...)
 	}
+	if !filter.From.IsZero() {
+		parts = append(parts, "call_month >= ?")
+		args = append(args, uint32(timebase.MonthKey(filter.From.Add(-r.reportLookback()))))
+	}
+	if !filter.To.IsZero() {
+		parts = append(parts, "call_month <= ?")
+		args = append(args, uint32(timebase.MonthKey(filter.To)))
+	}
 	where := strings.Join(parts, " AND ")
 	var total int64
 	if err := r.ch.WithContext(ctx).Raw(
@@ -323,10 +316,10 @@ func (r *clickhouseCDRBackend) ListQueueAttempts(
 }
 
 func (r *clickhouseCDRBackend) listLegs(
-	ctx context.Context, domain, node, callID string, from, to time.Time,
+	ctx context.Context, domain, node, callID string, callMonth uint32, from, to time.Time,
 ) ([]CDRLeg, error) {
-	where := "domain = ? AND node = ? AND call_id = ?"
-	args := []any{domain, node, callID}
+	where := "domain = ? AND node = ? AND call_id = ? AND call_month = ?"
+	args := []any{domain, node, callID, callMonth}
 	if cond, timeArgs := chTimeCondition("started_at", from, to); cond != "" {
 		where += " AND " + cond
 		args = append(args, timeArgs...)
@@ -345,10 +338,10 @@ func (r *clickhouseCDRBackend) listLegs(
 }
 
 func (r *clickhouseCDRBackend) listQueueAttempts(
-	ctx context.Context, domain, node, callID string, from, to time.Time,
+	ctx context.Context, domain, node, callID string, callMonth uint32, from, to time.Time,
 ) ([]CDRQueueAttempt, error) {
-	where := "domain = ? AND node = ? AND call_id = ?"
-	args := []any{domain, node, callID}
+	where := "domain = ? AND node = ? AND call_id = ? AND call_month = ?"
+	args := []any{domain, node, callID, callMonth}
 	if cond, timeArgs := chTimeCondition("enqueued_at", from, to); cond != "" {
 		where += " AND " + cond
 		args = append(args, timeArgs...)
@@ -367,10 +360,10 @@ func (r *clickhouseCDRBackend) listQueueAttempts(
 }
 
 func (r *clickhouseCDRBackend) listFlows(
-	ctx context.Context, domain, node, callID string, from, to time.Time,
+	ctx context.Context, domain, node, callID string, callMonth uint32, from, to time.Time,
 ) ([]CDRFlow, error) {
-	where := "domain = ? AND node = ? AND call_id = ?"
-	args := []any{domain, node, callID}
+	where := "domain = ? AND node = ? AND call_id = ? AND call_month = ?"
+	args := []any{domain, node, callID, callMonth}
 	if cond, timeArgs := chTimeCondition("started_at", from, to); cond != "" {
 		where += " AND " + cond
 		args = append(args, timeArgs...)
@@ -411,6 +404,14 @@ func (r *clickhouseCDRBackend) ForEachCallRow(
 		where += " AND " + cond
 		args = append(args, timeArgs...)
 	}
+	if !from.IsZero() {
+		where += " AND call_month >= ?"
+		args = append(args, uint32(timebase.MonthKey(from)))
+	}
+	if !to.IsZero() {
+		where += " AND call_month <= ?"
+		args = append(args, uint32(timebase.MonthKey(to.Add(-time.Nanosecond))))
+	}
 	var rows []struct {
 		StartedAt            time.Time `gorm:"column:started_at"`
 		Direction            string    `gorm:"column:direction"`
@@ -449,6 +450,14 @@ func (r *clickhouseCDRBackend) ForEachQueueAttemptRow(
 	if cond, timeArgs := chTimeCondition("enqueued_at", from, to); cond != "" {
 		where += " AND " + cond
 		args = append(args, timeArgs...)
+	}
+	if !from.IsZero() {
+		where += " AND call_month >= ?"
+		args = append(args, uint32(timebase.MonthKey(from.Add(-r.reportLookback()))))
+	}
+	if !to.IsZero() {
+		where += " AND call_month <= ?"
+		args = append(args, uint32(timebase.MonthKey(to)))
 	}
 	if queueName != "" {
 		where += " AND queue_name = ?"
@@ -492,6 +501,14 @@ func (r *clickhouseCDRBackend) ForEachAgentLegRow(
 	if cond, timeArgs := chTimeCondition("started_at", from, to); cond != "" {
 		where += " AND " + cond
 		args = append(args, timeArgs...)
+	}
+	if !from.IsZero() {
+		where += " AND call_month >= ?"
+		args = append(args, uint32(timebase.MonthKey(from.Add(-r.reportLookback()))))
+	}
+	if !to.IsZero() {
+		where += " AND call_month <= ?"
+		args = append(args, uint32(timebase.MonthKey(to)))
 	}
 	if userID > 0 {
 		where += " AND user_id = ?"

@@ -514,23 +514,31 @@ func (a *Actor) recordNode(node *Node, result, errText string, start time.Time) 
 		storedResult = resultLabel(result)
 	}
 	if a.sink != nil {
+		callStartedAt := a.call.CallStartedAt
+		if callStartedAt.IsZero() {
+			callStartedAt = start
+			if a.state != nil && !a.state.StartedAt.IsZero() {
+				callStartedAt = a.state.StartedAt
+			}
+		}
 		a.sink.Enqueue(cdr.FlowRecord{
-			Domain:      a.call.Domain,
-			Node:        a.key.Node,
-			CallID:      a.key.ID,
-			RunID:       a.runID,
-			ExecID:      execID,
-			Seq:         a.stepSeq,
-			FlowID:      a.flow.ID,
-			FlowVersion: a.flow.Version,
-			FlowNodeID:  node.ID,
-			Title:       node.Title,
-			Runnable:    node.Runnable,
-			Arguments:   arguments,
-			Result:      storedResult,
-			Error:       errText,
-			StartedAt:   start,
-			EndedAt:     ended,
+			Domain:        a.call.Domain,
+			CallStartedAt: callStartedAt,
+			Node:          a.key.Node,
+			CallID:        a.key.ID,
+			RunID:         a.runID,
+			ExecID:        execID,
+			Seq:           a.stepSeq,
+			FlowID:        a.flow.ID,
+			FlowVersion:   a.flow.Version,
+			FlowNodeID:    node.ID,
+			Title:         node.Title,
+			Runnable:      node.Runnable,
+			Arguments:     arguments,
+			Result:        storedResult,
+			Error:         errText,
+			StartedAt:     start,
+			EndedAt:       ended,
 		})
 	}
 }

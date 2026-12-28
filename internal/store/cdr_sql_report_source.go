@@ -104,8 +104,8 @@ func (r *sqlCDRBackend) AggregateCallRollup(
 			COALESCE(SUM(agent_talk_seconds), 0) AS agent_talk_seconds,
 			COALESCE(SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN bill_seconds ELSE 0 END), 0) AS answered_bill_seconds,
 			COALESCE(SUM(CASE WHEN first_agent_answered_at IS NOT NULL THEN agent_talk_seconds ELSE 0 END), 0) AS answered_agent_talk_seconds`).
-		Where("domain = ? AND started_at >= ? AND started_at < ? AND finalized_at IS NOT NULL",
-			normalizeFlowDomain(domain), from, to).
+		Where("domain = ? AND started_at >= ? AND started_at < ? AND finalized_at IS NOT NULL AND call_month >= ? AND call_month <= ?",
+			normalizeFlowDomain(domain), from, to, timebase.MonthKey(from), timebase.MonthKey(to.Add(-time.Nanosecond))).
 		Group("direction").
 		Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("aggregate call rollup: %w", err)
@@ -153,8 +153,9 @@ func (r *sqlCDRBackend) AggregateQueueRollup(
 			SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' THEN 1 ELSE 0 END) AS answered_count,
 			SUM(CASE WHEN LOWER(TRIM(result)) = 'answered' AND service_level_target_seconds > 0 AND wait_seconds <= service_level_target_seconds THEN 1 ELSE 0 END) AS answered_within_target,
 			COALESCE(MAX(wait_seconds), 0) AS max_wait_seconds`).
-		Where("domain = ? AND enqueued_at >= ? AND enqueued_at < ? AND finished = ?",
-			normalizeFlowDomain(domain), from, to, true).
+		Where("domain = ? AND enqueued_at >= ? AND enqueued_at < ? AND finished = ? AND call_month >= ? AND call_month <= ?",
+			normalizeFlowDomain(domain), from, to, true,
+			timebase.MonthKey(from.Add(-r.reportLookback())), timebase.MonthKey(to)).
 		Group("queue_name, result").
 		Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("aggregate queue rollup: %w", err)
@@ -190,7 +191,7 @@ func (r *sqlCDRBackend) AggregateAgentActivity(
 		TalkSeconds int64  `gorm:"column:talk_seconds"`
 	}
 	if err := r.db.WithContext(ctx).Table("cdr_legs AS l").
-		Joins("JOIN cdr_calls AS c ON c.node = l.node AND c.call_id = l.call_id").
+		Joins("JOIN cdr_calls AS c ON c.call_month = l.call_month AND c.node = l.node AND c.call_id = l.call_id").
 		Select(`l.user_id,
 			COUNT(*) AS offered,
 			SUM(CASE WHEN l.answered_at IS NOT NULL THEN 1 ELSE 0 END) AS answered,
@@ -198,8 +199,10 @@ func (r *sqlCDRBackend) AggregateAgentActivity(
 		Where(`l.domain = ? AND l.leg_role = ? AND l.user_id > 0
 			AND (l.queue_attempt_id IS NOT NULL OR l.queue_name <> '')
 			AND c.finalized_at IS NOT NULL
-			AND l.started_at >= ? AND l.started_at < ?`,
-			domain, "agent", from, to).
+			AND l.started_at >= ? AND l.started_at < ?
+			AND l.call_month >= ? AND l.call_month <= ?`,
+			domain, "agent", from, to,
+			timebase.MonthKey(from.Add(-r.reportLookback())), timebase.MonthKey(to)).
 		Group("l.user_id").
 		Scan(&activityRows).Error; err != nil {
 		return nil, nil, fmt.Errorf("aggregate agent activity rollup: %w", err)
@@ -226,17 +229,22 @@ func (r *sqlCDRBackend) AggregateAgentActivity(
 		FROM (
 			SELECT l.user_id, l.call_id, MIN(l.started_at) AS first_started_at
 			FROM cdr_legs AS l
-			JOIN cdr_calls AS c ON c.node = l.node AND c.call_id = l.call_id
+			JOIN cdr_calls AS c ON c.call_month = l.call_month AND c.node = l.node AND c.call_id = l.call_id
 			WHERE l.domain = ? AND l.leg_role = ? AND l.user_id > 0
 				AND ((l.queue_attempt_id IS NOT NULL AND l.queue_attempt_id <> '') OR l.queue_name <> '')
 				AND l.answered_at IS NOT NULL
 				AND c.finalized_at IS NOT NULL
 				AND c.started_at >= ? AND c.started_at < ?
 				AND l.started_at >= ? AND l.started_at < ?
+				AND l.call_month >= ? AND l.call_month <= ?
+				AND c.call_month >= ? AND c.call_month <= ?
 			GROUP BY l.user_id, l.call_id
 			HAVING MIN(l.started_at) >= ? AND MIN(l.started_at) < ?
 		) AS x
-		GROUP BY x.user_id`, domain, "agent", callFrom, to, callFrom, to, from, to).
+		GROUP BY x.user_id`, domain, "agent", callFrom, to, callFrom, to,
+		timebase.MonthKey(callFrom), timebase.MonthKey(to.Add(-time.Nanosecond)),
+		timebase.MonthKey(callFrom), timebase.MonthKey(to.Add(-time.Nanosecond)),
+		from, to).
 		Scan(&answerRows).Error; err != nil {
 		return nil, nil, fmt.Errorf("aggregate answered call attribution: %w", err)
 	}

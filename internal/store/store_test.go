@@ -178,9 +178,6 @@ func TestCDRUpsert(t *testing.T) {
 		testExec(t, st, cleanupCtx, "DELETE FROM cdr_calls WHERE node = ? AND call_id = ?", call.Node, call.CallID)
 	})
 
-	if err := repo.UpsertCall(ctx, call, legs); err != nil {
-		t.Fatal(err)
-	}
 	call.State = "ended"
 	call.AnsweredAt = call.StartedAt.Add(5 * time.Second)
 	call.HangupAt = call.StartedAt.Add(30 * time.Second)
@@ -188,7 +185,9 @@ func TestCDRUpsert(t *testing.T) {
 	legs[0].State = "ended"
 	legs[0].AnsweredAt = call.AnsweredAt
 	legs[0].HangupAt = call.HangupAt
-	if err := repo.UpsertCall(ctx, call, legs); err != nil {
+	if err := repo.AppendFinalCall(ctx, cdr.Record{
+		Call: call, Legs: legs, Final: true, FinalizedAt: call.HangupAt,
+	}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -50,6 +50,22 @@ func NextHour(t time.Time) time.Time {
 	return next
 }
 
+// MonthKey returns the local-calendar month of t as YYYYMM. Zero times return
+// zero. It is the physical partition key shared by every CDR fact table.
+func MonthKey(t time.Time) int {
+	if t.IsZero() {
+		return 0
+	}
+	t = In(t)
+	return t.Year()*100 + int(t.Month())
+}
+
+// StartOfMonth returns the start of the system-time-zone month containing t.
+func StartOfMonth(t time.Time) time.Time {
+	t = In(t)
+	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, Location())
+}
+
 // StartOfDay returns the start of the system-time-zone day containing t.
 func StartOfDay(t time.Time) time.Time {
 	t = In(t)

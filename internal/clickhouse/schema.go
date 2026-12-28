@@ -11,12 +11,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// FactTables lists every ClickHouse table managed by this package.
+// FactTables lists every ClickHouse CDR fact table managed by this package.
 var FactTables = []string{
 	"cdr_calls",
 	"cdr_legs",
 	"cdr_queue_attempts",
 	"flow_run_steps",
+	"cdr_call_annotations",
+	"report_bucket_rollups",
 }
 
 var (
@@ -24,12 +26,15 @@ var (
 	partitionPattern  = regexp.MustCompile(`^[0-9]{6}$`)
 )
 
-// ErrNotConfigured is returned by thin wrappers when ClickHouse is not active.
+// ErrNotConfigured is returned when ClickHouse is not active.
 var ErrNotConfigured = errors.New("clickhouse is not configured")
 
 // Migrate creates all ClickHouse fact tables when they are missing. Fact table
 // DDL is intentionally explicit: ReplacingMergeTree engines, partitions,
 // ordering keys and skip indexes cannot be represented by GORM AutoMigrate.
+//
+// Every fact table is partitioned by the owning call's local-calendar
+// call_month. Retention drops the same month across all tables at once.
 func Migrate(ctx context.Context, db *gorm.DB, database, timezone string) error {
 	if db == nil {
 		return ErrNotConfigured
@@ -55,6 +60,7 @@ func schemaStatements(database, timezone string) []string {
 	db := quoteIdentifier(database)
 	return []string{
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.cdr_calls (
+	call_month UInt32,
 	domain String,
 	node String,
 	call_id String,
@@ -83,10 +89,12 @@ func schemaStatements(database, timezone string) []string {
 	INDEX idx_cdr_calls_caller caller TYPE bloom_filter(0.01) GRANULARITY 4,
 	INDEX idx_cdr_calls_callee callee TYPE bloom_filter(0.01) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(version)
-PARTITION BY toYYYYMM(started_at)
+PARTITION BY call_month
 ORDER BY (domain, started_at, node, call_id)`, db, dt, dt, dt, dt, dt, dt, dt),
 
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.cdr_legs (
+	call_month UInt32,
+	call_started_at %s,
 	domain String,
 	node String,
 	call_id String,
@@ -101,7 +109,7 @@ ORDER BY (domain, started_at, node, call_id)`, db, dt, dt, dt, dt, dt, dt, dt),
 	queue_attempt_id String,
 	queue_name String,
 	recording_id String,
-	primary UInt8,
+	is_primary UInt8,
 	started_at %s,
 	answered_at %s,
 	bridged_at %s,
@@ -113,12 +121,15 @@ ORDER BY (domain, started_at, node, call_id)`, db, dt, dt, dt, dt, dt, dt, dt),
 	version UInt64,
 	INDEX idx_cdr_legs_call_id call_id TYPE bloom_filter(0.01) GRANULARITY 4,
 	INDEX idx_cdr_legs_leg_id leg_id TYPE bloom_filter(0.01) GRANULARITY 4,
-	INDEX idx_cdr_legs_device device_number TYPE bloom_filter(0.01) GRANULARITY 4
+	INDEX idx_cdr_legs_device device_number TYPE bloom_filter(0.01) GRANULARITY 4,
+	INDEX idx_cdr_legs_user user_id TYPE bloom_filter(0.01) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(version)
-PARTITION BY toYYYYMM(started_at)
-ORDER BY (domain, started_at, node, call_id, leg_id)`, db, dt, dt, dt, dt, dt, dt),
+PARTITION BY call_month
+ORDER BY (domain, call_started_at, node, call_id, leg_id)`, db, dt, dt, dt, dt, dt, dt, dt),
 
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.cdr_queue_attempts (
+	call_month UInt32,
+	call_started_at %s,
 	id String,
 	domain String,
 	node String,
@@ -141,10 +152,12 @@ ORDER BY (domain, started_at, node, call_id, leg_id)`, db, dt, dt, dt, dt, dt, d
 	INDEX idx_cdr_queue_attempts_call_id call_id TYPE bloom_filter(0.01) GRANULARITY 4,
 	INDEX idx_cdr_queue_attempts_queue queue_name TYPE bloom_filter(0.01) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(version)
-PARTITION BY toYYYYMM(enqueued_at)
-ORDER BY (domain, enqueued_at, node, call_id, id)`, db, dt, dt, dt, dt, dt),
+PARTITION BY call_month
+ORDER BY (domain, enqueued_at, call_month, id)`, db, dt, dt, dt, dt, dt, dt),
 
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.flow_run_steps (
+	call_month UInt32,
+	call_started_at %s,
 	id String,
 	run_id String,
 	domain String,
@@ -165,8 +178,38 @@ ORDER BY (domain, enqueued_at, node, call_id, id)`, db, dt, dt, dt, dt, dt),
 	INDEX idx_flow_run_steps_call_id call_id TYPE bloom_filter(0.01) GRANULARITY 4,
 	INDEX idx_flow_run_steps_run_id run_id TYPE bloom_filter(0.01) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(version)
-PARTITION BY toYYYYMM(started_at)
-ORDER BY (domain, started_at, node, call_id, run_id, seq, id)`, db, dt, dt),
+PARTITION BY call_month
+ORDER BY (domain, call_started_at, call_month, node, call_id, run_id, seq, id)`, db, dt, dt, dt),
+
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.cdr_call_annotations (
+	call_month UInt32,
+	domain String,
+	node String,
+	call_id String,
+	user_id UInt64,
+	queue_name String,
+	code String,
+	label String,
+	note String,
+	created_at %s,
+	updated_at %s,
+	version UInt64,
+	INDEX idx_cdr_call_annotations_code code TYPE bloom_filter(0.01) GRANULARITY 4
+ ) ENGINE = ReplacingMergeTree(version)
+PARTITION BY call_month
+ORDER BY (domain, node, call_id)`, db, dt, dt),
+
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.report_bucket_rollups (
+	bucket_month UInt32,
+	domain String,
+	kind String,
+	bucket_start %s,
+	version UInt64,
+	payload String,
+	updated_at %s
+) ENGINE = ReplacingMergeTree(version)
+PARTITION BY bucket_month
+ORDER BY (domain, kind, bucket_start)`, db, dt, dt),
 	}
 }
 

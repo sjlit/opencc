@@ -21,14 +21,14 @@ func newFakeQueueAttemptRepo() *fakeQueueAttemptRepo {
 	return &fakeQueueAttemptRepo{records: make(map[string]QueueAttemptRecord)}
 }
 
-func (r *fakeQueueAttemptRepo) UpsertQueueAttempt(
+func (r *fakeQueueAttemptRepo) AppendFinalQueueAttempt(
 	_ context.Context,
 	record QueueAttemptRecord,
 ) error {
-	return r.UpsertQueueAttempts(context.Background(), []QueueAttemptRecord{record})
+	return r.AppendFinalQueueAttempts(context.Background(), []QueueAttemptRecord{record})
 }
 
-func (r *fakeQueueAttemptRepo) UpsertQueueAttempts(
+func (r *fakeQueueAttemptRepo) AppendFinalQueueAttempts(
 	_ context.Context,
 	records []QueueAttemptRecord,
 ) error {

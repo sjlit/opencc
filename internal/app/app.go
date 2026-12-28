@@ -55,6 +55,8 @@ type App struct {
 	cdrWriter            *cdr.Writer
 	queueAttemptWriter   *cdr.QueueAttemptWriter
 	flowWriter           *cdr.FlowWriter
+	checkpointWriter     *cdr.CheckpointWriter
+	cdrRecoveryCh        chan string
 	janitor              *cdr.Janitor
 	configController     *ConfigController
 	gatewayReloader      *GatewayReloader
@@ -172,12 +174,6 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	} else if interrupted > 0 {
 		logger.Info("marked interrupted recordings", "count", interrupted)
 	}
-	if interrupted, err := st.CDR().MarkStartupInterrupted(ctx, timebase.Now()); err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("mark startup cdr interrupted: %w", err)
-	} else if interrupted > 0 {
-		logger.Info("marked unfinished cdr rows interrupted on startup", "count", interrupted)
-	}
 	authService := auth.NewService(
 		auth.NewTokens(
 			cfg.Auth.JWT.Secret,
@@ -245,6 +241,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		SpoolDir:          cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "queue-attempts"),
 	})
 	flowWriter := cdr.NewFlowWriter(cdrStore, logger, cdr.FlowWriterOptions{SpoolDir: cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flows")})
+	checkpointWriter := cdr.NewCheckpointWriter(st, logger)
 	directoryStore, directoryCloser, err := newDirectoryStore(ctx, cfg, logger)
 	if err != nil {
 		_ = st.Close()
@@ -282,6 +279,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	var callsRef *telephony.Manager
 	var recoveryRef *nodeRecovery
+	var appRef *App
 	leaseManager, err := state.NewNodeLeaseManager(state.NodeLeaseOptions{
 		Store:         ownershipStore,
 		InstanceID:    instanceID,
@@ -298,6 +296,9 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 			if owned {
 				logger.Info("node ownership acquired", "node", node, "instance_id", owner.InstanceID, "epoch", owner.Epoch)
+				if appRef != nil {
+					appRef.notifyCDRNodeOwned(node)
+				}
 			} else {
 				logger.Info("node ownership released", "node", node, "instance_id", instanceID, "epoch", owner.Epoch)
 			}
@@ -319,11 +320,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	callEventSink := source.NewCallEventSink(pushHub, logger)
 	callStateProjector := source.NewCallStateProjector(newStateSinkFanout(pushHub, directoryProjector), logger)
 	janitor := cdr.NewJanitor(cdr.JanitorOptions{
-		Repository: cdrStore,
-		Channels:   nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
-		Logger:     logger,
-		StaleAfter: cfg.CDR.StaleAfter.Duration,
-		Interval:   cfg.CDR.JanitorInterval.Duration,
+		Checkpoints: st,
+		Calls:       cdrWriter,
+		Attempts:    queueAttemptWriter,
+		Channels:    nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
+		Logger:      logger,
+		StaleAfter:  cfg.CDR.StaleAfter.Duration,
+		Interval:    cfg.CDR.JanitorInterval.Duration,
 	})
 	forceHangup := func(info telephony.CallInfo) {
 		hasForceClose := false
@@ -379,7 +382,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		PrimaryHangupGrace:    cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:       cfg.Telephony.MaxCallDuration.Duration,
 		DefaultDomain:         cfg.Telephony.DefaultDomain,
-		Sink:                  newCallSinkFanout(cdr.NewSink(cdrWriter), callEventSink, callStateProjector),
+		Sink:                  newCallSinkFanout(cdr.NewSink(cdrWriter, checkpointWriter), callEventSink, callStateProjector),
 		ForceHangup:           forceHangup,
 		RegistrationStore:     registrationStore,
 		RegistrationEdge:      edgeEnabled,
@@ -418,14 +421,6 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
 		Enabled: cfg.Recording.Enabled,
 		Root:    cfg.Recording.Root,
-		OnRecording: func(key telephony.CallKey, agentLeg, recordingID string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			if err := cdrStore.UpdateLegRecording(ctx, key.Node, agentLeg, recordingID); err != nil {
-				logger.Warn("persist recording id failed",
-					"call_id", key.ID, "leg_id", agentLeg, "error", err)
-			}
-		},
 		OnStart: func(meta telephony.RecordingMeta) {
 			recordingMetaWriter.Enqueue(meta, true)
 		},
@@ -439,7 +434,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	var waitingStateChanged func(domain string)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueMedia(queueMedia),
-		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter)),
+		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter, checkpointWriter)),
 		acd.WithAssignmentSink(source.NewAssignedSink(pushHub, logger)),
 		acd.WithWaitingChangeSink(waitingChangeSinkFunc(func(domain string) {
 			if waitingStateChanged != nil {
@@ -498,13 +493,16 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	cdrRetention := cfg.CDR.CallRetention.Duration
 	cdrPurgeInterval := cfg.CDR.CallPurgeInterval.Duration
 	var retentionCDRStore retention.CDRStore
-	if st.CDRBackendKind() != "clickhouse" {
-		retentionCDRStore = cdrStore
-	} else {
-		// With ClickHouse enabled, five-year retention is enforced by whole
-		// monthly partition drops in clickHouseRetentionLoop.
+	if st.CDRBackendKind() == "clickhouse" {
+		// ClickHouse facts use whole-month partition drops in the dedicated
+		// clickHouseRetentionLoop below.
 		cdrRetention = 0
 		cdrPurgeInterval = 0
+	} else {
+		retentionCDRStore = sqlPartitionRetention{store: st}
+		if cdrPurgeInterval <= 0 {
+			cdrPurgeInterval = 24 * time.Hour
+		}
 	}
 	retentionMgr := retention.New(retention.Options{
 		Logger:                logger,
@@ -622,6 +620,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		cdrWriter:            cdrWriter,
 		queueAttemptWriter:   queueAttemptWriter,
 		flowWriter:           flowWriter,
+		checkpointWriter:     checkpointWriter,
+		cdrRecoveryCh:        make(chan string, 256),
 		janitor:              janitor,
 		configController:     configController,
 		gatewayReloader:      gatewayReloader,
@@ -641,6 +641,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		directoryProjector:   directoryProjector,
 		leaseManager:         leaseManager,
 	}
+	appRef = app
 	calls.SetNodeFaultHandler(func(node, reason string) {
 		recovery.triggerRecovery(node)
 	})
@@ -661,6 +662,9 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	if a.checkpointWriter != nil {
+		a.checkpointWriter.Start()
+	}
 	if a.cdrWriter != nil {
 		a.cdrWriter.Start()
 	}
@@ -669,6 +673,29 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.flowWriter != nil {
 		a.flowWriter.Start()
+	}
+	if a.store != nil {
+		if a.leaseManager != nil {
+			a.leaseManager.RunOnce(runCtx)
+			for _, node := range a.cfg.FreeSWITCH.Nodes {
+				if !node.IsEnabled() || !a.leaseManager.Owned(node.Name) {
+					continue
+				}
+				if err := recoverNodeCDR(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
+					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
+				}
+			}
+		} else {
+			for _, node := range a.cfg.FreeSWITCH.Nodes {
+				if !node.IsEnabled() {
+					continue
+				}
+				if err := recoverNodeCDR(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
+					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
+				}
+			}
+		}
+		a.runLoop(func() { a.cdrRecoveryLoop(runCtx) })
 	}
 	if a.recordingMeta != nil {
 		go a.recordingMeta.Run()
@@ -739,6 +766,13 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" && a.cfg.ClickHouse.RetentionYears > 0 {
 		a.runLoop(func() { a.clickHouseRetentionLoop(runCtx) })
+	}
+	if a.store != nil && a.store.CDRBackendKind() == "sql" {
+		a.runLoop(func() { a.sqlCDRPartitionLoop(runCtx) })
+	}
+	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" {
+		a.runLoop(func() { a.annotationSyncLoop(runCtx) })
+		a.runLoop(func() { a.reportReconcileLoop(runCtx) })
 	}
 	if a.monitors != nil {
 		a.runLoop(func() { a.monitors.Run(runCtx) })
@@ -839,6 +873,67 @@ func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
 	}
 }
 
+type sqlPartitionRetention struct{ store *store.Store }
+
+func (r sqlPartitionRetention) PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error) {
+	if r.store == nil || node != "" {
+		return 0, nil
+	}
+	var dropped int64
+	err := r.store.WithMaintenanceLease(ctx, "cdr-retention", func() error {
+		var dropErr error
+		dropped, dropErr = r.store.DropExpiredSQLCDRPartitions(ctx, cutoff)
+		if dropErr != nil {
+			return dropErr
+		}
+		return r.store.PurgeCDRReportStateBefore(ctx, cutoff)
+	})
+	return dropped, err
+}
+
+// sqlCDRPartitionLoop keeps future monthly SQL partitions available and
+// drops expired whole-month partitions after the mandatory retention window.
+func (a *App) sqlCDRPartitionLoop(ctx context.Context) {
+	if a.store == nil || a.store.CDRBackendKind() != "sql" {
+		return
+	}
+	run := func() {
+		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		err := a.store.WithMaintenanceLease(runCtx, "cdr-retention", func() error {
+			if err := a.store.EnsureSQLCDRPartitions(runCtx, timebase.Now()); err != nil {
+				return fmt.Errorf("ensure sql cdr partitions: %w", err)
+			}
+			cutoff := timebase.Now().Add(-a.cfg.CDR.CallRetention.Duration)
+			dropped, err := a.store.DropExpiredSQLCDRPartitions(runCtx, cutoff)
+			if err != nil {
+				return fmt.Errorf("drop sql cdr partitions: %w", err)
+			}
+			if err := a.store.PurgeCDRReportStateBefore(runCtx, cutoff); err != nil {
+				return fmt.Errorf("purge sql cdr report state: %w", err)
+			}
+			if dropped > 0 {
+				a.logger.Info("sql cdr partitions dropped", "partitions", dropped)
+			}
+			return nil
+		})
+		if err != nil {
+			a.logger.Warn("sql cdr partition retention failed", "error", err)
+		}
+	}
+	run()
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
+}
+
 // clickHouseRetentionLoop drops monthly ClickHouse partitions only after the
 // configured whole-year retention window and grace period have elapsed.
 func (a *App) clickHouseRetentionLoop(ctx context.Context) {
@@ -849,19 +944,29 @@ func (a *App) clickHouseRetentionLoop(ctx context.Context) {
 	run := func() {
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		dropped, err := a.store.DropExpiredClickHousePartitions(
-			runCtx,
-			timebase.Now(),
-			a.cfg.ClickHouse.RetentionYears,
-			a.cfg.ClickHouse.RetentionGrace.Duration,
-		)
+		err := a.store.WithMaintenanceLease(runCtx, "cdr-retention", func() error {
+			now := timebase.Now()
+			dropped, err := a.store.DropExpiredClickHousePartitions(
+				runCtx,
+				now,
+				a.cfg.ClickHouse.RetentionYears,
+				a.cfg.ClickHouse.RetentionGrace.Duration,
+			)
+			if err != nil {
+				return fmt.Errorf("drop clickhouse partitions: %w", err)
+			}
+			for _, item := range dropped {
+				a.logger.Info("clickhouse partition dropped",
+					"table", item.Table, "partition", item.Partition)
+			}
+			cutoff := now.AddDate(-a.cfg.ClickHouse.RetentionYears, 0, 0).Add(-a.cfg.ClickHouse.RetentionGrace.Duration)
+			if err := a.store.PurgeCDRReportStateBefore(runCtx, cutoff); err != nil {
+				return fmt.Errorf("purge report state: %w", err)
+			}
+			return nil
+		})
 		if err != nil {
 			a.logger.Warn("clickhouse partition retention failed", "error", err)
-			return
-		}
-		for _, item := range dropped {
-			a.logger.Info("clickhouse partition dropped",
-				"table", item.Table, "partition", item.Partition)
 		}
 	}
 	run()
@@ -1001,6 +1106,13 @@ func (a *App) close() {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		if err := a.cdrWriter.Close(flushCtx); err != nil {
 			a.logger.Warn("cdr flush failed", "error", err)
+		}
+		cancel()
+	}
+	if a.checkpointWriter != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := a.checkpointWriter.Close(closeCtx); err != nil {
+			a.logger.Warn("cdr checkpoint writer close failed", "error", err)
 		}
 		cancel()
 	}
