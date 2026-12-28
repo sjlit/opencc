@@ -1,4 +1,4 @@
-package app
+package noderecovery
 
 import (
 	"context"
@@ -81,7 +81,12 @@ func (f *fakeNodeChannels) snapshotHangups() []string {
 	return append([]string(nil), f.hangups...)
 }
 
-func newRecoveryTestApp(t *testing.T, channels *fakeNodeChannels) (*App, *esl.NodeManager) {
+type recoveryTestApp struct {
+	recovery *NodeRecovery
+	calls    *telephony.Manager
+}
+
+func newRecoveryTestApp(t *testing.T, channels *fakeNodeChannels) (*recoveryTestApp, *esl.NodeManager) {
 	t.Helper()
 	server, err := fake.Start("127.0.0.1:0")
 	if err != nil {
@@ -109,8 +114,8 @@ func newRecoveryTestApp(t *testing.T, channels *fakeNodeChannels) (*App, *esl.No
 	t.Cleanup(calls.Close)
 	cfg := config.Default()
 	cfg.FreeSWITCH.Nodes = []config.Node{{Name: "fs1", Addr: server.Addr(), Password: "test"}}
-	recovery := newNodeRecovery(cfg, logger, nodes, calls, nil)
-	app := &App{cfg: cfg, logger: logger, nodes: nodes, calls: calls, recovery: recovery}
+	recovery := New(cfg, logger, nodes, calls, nil)
+	app := &recoveryTestApp{recovery: recovery, calls: calls}
 	return app, nodes
 }
 
@@ -280,7 +285,7 @@ func TestNodeRecoveryTriggerCleansReconnectState(t *testing.T) {
 		t.Fatalf("calls = %d, want 1", app.calls.Count())
 	}
 
-	app.recovery.triggerRecovery("fs1")
+	app.recovery.TriggerRecovery("fs1")
 	if app.recovery.AllReady() {
 		t.Fatal("node stayed ready after recovery trigger")
 	}

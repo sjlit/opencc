@@ -1,4 +1,4 @@
-package app
+package configsync
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 )
@@ -27,7 +27,7 @@ type configSnapshotLoader interface {
 }
 
 type queueReloader interface {
-	ReloadAll(ctx context.Context, defs []acd.QueueDefinition, generation uint64) error
+	ReloadAll(ctx context.Context, defs []queue.QueueDefinition, generation uint64) error
 }
 
 type gatewayDesiredApplier interface {

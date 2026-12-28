@@ -22,6 +22,7 @@ import (
 	cdrworkflow "github.com/sjlit/opencc/internal/cdr/workflow"
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/configsync"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
 	"github.com/sjlit/opencc/internal/registration"
@@ -67,7 +69,7 @@ type App struct {
 	annotationSync       *cdrworkflow.AnnotationSync
 	reportReconcile      *cdrworkflow.ReportReconcile
 	janitor              *pipeline.Janitor
-	configController     *ConfigController
+	configController     *configsync.ConfigController
 	gatewayReloader      *gatewayreload.GatewayReloader
 	api                  *httpapi.Server
 	auth                 *auth.Service
@@ -78,7 +80,7 @@ type App struct {
 	monitorProjector     *source.MonitorStateProjector
 	pushHub              *push.Hub
 	pushTickets          *push.TicketStore
-	recovery             *nodeRecovery
+	recovery             *noderecovery.NodeRecovery
 	registrationStore    io.Closer
 	directoryStoreCloser io.Closer
 	ownershipStoreCloser io.Closer
@@ -314,7 +316,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		}
 	}
 	var callsRef *telephony.Manager
-	var recoveryRef *nodeRecovery
+	var recoveryRef *noderecovery.NodeRecovery
 	var appRef *App
 	leaseManager, err := state.NewNodeLeaseManager(state.NodeLeaseOptions{
 		Store:         ownershipStore,
@@ -479,7 +481,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		})),
 		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
-	configController := NewConfigController(st, logger, acdMgr, gatewayReloader)
+	configController := configsync.NewConfigController(st, logger, acdMgr, gatewayReloader)
 	if err := configController.Initialize(ctx); err != nil {
 		return nil, fmt.Errorf("initialize config: %w", err)
 	}
@@ -590,13 +592,13 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	waitingStateChanged = waitingProjector.NotifyWaitingChanged
 	monitorStateChanged = monitorProjector.NotifyStateChanged
 	pushTickets := push.NewTicketStore(30 * time.Second)
-	recovery := newNodeRecovery(cfg, logger, nodes, calls, acdMgr)
+	recovery := noderecovery.New(cfg, logger, nodes, calls, acdMgr)
 	recoveryRef = recovery
 	recovery.SetOwnershipCheck(leaseManager.Owned)
 	gatewayReloader.SetReadyCheck(func(node string) bool {
-		return recovery.NodeState(node) == nodeStateReady
+		return recovery.NodeState(node) == noderecovery.StateReady
 	})
-	recovery.onReady = gatewayReloader.NotifyNodeReady
+	recovery.SetReadyHandler(gatewayReloader.NotifyNodeReady)
 	api := httpapi.New(httpapi.Deps{
 		Config:           cfg,
 		Logger:           logger,
@@ -688,15 +690,14 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	}
 	appRef = app
 	calls.SetNodeFaultHandler(func(node, reason string) {
-		recovery.triggerRecovery(node)
+		recovery.TriggerRecovery(node)
 	})
-	recovery.syncRegistrations = func(ctx context.Context, node string) error {
+	recovery.SetRegistrationSync(func(ctx context.Context, node string) error {
 		_, err := registration.SyncNode(ctx, nodes, calls.Devices(), logger, node, true)
 		return err
-	}
-	recovery.retryRegistrations = func(ctx context.Context, node string) {
+	}, func(ctx context.Context, node string) {
 		registration.ReconcileNode(ctx, nodes, calls.Devices(), logger, node)
-	}
+	})
 	keepRegistrationStore = true
 	keepDirectoryStore = true
 	keepOwnershipStore = true
