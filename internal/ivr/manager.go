@@ -3,6 +3,7 @@ package ivr
 import (
 	"context"
 	"fmt"
+	"github.com/sjlit/opencc/internal/flow"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -448,7 +449,7 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 		if flowID != "default" {
 			return nil, ErrFlowNotFound
 		}
-		def = DefaultFlow()
+		def = flow.DefaultFlow()
 	}
 	if def.ID == "" {
 		def.ID = flowID

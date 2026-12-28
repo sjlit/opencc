@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -12,11 +13,11 @@ import (
 // active-attempt checkpoint writer. It must stay non-blocking because ACD
 // calls it from queue state transitions.
 type queueAttemptSink struct {
-	writer      *cdr.QueueAttemptWriter
-	checkpoints *cdr.CheckpointWriter
+	writer      *pipeline.QueueAttemptWriter
+	checkpoints *pipeline.CheckpointWriter
 }
 
-func newQueueAttemptSink(writer *cdr.QueueAttemptWriter, checkpoints ...*cdr.CheckpointWriter) *queueAttemptSink {
+func newQueueAttemptSink(writer *pipeline.QueueAttemptWriter, checkpoints ...*pipeline.CheckpointWriter) *queueAttemptSink {
 	s := &queueAttemptSink{writer: writer}
 	if len(checkpoints) > 0 {
 		s.checkpoints = checkpoints[0]

@@ -10,29 +10,32 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/sjlit/opencc/internal/reports"
+	"github.com/sjlit/opencc/internal/reports/facts"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
 // ReportRepository backs agent state history persistence and report queries.
 type ReportRepository struct {
-	db      *gorm.DB
-	backend CDRBackend
-	ch      *clickhouseCDRBackend
+	db          *gorm.DB
+	querySource CDRReportSource
+	rollups     rollupBucketStore
 }
 
 func (s *Store) Reports() *ReportRepository {
-	repo := &ReportRepository{db: s.db, backend: s.CDR()}
-	if ch, ok := s.CDR().(*clickhouseCDRBackend); ok {
-		repo.ch = ch
+	repo := &ReportRepository{db: s.db}
+	if backend := s.CDR(); backend != nil {
+		repo.querySource = backend
+		if rollups, ok := backend.(rollupBucketStore); ok {
+			repo.rollups = rollups
+		}
 	}
 	return repo
 }
 
-// --- reports.HistoryStore ---
+// --- facts.HistoryStore ---
 
-func (r *ReportRepository) CreateInterval(ctx context.Context, row reports.StateInterval) (uint64, error) {
+func (r *ReportRepository) CreateInterval(ctx context.Context, row facts.StateInterval) (uint64, error) {
 	now := timebase.Now()
 	m := model.AgentStateInterval{
 		Domain:          normalizeFlowDomain(row.Domain),
@@ -213,33 +216,33 @@ func (r *ReportRepository) DeleteClosedIntervalsBefore(ctx context.Context, cuto
 	return deleted, nil
 }
 
-// --- reports.QueryStore ---
+// --- facts.QueryStore ---
 
 func (r *ReportRepository) ForEachCallRow(
-	ctx context.Context, domain string, from, to time.Time, fn func(reports.CallRow) error,
+	ctx context.Context, domain string, from, to time.Time, fn func(facts.CallRow) error,
 ) error {
-	if r.backend == nil {
+	if r.querySource == nil {
 		return errors.New("cdr backend is not configured")
 	}
-	return r.backend.ForEachCallRow(ctx, domain, from, to, fn)
+	return r.querySource.ForEachCallRow(ctx, domain, from, to, fn)
 }
 
 func (r *ReportRepository) ForEachQueueAttemptRow(
-	ctx context.Context, domain string, from, to time.Time, queueName string, fn func(reports.QueueAttemptRow) error,
+	ctx context.Context, domain string, from, to time.Time, queueName string, fn func(facts.QueueAttemptRow) error,
 ) error {
-	if r.backend == nil {
+	if r.querySource == nil {
 		return errors.New("cdr backend is not configured")
 	}
-	return r.backend.ForEachQueueAttemptRow(ctx, domain, from, to, queueName, fn)
+	return r.querySource.ForEachQueueAttemptRow(ctx, domain, from, to, queueName, fn)
 }
 
 func (r *ReportRepository) ForEachAgentLegRow(
-	ctx context.Context, domain string, from, to time.Time, userID uint64, fn func(reports.AgentLegRow) error,
+	ctx context.Context, domain string, from, to time.Time, userID uint64, fn func(facts.AgentLegRow) error,
 ) error {
-	if r.backend == nil {
+	if r.querySource == nil {
 		return errors.New("cdr backend is not configured")
 	}
-	return r.backend.ForEachAgentLegRow(ctx, domain, from, to, userID, fn)
+	return r.querySource.ForEachAgentLegRow(ctx, domain, from, to, userID, fn)
 }
 
 func (r *ReportRepository) ForEachAgentInterval(
@@ -247,7 +250,7 @@ func (r *ReportRepository) ForEachAgentInterval(
 	domain string,
 	userID uint64,
 	from, to time.Time,
-	fn func(reports.StateInterval) error,
+	fn func(facts.StateInterval) error,
 ) error {
 	query := r.db.WithContext(ctx).Model(&model.AgentStateInterval{}).
 		Select("id, domain, user_id, device_number, state, pause_reason, call_id, "+
@@ -265,7 +268,7 @@ func (r *ReportRepository) ForEachAgentInterval(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row reports.StateInterval
+		var row facts.StateInterval
 		var endedAt, lastSeenAt *time.Time
 		if err := rows.Scan(
 			&row.ID,
@@ -296,7 +299,7 @@ func (r *ReportRepository) ForEachAgentInterval(
 	return nil
 }
 
-func (r *ReportRepository) ReportAgentUsers(ctx context.Context, domain string) ([]reports.UserRow, error) {
+func (r *ReportRepository) ReportAgentUsers(ctx context.Context, domain string) ([]facts.UserRow, error) {
 	var rows []model.User
 	if err := r.db.WithContext(ctx).
 		Where("domain = ? AND acd_enabled = ?", normalizeFlowDomain(domain), true).
@@ -304,9 +307,9 @@ func (r *ReportRepository) ReportAgentUsers(ctx context.Context, domain string) 
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("report agent users: %w", err)
 	}
-	result := make([]reports.UserRow, 0, len(rows))
+	result := make([]facts.UserRow, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, reports.UserRow{
+		result = append(result, facts.UserRow{
 			UserID:      row.ID,
 			Username:    row.Username,
 			DisplayName: row.DisplayName,

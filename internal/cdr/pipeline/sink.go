@@ -1,6 +1,7 @@
-package cdr
+package pipeline
 
 import (
+	"github.com/sjlit/opencc/internal/cdr"
 	"time"
 
 	"github.com/sjlit/opencc/internal/telephony"
@@ -49,7 +50,7 @@ func (s *Sink) CallClosed(info telephony.CallInfo) {
 	}
 }
 
-func finalizeRecord(record *Record, hangupAt, fallback time.Time) {
+func finalizeRecord(record *cdr.Record, hangupAt, fallback time.Time) {
 	if record == nil {
 		return
 	}
@@ -79,7 +80,7 @@ func finalizeRecord(record *Record, hangupAt, fallback time.Time) {
 	}
 }
 
-func FromCallInfo(info telephony.CallInfo) Record {
+func FromCallInfo(info telephony.CallInfo) cdr.Record {
 	state := info.State
 	if info.State == telephony.StateEnded.String() {
 		state = "ended"
@@ -87,8 +88,8 @@ func FromCallInfo(info telephony.CallInfo) Record {
 	now := time.Now()
 	firstAgentAnswer := firstAgentAnswerAt(info.Legs)
 	lastAgentUserID, lastAgentUsername, lastAgentDevice, _ := lastAgentAndQueue(info.Legs)
-	record := Record{
-		Call: CallRecord{
+	record := cdr.Record{
+		Call: cdr.CallRecord{
 			Node:                  info.Node,
 			CallID:                info.CallID,
 			Domain:                info.Domain,
@@ -115,9 +116,9 @@ func FromCallInfo(info telephony.CallInfo) Record {
 			record.Call.BillSeconds = int64(duration / time.Second)
 		}
 	}
-	record.Legs = make([]LegRecord, 0, len(info.Legs))
+	record.Legs = make([]cdr.LegRecord, 0, len(info.Legs))
 	for _, leg := range info.Legs {
-		record.Legs = append(record.Legs, LegRecord{
+		record.Legs = append(record.Legs, cdr.LegRecord{
 			Node:           info.Node,
 			CallID:         info.CallID,
 			LegID:          leg.LegID,

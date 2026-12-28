@@ -1,8 +1,9 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
+	"github.com/sjlit/opencc/internal/cdr"
 	"io"
 	"log/slog"
 	"sync"
@@ -12,8 +13,8 @@ import (
 
 type fakeCheckpointRepo struct {
 	mu           sync.Mutex
-	calls        []Record
-	attempts     []QueueAttemptRecord
+	calls        []cdr.Record
+	attempts     []cdr.QueueAttemptRecord
 	deletedCalls []string
 	deletedAtts  []string
 	listErr      error
@@ -22,7 +23,7 @@ type fakeCheckpointRepo struct {
 	listed       bool
 }
 
-func (f *fakeCheckpointRepo) StaleCallCheckpoints(_ context.Context, before time.Time, _ int) ([]Record, error) {
+func (f *fakeCheckpointRepo) StaleCallCheckpoints(_ context.Context, before time.Time, _ int) ([]cdr.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listed = true
@@ -30,7 +31,7 @@ func (f *fakeCheckpointRepo) StaleCallCheckpoints(_ context.Context, before time
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return append([]Record(nil), f.calls...), nil
+	return append([]cdr.Record(nil), f.calls...), nil
 }
 
 func (f *fakeCheckpointRepo) DeleteCallCheckpoint(_ context.Context, node, callID string) error {
@@ -43,10 +44,10 @@ func (f *fakeCheckpointRepo) DeleteCallCheckpoint(_ context.Context, node, callI
 	return nil
 }
 
-func (f *fakeCheckpointRepo) StaleQueueAttemptCheckpoints(_ context.Context, _ time.Time) ([]QueueAttemptRecord, error) {
+func (f *fakeCheckpointRepo) StaleQueueAttemptCheckpoints(_ context.Context, _ time.Time) ([]cdr.QueueAttemptRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]QueueAttemptRecord(nil), f.attempts...), nil
+	return append([]cdr.QueueAttemptRecord(nil), f.attempts...), nil
 }
 
 func (f *fakeCheckpointRepo) DeleteQueueAttemptCheckpoint(_ context.Context, id string) error {
@@ -76,19 +77,19 @@ func (f *fakeChannelLister) Channels(_ context.Context, node string) ([]string, 
 
 type captureCallRepo struct {
 	mu      sync.Mutex
-	records map[string]Record
+	records map[string]cdr.Record
 }
 
-func newCaptureCallRepo() *captureCallRepo { return &captureCallRepo{records: map[string]Record{}} }
+func newCaptureCallRepo() *captureCallRepo { return &captureCallRepo{records: map[string]cdr.Record{}} }
 
-func (r *captureCallRepo) AppendFinalCall(_ context.Context, record Record) error {
+func (r *captureCallRepo) AppendFinalCall(_ context.Context, record cdr.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.records[record.Call.CallID] = record
 	return nil
 }
 
-func (r *captureCallRepo) get(id string) (Record, bool) {
+func (r *captureCallRepo) get(id string) (cdr.Record, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	record, ok := r.records[id]
@@ -97,14 +98,14 @@ func (r *captureCallRepo) get(id string) (Record, bool) {
 
 type discardQueueRepo struct{}
 
-func (discardQueueRepo) AppendFinalQueueAttempt(context.Context, QueueAttemptRecord) error {
+func (discardQueueRepo) AppendFinalQueueAttempt(context.Context, cdr.QueueAttemptRecord) error {
 	return nil
 }
-func (discardQueueRepo) AppendFinalQueueAttempts(context.Context, []QueueAttemptRecord) error {
+func (discardQueueRepo) AppendFinalQueueAttempts(context.Context, []cdr.QueueAttemptRecord) error {
 	return nil
 }
 
-func testJanitor(t *testing.T, checkpoints CheckpointRepository, channels ChannelLister) (*Janitor, *Writer, *captureCallRepo) {
+func testJanitor(t *testing.T, checkpoints cdr.CheckpointRepository, channels cdr.ChannelLister) (*Janitor, *Writer, *captureCallRepo) {
 	t.Helper()
 	repo := newCaptureCallRepo()
 	writer := NewWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)), WriterOptions{
@@ -133,20 +134,20 @@ func testJanitor(t *testing.T, checkpoints CheckpointRepository, channels Channe
 	}), writer, repo
 }
 
-func activeRecord(node, callID string, started time.Time) Record {
-	return Record{
-		Call: CallRecord{
+func activeRecord(node, callID string, started time.Time) cdr.Record {
+	return cdr.Record{
+		Call: cdr.CallRecord{
 			Node: node, CallID: callID, Domain: "example.com", State: "answered",
 			StartedAt: started, AnsweredAt: started.Add(time.Second),
 		},
-		Legs: []LegRecord{{
+		Legs: []cdr.LegRecord{{
 			Node: node, CallID: callID, LegID: "leg-" + callID, Domain: "example.com",
 			State: "answered", StartedAt: started.Add(time.Second),
 		}},
 	}
 }
 
-func waitCaptured(t *testing.T, repo *captureCallRepo, id string) Record {
+func waitCaptured(t *testing.T, repo *captureCallRepo, id string) cdr.Record {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -156,11 +157,11 @@ func waitCaptured(t *testing.T, repo *captureCallRepo, id string) Record {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("record %s was not written", id)
-	return Record{}
+	return cdr.Record{}
 }
 
 func TestJanitorFinalizesStaleCheckpointsMissingFromNode(t *testing.T) {
-	repo := &fakeCheckpointRepo{calls: []Record{
+	repo := &fakeCheckpointRepo{calls: []cdr.Record{
 		activeRecord("fs1", "alive", time.Unix(1, 0)),
 		activeRecord("fs1", "gone", time.Unix(2, 0)),
 		activeRecord("fs2", "gone-2", time.Unix(3, 0)),
@@ -182,7 +183,7 @@ func TestJanitorFinalizesStaleCheckpointsMissingFromNode(t *testing.T) {
 	}
 	for _, id := range []string{"gone", "gone-2"} {
 		record := waitCaptured(t, calls, id)
-		if !record.Final || record.Call.EndReason != EndReasonInterrupted || record.Call.HangupCause != CauseStaleCleanup {
+		if !record.Final || record.Call.EndReason != cdr.EndReasonInterrupted || record.Call.HangupCause != cdr.CauseStaleCleanup {
 			t.Fatalf("unexpected recovered record: %+v", record)
 		}
 		if record.Call.HangupAt.IsZero() || len(record.Legs) != 1 || record.Legs[0].State != "ended" {
@@ -195,7 +196,7 @@ func TestJanitorFinalizesStaleCheckpointsMissingFromNode(t *testing.T) {
 }
 
 func TestJanitorSkipsUnavailableNode(t *testing.T) {
-	repo := &fakeCheckpointRepo{calls: []Record{activeRecord("fs1", "call-1", time.Unix(1, 0))}}
+	repo := &fakeCheckpointRepo{calls: []cdr.Record{activeRecord("fs1", "call-1", time.Unix(1, 0))}}
 	channels := &fakeChannelLister{
 		channels: map[string][]string{"fs1": {}},
 		ok:       map[string]bool{"fs1": false},
@@ -215,7 +216,7 @@ func TestJanitorSkipsUnavailableNode(t *testing.T) {
 
 func TestJanitorCountsDeleteErrors(t *testing.T) {
 	repo := &fakeCheckpointRepo{
-		calls:     []Record{activeRecord("fs1", "call-1", time.Unix(1, 0))},
+		calls:     []cdr.Record{activeRecord("fs1", "call-1", time.Unix(1, 0))},
 		deleteErr: errors.New("db down"),
 	}
 	channels := &fakeChannelLister{channels: map[string][]string{"fs1": {}}}
@@ -230,7 +231,7 @@ func TestJanitorCountsDeleteErrors(t *testing.T) {
 }
 
 func TestJanitorRecoversStaleQueueAttempt(t *testing.T) {
-	repo := &fakeCheckpointRepo{attempts: []QueueAttemptRecord{{
+	repo := &fakeCheckpointRepo{attempts: []cdr.QueueAttemptRecord{{
 		ID: "attempt-1", Domain: "example.com", Node: "fs1", CallID: "call-1",
 		QueueName: "support", EnqueuedAt: time.Unix(1, 0), Result: "in_progress",
 	}}}
@@ -246,7 +247,7 @@ func TestJanitorRecoversStaleQueueAttempt(t *testing.T) {
 }
 
 func TestJanitorDisabledWithoutThreshold(t *testing.T) {
-	repo := &fakeCheckpointRepo{calls: []Record{activeRecord("fs1", "call-1", time.Unix(1, 0))}}
+	repo := &fakeCheckpointRepo{calls: []cdr.Record{activeRecord("fs1", "call-1", time.Unix(1, 0))}}
 	janitor := NewJanitor(JanitorOptions{
 		Checkpoints: repo,
 		Channels:    &fakeChannelLister{},

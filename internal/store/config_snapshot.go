@@ -10,7 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/sjlit/opencc/internal/acd"
+	queuemodel "github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
@@ -26,7 +26,7 @@ type ConfigSnapshot struct {
 	remote        map[string]map[string]Trunk
 	gateways      []Trunk
 	outbound      map[string][]OutboundRoute
-	queues        map[string]map[string]acd.QueueDefinition
+	queues        map[string]map[string]queuemodel.QueueDefinition
 	calendars     map[string]map[string]Calendar
 	callerLists   map[string]map[string]CallerList
 	callerEntries map[string]map[string]map[string]struct{}
@@ -77,7 +77,7 @@ func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error)
 		trunks        []Trunk
 		inbound       []InboundRoute
 		outbound      []OutboundRoute
-		queues        []acd.QueueDefinition
+		queues        []queuemodel.QueueDefinition
 		calendars     []Calendar
 		callerLists   []CallerList
 		callerEntries []CallerEntryRecord
@@ -134,7 +134,7 @@ func buildConfigSnapshot(
 	trunks []Trunk,
 	inbound []InboundRoute,
 	outbound []OutboundRoute,
-	queues []acd.QueueDefinition,
+	queues []queuemodel.QueueDefinition,
 	calendars []Calendar,
 	callerLists []CallerList,
 	callerEntries []CallerEntryRecord,
@@ -147,7 +147,7 @@ func buildConfigSnapshot(
 		trunks:        make(map[string]map[string]Trunk),
 		remote:        make(map[string]map[string]Trunk),
 		outbound:      make(map[string][]OutboundRoute),
-		queues:        make(map[string]map[string]acd.QueueDefinition),
+		queues:        make(map[string]map[string]queuemodel.QueueDefinition),
 		calendars:     make(map[string]map[string]Calendar),
 		callerLists:   make(map[string]map[string]CallerList),
 		callerEntries: make(map[string]map[string]map[string]struct{}),
@@ -196,7 +196,7 @@ func buildConfigSnapshot(
 	for _, queue := range queues {
 		domain := normalizeFlowDomain(queue.Domain)
 		if snapshot.queues[domain] == nil {
-			snapshot.queues[domain] = make(map[string]acd.QueueDefinition)
+			snapshot.queues[domain] = make(map[string]queuemodel.QueueDefinition)
 		}
 		snapshot.queues[domain][queue.Name] = queue
 	}
@@ -281,11 +281,11 @@ func (s *ConfigSnapshot) Counts() (devices, inbound, trunks, outbound, queues in
 }
 
 // QueueDefinitions returns every configured queue.
-func (s *ConfigSnapshot) QueueDefinitions() []acd.QueueDefinition {
+func (s *ConfigSnapshot) QueueDefinitions() []queuemodel.QueueDefinition {
 	if s == nil {
 		return nil
 	}
-	result := make([]acd.QueueDefinition, 0)
+	result := make([]queuemodel.QueueDefinition, 0)
 	for _, byName := range s.queues {
 		for _, queue := range byName {
 			result = append(result, queue)

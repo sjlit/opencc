@@ -1,4 +1,4 @@
-package cdr_test
+package pipeline_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/store"
 )
@@ -66,7 +67,7 @@ func TestJanitorIntegration(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	now := time.Now()
-	writer := cdr.NewWriter(st.CDR(), slog.New(slog.NewTextHandler(io.Discard, nil)), cdr.WriterOptions{
+	writer := pipeline.NewWriter(st.CDR(), slog.New(slog.NewTextHandler(io.Discard, nil)), pipeline.WriterOptions{
 		FlushInterval: 5 * time.Millisecond, FinalFlushDelay: time.Millisecond,
 	})
 	writer.Start()
@@ -89,7 +90,7 @@ func TestJanitorIntegration(t *testing.T) {
 		}
 	}
 
-	janitor := cdr.NewJanitor(cdr.JanitorOptions{
+	janitor := pipeline.NewJanitor(pipeline.JanitorOptions{
 		Checkpoints: st,
 		Calls:       writer,
 		Channels:    staticChannels{node: {"live-call"}},

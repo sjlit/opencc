@@ -1,9 +1,10 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjlit/opencc/internal/cdr"
 	"io"
 	"log/slog"
 	"os"
@@ -14,17 +15,17 @@ import (
 
 type fakeRepository struct {
 	mutex    sync.Mutex
-	records  map[string]Record
+	records  map[string]cdr.Record
 	writes   int
 	attempts int
 	fail     int
 }
 
 func newFakeRepository() *fakeRepository {
-	return &fakeRepository{records: make(map[string]Record)}
+	return &fakeRepository{records: make(map[string]cdr.Record)}
 }
 
-func (f *fakeRepository) AppendFinalCall(_ context.Context, record Record) error {
+func (f *fakeRepository) AppendFinalCall(_ context.Context, record cdr.Record) error {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.attempts++
@@ -32,13 +33,13 @@ func (f *fakeRepository) AppendFinalCall(_ context.Context, record Record) error
 		f.fail--
 		return errors.New("write failed")
 	}
-	record.Legs = append([]LegRecord(nil), record.Legs...)
+	record.Legs = append([]cdr.LegRecord(nil), record.Legs...)
 	f.records[recordKey(record)] = record
 	f.writes++
 	return nil
 }
 
-func (f *fakeRepository) get(key string) (Record, bool) {
+func (f *fakeRepository) get(key string) (cdr.Record, bool) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	record, ok := f.records[key]
@@ -61,8 +62,8 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func testRecord(status string) Record {
-	return Record{Final: true, Call: CallRecord{
+func testRecord(status string) cdr.Record {
+	return cdr.Record{Final: true, Call: cdr.CallRecord{
 		Node:   "fs1",
 		CallID: "call-1",
 		State:  status,
@@ -189,7 +190,7 @@ type fakeBatchRepository struct {
 	batchErr   error
 }
 
-func (f *fakeBatchRepository) AppendFinalCalls(_ context.Context, records []Record) error {
+func (f *fakeBatchRepository) AppendFinalCalls(_ context.Context, records []cdr.Record) error {
 	f.mutex.Lock()
 	f.batchCalls++
 	err := f.batchErr
@@ -277,7 +278,7 @@ func TestWriterFallsBackWhenBatchFails(t *testing.T) {
 func TestWriterCapsFlushBatch(t *testing.T) {
 	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
 	w := NewWriter(repo, testLogger())
-	pending := make(map[string]Record, 600)
+	pending := make(map[string]cdr.Record, 600)
 	for i := range 600 {
 		record := testRecord("completed")
 		record.Call.CallID = fmt.Sprintf("call-%d", i)
@@ -298,7 +299,7 @@ func TestWriterFlushOnStopWritesAllCappedBatches(t *testing.T) {
 	repo := &fakeBatchRepository{fakeRepository: newFakeRepository()}
 	w := NewWriter(repo, testLogger())
 
-	pending := make(map[string]Record, 600)
+	pending := make(map[string]cdr.Record, 600)
 	for i := range 600 {
 		record := testRecord("completed")
 		record.Call.CallID = fmt.Sprintf("call-%d", i)
@@ -381,9 +382,9 @@ func TestWriterReplaysFinalRecordFromSpool(t *testing.T) {
 func TestWriterPendingCapNeverDropsFinalRecords(t *testing.T) {
 	w := NewWriter(newFakeRepository(), testLogger())
 	w.maxPending = 1
-	pending := make(map[string]Record)
-	a := Record{Call: CallRecord{Node: "fs1", CallID: "a"}, Final: true}
-	b := Record{Call: CallRecord{Node: "fs1", CallID: "b"}, Final: true}
+	pending := make(map[string]cdr.Record)
+	a := cdr.Record{Call: cdr.CallRecord{Node: "fs1", CallID: "a"}, Final: true}
+	b := cdr.Record{Call: cdr.CallRecord{Node: "fs1", CallID: "b"}, Final: true}
 	w.storePending(pending, a)
 	w.storePending(pending, b)
 	if len(pending) != 2 {

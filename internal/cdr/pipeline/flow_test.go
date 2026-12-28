@@ -1,29 +1,28 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjlit/opencc/internal/cdr"
 	"io"
 	"log/slog"
 	"os"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/go-sql-driver/mysql"
 )
 
 type fakeFlowRepo struct {
 	mutex               sync.Mutex
-	records             []FlowRecord
+	records             []cdr.FlowRecord
 	failures            int
 	attempts            int
 	failFlowNodeID      string
 	permanentFlowNodeID string
 }
 
-func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
+func (r *fakeFlowRepo) InsertFlow(_ context.Context, record cdr.FlowRecord) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.attempts++
@@ -32,7 +31,7 @@ func (r *fakeFlowRepo) InsertFlow(_ context.Context, record FlowRecord) error {
 		return errors.New("write failed")
 	}
 	if record.FlowNodeID == r.permanentFlowNodeID {
-		return &mysql.MySQLError{Number: 1406, Message: "Data too long"}
+		return fmt.Errorf("%w: data too long", cdr.ErrPermanent)
 	}
 	if record.FlowNodeID == r.failFlowNodeID {
 		return errors.New("poison record")
@@ -45,8 +44,8 @@ func TestFlowWriterDrainsOnClose(t *testing.T) {
 	repo := &fakeFlowRepo{}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	writer.Start()
-	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "welcome", Title: "welcome", Runnable: "playback"})
-	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu"})
+	writer.Enqueue(cdr.FlowRecord{CallID: "call-1", FlowNodeID: "welcome", Title: "welcome", Runnable: "playback"})
+	writer.Enqueue(cdr.FlowRecord{CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -67,7 +66,7 @@ func TestFlowWriterRetriesDuringClose(t *testing.T) {
 	repo := &fakeFlowRepo{failures: 1}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	writer.Start()
-	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu"})
+	writer.Enqueue(cdr.FlowRecord{CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -87,7 +86,7 @@ func TestFlowWriterRetriesDuringClose(t *testing.T) {
 func TestFlowWriterPoisonRecordDoesNotBlockOthers(t *testing.T) {
 	repo := &fakeFlowRepo{failFlowNodeID: "bad"}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	pending := []FlowRecord{
+	pending := []cdr.FlowRecord{
 		{CallID: "call-1", FlowNodeID: "good-1"},
 		{CallID: "call-1", FlowNodeID: "bad"},
 		{CallID: "call-1", FlowNodeID: "good-2"},
@@ -115,7 +114,7 @@ func TestFlowWriterPoisonRecordDoesNotBlockOthers(t *testing.T) {
 func TestFlowWriterDropsPermanentDataError(t *testing.T) {
 	repo := &fakeFlowRepo{permanentFlowNodeID: "too-long"}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	pending := []FlowRecord{
+	pending := []cdr.FlowRecord{
 		{CallID: "call-1", FlowNodeID: "too-long"},
 		{CallID: "call-1", FlowNodeID: "good"},
 	}
@@ -134,7 +133,7 @@ func TestFlowWriterReplaysSpoolAfterRestart(t *testing.T) {
 	dir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	first := NewFlowWriter(&fakeFlowRepo{}, logger, FlowWriterOptions{SpoolDir: dir})
-	record := FlowRecord{
+	record := cdr.FlowRecord{
 		CallID: "call-1", FlowNodeID: "menu", Title: "menu", Runnable: "menu",
 		ExecID: "exec-1", Node: "fs1", StartedAt: time.Now(),
 	}
@@ -168,7 +167,7 @@ type fakeFlowBatchRepo struct {
 	batches int
 }
 
-func (r *fakeFlowBatchRepo) InsertFlows(_ context.Context, records []FlowRecord) error {
+func (r *fakeFlowBatchRepo) InsertFlows(_ context.Context, records []cdr.FlowRecord) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.attempts++
@@ -179,7 +178,7 @@ func (r *fakeFlowBatchRepo) InsertFlows(_ context.Context, records []FlowRecord)
 	}
 	for _, record := range records {
 		if record.FlowNodeID == r.permanentFlowNodeID {
-			return &mysql.MySQLError{Number: 1406, Message: "Data too long"}
+			return fmt.Errorf("%w: data too long", cdr.ErrPermanent)
 		}
 		if record.FlowNodeID == r.failFlowNodeID {
 			return errors.New("poison record")
@@ -194,7 +193,7 @@ func TestFlowWriterBatchesMultipleRecords(t *testing.T) {
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	writer.Start()
 	for i := 0; i < 100; i++ {
-		writer.Enqueue(FlowRecord{
+		writer.Enqueue(cdr.FlowRecord{
 			CallID:     "call-1",
 			FlowNodeID: fmt.Sprintf("node-%03d", i),
 			Title:      "node",
@@ -220,9 +219,9 @@ func TestFlowWriterBatchFailureFallsBackToPerRecord(t *testing.T) {
 	repo := &fakeFlowBatchRepo{fakeFlowRepo: &fakeFlowRepo{permanentFlowNodeID: "bad"}}
 	writer := NewFlowWriter(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	writer.Start()
-	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "good-1"})
-	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "bad"})
-	writer.Enqueue(FlowRecord{CallID: "call-1", FlowNodeID: "good-2"})
+	writer.Enqueue(cdr.FlowRecord{CallID: "call-1", FlowNodeID: "good-1"})
+	writer.Enqueue(cdr.FlowRecord{CallID: "call-1", FlowNodeID: "bad"})
+	writer.Enqueue(cdr.FlowRecord{CallID: "call-1", FlowNodeID: "good-2"})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := writer.Close(ctx); err != nil {

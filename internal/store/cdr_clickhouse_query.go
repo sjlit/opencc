@@ -9,7 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/sjlit/opencc/internal/reports"
+	"github.com/sjlit/opencc/internal/reports/facts"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -396,7 +396,7 @@ func (r *clickhouseCDRBackend) listFlows(
 }
 
 func (r *clickhouseCDRBackend) ForEachCallRow(
-	ctx context.Context, domain string, from, to time.Time, fn func(reports.CallRow) error,
+	ctx context.Context, domain string, from, to time.Time, fn func(facts.CallRow) error,
 ) error {
 	where := "domain = ?"
 	args := []any{normalizeFlowDomain(domain)}
@@ -427,7 +427,7 @@ func (r *clickhouseCDRBackend) ForEachCallRow(
 		return fmt.Errorf("report call rows: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.CallRow{
+		if err := fn(facts.CallRow{
 			StartedAt:            chParseTime(row.StartedAt, r.loc),
 			Direction:            row.Direction,
 			AnsweredAt:           chParseTime(row.AnsweredAt, r.loc),
@@ -443,7 +443,7 @@ func (r *clickhouseCDRBackend) ForEachCallRow(
 
 func (r *clickhouseCDRBackend) ForEachQueueAttemptRow(
 	ctx context.Context, domain string, from, to time.Time, queueName string,
-	fn func(reports.QueueAttemptRow) error,
+	fn func(facts.QueueAttemptRow) error,
 ) error {
 	where := "domain = ?"
 	args := []any{normalizeFlowDomain(domain)}
@@ -478,7 +478,7 @@ func (r *clickhouseCDRBackend) ForEachQueueAttemptRow(
 		return fmt.Errorf("report queue attempt rows: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.QueueAttemptRow{
+		if err := fn(facts.QueueAttemptRow{
 			QueueName:                 row.QueueName,
 			EnqueuedAt:                chParseTime(row.EnqueuedAt, r.loc),
 			WaitSeconds:               row.WaitSeconds,
@@ -494,7 +494,7 @@ func (r *clickhouseCDRBackend) ForEachQueueAttemptRow(
 
 func (r *clickhouseCDRBackend) ForEachAgentLegRow(
 	ctx context.Context, domain string, from, to time.Time, userID uint64,
-	fn func(reports.AgentLegRow) error,
+	fn func(facts.AgentLegRow) error,
 ) error {
 	where := "domain = ? AND leg_role = 'agent' AND user_id > 0"
 	args := []any{normalizeFlowDomain(domain)}
@@ -531,7 +531,7 @@ func (r *clickhouseCDRBackend) ForEachAgentLegRow(
 		return fmt.Errorf("report agent leg rows: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.AgentLegRow{
+		if err := fn(facts.AgentLegRow{
 			UserID:         row.UserID,
 			CallID:         row.CallID,
 			DeviceNumber:   row.DeviceNumber,

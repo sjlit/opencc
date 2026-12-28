@@ -3,6 +3,7 @@ package ivr
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/sjlit/opencc/internal/flow"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ const supportFlow = `{
 }`
 
 func TestDefaultFlowCompiles(t *testing.T) {
-	flow, lint := Compile(DefaultFlow())
+	flow, lint := Compile(flow.DefaultFlow())
 	if flow == nil || len(lint.Errors) > 0 || len(lint.Warnings) > 0 {
 		t.Fatalf("default flow: flow=%v errors=%v warnings=%v", flow, lint.Errors, lint.Warnings)
 	}

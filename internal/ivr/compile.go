@@ -16,52 +16,6 @@ var (
 	jsonNumberPattern = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
 )
 
-// Issue is one compile finding. NodeID is empty for flow-level findings. Code
-// is stable and safe for API clients to branch on.
-type Issue struct {
-	NodeID           string `json:"node_id,omitempty"`
-	Field            string `json:"field,omitempty"`
-	TransitionResult string `json:"transition_result,omitempty"`
-	Code             string `json:"code"`
-	Message          string `json:"message"`
-}
-
-// LintResult separates errors, which stop a flow from compiling, from
-// warnings, which are advisory.
-type LintResult struct {
-	Errors   []Issue `json:"errors"`
-	Warnings []Issue `json:"warnings"`
-}
-
-func (r LintResult) Valid() bool { return len(r.Errors) == 0 }
-
-// ValidationError carries every issue that stopped a flow from compiling.
-type ValidationError struct {
-	Issues []Issue
-}
-
-func (e *ValidationError) Error() string {
-	if e == nil || len(e.Issues) == 0 {
-		return "flow is invalid"
-	}
-	var builder strings.Builder
-	for i, issue := range e.Issues {
-		if i > 0 {
-			builder.WriteString("; ")
-		}
-		if issue.NodeID != "" {
-			builder.WriteString(issue.NodeID)
-			builder.WriteString(": ")
-		}
-		if issue.Code != "" {
-			builder.WriteString(issue.Code)
-			builder.WriteString(": ")
-		}
-		builder.WriteString(issue.Message)
-	}
-	return builder.String()
-}
-
 // Compile checks a definition and decodes every node into its kind's
 // arguments. Publishing and runtime loading share it: a definition with
 // errors cannot be published, and one that fails at load is unavailable. The

@@ -1,9 +1,10 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjlit/opencc/internal/cdr"
 	"os"
 	"sync"
 	"testing"
@@ -12,25 +13,25 @@ import (
 
 type fakeQueueAttemptRepo struct {
 	mutex     sync.Mutex
-	records   map[string]QueueAttemptRecord
+	records   map[string]cdr.QueueAttemptRecord
 	batches   int
 	failBatch bool
 }
 
 func newFakeQueueAttemptRepo() *fakeQueueAttemptRepo {
-	return &fakeQueueAttemptRepo{records: make(map[string]QueueAttemptRecord)}
+	return &fakeQueueAttemptRepo{records: make(map[string]cdr.QueueAttemptRecord)}
 }
 
 func (r *fakeQueueAttemptRepo) AppendFinalQueueAttempt(
 	_ context.Context,
-	record QueueAttemptRecord,
+	record cdr.QueueAttemptRecord,
 ) error {
-	return r.AppendFinalQueueAttempts(context.Background(), []QueueAttemptRecord{record})
+	return r.AppendFinalQueueAttempts(context.Background(), []cdr.QueueAttemptRecord{record})
 }
 
 func (r *fakeQueueAttemptRepo) AppendFinalQueueAttempts(
 	_ context.Context,
-	records []QueueAttemptRecord,
+	records []cdr.QueueAttemptRecord,
 ) error {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
@@ -48,7 +49,7 @@ func (r *fakeQueueAttemptRepo) AppendFinalQueueAttempts(
 	return nil
 }
 
-func (r *fakeQueueAttemptRepo) get(id string) (QueueAttemptRecord, bool) {
+func (r *fakeQueueAttemptRepo) get(id string) (cdr.QueueAttemptRecord, bool) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	record, ok := r.records[id]
@@ -74,13 +75,13 @@ func TestQueueAttemptWriterKeepsFinalRecord(t *testing.T) {
 		_ = writer.Close(ctx)
 	})
 
-	writer.Enqueue(QueueAttemptRecord{
+	writer.Enqueue(cdr.QueueAttemptRecord{
 		ID:        "attempt-1",
 		CallID:    "call-1",
 		QueueName: "support",
 		Result:    "in_progress",
 	})
-	writer.Enqueue(QueueAttemptRecord{
+	writer.Enqueue(cdr.QueueAttemptRecord{
 		ID:        "attempt-1",
 		CallID:    "call-1",
 		QueueName: "support",
@@ -119,14 +120,14 @@ func TestQueueAttemptWriterDropsLateProgressAfterFinal(t *testing.T) {
 		_ = writer.Close(ctx)
 	})
 
-	writer.Enqueue(QueueAttemptRecord{
+	writer.Enqueue(cdr.QueueAttemptRecord{
 		ID:        "attempt-1",
 		CallID:    "call-1",
 		QueueName: "support",
 		Result:    "answered",
 		Finished:  true,
 	})
-	writer.Enqueue(QueueAttemptRecord{
+	writer.Enqueue(cdr.QueueAttemptRecord{
 		ID:        "attempt-1",
 		CallID:    "call-1",
 		QueueName: "support",
@@ -160,8 +161,8 @@ func TestQueueAttemptWriterFallsBackToPerRecord(t *testing.T) {
 		_ = writer.Close(ctx)
 	})
 
-	writer.Enqueue(QueueAttemptRecord{ID: "attempt-1", CallID: "call-1", QueueName: "support", Result: "answered", Finished: true})
-	writer.Enqueue(QueueAttemptRecord{ID: "attempt-2", CallID: "call-2", QueueName: "support", Result: "answered", Finished: true})
+	writer.Enqueue(cdr.QueueAttemptRecord{ID: "attempt-1", CallID: "call-1", QueueName: "support", Result: "answered", Finished: true})
+	writer.Enqueue(cdr.QueueAttemptRecord{ID: "attempt-2", CallID: "call-2", QueueName: "support", Result: "answered", Finished: true})
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -179,7 +180,7 @@ func TestQueueAttemptWriterReplaysFinalFromSpool(t *testing.T) {
 	dir := t.TempDir()
 	spoolDir := dir + "/spool"
 	first := NewQueueAttemptWriter(newFakeQueueAttemptRepo(), nil, QueueAttemptWriterOptions{SpoolDir: spoolDir})
-	record := QueueAttemptRecord{
+	record := cdr.QueueAttemptRecord{
 		ID: "attempt-1", CallID: "call-1", QueueName: "support",
 		EnqueuedAt: time.Unix(1700000000, 0), Result: "answered", Finished: true,
 	}
@@ -231,7 +232,7 @@ func TestQueueAttemptWriterCoalescesFinishedRecords(t *testing.T) {
 
 	const count = 50
 	for i := 0; i < count; i++ {
-		writer.Enqueue(QueueAttemptRecord{
+		writer.Enqueue(cdr.QueueAttemptRecord{
 			ID:        fmt.Sprintf("attempt-%02d", i),
 			CallID:    fmt.Sprintf("call-%02d", i),
 			QueueName: "support",

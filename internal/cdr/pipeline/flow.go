@@ -1,14 +1,14 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
+	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/delivery"
@@ -22,48 +22,17 @@ const (
 	shutdownFlowFlushWindow = 10 * time.Second
 )
 
-// FlowRecord is one node execution in the flow engine.
-type FlowRecord struct {
-	Domain        string
-	CallStartedAt time.Time
-	Node          string
-	CallID        string
-	RunID         string
-	ExecID        string
-	Seq           int
-	FlowID        string
-	FlowVersion   int
-	FlowNodeID    string
-	Title         string
-	Runnable      string
-	Arguments     string
-	Result        string
-	Error         string
-	StartedAt     time.Time
-	EndedAt       time.Time
-}
-
-type FlowRepository interface {
-	InsertFlow(ctx context.Context, record FlowRecord) error
-}
-
-// FlowBatchRepository is an optional capability for repositories that can
-// persist several flow steps in one round trip.
-type FlowBatchRepository interface {
-	InsertFlows(ctx context.Context, records []FlowRecord) error
-}
-
 type FlowWriterOptions struct {
 	SpoolDir string
 }
 
 type FlowWriter struct {
-	repo   FlowRepository
+	repo   cdr.FlowRepository
 	logger *slog.Logger
-	spool  *delivery.Spool[FlowRecord]
+	spool  *delivery.Spool[cdr.FlowRecord]
 
 	mu       sync.Mutex
-	inbox    []FlowRecord
+	inbox    []cdr.FlowRecord
 	wake     chan struct{}
 	stop     chan struct{}
 	done     chan struct{}
@@ -74,7 +43,7 @@ type FlowWriter struct {
 	closed   atomic.Bool
 }
 
-func NewFlowWriter(repo FlowRepository, logger *slog.Logger, options ...FlowWriterOptions) *FlowWriter {
+func NewFlowWriter(repo cdr.FlowRepository, logger *slog.Logger, options ...FlowWriterOptions) *FlowWriter {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -87,12 +56,12 @@ func NewFlowWriter(repo FlowRepository, logger *slog.Logger, options ...FlowWrit
 		attempts: make(map[string]int),
 	}
 	if len(options) > 0 {
-		w.spool = delivery.OpenSpool[FlowRecord](options[0].SpoolDir, "flow_steps", logger)
+		w.spool = delivery.OpenSpool[cdr.FlowRecord](options[0].SpoolDir, "flow_steps", logger)
 	}
 	return w
 }
 
-func (w *FlowWriter) Enqueue(record FlowRecord) {
+func (w *FlowWriter) Enqueue(record cdr.FlowRecord) {
 	if w == nil || w.closed.Load() {
 		return
 	}
@@ -122,8 +91,8 @@ func (w *FlowWriter) Start() {
 
 func (w *FlowWriter) run() {
 	defer close(w.done)
-	pending := make([]FlowRecord, 0, 64)
-	w.spool.Replay(func(record FlowRecord) error {
+	pending := make([]cdr.FlowRecord, 0, 64)
+	w.spool.Replay(func(record cdr.FlowRecord) error {
 		pending = append(pending, record)
 		return nil
 	})
@@ -172,7 +141,7 @@ func (w *FlowWriter) run() {
 // flush writes records from the front of pending until the queue is empty or
 // one write fails. A failed record is rotated to the back so one poison row
 // cannot block every later flow CDR write; it is retried on the next tick.
-func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
+func (w *FlowWriter) flush(pending []cdr.FlowRecord) ([]cdr.FlowRecord, bool) {
 	if len(pending) == 0 {
 		return pending, true
 	}
@@ -181,7 +150,7 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 		metrics.ObserveDuration("cdr_flush_duration_seconds", map[string]string{"kind": "flow_steps"}, time.Since(started))
 	}()
 	total := len(pending)
-	if batch, ok := w.repo.(FlowBatchRepository); ok && len(pending) > 1 {
+	if batch, ok := w.repo.(cdr.FlowBatchRepository); ok && len(pending) > 1 {
 		ctx, cancel := context.WithTimeout(context.Background(), flowWriteTimeout)
 		err := batch.InsertFlows(ctx, pending)
 		cancel()
@@ -241,19 +210,10 @@ func (w *FlowWriter) flush(pending []FlowRecord) ([]FlowRecord, bool) {
 }
 
 func isPermanentFlowError(err error) bool {
-	var mysqlErr *mysql.MySQLError
-	if !errors.As(err, &mysqlErr) {
-		return false
-	}
-	switch mysqlErr.Number {
-	case 1048, 1264, 1292, 1366, 1406:
-		return true
-	default:
-		return false
-	}
+	return errors.Is(err, cdr.ErrPermanent)
 }
 
-func flowRecordKey(record FlowRecord) string {
+func flowRecordKey(record cdr.FlowRecord) string {
 	if record.ExecID != "" {
 		return record.ExecID
 	}

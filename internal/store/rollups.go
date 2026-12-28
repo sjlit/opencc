@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/sjlit/opencc/internal/reports"
+	"github.com/sjlit/opencc/internal/reports/facts"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -36,13 +36,13 @@ const (
 
 func reportKindFromStore(kind string) string {
 	switch strings.TrimSpace(kind) {
-	case reports.RollupKindCalls:
+	case facts.RollupKindCalls:
 		return model.ReportKindCalls
-	case reports.RollupKindQueues:
+	case facts.RollupKindQueues:
 		return model.ReportKindQueues
-	case reports.RollupKindAgentState:
+	case facts.RollupKindAgentState:
 		return model.ReportKindAgentState
-	case reports.RollupKindAgentActivity:
+	case facts.RollupKindAgentActivity:
 		return model.ReportKindAgentActivity
 	default:
 		return strings.TrimSpace(kind)
@@ -142,7 +142,7 @@ func (r *ReportRepository) EnsureReportBuckets(ctx context.Context, domains []st
 		}
 		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			for _, kind := range reportKinds {
-				if err := ensureReportWatermarkTx(tx, r.backend, kind, domain, now, closed); err != nil {
+				if err := ensureReportWatermarkTx(tx, r.querySource, kind, domain, now, closed); err != nil {
 					return err
 				}
 			}
@@ -154,7 +154,7 @@ func (r *ReportRepository) EnsureReportBuckets(ctx context.Context, domains []st
 	return nil
 }
 
-func ensureReportWatermarkTx(tx *gorm.DB, backend CDRBackend, kind, domain string, now, closed time.Time) error {
+func ensureReportWatermarkTx(tx *gorm.DB, backend CDRReportSource, kind, domain string, now, closed time.Time) error {
 	var wm model.ReportWatermark
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("kind = ? AND domain = ?", kind, domain).
@@ -209,7 +209,7 @@ func ensureReportWatermarkTx(tx *gorm.DB, backend CDRBackend, kind, domain strin
 	return nil
 }
 
-func reportBootstrapStart(tx *gorm.DB, backend CDRBackend, kind, domain string, now time.Time) (time.Time, error) {
+func reportBootstrapStart(tx *gorm.DB, backend CDRReportSource, kind, domain string, now time.Time) (time.Time, error) {
 	now = timebase.In(now)
 	earliestAt := timebase.StartOfHour(now)
 	if kind == model.ReportKindAgentState {
@@ -288,7 +288,7 @@ func (r *ReportRepository) ClaimRollupBuckets(
 	workerID string,
 	now time.Time,
 	limit int,
-) ([]reports.BucketTask, error) {
+) ([]facts.BucketTask, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("store database is not configured")
 	}
@@ -310,7 +310,7 @@ func (r *ReportRepository) ClaimRollupBuckets(
 		Find(&candidates).Error; err != nil {
 		return nil, fmt.Errorf("list report bucket candidates: %w", err)
 	}
-	tasks := make([]reports.BucketTask, 0, len(candidates))
+	tasks := make([]facts.BucketTask, 0, len(candidates))
 	for _, row := range candidates {
 		res := r.db.WithContext(ctx).Model(&model.ReportBucket{}).
 			Where("kind = ? AND domain = ? AND bucket_start = ?", row.Kind, row.Domain, row.BucketStart).
@@ -327,7 +327,7 @@ func (r *ReportRepository) ClaimRollupBuckets(
 		if res.RowsAffected == 0 {
 			continue
 		}
-		tasks = append(tasks, reports.BucketTask{
+		tasks = append(tasks, facts.BucketTask{
 			Kind:        reportKindFromStore(row.Kind),
 			Domain:      row.Domain,
 			BucketStart: timebase.In(row.BucketStart),
@@ -340,7 +340,7 @@ func (r *ReportRepository) ClaimRollupBuckets(
 
 func (r *ReportRepository) RebuildRollupBucket(
 	ctx context.Context,
-	task reports.BucketTask,
+	task facts.BucketTask,
 	closedBoundary time.Time,
 ) error {
 	kind := reportKindFromStore(task.Kind)
@@ -364,7 +364,7 @@ func (r *ReportRepository) RebuildRollupBucket(
 		if task.ClaimedBy != "" && row.ClaimedBy != task.ClaimedBy {
 			return fmt.Errorf("report bucket claim lost: owner %q", row.ClaimedBy)
 		}
-		if err := rebuildReportBucketTx(tx, r.backend, kind, domain, bucketStart, now, row.Revision); err != nil {
+		if err := rebuildReportBucketTx(tx, r.querySource, kind, domain, bucketStart, now, row.Revision); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.ReportBucket{}).
@@ -388,7 +388,7 @@ func (r *ReportRepository) RebuildRollupBucket(
 
 func (r *ReportRepository) FailRollupBucket(
 	ctx context.Context,
-	task reports.BucketTask,
+	task facts.BucketTask,
 	failure string,
 	now time.Time,
 ) error {
@@ -501,7 +501,7 @@ func advanceReportWatermarkTx(
 
 // --- rollup rebuild / aggregation ---
 
-func rebuildReportBucketTx(tx *gorm.DB, backend CDRBackend, kind, domain string, bucketStart, now time.Time, version uint64) error {
+func rebuildReportBucketTx(tx *gorm.DB, backend CDRReportSource, kind, domain string, bucketStart, now time.Time, version uint64) error {
 	switch kind {
 	case model.ReportKindCalls:
 		return rebuildCallRollupTx(tx, backend, domain, bucketStart, now, version)
@@ -516,7 +516,7 @@ func rebuildReportBucketTx(tx *gorm.DB, backend CDRBackend, kind, domain string,
 	}
 }
 
-func rebuildCallRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucketStart, now time.Time, version uint64) error {
+func rebuildCallRollupTx(tx *gorm.DB, backend CDRReportSource, domain string, bucketStart, now time.Time, version uint64) error {
 	if backend == nil {
 		return errors.New("cdr backend is not configured")
 	}
@@ -525,10 +525,10 @@ func rebuildCallRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucketS
 	if err != nil {
 		return err
 	}
-	if ch, ok := backend.(*clickhouseCDRBackend); ok {
-		payload := make([]reports.CallRollupRow, 0, len(rows))
+	if rollup, ok := backend.(rollupBucketStore); ok {
+		payload := make([]facts.CallRollupRow, 0, len(rows))
 		for _, row := range rows {
-			payload = append(payload, reports.CallRollupRow{
+			payload = append(payload, facts.CallRollupRow{
 				BucketStart: bucketStart, Direction: row.Direction,
 				Total: row.Total, SystemAnswered: row.SystemAnswered,
 				Answered:    row.Answered,
@@ -537,7 +537,7 @@ func rebuildCallRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucketS
 				AnsweredAgentTalkSeconds: row.AnsweredAgentTalkSeconds,
 			})
 		}
-		return ch.upsertReportRollupBucket(gormContext(tx), model.ReportKindCalls, domain, bucketStart, version, payload)
+		return rollup.upsertReportRollupBucket(gormContext(tx), model.ReportKindCalls, domain, bucketStart, version, payload)
 	}
 	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
 		Delete(&model.ReportCallRollup{}).Error; err != nil {
@@ -558,7 +558,7 @@ func rebuildCallRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucketS
 	return nil
 }
 
-func rebuildQueueRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucketStart, now time.Time, version uint64) error {
+func rebuildQueueRollupTx(tx *gorm.DB, backend CDRReportSource, domain string, bucketStart, now time.Time, version uint64) error {
 	if backend == nil {
 		return errors.New("cdr backend is not configured")
 	}
@@ -567,10 +567,10 @@ func rebuildQueueRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucket
 	if err != nil {
 		return err
 	}
-	if ch, ok := backend.(*clickhouseCDRBackend); ok {
-		payload := make([]reports.QueueRollupRow, 0, len(rows))
+	if rollup, ok := backend.(rollupBucketStore); ok {
+		payload := make([]facts.QueueRollupRow, 0, len(rows))
 		for _, row := range rows {
-			payload = append(payload, reports.QueueRollupRow{
+			payload = append(payload, facts.QueueRollupRow{
 				BucketStart: bucketStart, QueueName: row.QueueName, Result: row.Result,
 				Count: row.Count, Finished: row.Finished, WaitSumSeconds: row.WaitSumSeconds,
 				WaitCount: row.WaitCount, AnsweredWaitSumSeconds: row.AnsweredWaitSumSeconds,
@@ -578,7 +578,7 @@ func rebuildQueueRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucket
 				MaxWaitSeconds: row.MaxWaitSeconds,
 			})
 		}
-		return ch.upsertReportRollupBucket(gormContext(tx), model.ReportKindQueues, domain, bucketStart, version, payload)
+		return rollup.upsertReportRollupBucket(gormContext(tx), model.ReportKindQueues, domain, bucketStart, version, payload)
 	}
 	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
 		Delete(&model.ReportQueueRollup{}).Error; err != nil {
@@ -654,7 +654,7 @@ func rebuildAgentStateRollupTx(tx *gorm.DB, domain string, bucketStart, now time
 	return nil
 }
 
-func rebuildAgentActivityRollupTx(tx *gorm.DB, backend CDRBackend, domain string, bucketStart, now time.Time, version uint64) error {
+func rebuildAgentActivityRollupTx(tx *gorm.DB, backend CDRReportSource, domain string, bucketStart, now time.Time, version uint64) error {
 	if backend == nil {
 		return errors.New("cdr backend is not configured")
 	}
@@ -663,10 +663,10 @@ func rebuildAgentActivityRollupTx(tx *gorm.DB, backend CDRBackend, domain string
 	if err != nil {
 		return err
 	}
-	if ch, ok := backend.(*clickhouseCDRBackend); ok {
-		byUser := make(map[uint64]reports.AgentActivityRollupRow)
+	if rollup, ok := backend.(rollupBucketStore); ok {
+		byUser := make(map[uint64]facts.AgentActivityRollupRow)
 		for _, row := range activityRows {
-			byUser[row.UserID] = reports.AgentActivityRollupRow{
+			byUser[row.UserID] = facts.AgentActivityRollupRow{
 				BucketStart: bucketStart, UserID: row.UserID,
 				Offered: row.Offered, Answered: row.Answered,
 				AnsweredCalls: answeredCalls[row.UserID], TalkSeconds: row.TalkSeconds,
@@ -677,7 +677,7 @@ func rebuildAgentActivityRollupTx(tx *gorm.DB, backend CDRBackend, domain string
 			if count <= 0 {
 				continue
 			}
-			byUser[userID] = reports.AgentActivityRollupRow{
+			byUser[userID] = facts.AgentActivityRollupRow{
 				BucketStart: bucketStart, UserID: userID, AnsweredCalls: count,
 			}
 		}
@@ -686,11 +686,11 @@ func rebuildAgentActivityRollupTx(tx *gorm.DB, backend CDRBackend, domain string
 			users = append(users, userID)
 		}
 		sort.Slice(users, func(i, j int) bool { return users[i] < users[j] })
-		payload := make([]reports.AgentActivityRollupRow, 0, len(users))
+		payload := make([]facts.AgentActivityRollupRow, 0, len(users))
 		for _, userID := range users {
 			payload = append(payload, byUser[userID])
 		}
-		return ch.upsertReportRollupBucket(gormContext(tx), model.ReportKindAgentActivity, domain, bucketStart, version, payload)
+		return rollup.upsertReportRollupBucket(gormContext(tx), model.ReportKindAgentActivity, domain, bucketStart, version, payload)
 	}
 	if err := tx.Where("domain = ? AND bucket_start = ?", domain, bucketStart).
 		Delete(&model.ReportAgentActivityRollup{}).Error; err != nil {
@@ -735,16 +735,16 @@ func (r *ReportRepository) ForEachCallRollup(
 	domain string,
 	from, to time.Time,
 	direction string,
-	fn func(reports.CallRollupRow) error,
+	fn func(facts.CallRollupRow) error,
 ) error {
 	if !from.Before(to) {
 		return nil
 	}
-	if r.ch != nil {
+	if r.rollups != nil {
 		from, to = timebase.In(from), timebase.In(to)
-		return r.ch.forEachReportRollupBucket(ctx, model.ReportKindCalls, domain, from, to,
+		return r.rollups.forEachReportRollupBucket(ctx, model.ReportKindCalls, domain, from, to,
 			func(bucketStart time.Time, payload string) error {
-				var rows []reports.CallRollupRow
+				var rows []facts.CallRollupRow
 				if err := json.Unmarshal([]byte(payload), &rows); err != nil {
 					return fmt.Errorf("decode call rollup bucket: %w", err)
 				}
@@ -771,7 +771,7 @@ func (r *ReportRepository) ForEachCallRollup(
 		return fmt.Errorf("query call rollups: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.CallRollupRow{
+		if err := fn(facts.CallRollupRow{
 			BucketStart:              timebase.In(row.BucketStart),
 			Direction:                row.Direction,
 			Total:                    row.Total,
@@ -793,16 +793,16 @@ func (r *ReportRepository) ForEachQueueRollup(
 	domain string,
 	from, to time.Time,
 	queueName string,
-	fn func(reports.QueueRollupRow) error,
+	fn func(facts.QueueRollupRow) error,
 ) error {
 	if !from.Before(to) {
 		return nil
 	}
-	if r.ch != nil {
+	if r.rollups != nil {
 		from, to = timebase.In(from), timebase.In(to)
-		return r.ch.forEachReportRollupBucket(ctx, model.ReportKindQueues, domain, from, to,
+		return r.rollups.forEachReportRollupBucket(ctx, model.ReportKindQueues, domain, from, to,
 			func(bucketStart time.Time, payload string) error {
-				var rows []reports.QueueRollupRow
+				var rows []facts.QueueRollupRow
 				if err := json.Unmarshal([]byte(payload), &rows); err != nil {
 					return fmt.Errorf("decode queue rollup bucket: %w", err)
 				}
@@ -829,7 +829,7 @@ func (r *ReportRepository) ForEachQueueRollup(
 		return fmt.Errorf("query queue rollups: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.QueueRollupRow{
+		if err := fn(facts.QueueRollupRow{
 			BucketStart:            timebase.In(row.BucketStart),
 			QueueName:              row.QueueName,
 			Result:                 row.Result,
@@ -853,7 +853,7 @@ func (r *ReportRepository) ForEachAgentStateRollup(
 	domain string,
 	userID uint64,
 	from, to time.Time,
-	fn func(reports.AgentStateRollupRow) error,
+	fn func(facts.AgentStateRollupRow) error,
 ) error {
 	if !from.Before(to) {
 		return nil
@@ -869,7 +869,7 @@ func (r *ReportRepository) ForEachAgentStateRollup(
 		return fmt.Errorf("query agent state rollups: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.AgentStateRollupRow{
+		if err := fn(facts.AgentStateRollupRow{
 			BucketStart:    timebase.In(row.BucketStart),
 			UserID:         row.UserID,
 			State:          row.State,
@@ -887,16 +887,16 @@ func (r *ReportRepository) ForEachAgentActivityRollup(
 	domain string,
 	userID uint64,
 	from, to time.Time,
-	fn func(reports.AgentActivityRollupRow) error,
+	fn func(facts.AgentActivityRollupRow) error,
 ) error {
 	if !from.Before(to) {
 		return nil
 	}
-	if r.ch != nil {
+	if r.rollups != nil {
 		from, to = timebase.In(from), timebase.In(to)
-		return r.ch.forEachReportRollupBucket(ctx, model.ReportKindAgentActivity, domain, from, to,
+		return r.rollups.forEachReportRollupBucket(ctx, model.ReportKindAgentActivity, domain, from, to,
 			func(bucketStart time.Time, payload string) error {
-				var rows []reports.AgentActivityRollupRow
+				var rows []facts.AgentActivityRollupRow
 				if err := json.Unmarshal([]byte(payload), &rows); err != nil {
 					return fmt.Errorf("decode agent activity rollup bucket: %w", err)
 				}
@@ -923,7 +923,7 @@ func (r *ReportRepository) ForEachAgentActivityRollup(
 		return fmt.Errorf("query agent activity rollups: %w", err)
 	}
 	for _, row := range rows {
-		if err := fn(reports.AgentActivityRollupRow{
+		if err := fn(facts.AgentActivityRollupRow{
 			BucketStart:   timebase.In(row.BucketStart),
 			UserID:        row.UserID,
 			Offered:       row.Offered,
@@ -941,7 +941,7 @@ func (r *ReportRepository) ReportWindow(
 	ctx context.Context,
 	kind, domain string,
 	now time.Time,
-) (reports.ReportWindow, error) {
+) (facts.ReportWindow, error) {
 	kind = reportKindFromStore(kind)
 	domain = normalizeFlowDomain(domain)
 	closed := timebase.StartOfHour(now)
@@ -950,10 +950,10 @@ func (r *ReportRepository) ReportWindow(
 		Where("kind = ? AND domain = ?", kind, domain).
 		First(&wm).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return reports.ReportWindow{StartAt: closed, DataUntil: closed, Initialized: false}, nil
+		return facts.ReportWindow{StartAt: closed, DataUntil: closed, Initialized: false}, nil
 	}
 	if err != nil {
-		return reports.ReportWindow{}, fmt.Errorf("load report watermark: %w", err)
+		return facts.ReportWindow{}, fmt.Errorf("load report watermark: %w", err)
 	}
 	start := timebase.In(wm.StartAt)
 	until := timebase.In(wm.DataUntil)
@@ -969,9 +969,9 @@ func (r *ReportRepository) ReportWindow(
 		Where("status <> ? OR built_revision <> revision", reportBucketReady).
 		Limit(1).
 		Count(&backlog).Error; err != nil {
-		return reports.ReportWindow{}, fmt.Errorf("check report backfill backlog: %w", err)
+		return facts.ReportWindow{}, fmt.Errorf("check report backfill backlog: %w", err)
 	}
-	return reports.ReportWindow{
+	return facts.ReportWindow{
 		StartAt:     start,
 		DataUntil:   until,
 		Initialized: true,
@@ -986,7 +986,7 @@ func (r *ReportRepository) RollupBucketStates(
 	ctx context.Context,
 	kind, domain string,
 	from, to time.Time,
-) ([]reports.RollupBucketState, error) {
+) ([]facts.RollupBucketState, error) {
 	kind = reportKindFromStore(kind)
 	domain = normalizeFlowDomain(domain)
 	from = timebase.StartOfHour(from)
@@ -1002,9 +1002,9 @@ func (r *ReportRepository) RollupBucketStates(
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("load report bucket states: %w", err)
 	}
-	result := make([]reports.RollupBucketState, 0, len(rows))
+	result := make([]facts.RollupBucketState, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, reports.RollupBucketState{
+		result = append(result, facts.RollupBucketState{
 			BucketStart:   timebase.In(row.BucketStart),
 			Status:        row.Status,
 			Revision:      row.Revision,

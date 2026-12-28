@@ -11,6 +11,12 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
+// reportDirtyReconciler is an optional capability implemented by backends
+// whose fact store can lag the primary report dirty markers (ClickHouse).
+type reportDirtyReconciler interface {
+	reconcileReportDirty(ctx context.Context, since, until time.Time) (int, error)
+}
+
 // ReconcileClickHouseReportDirty repairs report dirty markers for final facts
 // archived during [since, until). It is a safety net for the small window
 // between a ClickHouse insert and the MySQL report dirty transaction when the
@@ -19,8 +25,15 @@ func (s *Store) ReconcileClickHouseReportDirty(ctx context.Context, since, until
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	ch, ok := s.CDR().(*clickhouseCDRBackend)
-	if !ok || ch == nil || ch.ch == nil {
+	reconciler, ok := s.CDR().(reportDirtyReconciler)
+	if !ok || reconciler == nil {
+		return 0, nil
+	}
+	return reconciler.reconcileReportDirty(ctx, since, until)
+}
+
+func (r *clickhouseCDRBackend) reconcileReportDirty(ctx context.Context, since, until time.Time) (int, error) {
+	if r == nil || r.db == nil || r.ch == nil {
 		return 0, nil
 	}
 	if since.IsZero() || until.IsZero() || !since.Before(until) {
@@ -28,7 +41,7 @@ func (s *Store) ReconcileClickHouseReportDirty(ctx context.Context, since, until
 	}
 	since = timebase.In(since)
 	until = timebase.In(until)
-	lookback := s.reportLookback()
+	lookback := r.reportLookback()
 	startedFrom := since.Add(-lookback)
 	monthFrom := uint32(timebase.MonthKey(startedFrom))
 	monthTo := uint32(timebase.MonthKey(until))
@@ -38,7 +51,7 @@ func (s *Store) ReconcileClickHouseReportDirty(ctx context.Context, since, until
 		Domain    string    `gorm:"column:domain"`
 		StartedAt time.Time `gorm:"column:started_at"`
 	}
-	if err := ch.ch.WithContext(ctx).Raw(
+	if err := r.ch.WithContext(ctx).Raw(
 		"SELECT domain, started_at FROM cdr_calls FINAL "+
 			"WHERE call_month >= ? AND call_month <= ? AND started_at >= ? AND started_at < ? "+
 			"AND finalized_at >= ? AND finalized_at < ?",
@@ -47,14 +60,14 @@ func (s *Store) ReconcileClickHouseReportDirty(ctx context.Context, since, until
 		return 0, fmt.Errorf("reconcile clickhouse call dirty buckets: %w", err)
 	}
 	for _, row := range callRows {
-		addReportMark(marks, model.ReportKindCalls, row.Domain, chParseTime(row.StartedAt, ch.loc))
+		addReportMark(marks, model.ReportKindCalls, row.Domain, chParseTime(row.StartedAt, r.loc))
 	}
 
 	var queueRows []struct {
 		Domain     string    `gorm:"column:domain"`
 		EnqueuedAt time.Time `gorm:"column:enqueued_at"`
 	}
-	if err := ch.ch.WithContext(ctx).Raw(
+	if err := r.ch.WithContext(ctx).Raw(
 		"SELECT domain, enqueued_at FROM cdr_queue_attempts FINAL "+
 			"WHERE call_month >= ? AND call_month <= ? AND enqueued_at >= ? AND enqueued_at < ? "+
 			"AND finalized_at >= ? AND finalized_at < ?",
@@ -63,14 +76,14 @@ func (s *Store) ReconcileClickHouseReportDirty(ctx context.Context, since, until
 		return 0, fmt.Errorf("reconcile clickhouse queue dirty buckets: %w", err)
 	}
 	for _, row := range queueRows {
-		addReportMark(marks, model.ReportKindQueues, row.Domain, chParseTime(row.EnqueuedAt, ch.loc))
+		addReportMark(marks, model.ReportKindQueues, row.Domain, chParseTime(row.EnqueuedAt, r.loc))
 	}
 
 	var legRows []struct {
 		Domain    string    `gorm:"column:domain"`
 		StartedAt time.Time `gorm:"column:started_at"`
 	}
-	if err := ch.ch.WithContext(ctx).Raw(
+	if err := r.ch.WithContext(ctx).Raw(
 		"SELECT l.domain AS domain, l.started_at AS started_at "+
 			"FROM cdr_legs AS l FINAL "+
 			"INNER JOIN ("+
@@ -87,13 +100,13 @@ func (s *Store) ReconcileClickHouseReportDirty(ctx context.Context, since, until
 		return 0, fmt.Errorf("reconcile clickhouse agent activity dirty buckets: %w", err)
 	}
 	for _, row := range legRows {
-		addReportMark(marks, model.ReportKindAgentActivity, row.Domain, chParseTime(row.StartedAt, ch.loc))
+		addReportMark(marks, model.ReportKindAgentActivity, row.Domain, chParseTime(row.StartedAt, r.loc))
 	}
 
 	if len(marks) == 0 {
 		return 0, nil
 	}
-	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return markReportBucketsDirty(tx, marks)
 	}); err != nil {
 		return 0, fmt.Errorf("mark reconciled report dirty buckets: %w", err)

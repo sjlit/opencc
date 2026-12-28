@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"slices"
 	"strings"
 	"sync"
@@ -121,8 +122,8 @@ func TestManagerServesTheBuiltInFlowWhenTheDefaultCannotBeLoaded(t *testing.T) {
 	if err != nil || flow == nil {
 		t.Fatalf("no built-in flow for the default: %v, %v", flow, err)
 	}
-	if flow.Start().ID != DefaultFlow().Start {
-		t.Fatalf("built-in flow starts at %q, want %q", flow.Start().ID, DefaultFlow().Start)
+	if flow.Start().ID != flowmodel.DefaultFlow().Start {
+		t.Fatalf("built-in flow starts at %q, want %q", flow.Start().ID, flowmodel.DefaultFlow().Start)
 	}
 	// It is not cached: the provider is asked again, so the stored flow
 	// takes over as soon as the database is back.
@@ -166,7 +167,7 @@ func TestCachedVersionsAreIndependent(t *testing.T) {
 }
 
 func TestDefaultFlowCompilesCleanly(t *testing.T) {
-	flow, lint := Compile(DefaultFlow())
+	flow, lint := Compile(flowmodel.DefaultFlow())
 	if flow == nil {
 		t.Fatalf("built-in flow does not compile: %v", lint.Errors)
 	}

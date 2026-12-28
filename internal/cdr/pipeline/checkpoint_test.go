@@ -1,8 +1,9 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
+	"github.com/sjlit/opencc/internal/cdr"
 	"io"
 	"log/slog"
 	"sync"
@@ -12,8 +13,8 @@ import (
 
 type fakeCheckpointStore struct {
 	mu            sync.Mutex
-	calls         map[string]Record
-	attempts      map[string]QueueAttemptRecord
+	calls         map[string]cdr.Record
+	attempts      map[string]cdr.QueueAttemptRecord
 	callSaves     int
 	callDeletes   int
 	attemptSaves  int
@@ -23,12 +24,12 @@ type fakeCheckpointStore struct {
 
 func newFakeCheckpointStore() *fakeCheckpointStore {
 	return &fakeCheckpointStore{
-		calls:    make(map[string]Record),
-		attempts: make(map[string]QueueAttemptRecord),
+		calls:    make(map[string]cdr.Record),
+		attempts: make(map[string]cdr.QueueAttemptRecord),
 	}
 }
 
-func (f *fakeCheckpointStore) SaveCallCheckpoint(_ context.Context, record Record) error {
+func (f *fakeCheckpointStore) SaveCallCheckpoint(_ context.Context, record cdr.Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.callSaves++
@@ -48,7 +49,7 @@ func (f *fakeCheckpointStore) DeleteCallCheckpoint(_ context.Context, node, call
 	return nil
 }
 
-func (f *fakeCheckpointStore) SaveQueueAttemptCheckpoint(_ context.Context, record QueueAttemptRecord) error {
+func (f *fakeCheckpointStore) SaveQueueAttemptCheckpoint(_ context.Context, record cdr.QueueAttemptRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.attemptSaves++
@@ -64,14 +65,14 @@ func (f *fakeCheckpointStore) DeleteQueueAttemptCheckpoint(_ context.Context, id
 	return nil
 }
 
-func (f *fakeCheckpointStore) call(key string) (Record, bool) {
+func (f *fakeCheckpointStore) call(key string) (cdr.Record, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	record, ok := f.calls[key]
 	return record, ok
 }
 
-func startCheckpointWriter(t *testing.T, store CheckpointStore) *CheckpointWriter {
+func startCheckpointWriter(t *testing.T, store cdr.CheckpointStore) *CheckpointWriter {
 	t.Helper()
 	w := NewCheckpointWriter(store, slog.New(slog.NewTextHandler(io.Discard, nil)), CheckpointWriterOptions{
 		FlushInterval: 5 * time.Millisecond,
@@ -89,7 +90,7 @@ func startCheckpointWriter(t *testing.T, store CheckpointStore) *CheckpointWrite
 func TestCheckpointWriterCoalescesAndClearsCall(t *testing.T) {
 	store := newFakeCheckpointStore()
 	w := startCheckpointWriter(t, store)
-	record := Record{Call: CallRecord{Node: "fs1", CallID: "call-1", State: "ringing"}}
+	record := cdr.Record{Call: cdr.CallRecord{Node: "fs1", CallID: "call-1", State: "ringing"}}
 	w.EnqueueCall(record)
 	record.Call.State = "bridged"
 	w.EnqueueCall(record)
@@ -115,7 +116,7 @@ func TestCheckpointWriterCoalescesAndClearsCall(t *testing.T) {
 func TestCheckpointWriterClearWinsOverQueuedSave(t *testing.T) {
 	store := newFakeCheckpointStore()
 	w := startCheckpointWriter(t, store)
-	record := Record{Call: CallRecord{Node: "fs1", CallID: "call-2", State: "answered"}}
+	record := cdr.Record{Call: cdr.CallRecord{Node: "fs1", CallID: "call-2", State: "answered"}}
 	w.EnqueueCall(record)
 	w.ClearCall("fs1", "call-2")
 	time.Sleep(50 * time.Millisecond)
@@ -129,7 +130,7 @@ func TestCheckpointWriterRetriesFailedSave(t *testing.T) {
 	store := newFakeCheckpointStore()
 	store.failSavesLeft = 1
 	w := startCheckpointWriter(t, store)
-	record := Record{Call: CallRecord{Node: "fs1", CallID: "retry", State: "answered"}}
+	record := cdr.Record{Call: cdr.CallRecord{Node: "fs1", CallID: "retry", State: "answered"}}
 	w.EnqueueCall(record)
 	key := recordKey(record)
 	waitFor(t, 2*time.Second, func() bool {
@@ -147,7 +148,7 @@ func TestCheckpointWriterRetriesFailedSave(t *testing.T) {
 func TestCheckpointWriterQueueAttemptLifecycle(t *testing.T) {
 	store := newFakeCheckpointStore()
 	w := startCheckpointWriter(t, store)
-	attempt := QueueAttemptRecord{
+	attempt := cdr.QueueAttemptRecord{
 		ID: "attempt-1", Node: "fs1", CallID: "call-1", QueueName: "support", Result: "in_progress",
 	}
 	w.EnqueueQueueAttempt(attempt)

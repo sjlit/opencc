@@ -1,9 +1,10 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -27,11 +28,11 @@ const (
 // QueueAttemptWriter appends terminal queue-attempt facts. In-progress
 // attempts are coalesced by CheckpointWriter and never enter the archive.
 type QueueAttemptWriter struct {
-	repo   QueueAttemptRepository
+	repo   cdr.QueueAttemptRepository
 	logger *slog.Logger
-	spool  *delivery.Spool[QueueAttemptRecord]
+	spool  *delivery.Spool[cdr.QueueAttemptRecord]
 
-	finalQueue chan QueueAttemptRecord
+	finalQueue chan cdr.QueueAttemptRecord
 	stop       chan struct{}
 	done       chan struct{}
 
@@ -61,7 +62,7 @@ type QueueAttemptWriterOptions struct {
 }
 
 func NewQueueAttemptWriter(
-	repo QueueAttemptRepository,
+	repo cdr.QueueAttemptRepository,
 	logger *slog.Logger,
 	options ...QueueAttemptWriterOptions,
 ) *QueueAttemptWriter {
@@ -96,7 +97,7 @@ func NewQueueAttemptWriter(
 	w := &QueueAttemptWriter{
 		repo:            repo,
 		logger:          logger,
-		finalQueue:      make(chan QueueAttemptRecord, defaultQueueAttemptFinalSize),
+		finalQueue:      make(chan cdr.QueueAttemptRecord, defaultQueueAttemptFinalSize),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 		batchSize:       opts.BatchSize,
@@ -106,7 +107,7 @@ func NewQueueAttemptWriter(
 		maxPending:      opts.MaxPendingRecords,
 		maxFlushRecords: opts.MaxFlushRecords,
 	}
-	w.spool = delivery.OpenSpool[QueueAttemptRecord](opts.SpoolDir, "queue_attempts", logger)
+	w.spool = delivery.OpenSpool[cdr.QueueAttemptRecord](opts.SpoolDir, "queue_attempts", logger)
 	w.stats = delivery.NewStats(delivery.MetricNames{
 		Enqueued: "cdr_queue_attempt_enqueued_total",
 		Written:  "cdr_queue_attempt_written_total",
@@ -119,7 +120,7 @@ func NewQueueAttemptWriter(
 
 // Enqueue accepts only terminal queue attempts. Progress snapshots are routed
 // to CheckpointWriter by the caller.
-func (w *QueueAttemptWriter) Enqueue(record QueueAttemptRecord) error {
+func (w *QueueAttemptWriter) Enqueue(record cdr.QueueAttemptRecord) error {
 	if w == nil || w.repo == nil || w.closed.Load() {
 		return errors.New("cdr queue attempt writer is closed")
 	}
@@ -171,8 +172,8 @@ func (w *QueueAttemptWriter) Start() {
 
 func (w *QueueAttemptWriter) run() {
 	defer close(w.done)
-	pending := make(map[string]QueueAttemptRecord)
-	w.spool.Replay(func(record QueueAttemptRecord) error {
+	pending := make(map[string]cdr.QueueAttemptRecord)
+	w.spool.Replay(func(record cdr.QueueAttemptRecord) error {
 		record.Finished = true
 		w.storePending(pending, record)
 		return nil
@@ -251,7 +252,7 @@ func (w *QueueAttemptWriter) run() {
 	}
 }
 
-func (w *QueueAttemptWriter) storePending(pending map[string]QueueAttemptRecord, record QueueAttemptRecord) {
+func (w *QueueAttemptWriter) storePending(pending map[string]cdr.QueueAttemptRecord, record cdr.QueueAttemptRecord) {
 	if _, exists := pending[record.ID]; !exists && len(pending) >= w.maxPending {
 		w.logger.Warn("cdr queue attempt pending exceeds limit with final records",
 			"attempt_id", record.ID, "call_id", record.CallID, "pending", len(pending))
@@ -260,7 +261,7 @@ func (w *QueueAttemptWriter) storePending(pending map[string]QueueAttemptRecord,
 	w.stats.SetPending(int64(len(pending)))
 }
 
-func (w *QueueAttemptWriter) drain(pending map[string]QueueAttemptRecord) {
+func (w *QueueAttemptWriter) drain(pending map[string]cdr.QueueAttemptRecord) {
 	for {
 		select {
 		case record := <-w.finalQueue:
@@ -271,7 +272,7 @@ func (w *QueueAttemptWriter) drain(pending map[string]QueueAttemptRecord) {
 	}
 }
 
-func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error {
+func (w *QueueAttemptWriter) flush(pending map[string]cdr.QueueAttemptRecord) error {
 	if len(pending) == 0 {
 		return nil
 	}
@@ -284,7 +285,7 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 	defer cancel()
 
 	ids := make([]string, 0, len(pending))
-	records := make([]QueueAttemptRecord, 0, len(pending))
+	records := make([]cdr.QueueAttemptRecord, 0, len(pending))
 	maxFlush := w.maxFlushRecords
 	if maxFlush <= 0 {
 		maxFlush = maxQueueAttemptFlushRecords
@@ -320,7 +321,7 @@ func (w *QueueAttemptWriter) flush(pending map[string]QueueAttemptRecord) error 
 	return nil
 }
 
-func (w *QueueAttemptWriter) flushOnStop(pending map[string]QueueAttemptRecord) {
+func (w *QueueAttemptWriter) flushOnStop(pending map[string]cdr.QueueAttemptRecord) {
 	deadline := time.Now().Add(shutdownFlushTimeout)
 	for len(pending) > 0 {
 		if time.Now().After(deadline) {

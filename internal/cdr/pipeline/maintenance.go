@@ -1,32 +1,17 @@
-package cdr
+package pipeline
 
 import (
 	"context"
+	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"time"
 )
 
-// CheckpointRepository is the control-plane persistence used by the CDR
-// janitor. It only reads and removes short-lived active-call checkpoints.
-type CheckpointRepository interface {
-	StaleCallCheckpoints(ctx context.Context, before time.Time, limit int) ([]Record, error)
-	DeleteCallCheckpoint(ctx context.Context, node, callID string) error
-	StaleQueueAttemptCheckpoints(ctx context.Context, before time.Time) ([]QueueAttemptRecord, error)
-	DeleteQueueAttemptCheckpoint(ctx context.Context, id string) error
-}
-
-// ChannelLister returns live channel UUIDs for a FreeSWITCH node. ok is false
-// when the node is unknown or currently unavailable, in which case the janitor
-// must not guess whether its calls are still alive.
-type ChannelLister interface {
-	Channels(ctx context.Context, node string) (uuids []string, ok bool)
-}
-
 type JanitorOptions struct {
-	Checkpoints CheckpointRepository
+	Checkpoints cdr.CheckpointRepository
 	Calls       *Writer
 	Attempts    *QueueAttemptWriter
-	Channels    ChannelLister
+	Channels    cdr.ChannelLister
 	Logger      *slog.Logger
 	StaleAfter  time.Duration
 	Interval    time.Duration
@@ -38,10 +23,10 @@ type JanitorOptions struct {
 // synthesizing interrupted final facts into the durable spool and deleting
 // the checkpoint. It never mutates an archived CDR fact.
 type Janitor struct {
-	checkpoints CheckpointRepository
+	checkpoints cdr.CheckpointRepository
 	calls       *Writer
 	attempts    *QueueAttemptWriter
-	channels    ChannelLister
+	channels    cdr.ChannelLister
 	logger      *slog.Logger
 	staleAfter  time.Duration
 	interval    time.Duration
@@ -128,7 +113,7 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 					_ = j.checkpoints.DeleteQueueAttemptCheckpoint(ctx, record.ID)
 					continue
 				}
-				final := InterruptedQueueAttempt(record, now)
+				final := cdr.InterruptedQueueAttempt(record, now)
 				j.attempts.Enqueue(final)
 				if err := j.checkpoints.DeleteQueueAttemptCheckpoint(ctx, record.ID); err != nil {
 					result.Errors++
@@ -145,7 +130,7 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 	}
 	result.Scanned = len(stale)
 
-	byNode := make(map[string][]Record, 4)
+	byNode := make(map[string][]cdr.Record, 4)
 	for _, call := range stale {
 		byNode[call.Call.Node] = append(byNode[call.Call.Node], call)
 	}
@@ -171,7 +156,7 @@ func (j *Janitor) Once(ctx context.Context) (JanitorResult, error) {
 				_ = j.checkpoints.DeleteCallCheckpoint(ctx, call.Call.Node, call.Call.CallID)
 				continue
 			}
-			final := InterruptedRecord(call, now, CauseStaleCleanup)
+			final := cdr.InterruptedRecord(call, now, cdr.CauseStaleCleanup)
 			j.calls.Enqueue(final)
 			if err := j.checkpoints.DeleteCallCheckpoint(ctx, call.Call.Node, call.Call.CallID); err != nil {
 				result.Errors++

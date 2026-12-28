@@ -16,21 +16,6 @@ import (
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-const (
-	RollupKindCalls         = "calls"
-	RollupKindQueues        = "queues"
-	RollupKindAgentState    = "agent_state"
-	RollupKindAgentActivity = "agent_activity"
-)
-
-// RollupKinds is the complete set of report rollup families.
-var RollupKinds = []string{
-	RollupKindCalls,
-	RollupKindQueues,
-	RollupKindAgentState,
-	RollupKindAgentActivity,
-}
-
 // ErrReportRecomputing marks a report request whose historical window contains
 // an hourly bucket currently being rebuilt after late facts changed it.
 var ErrReportRecomputing = errors.New("report data is being recomputed")
@@ -61,15 +46,6 @@ func (e *RecomputingError) Error() string {
 
 func (e *RecomputingError) Unwrap() error { return ErrReportRecomputing }
 
-// BucketTask is one claimed closed-hour rebuild job.
-type BucketTask struct {
-	Kind        string
-	Domain      string
-	BucketStart time.Time
-	Revision    uint64
-	ClaimedBy   string
-}
-
 // RollupBuilder is implemented by the store. All mutation of report_buckets,
 // report_watermarks and rollup rows happens inside the store under row locks.
 type RollupBuilder interface {
@@ -79,29 +55,10 @@ type RollupBuilder interface {
 	FailRollupBucket(ctx context.Context, task BucketTask, failure string, now time.Time) error
 }
 
-// ReportWindow describes the closed hourly range currently readable for one
-// report kind and domain. Both bounds are exclusive/inclusive as follows:
-// StartAt is the earliest published boundary and DataUntil is the exclusive end.
-type ReportWindow struct {
-	StartAt     time.Time
-	DataUntil   time.Time
-	Initialized bool
-	Backfilling bool
-}
-
 // ReportWindowStore exposes report publication state to the report service.
 type ReportWindowStore interface {
 	ReportWindow(ctx context.Context, kind, domain string, now time.Time) (ReportWindow, error)
 	PendingBuckets(ctx context.Context, kind, domain string, from, to time.Time) ([]time.Time, error)
-}
-
-// RollupBucketState is the version snapshot used to verify a report read did
-// not race with a dirty write or a worker rebuild.
-type RollupBucketState struct {
-	BucketStart   time.Time
-	Status        string
-	Revision      uint64
-	BuiltRevision uint64
 }
 
 // RollupStateStore exposes bucket versions for read-stability verification.
@@ -115,51 +72,6 @@ type RollupQueryStore interface {
 	ForEachQueueRollup(ctx context.Context, domain string, from, to time.Time, queueName string, fn func(QueueRollupRow) error) error
 	ForEachAgentStateRollup(ctx context.Context, domain string, userID uint64, from, to time.Time, fn func(AgentStateRollupRow) error) error
 	ForEachAgentActivityRollup(ctx context.Context, domain string, userID uint64, from, to time.Time, fn func(AgentActivityRollupRow) error) error
-}
-
-// Rollup rows are the pre-aggregated hourly facts produced by the rollup
-// worker and consumed by report queries.
-type CallRollupRow struct {
-	BucketStart              time.Time
-	Direction                string
-	Total                    int64
-	SystemAnswered           int64
-	Answered                 int64
-	AnsweredBillSeconds      int64
-	AnsweredAgentTalkSeconds int64
-	BillSeconds              int64
-	AgentTalkSeconds         int64
-}
-
-type QueueRollupRow struct {
-	BucketStart            time.Time
-	QueueName              string
-	Result                 string
-	Count                  int64
-	Finished               int64
-	WaitSumSeconds         int64
-	WaitCount              int64
-	AnsweredWaitSumSeconds int64
-	AnsweredCount          int64
-	AnsweredWithinTarget   int64
-	MaxWaitSeconds         int64
-}
-
-type AgentStateRollupRow struct {
-	BucketStart    time.Time
-	UserID         uint64
-	State          string
-	PauseReason    string
-	DurationMillis int64
-}
-
-type AgentActivityRollupRow struct {
-	BucketStart   time.Time
-	UserID        uint64
-	Offered       int64
-	Answered      int64
-	AnsweredCalls int64
-	TalkSeconds   int64
 }
 
 type RollupWorkerOptions struct {

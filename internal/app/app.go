@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/auth"
-	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
@@ -52,12 +52,12 @@ type App struct {
 	rollupWorker         *reports.RollupWorker
 	retention            *retention.Manager
 	acdMgr               acd.Manager
-	cdrWriter            *cdr.Writer
-	queueAttemptWriter   *cdr.QueueAttemptWriter
-	flowWriter           *cdr.FlowWriter
-	checkpointWriter     *cdr.CheckpointWriter
+	cdrWriter            *pipeline.Writer
+	queueAttemptWriter   *pipeline.QueueAttemptWriter
+	flowWriter           *pipeline.FlowWriter
+	checkpointWriter     *pipeline.CheckpointWriter
 	cdrRecoveryCh        chan string
-	janitor              *cdr.Janitor
+	janitor              *pipeline.Janitor
 	configController     *ConfigController
 	gatewayReloader      *GatewayReloader
 	api                  *httpapi.Server
@@ -222,7 +222,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
 	cdrStore := st.CDR()
 	gatewayReloader := NewGatewayReloader(nodes, logger)
-	cdrWriter := cdr.NewWriter(cdrStore, logger, cdr.WriterOptions{
+	cdrWriter := pipeline.NewWriter(cdrStore, logger, pipeline.WriterOptions{
 		QueueSize:         cfg.CDR.Writer.QueueSize,
 		BatchSize:         cfg.CDR.Writer.BatchSize,
 		FlushInterval:     cfg.CDR.Writer.FlushInterval.Duration,
@@ -231,7 +231,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
 		SpoolDir:          cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "calls"),
 	})
-	queueAttemptWriter := cdr.NewQueueAttemptWriter(cdrStore, logger, cdr.QueueAttemptWriterOptions{
+	queueAttemptWriter := pipeline.NewQueueAttemptWriter(cdrStore, logger, pipeline.QueueAttemptWriterOptions{
 		QueueSize:         cfg.CDR.Writer.QueueSize,
 		BatchSize:         cfg.CDR.Writer.BatchSize,
 		FlushInterval:     cfg.CDR.Writer.FlushInterval.Duration,
@@ -240,8 +240,8 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		MaxFlushRecords:   cfg.CDR.Writer.MaxFlushRecords,
 		SpoolDir:          cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "queue-attempts"),
 	})
-	flowWriter := cdr.NewFlowWriter(cdrStore, logger, cdr.FlowWriterOptions{SpoolDir: cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flows")})
-	checkpointWriter := cdr.NewCheckpointWriter(st, logger)
+	flowWriter := pipeline.NewFlowWriter(cdrStore, logger, pipeline.FlowWriterOptions{SpoolDir: cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flows")})
+	checkpointWriter := pipeline.NewCheckpointWriter(st, logger)
 	directoryStore, directoryCloser, err := newDirectoryStore(ctx, cfg, logger)
 	if err != nil {
 		_ = st.Close()
@@ -319,7 +319,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 	callEventSink := source.NewCallEventSink(pushHub, logger)
 	callStateProjector := source.NewCallStateProjector(newStateSinkFanout(pushHub, directoryProjector), logger)
-	janitor := cdr.NewJanitor(cdr.JanitorOptions{
+	janitor := pipeline.NewJanitor(pipeline.JanitorOptions{
 		Checkpoints: st,
 		Calls:       cdrWriter,
 		Attempts:    queueAttemptWriter,
@@ -382,7 +382,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		PrimaryHangupGrace:    cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:       cfg.Telephony.MaxCallDuration.Duration,
 		DefaultDomain:         cfg.Telephony.DefaultDomain,
-		Sink:                  newCallSinkFanout(cdr.NewSink(cdrWriter, checkpointWriter), callEventSink, callStateProjector),
+		Sink:                  newCallSinkFanout(pipeline.NewSink(cdrWriter, checkpointWriter), callEventSink, callStateProjector),
 		ForceHangup:           forceHangup,
 		RegistrationStore:     registrationStore,
 		RegistrationEdge:      edgeEnabled,

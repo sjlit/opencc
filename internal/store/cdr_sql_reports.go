@@ -7,7 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/sjlit/opencc/internal/reports"
+	"github.com/sjlit/opencc/internal/reports/facts"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -16,7 +16,7 @@ func (r *sqlCDRBackend) ForEachCallRow(
 	ctx context.Context,
 	domain string,
 	from, to time.Time,
-	fn func(reports.CallRow) error,
+	fn func(facts.CallRow) error,
 ) error {
 	query := r.db.WithContext(ctx).Model(&model.CDRCall{}).
 		Select("started_at, direction, answered_at, first_agent_answered_at, bill_seconds, agent_talk_seconds").
@@ -35,7 +35,7 @@ func (r *sqlCDRBackend) ForEachCallRow(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row reports.CallRow
+		var row facts.CallRow
 		var answeredAt, firstAgentAnsweredAt *time.Time
 		if err := rows.Scan(
 			&row.StartedAt,
@@ -65,7 +65,7 @@ func (r *sqlCDRBackend) ForEachQueueAttemptRow(
 	domain string,
 	from, to time.Time,
 	queueName string,
-	fn func(reports.QueueAttemptRow) error,
+	fn func(facts.QueueAttemptRow) error,
 ) error {
 	query := r.db.WithContext(ctx).Model(&model.CDRQueueAttempt{}).
 		Select("queue_name, enqueued_at, wait_seconds, service_level_target_seconds, result, finished").
@@ -87,7 +87,7 @@ func (r *sqlCDRBackend) ForEachQueueAttemptRow(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row reports.QueueAttemptRow
+		var row facts.QueueAttemptRow
 		if err := rows.Scan(
 			&row.QueueName,
 			&row.EnqueuedAt,
@@ -114,7 +114,7 @@ func (r *sqlCDRBackend) ForEachAgentLegRow(
 	domain string,
 	from, to time.Time,
 	userID uint64,
-	fn func(reports.AgentLegRow) error,
+	fn func(facts.AgentLegRow) error,
 ) error {
 	query := r.db.WithContext(ctx).Table("cdr_legs").
 		Select("user_id, call_id, device_number, COALESCE(queue_attempt_id, '') AS queue_attempt_id, queue_name, started_at, answered_at, bill_seconds").
@@ -137,7 +137,7 @@ func (r *sqlCDRBackend) ForEachAgentLegRow(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var row reports.AgentLegRow
+		var row facts.AgentLegRow
 		var answeredAt *time.Time
 		if err := rows.Scan(
 			&row.UserID,

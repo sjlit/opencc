@@ -30,15 +30,6 @@ const (
 	mohRetryBackoff     = 200 * time.Millisecond // doubles per attempt
 	mohMaxRetries       = 3
 
-	defaultMaxWait     = 120 * time.Second
-	defaultRingTimeout = 30 * time.Second
-	defaultRetryDelay  = 5 * time.Second
-	// MaxQueueWait is the longest wait the ACD allows, whatever a queue or a
-	// caller asks for.
-	MaxQueueWait   = 3600 * time.Second
-	maxRingTimeout = 55 * time.Second
-	maxRetryDelay  = 60 * time.Second
-	maxWrapUp      = 5 * time.Minute
 	// A queue with max_waiting_calls=0 derives its admission limit from the
 	// enabled member count: two waiting callers per agent, clamped to a sane
 	// range. -1 disables the per-queue limit.

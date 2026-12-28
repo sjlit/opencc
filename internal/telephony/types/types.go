@@ -10,10 +10,11 @@ import (
 
 	"github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/queue"
 )
 
 var (
-	ErrInvalidArgument    = errors.New("invalid argument")
+	ErrInvalidArgument    = queue.ErrInvalidArgument
 	ErrCallNotFound       = errors.New("call not found")
 	ErrCallNotActive      = errors.New("call has no active legs")
 	ErrNodeUnavailable    = errors.New("esl node is not available")

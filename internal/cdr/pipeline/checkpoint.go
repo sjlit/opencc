@@ -1,7 +1,8 @@
-package cdr
+package pipeline
 
 import (
 	"context"
+	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -13,16 +14,6 @@ const (
 	defaultCheckpointTimeout = 3 * time.Second
 )
 
-// CheckpointStore persists short-lived active-call checkpoints in the
-// control-plane database. Checkpoints are not CDR history: they exist only to
-// recover calls interrupted by a process or node failure.
-type CheckpointStore interface {
-	SaveCallCheckpoint(ctx context.Context, record Record) error
-	DeleteCallCheckpoint(ctx context.Context, node, callID string) error
-	SaveQueueAttemptCheckpoint(ctx context.Context, record QueueAttemptRecord) error
-	DeleteQueueAttemptCheckpoint(ctx context.Context, id string) error
-}
-
 // CheckpointWriterOptions configures the asynchronous checkpoint writer.
 type CheckpointWriterOptions struct {
 	FlushInterval time.Duration
@@ -30,13 +21,13 @@ type CheckpointWriterOptions struct {
 }
 
 type callCheckpointOp struct {
-	record  Record
+	record  cdr.Record
 	deleted bool
 	gen     uint64
 }
 
 type attemptCheckpointOp struct {
-	record  QueueAttemptRecord
+	record  cdr.QueueAttemptRecord
 	deleted bool
 	gen     uint64
 }
@@ -45,7 +36,7 @@ type attemptCheckpointOp struct {
 // writes them asynchronously. Enqueue/Clear never block the caller and never
 // touch the network; under backpressure only the latest state per key is kept.
 type CheckpointWriter struct {
-	store  CheckpointStore
+	store  cdr.CheckpointStore
 	logger *slog.Logger
 	flush  time.Duration
 	write  time.Duration
@@ -66,7 +57,7 @@ type CheckpointWriter struct {
 }
 
 func NewCheckpointWriter(
-	store CheckpointStore,
+	store cdr.CheckpointStore,
 	logger *slog.Logger,
 	options ...CheckpointWriterOptions,
 ) *CheckpointWriter {
@@ -110,7 +101,7 @@ func (o *CheckpointWriterOptions) applyDefaults(dst *CheckpointWriterOptions) {
 
 // EnqueueCall records the latest snapshot of one active call. Non-final
 // records only; final call facts go through the durable CDR spool.
-func (w *CheckpointWriter) EnqueueCall(record Record) {
+func (w *CheckpointWriter) EnqueueCall(record cdr.Record) {
 	if w == nil || w.store == nil || w.closed.Load() {
 		return
 	}
@@ -147,7 +138,7 @@ func (w *CheckpointWriter) ClearCall(node, callID string) {
 	w.signal()
 }
 
-func (w *CheckpointWriter) EnqueueQueueAttempt(record QueueAttemptRecord) {
+func (w *CheckpointWriter) EnqueueQueueAttempt(record cdr.QueueAttemptRecord) {
 	if w == nil || w.store == nil || w.closed.Load() {
 		return
 	}

@@ -2,53 +2,10 @@ package acd
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/sjlit/opencc/internal/telephony"
 )
-
-var (
-	ErrQueueUnavailable = errors.New("queue is not available")
-	ErrQueueNotFound    = errors.New("queue not found")
-	ErrQueueExists      = errors.New("queue already exists")
-	ErrQueueFull        = errors.New("queue is full")
-	ErrQueueTimeout     = errors.New("queue wait timeout")
-	ErrQueueCanceled    = errors.New("queue wait canceled")
-)
-
-// QueueMember is one user in a queue. Penalty is ordered ascending: a lower
-// number is selected before a higher one.
-type QueueMember struct {
-	UserID  uint64 `json:"user_id"`
-	Penalty int    `json:"penalty"`
-	Enabled bool   `json:"enabled"`
-}
-
-// QueueDefinition is the immutable configuration snapshot used by ACD. A
-// definition belongs to exactly one domain; there is no cross-domain fallback.
-type QueueDefinition struct {
-	Domain             string        `json:"domain"`
-	Name               string        `json:"name"`
-	Revision           uint64        `json:"revision"`
-	Strategy           Strategy      `json:"strategy"`
-	MaxWait            time.Duration `json:"-"`
-	RingTimeout        time.Duration `json:"-"`
-	RetryDelay         time.Duration `json:"-"`
-	WrapUp             time.Duration `json:"-"`
-	MaxWaitingCalls    int           `json:"max_waiting_calls"`
-	ServiceLevelTarget time.Duration `json:"-"`
-	MOH                string        `json:"moh"`
-	TTSEngine          string        `json:"tts_engine"`
-	TTSVoice           string        `json:"tts_voice"`
-	AnnounceTemplate   string        `json:"announce_template"`
-	AnnounceInterval   time.Duration `json:"-"`
-	// DispositionRequired makes the agent pick a disposition code before the
-	// wrap-up of a call from this queue can be finished.
-	DispositionRequired bool          `json:"disposition_required"`
-	Enabled             bool          `json:"enabled"`
-	Members             []QueueMember `json:"members"`
-}
 
 // WaitingChangeSink receives a non-blocking notification whenever the set of
 // waiting callers in a domain may have changed. The caller re-reads the
@@ -56,16 +13,6 @@ type QueueDefinition struct {
 type WaitingChangeSink interface {
 	WaitingChanged(domain string)
 }
-
-type Strategy string
-
-const (
-	StrategyLongestIdle   Strategy = "longest_idle_agent"
-	StrategyRoundRobin    Strategy = "round_robin"
-	StrategyFewestCalls   Strategy = "fewest_calls"
-	StrategyLeastTalkTime Strategy = "least_talk_time"
-	StrategyRandom        Strategy = "random"
-)
 
 // QueueAgentCounts summarizes the live state of the enabled members of one
 // queue. Agents are users; device state is resolved through the telephony Runtime.

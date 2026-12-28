@@ -12,7 +12,7 @@ import (
 	"github.com/sjlit/opencc/internal/clickhouse"
 
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
-	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
@@ -66,6 +66,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("auto migrate: %w", err)
 		}
 	}
+	if err := migrateControlCDRSchema(ctx, s.db, s.db.Dialector.Name()); err != nil {
+		return fmt.Errorf("migrate control cdr schema: %w", err)
+	}
 	if s.CDRBackendKind() == "sql" {
 		if err := migrateSQLCDRSchema(ctx, s.db, s.db.Dialector.Name(), time.Now()); err != nil {
 			return fmt.Errorf("migrate sql cdr schema: %w", err)
@@ -101,7 +104,7 @@ func (s *Store) seedDefaultFlowForDomain(ctx context.Context, domain string) err
 		Count(&count).Error; err != nil {
 		return err
 	}
-	flow := ivr.DefaultFlow()
+	flow := flow.DefaultFlow()
 	flow.Domain = domain
 	definition, err := json.Marshal(flow)
 	if err != nil {

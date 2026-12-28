@@ -55,6 +55,30 @@ func sqlPartitionDefs(now time.Time) []sqlPartitionDef {
 	return defs
 }
 
+// migrateControlCDRSchema creates the primary-database tables that belong to
+// the control plane regardless of which CDR fact backend is selected:
+// active-call checkpoints and the annotation outbox.
+func migrateControlCDRSchema(ctx context.Context, db *gorm.DB, driver string) error {
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "mysql":
+		for _, statement := range mysqlControlCDRTableDDL() {
+			if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
+				return fmt.Errorf("create mysql control cdr table: %w", err)
+			}
+		}
+		return nil
+	case "postgres", "postgresql":
+		for _, statement := range postgresControlCDRTableDDL() {
+			if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
+				return fmt.Errorf("create postgres control cdr table: %w", err)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported control cdr driver %q", driver)
+	}
+}
+
 func migrateSQLCDRSchema(ctx context.Context, db *gorm.DB, driver string, now time.Time) error {
 	switch strings.ToLower(strings.TrimSpace(driver)) {
 	case "mysql":
@@ -227,6 +251,11 @@ func mysqlCDRTableDDL() []string {
 	PARTITION BY RANGE (call_month) (
 		` + bound() + `
 	)`,
+	}
+}
+
+func mysqlControlCDRTableDDL() []string {
+	return []string{
 		`CREATE TABLE IF NOT EXISTS cdr_call_checkpoints (
 		node VARCHAR(64) NOT NULL,
 		call_id VARCHAR(64) NOT NULL,
@@ -547,6 +576,11 @@ func postgresCDRParentDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_flow_run_steps_run_seq ON flow_run_steps (run_id, seq)`,
 		`CREATE INDEX IF NOT EXISTS idx_flow_run_steps_domain_call ON flow_run_steps (domain, call_id, started_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_flow_run_steps_node_call ON flow_run_steps (node, call_id, started_at)`,
+	}
+}
+
+func postgresControlCDRTableDDL() []string {
+	return []string{
 		`CREATE TABLE IF NOT EXISTS cdr_call_checkpoints (
 		node VARCHAR(64) NOT NULL,
 		call_id VARCHAR(64) NOT NULL,

@@ -1,9 +1,10 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -44,11 +45,11 @@ type WriterOptions struct {
 // non-blocking for non-final input; final facts apply backpressure only when
 // the dedicated final queue is full.
 type Writer struct {
-	repo   Repository
+	repo   cdr.Repository
 	logger *slog.Logger
-	spool  *delivery.Spool[Record]
+	spool  *delivery.Spool[cdr.Record]
 
-	finalQueue chan Record
+	finalQueue chan cdr.Record
 	stop       chan struct{}
 	done       chan struct{}
 
@@ -90,7 +91,7 @@ func (w *Writer) Stats() WriterStats {
 	}
 }
 
-func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *Writer {
+func NewWriter(repo cdr.Repository, logger *slog.Logger, options ...WriterOptions) *Writer {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -122,7 +123,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 	w := &Writer{
 		repo:          repo,
 		logger:        logger,
-		finalQueue:    make(chan Record, defaultCDRFinalSize),
+		finalQueue:    make(chan cdr.Record, defaultCDRFinalSize),
 		stop:          make(chan struct{}),
 		done:          make(chan struct{}),
 		batchSize:     opts.BatchSize,
@@ -132,7 +133,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 		maxPending:    opts.MaxPendingRecords,
 		maxFlush:      opts.MaxFlushRecords,
 	}
-	w.spool = delivery.OpenSpool[Record](opts.SpoolDir, "calls", logger)
+	w.spool = delivery.OpenSpool[cdr.Record](opts.SpoolDir, "calls", logger)
 	w.stats = delivery.NewStats(delivery.MetricNames{
 		Enqueued: "cdr_enqueued_total",
 		Written:  "cdr_written_total",
@@ -145,7 +146,7 @@ func NewWriter(repo Repository, logger *slog.Logger, options ...WriterOptions) *
 
 // Enqueue accepts only final call facts. Progress snapshots are intentionally
 // ignored so the archive never contains mutable rows.
-func (w *Writer) Enqueue(record Record) error {
+func (w *Writer) Enqueue(record cdr.Record) error {
 	if w == nil || w.closed.Load() {
 		return errors.New("cdr writer is closed")
 	}
@@ -205,8 +206,8 @@ func (w *Writer) Start() {
 func (w *Writer) run() {
 	defer close(w.done)
 
-	pending := make(map[string]Record)
-	w.spool.Replay(func(record Record) error {
+	pending := make(map[string]cdr.Record)
+	w.spool.Replay(func(record cdr.Record) error {
 		record.Final = true
 		w.storePending(pending, record)
 		return nil
@@ -292,7 +293,7 @@ func (w *Writer) run() {
 	}
 }
 
-func (w *Writer) storePending(pending map[string]Record, record Record) {
+func (w *Writer) storePending(pending map[string]cdr.Record, record cdr.Record) {
 	key := recordKey(record)
 	if _, exists := pending[key]; !exists && len(pending) >= w.maxPending {
 		w.logger.Warn("cdr pending buffer exceeds limit with final records",
@@ -302,7 +303,7 @@ func (w *Writer) storePending(pending map[string]Record, record Record) {
 	w.stats.SetPending(int64(len(pending)))
 }
 
-func (w *Writer) drain(pending map[string]Record) {
+func (w *Writer) drain(pending map[string]cdr.Record) {
 	for {
 		select {
 		case record := <-w.finalQueue:
@@ -313,7 +314,7 @@ func (w *Writer) drain(pending map[string]Record) {
 	}
 }
 
-func (w *Writer) flush(pending map[string]Record) error {
+func (w *Writer) flush(pending map[string]cdr.Record) error {
 	if len(pending) == 0 {
 		return nil
 	}
@@ -326,7 +327,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 	defer cancel()
 
 	keys := make([]string, 0, len(pending))
-	records := make([]Record, 0, len(pending))
+	records := make([]cdr.Record, 0, len(pending))
 	maxFlush := w.maxFlush
 	if maxFlush <= 0 {
 		maxFlush = maxFlushRecords
@@ -338,7 +339,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 		keys = append(keys, key)
 		records = append(records, record)
 	}
-	if batch, ok := w.repo.(BatchRepository); ok {
+	if batch, ok := w.repo.(cdr.BatchRepository); ok {
 		if err := batch.AppendFinalCalls(ctx, records); err == nil {
 			w.stats.AddWritten(uint64(len(records)))
 			for _, key := range keys {
@@ -366,7 +367,7 @@ func (w *Writer) flush(pending map[string]Record) error {
 	return firstErr
 }
 
-func (w *Writer) flushOnStop(pending map[string]Record) {
+func (w *Writer) flushOnStop(pending map[string]cdr.Record) {
 	deadline := time.Now().Add(shutdownFlushTimeout)
 	for len(pending) > 0 {
 		if time.Now().After(deadline) {
@@ -405,6 +406,6 @@ func (w *Writer) Close(ctx context.Context) error {
 	}
 }
 
-func recordKey(record Record) string {
+func recordKey(record cdr.Record) string {
 	return record.Call.Node + "\x00" + record.Call.CallID
 }

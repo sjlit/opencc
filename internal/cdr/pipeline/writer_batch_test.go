@@ -1,8 +1,9 @@
-package cdr
+package pipeline
 
 import (
 	"context"
 	"fmt"
+	"github.com/sjlit/opencc/internal/cdr"
 	"sync"
 	"testing"
 	"time"
@@ -10,28 +11,28 @@ import (
 
 type batchCountingRepository struct {
 	mu      sync.Mutex
-	records map[string]Record
+	records map[string]cdr.Record
 	batches []int
 }
 
 func newBatchCountingRepository() *batchCountingRepository {
-	return &batchCountingRepository{records: make(map[string]Record)}
+	return &batchCountingRepository{records: make(map[string]cdr.Record)}
 }
 
-func (b *batchCountingRepository) AppendFinalCall(_ context.Context, record Record) error {
+func (b *batchCountingRepository) AppendFinalCall(_ context.Context, record cdr.Record) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	record.Legs = append([]LegRecord(nil), record.Legs...)
+	record.Legs = append([]cdr.LegRecord(nil), record.Legs...)
 	b.records[recordKey(record)] = record
 	b.batches = append(b.batches, 1)
 	return nil
 }
 
-func (b *batchCountingRepository) AppendFinalCalls(_ context.Context, records []Record) error {
+func (b *batchCountingRepository) AppendFinalCalls(_ context.Context, records []cdr.Record) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, record := range records {
-		record.Legs = append([]LegRecord(nil), record.Legs...)
+		record.Legs = append([]cdr.LegRecord(nil), record.Legs...)
 		b.records[recordKey(record)] = record
 	}
 	b.batches = append(b.batches, len(records))

@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
@@ -22,7 +22,7 @@ func (s *Store) Queues() *QueueRepository {
 	return &QueueRepository{db: s.db}
 }
 
-func (r *QueueRepository) LoadQueue(ctx context.Context, domain, name string) (*acd.QueueDefinition, error) {
+func (r *QueueRepository) LoadQueue(ctx context.Context, domain, name string) (*queue.QueueDefinition, error) {
 	var row model.Queue
 	err := r.db.WithContext(ctx).
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
@@ -32,18 +32,18 @@ func (r *QueueRepository) LoadQueue(ctx context.Context, domain, name string) (*
 		First(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, acd.ErrQueueNotFound
+			return nil, queue.ErrQueueNotFound
 		}
 		return nil, fmt.Errorf("load queue %s/%s: %w", domain, name, err)
 	}
 	def := queueFromModel(row)
-	if err := acd.NormalizeQueueDefinition(&def); err != nil {
+	if err := queue.NormalizeQueueDefinition(&def); err != nil {
 		return nil, err
 	}
 	return &def, nil
 }
 
-func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]acd.QueueDefinition, error) {
+func (r *QueueRepository) ListQueues(ctx context.Context, domain string) ([]queue.QueueDefinition, error) {
 	var rows []model.Queue
 	if err := r.db.WithContext(ctx).
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
@@ -65,7 +65,7 @@ type QueueListFilter struct {
 	Offset  int
 }
 
-func (r *QueueRepository) ListQueuesPage(ctx context.Context, filter QueueListFilter) ([]acd.QueueDefinition, int64, error) {
+func (r *QueueRepository) ListQueuesPage(ctx context.Context, filter QueueListFilter) ([]queue.QueueDefinition, int64, error) {
 	domain := normalizeFlowDomain(filter.Domain)
 	build := func() *gorm.DB {
 		query := r.db.WithContext(ctx).Model(&model.Queue{}).Where("domain = ?", domain)
@@ -95,7 +95,7 @@ func (r *QueueRepository) ListQueuesPage(ctx context.Context, filter QueueListFi
 	return items, total, nil
 }
 
-func (r *QueueRepository) ListAllQueues(ctx context.Context) ([]acd.QueueDefinition, error) {
+func (r *QueueRepository) ListAllQueues(ctx context.Context) ([]queue.QueueDefinition, error) {
 	var rows []model.Queue
 	if err := r.db.WithContext(ctx).
 		Preload("Members", func(db *gorm.DB) *gorm.DB {
@@ -108,15 +108,15 @@ func (r *QueueRepository) ListAllQueues(ctx context.Context) ([]acd.QueueDefinit
 	return queuesFromModels(rows)
 }
 
-func (r *QueueRepository) CreateQueue(ctx context.Context, def acd.QueueDefinition) error {
-	if err := acd.NormalizeQueueDefinition(&def); err != nil {
+func (r *QueueRepository) CreateQueue(ctx context.Context, def queue.QueueDefinition) error {
+	if err := queue.NormalizeQueueDefinition(&def); err != nil {
 		return err
 	}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row := newQueueModel(def)
 		if err := tx.Omit("Members").Create(&row).Error; err != nil {
 			if isDuplicateKey(err) {
-				return acd.ErrQueueExists
+				return queue.ErrQueueExists
 			}
 			if mapped := classifyDomainError(ctx, tx, def.Domain, err); mapped != nil {
 				return mapped
@@ -134,8 +134,8 @@ func (r *QueueRepository) CreateQueue(ctx context.Context, def acd.QueueDefiniti
 	return nil
 }
 
-func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefinition) error {
-	if err := acd.NormalizeQueueDefinition(&def); err != nil {
+func (r *QueueRepository) UpdateQueue(ctx context.Context, def queue.QueueDefinition) error {
+	if err := queue.NormalizeQueueDefinition(&def); err != nil {
 		return err
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -145,7 +145,7 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 			Where("domain = ? AND name = ?", def.Domain, def.Name).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return acd.ErrQueueNotFound
+				return queue.ErrQueueNotFound
 			}
 			return err
 		}
@@ -186,9 +186,9 @@ func (r *QueueRepository) UpdateQueue(ctx context.Context, def acd.QueueDefiniti
 	})
 }
 
-func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name string, members []acd.QueueMember, expectedRevision uint64) error {
-	normalized := acd.QueueDefinition{Domain: domain, Name: name, Members: members, Enabled: true}
-	if err := acd.NormalizeQueueDefinition(&normalized); err != nil {
+func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name string, members []queue.QueueMember, expectedRevision uint64) error {
+	normalized := queue.QueueDefinition{Domain: domain, Name: name, Members: members, Enabled: true}
+	if err := queue.NormalizeQueueDefinition(&normalized); err != nil {
 		return err
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -198,7 +198,7 @@ func (r *QueueRepository) ReplaceMembers(ctx context.Context, domain, name strin
 			Where("domain = ? AND name = ?", domain, name).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return acd.ErrQueueNotFound
+				return queue.ErrQueueNotFound
 			}
 			return err
 		}
@@ -228,7 +228,7 @@ func (r *QueueRepository) DeleteQueue(ctx context.Context, domain, name string) 
 			Where("domain = ? AND name = ?", domain, name).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return acd.ErrQueueNotFound
+				return queue.ErrQueueNotFound
 			}
 			return err
 		}
@@ -240,7 +240,7 @@ func (r *QueueRepository) DeleteQueue(ctx context.Context, domain, name string) 
 	})
 }
 
-func insertMembers(ctx context.Context, tx *gorm.DB, domain string, queueID uint64, members []acd.QueueMember) error {
+func insertMembers(ctx context.Context, tx *gorm.DB, domain string, queueID uint64, members []queue.QueueMember) error {
 	if len(members) == 0 {
 		return nil
 	}
@@ -270,12 +270,12 @@ func seconds(d time.Duration) int {
 	return int(d / time.Second)
 }
 
-func queueFromModel(row model.Queue) acd.QueueDefinition {
-	def := acd.QueueDefinition{
+func queueFromModel(row model.Queue) queue.QueueDefinition {
+	def := queue.QueueDefinition{
 		Domain:              row.Domain,
 		Name:                row.Name,
 		Revision:            row.Revision,
-		Strategy:            acd.Strategy(row.Strategy),
+		Strategy:            queue.Strategy(row.Strategy),
 		MaxWait:             time.Duration(row.MaxWaitSeconds) * time.Second,
 		RingTimeout:         time.Duration(row.RingTimeoutSeconds) * time.Second,
 		RetryDelay:          time.Duration(row.RetryDelaySeconds) * time.Second,
@@ -294,11 +294,11 @@ func queueFromModel(row model.Queue) acd.QueueDefinition {
 	return def
 }
 
-func queuesFromModels(rows []model.Queue) ([]acd.QueueDefinition, error) {
-	result := make([]acd.QueueDefinition, 0, len(rows))
+func queuesFromModels(rows []model.Queue) ([]queue.QueueDefinition, error) {
+	result := make([]queue.QueueDefinition, 0, len(rows))
 	for _, row := range rows {
 		def := queueFromModel(row)
-		if err := acd.NormalizeQueueDefinition(&def); err != nil {
+		if err := queue.NormalizeQueueDefinition(&def); err != nil {
 			return nil, err
 		}
 		result = append(result, def)
@@ -306,10 +306,10 @@ func queuesFromModels(rows []model.Queue) ([]acd.QueueDefinition, error) {
 	return result, nil
 }
 
-func queueMembersFromModels(rows []model.QueueMember) []acd.QueueMember {
-	members := make([]acd.QueueMember, 0, len(rows))
+func queueMembersFromModels(rows []model.QueueMember) []queue.QueueMember {
+	members := make([]queue.QueueMember, 0, len(rows))
 	for _, row := range rows {
-		members = append(members, acd.QueueMember{
+		members = append(members, queue.QueueMember{
 			UserID:  row.UserID,
 			Penalty: row.Penalty,
 			Enabled: row.Enabled,
@@ -318,7 +318,7 @@ func queueMembersFromModels(rows []model.QueueMember) []acd.QueueMember {
 	return members
 }
 
-func newQueueModel(def acd.QueueDefinition) model.Queue {
+func newQueueModel(def queue.QueueDefinition) model.Queue {
 	return model.Queue{
 		Domain:                    def.Domain,
 		Name:                      def.Name,

@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
@@ -39,21 +39,6 @@ type DispositionCode struct {
 	Revision    uint64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
-}
-
-// CallDisposition is the wrap-up outcome an agent filed for one call.
-type CallDisposition struct {
-	ID        uint64
-	Domain    string
-	Node      string
-	CallID    string
-	UserID    uint64
-	QueueName string
-	Code      string
-	Label     string
-	Note      string
-	CreatedAt time.Time
-	UpdatedAt time.Time
 }
 
 type DispositionRepository struct {
@@ -331,7 +316,7 @@ func ensureDispositionQueueExists(tx *gorm.DB, domain, queueName string) error {
 		return fmt.Errorf("check disposition queue: %w", err)
 	}
 	if count == 0 {
-		return acd.ErrQueueNotFound
+		return queue.ErrQueueNotFound
 	}
 	return nil
 }

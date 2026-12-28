@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	mysqldriver "github.com/go-sql-driver/mysql"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -54,9 +57,25 @@ func (r *sqlCDRBackend) InsertFlow(ctx context.Context, record cdr.FlowRecord) e
 	}
 	row := flowRunStepRow(record)
 	if err := r.db.WithContext(ctx).Clauses(flowRunStepInsertClause()).Create(&row).Error; err != nil {
-		return fmt.Errorf("insert flow run step %s/%s: %w", record.CallID, record.FlowNodeID, err)
+		return fmt.Errorf("insert flow run step %s/%s: %w", record.CallID, record.FlowNodeID, mapCDRWriteError(err))
 	}
 	return nil
+}
+
+// mapCDRWriteError translates driver-specific permanent data errors into the
+// pipeline's driver-neutral permanent error sentinel.
+func mapCDRWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var mysqlErr *mysqldriver.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1048, 1264, 1292, 1366, 1406:
+			return fmt.Errorf("%w: %w", cdr.ErrPermanent, err)
+		}
+	}
+	return err
 }
 
 func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) error {
@@ -79,7 +98,7 @@ func (r *sqlCDRBackend) InsertFlows(ctx context.Context, records []cdr.FlowRecor
 	}
 	if err := r.db.WithContext(ctx).Clauses(flowRunStepInsertClause()).
 		CreateInBatches(rows, cdrChunkSize).Error; err != nil {
-		return fmt.Errorf("insert %d flow run steps: %w", len(rows), err)
+		return fmt.Errorf("insert %d flow run steps: %w", len(rows), mapCDRWriteError(err))
 	}
 	return nil
 }

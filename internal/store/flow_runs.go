@@ -8,7 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/store/model"
 )
 
@@ -16,15 +16,15 @@ import (
 // node execution facts live in the configured CDR backend (SQL or ClickHouse).
 type FlowRunRepository struct {
 	db      *gorm.DB
-	backend CDRBackend
+	backend CDRFlowStepStore
 }
 
 func (s *Store) FlowRuns() *FlowRunRepository {
 	return &FlowRunRepository{db: s.db, backend: s.CDR()}
 }
 
-func flowRunFromModel(row model.FlowRun) *ivr.FlowRun {
-	run := &ivr.FlowRun{
+func flowRunFromModel(row model.FlowRun) *flow.FlowRun {
+	run := &flow.FlowRun{
 		ID:          row.ID,
 		Domain:      row.Domain,
 		Node:        row.Node,
@@ -32,7 +32,7 @@ func flowRunFromModel(row model.FlowRun) *ivr.FlowRun {
 		LegID:       row.LegID,
 		FlowID:      row.FlowID,
 		FlowVersion: row.FlowVersion,
-		Status:      ivr.RunStatus(row.Status),
+		Status:      flow.RunStatus(row.Status),
 		CurrentNode: row.CurrentNode,
 		EndReason:   row.EndReason,
 		DurationMs:  row.DurationMs,
@@ -43,7 +43,7 @@ func flowRunFromModel(row model.FlowRun) *ivr.FlowRun {
 	return run
 }
 
-func flowRunModel(run *ivr.FlowRun) model.FlowRun {
+func flowRunModel(run *flow.FlowRun) model.FlowRun {
 	return model.FlowRun{
 		ID:          run.ID,
 		Domain:      run.Domain,
@@ -62,7 +62,7 @@ func flowRunModel(run *ivr.FlowRun) model.FlowRun {
 	}
 }
 
-func (r *FlowRunRepository) CreateRun(ctx context.Context, run *ivr.FlowRun) error {
+func (r *FlowRunRepository) CreateRun(ctx context.Context, run *flow.FlowRun) error {
 	row := flowRunModel(run)
 	if err := r.db.WithContext(ctx).Create(&row).Error; err != nil {
 		return fmt.Errorf("create flow run %s: %w", run.ID, err)
@@ -70,19 +70,19 @@ func (r *FlowRunRepository) CreateRun(ctx context.Context, run *ivr.FlowRun) err
 	return nil
 }
 
-func (r *FlowRunRepository) UpdateRun(ctx context.Context, run *ivr.FlowRun) error {
+func (r *FlowRunRepository) UpdateRun(ctx context.Context, run *flow.FlowRun) error {
 	row := flowRunModel(run)
 	terminal := []string{
-		string(ivr.RunHandedOff), string(ivr.RunCompleted), string(ivr.RunFallbackFailed),
-		string(ivr.RunNoRoute), string(ivr.RunMaxSteps), string(ivr.RunCanceled),
-		string(ivr.RunInterrupted),
+		string(flow.RunHandedOff), string(flow.RunCompleted), string(flow.RunFallbackFailed),
+		string(flow.RunNoRoute), string(flow.RunMaxSteps), string(flow.RunCanceled),
+		string(flow.RunInterrupted),
 	}
 	query := r.db.WithContext(ctx).Model(&model.FlowRun{}).Where("id = ?", run.ID)
-	if run.Status != ivr.RunInterrupted && run.Status.IsTerminal() {
+	if run.Status != flow.RunInterrupted && run.Status.IsTerminal() {
 		// A terminal summary replayed from the spool may supersede the
 		// interrupted marker written during process startup.
 		query = query.Where("((updated_at <= ? AND status NOT IN ?) OR status = ?)",
-			row.UpdatedAt, terminal, string(ivr.RunInterrupted))
+			row.UpdatedAt, terminal, string(flow.RunInterrupted))
 	} else {
 		query = query.Where("updated_at <= ? AND status NOT IN ?", row.UpdatedAt, terminal)
 	}
@@ -105,25 +105,25 @@ func (r *FlowRunRepository) UpdateRun(ctx context.Context, run *ivr.FlowRun) err
 			return fmt.Errorf("check flow run %s: %w", run.ID, err)
 		}
 		if count == 0 {
-			return ivr.ErrRunNotFound
+			return flow.ErrRunNotFound
 		}
 		return nil
 	}
 	return nil
 }
 
-func (r *FlowRunRepository) GetRun(ctx context.Context, id string) (*ivr.FlowRun, error) {
+func (r *FlowRunRepository) GetRun(ctx context.Context, id string) (*flow.FlowRun, error) {
 	var row model.FlowRun
 	if err := r.db.WithContext(ctx).Where("id = ?", id).First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ivr.ErrRunNotFound
+			return nil, flow.ErrRunNotFound
 		}
 		return nil, fmt.Errorf("get flow run %s: %w", id, err)
 	}
 	return flowRunFromModel(row), nil
 }
 
-func flowRunQuery(db *gorm.DB, filter ivr.FlowRunFilter) *gorm.DB {
+func flowRunQuery(db *gorm.DB, filter flow.FlowRunFilter) *gorm.DB {
 	query := db.Model(&model.FlowRun{})
 	if filter.Domain != "" {
 		query = query.Where("domain = ?", filter.Domain)
@@ -146,7 +146,7 @@ func flowRunQuery(db *gorm.DB, filter ivr.FlowRunFilter) *gorm.DB {
 	return query
 }
 
-func (r *FlowRunRepository) ListRuns(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, error) {
+func (r *FlowRunRepository) ListRuns(ctx context.Context, filter flow.FlowRunFilter) ([]flow.FlowRun, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
@@ -155,14 +155,14 @@ func (r *FlowRunRepository) ListRuns(ctx context.Context, filter ivr.FlowRunFilt
 	if err := flowRunQuery(r.db.WithContext(ctx), filter).Order("started_at DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list flow runs: %w", err)
 	}
-	result := make([]ivr.FlowRun, 0, len(rows))
+	result := make([]flow.FlowRun, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, *flowRunFromModel(row))
 	}
 	return result, nil
 }
 
-func (r *FlowRunRepository) ListRunsPage(ctx context.Context, filter ivr.FlowRunFilter) ([]ivr.FlowRun, int64, error) {
+func (r *FlowRunRepository) ListRunsPage(ctx context.Context, filter flow.FlowRunFilter) ([]flow.FlowRun, int64, error) {
 	var total int64
 	if err := flowRunQuery(r.db.WithContext(ctx), filter).Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count flow runs: %w", err)
@@ -172,14 +172,14 @@ func (r *FlowRunRepository) ListRunsPage(ctx context.Context, filter ivr.FlowRun
 	if err := flowRunQuery(r.db.WithContext(ctx), filter).Order("started_at DESC, id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("list flow runs: %w", err)
 	}
-	result := make([]ivr.FlowRun, 0, len(rows))
+	result := make([]flow.FlowRun, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, *flowRunFromModel(row))
 	}
 	return result, total, nil
 }
 
-func (r *FlowRunRepository) ListSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error) {
+func (r *FlowRunRepository) ListSteps(ctx context.Context, runID string) ([]flow.FlowRunStep, error) {
 	if r.backend == nil {
 		return nil, fmt.Errorf("cdr backend is not configured")
 	}
@@ -189,9 +189,9 @@ func (r *FlowRunRepository) ListSteps(ctx context.Context, runID string) ([]ivr.
 func (r *FlowRunRepository) MarkInterrupted(ctx context.Context) error {
 	now := time.Now()
 	result := r.db.WithContext(ctx).Model(&model.FlowRun{}).
-		Where("status = ?", string(ivr.RunRunning)).
+		Where("status = ?", string(flow.RunRunning)).
 		Updates(map[string]any{
-			"status":     string(ivr.RunInterrupted),
+			"status":     string(flow.RunInterrupted),
 			"end_reason": "process_restart",
 			"updated_at": now,
 			"ended_at":   now,
@@ -203,7 +203,7 @@ func (r *FlowRunRepository) MarkInterrupted(ctx context.Context) error {
 }
 
 // Stats aggregates flow runs by flow/version/status.
-func (r *FlowRunRepository) Stats(ctx context.Context, filter ivr.FlowRunStatFilter) ([]ivr.FlowRunStat, error) {
+func (r *FlowRunRepository) Stats(ctx context.Context, filter flow.FlowRunStatFilter) ([]flow.FlowRunStat, error) {
 	query := r.db.WithContext(ctx).Model(&model.FlowRun{}).
 		Select("flow_id, flow_version, status, COUNT(*) AS count, " +
 			"COALESCE(AVG(duration_ms), 0) AS avg_duration_ms, " +
@@ -223,7 +223,7 @@ func (r *FlowRunRepository) Stats(ctx context.Context, filter ivr.FlowRunStatFil
 	if !filter.To.IsZero() {
 		query = query.Where("started_at < ?", filter.To)
 	}
-	result := make([]ivr.FlowRunStat, 0)
+	result := make([]flow.FlowRunStat, 0)
 	if err := query.Group("flow_id, flow_version, status").
 		Order("flow_id, flow_version, status").
 		Scan(&result).Error; err != nil {

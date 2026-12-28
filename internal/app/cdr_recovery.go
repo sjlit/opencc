@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/cdr"
+	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/timebase"
 )
@@ -19,8 +20,8 @@ import (
 func recoverNodeCDR(
 	ctx context.Context,
 	st *store.Store,
-	callWriter *cdr.Writer,
-	attemptWriter *cdr.QueueAttemptWriter,
+	callWriter *pipeline.Writer,
+	attemptWriter *pipeline.QueueAttemptWriter,
 	node string,
 	at time.Time,
 	logger *slog.Logger,

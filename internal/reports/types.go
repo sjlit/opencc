@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjlit/opencc/internal/reports/facts"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -18,6 +19,23 @@ const (
 	StateTalking     = "talking"
 	StateWrapUp      = "wrap_up"
 )
+
+type (
+	StateInterval   = facts.StateInterval
+	CallRow         = facts.CallRow
+	QueueAttemptRow = facts.QueueAttemptRow
+	AgentLegRow     = facts.AgentLegRow
+	UserRow         = facts.UserRow
+)
+
+const (
+	RollupKindCalls         = facts.RollupKindCalls
+	RollupKindQueues        = facts.RollupKindQueues
+	RollupKindAgentState    = facts.RollupKindAgentState
+	RollupKindAgentActivity = facts.RollupKindAgentActivity
+)
+
+var RollupKinds = facts.RollupKinds
 
 // Classification is the reporting state derived from one runtime AgentView.
 type Classification struct {
@@ -71,22 +89,6 @@ func Classify(view telephony.AgentView, now time.Time) Classification {
 	return result
 }
 
-// StateInterval is one persisted agent reporting state segment.
-type StateInterval struct {
-	ID              uint64
-	Domain          string
-	UserID          uint64
-	DeviceNumber    string
-	State           string
-	PauseReason     string
-	CallID          string
-	StartedAt       time.Time
-	EndedAt         time.Time
-	LastSeenAt      time.Time
-	DurationSeconds int64
-	EndReason       string
-}
-
 // HistoryStore persists agent state intervals. It is implemented by
 // store.ReportRepository.
 type HistoryStore interface {
@@ -95,48 +97,6 @@ type HistoryStore interface {
 	TouchIntervals(ctx context.Context, ids []uint64, at time.Time) error
 	CloseStaleOpen(ctx context.Context, endReason string) (int64, error)
 	DeleteClosedIntervalsBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error)
-}
-
-// CallRow is the minimal CDR call projection needed by reports.
-type CallRow struct {
-	StartedAt            time.Time
-	Direction            string
-	AnsweredAt           time.Time
-	FirstAgentAnsweredAt time.Time
-	BillSeconds          int64
-	AgentTalkSeconds     int64
-}
-
-// QueueAttemptRow is the minimal CDR queue attempt projection needed by
-// queue reports, attributed by EnqueuedAt in the system time zone.
-type QueueAttemptRow struct {
-	QueueName                 string
-	EnqueuedAt                time.Time
-	WaitSeconds               int64
-	ServiceLevelTargetSeconds int64
-	Result                    string
-	Finished                  bool
-}
-
-// AgentLegRow is the minimal CDR agent leg projection needed by agent
-// reports. QueueAttemptID/QueueName identify queue-related legs.
-type AgentLegRow struct {
-	UserID         uint64
-	CallID         string
-	DeviceNumber   string
-	QueueAttemptID string
-	QueueName      string
-	StartedAt      time.Time
-	AnsweredAt     time.Time
-	BillSeconds    int64
-}
-
-// UserRow is the agent directory entry used in report output.
-type UserRow struct {
-	UserID      uint64
-	Username    string
-	DisplayName string
-	Enabled     bool
 }
 
 // QueryStore provides streaming row access used by report aggregation. Rows
@@ -321,3 +281,13 @@ type TimelineReport struct {
 	To        string             `json:"to"`
 	Intervals []TimelineInterval `json:"intervals"`
 }
+
+type (
+	BucketTask             = facts.BucketTask
+	ReportWindow           = facts.ReportWindow
+	RollupBucketState      = facts.RollupBucketState
+	CallRollupRow          = facts.CallRollupRow
+	QueueRollupRow         = facts.QueueRollupRow
+	AgentStateRollupRow    = facts.AgentStateRollupRow
+	AgentActivityRollupRow = facts.AgentActivityRollupRow
+)

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/store/model"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-func (r *sqlCDRBackend) ListFlowSteps(ctx context.Context, runID string) ([]ivr.FlowRunStep, error) {
+func (r *sqlCDRBackend) ListFlowSteps(ctx context.Context, runID string) ([]flow.FlowRunStep, error) {
 	var rows []model.FlowRunStep
 	if err := r.db.WithContext(ctx).
 		Where("run_id = ?", runID).
@@ -19,9 +19,9 @@ func (r *sqlCDRBackend) ListFlowSteps(ctx context.Context, runID string) ([]ivr.
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list flow run steps %s: %w", runID, err)
 	}
-	result := make([]ivr.FlowRunStep, 0, len(rows))
+	result := make([]flow.FlowRunStep, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, ivr.FlowRunStep{
+		result = append(result, flow.FlowRunStep{
 			ID:        row.ID,
 			RunID:     row.RunID,
 			Seq:       row.Seq,
