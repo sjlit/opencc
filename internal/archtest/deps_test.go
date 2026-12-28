@@ -60,6 +60,7 @@ func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
 	assertNoDeps(t, "internal/fsxml", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/recording/meta", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/registration", []string{"internal/store", "internal/app", "internal/httpapi"})
+	assertNoDeps(t, "internal/gatewayreload", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/httpapi", []string{
 		"internal/cdr/sqlstore",
 		"internal/cdr/chstore",
@@ -117,6 +118,7 @@ func TestPureModelPackagesDoNotDependOnRuntimeOrStorage(t *testing.T) {
 		"internal/calendar",
 		"internal/callerlist",
 		"internal/cdr/query",
+		"internal/configstate",
 		"internal/disposition",
 		"internal/flow",
 		"internal/identity",

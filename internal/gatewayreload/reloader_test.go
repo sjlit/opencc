@@ -1,4 +1,4 @@
-package app
+package gatewayreload
 
 import (
 	"context"
@@ -10,12 +10,12 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 func TestGatewayReloaderTracksDesiredGeneration(t *testing.T) {
 	r := NewGatewayReloader(nil, nil)
-	r.SetDesired(2, []store.Trunk{{Profile: "default", GatewayName: "gw-a", Name: "a"}})
+	r.SetDesired(2, []routing.Trunk{{Profile: "default", GatewayName: "gw-a", Name: "a"}})
 
 	status := r.Status()
 	if status.DesiredGeneration != 2 || !status.Pending {
@@ -23,7 +23,7 @@ func TestGatewayReloaderTracksDesiredGeneration(t *testing.T) {
 	}
 
 	r.Close()
-	r.SetDesired(3, []store.Trunk{{Profile: "default", GatewayName: "gw-b", Name: "b"}})
+	r.SetDesired(3, []routing.Trunk{{Profile: "default", GatewayName: "gw-b", Name: "b"}})
 	status = r.Status()
 	if status.DesiredGeneration != 2 {
 		t.Fatalf("SetDesired after Close changed generation: %+v", status)
@@ -116,9 +116,9 @@ func TestGatewayReloaderAppliesDiffAndCleansStaleGateways(t *testing.T) {
 		<-done
 	}()
 
-	reloader.SetDesired(1, []store.Trunk{{
+	reloader.SetDesired(1, []routing.Trunk{{
 		Profile: "default", GatewayName: "new_gw", Name: "new",
-		TrunkMode: store.TrunkModePeer, Proxy: "192.0.2.2:5060", Enabled: true,
+		TrunkMode: routing.TrunkModePeer, Proxy: "192.0.2.2:5060", Enabled: true,
 	}})
 	waitForTest(t, 2*time.Second, func() bool {
 		status := reloader.Status()

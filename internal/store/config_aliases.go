@@ -4,6 +4,7 @@ import (
 	"github.com/sjlit/opencc/internal/audit"
 	"github.com/sjlit/opencc/internal/calendar"
 	"github.com/sjlit/opencc/internal/callerlist"
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/disposition"
 	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/identity"
@@ -32,6 +33,8 @@ type (
 	OutboundRouteListFilter = routing.OutboundRouteListFilter
 	InboundRouteListFilter  = routing.InboundRouteListFilter
 	QueueListFilter         = queue.QueueListFilter
+	GatewayStatus           = configstate.GatewayStatus
+	ConfigStatus            = configstate.ConfigStatus
 )
 
 const MaxCallerEntries = callerlist.MaxCallerEntries

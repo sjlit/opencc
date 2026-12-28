@@ -34,37 +34,6 @@ type ConfigSnapshot struct {
 	domains       map[string]struct{}
 }
 
-// GatewayStatus reports the applied state of the gateway reconciler.
-type GatewayStatus struct {
-	DesiredGeneration   uint64
-	AppliedGeneration   uint64
-	Pending             bool
-	LastAttemptAt       time.Time
-	LastSuccessAt       time.Time
-	LastError           string
-	ConsecutiveFailures int
-}
-
-// ConfigStatus is the public status of the desired-state config pipeline.
-type ConfigStatus struct {
-	Generation                uint64
-	RoutingGeneration         uint64
-	QueuesAppliedGeneration   uint64
-	GatewaysAppliedGeneration uint64
-	Pending                   bool
-	LoadedAt                  time.Time
-	LastAttemptAt             time.Time
-	LastSuccessAt             time.Time
-	LastError                 string
-	ConsecutiveFailures       int
-
-	Devices        int
-	InboundRoutes  int
-	Trunks         int
-	OutboundRoutes int
-	Queues         int
-}
-
 // LoadConfigSnapshot reads every desired configuration table in one
 // repeatable-read transaction and returns an immutable snapshot.
 func (s *Store) LoadConfigSnapshot(ctx context.Context) (*ConfigSnapshot, error) {

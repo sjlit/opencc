@@ -1,4 +1,4 @@
-package app
+package gatewayreload
 
 import (
 	"context"
@@ -12,9 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/routing"
 )
 
 var (
@@ -31,7 +32,7 @@ type gatewayKey struct {
 	gateway string
 }
 
-func gatewayKeyFor(trunk store.Trunk) gatewayKey {
+func gatewayKeyFor(trunk routing.Trunk) gatewayKey {
 	profile := strings.TrimSpace(trunk.Profile)
 	if profile == "" {
 		profile = "default"
@@ -39,8 +40,8 @@ func gatewayKeyFor(trunk store.Trunk) gatewayKey {
 	return gatewayKey{profile: profile, gateway: strings.TrimSpace(trunk.GatewayName)}
 }
 
-func gatewayMap(gateways []store.Trunk) map[gatewayKey]store.Trunk {
-	result := make(map[gatewayKey]store.Trunk, len(gateways))
+func gatewayMap(gateways []routing.Trunk) map[gatewayKey]routing.Trunk {
+	result := make(map[gatewayKey]routing.Trunk, len(gateways))
 	for _, trunk := range gateways {
 		key := gatewayKeyFor(trunk)
 		if key.gateway == "" {
@@ -61,8 +62,8 @@ type GatewayReloader struct {
 	mu                  sync.Mutex
 	ready               func(node string) bool
 	desiredGen          uint64
-	desired             map[gatewayKey]store.Trunk
-	nodeApplied         map[string]map[gatewayKey]store.Trunk
+	desired             map[gatewayKey]routing.Trunk
+	nodeApplied         map[string]map[gatewayKey]routing.Trunk
 	nodeAppliedGen      map[string]uint64
 	nodeForce           map[string]bool
 	appliedGen          uint64
@@ -82,8 +83,8 @@ func NewGatewayReloader(nodes *esl.NodeManager, logger *slog.Logger) *GatewayRel
 	return &GatewayReloader{
 		nodes:          nodes,
 		logger:         logger,
-		desired:        make(map[gatewayKey]store.Trunk),
-		nodeApplied:    make(map[string]map[gatewayKey]store.Trunk),
+		desired:        make(map[gatewayKey]routing.Trunk),
+		nodeApplied:    make(map[string]map[gatewayKey]routing.Trunk),
 		nodeAppliedGen: make(map[string]uint64),
 		nodeForce:      make(map[string]bool),
 		wake:           make(chan struct{}, 1),
@@ -120,7 +121,7 @@ func (r *GatewayReloader) NotifyNodeReady(node string) {
 // SetDesired replaces the desired gateway set. Calls are non-blocking; the
 // Run worker computes diffs against each node's last applied set and retries
 // until all ready nodes converge.
-func (r *GatewayReloader) SetDesired(gen uint64, gateways []store.Trunk) {
+func (r *GatewayReloader) SetDesired(gen uint64, gateways []routing.Trunk) {
 	if r == nil || r.closed.Load() {
 		return
 	}
@@ -140,13 +141,13 @@ func (r *GatewayReloader) SetDesired(gen uint64, gateways []store.Trunk) {
 }
 
 // Status reports the latest applied generation and error state.
-func (r *GatewayReloader) Status() store.GatewayStatus {
+func (r *GatewayReloader) Status() configstate.GatewayStatus {
 	if r == nil {
-		return store.GatewayStatus{}
+		return configstate.GatewayStatus{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return store.GatewayStatus{
+	return configstate.GatewayStatus{
 		DesiredGeneration:   r.desiredGen,
 		AppliedGeneration:   r.appliedGen,
 		Pending:             r.desiredGen > r.appliedGen || r.lastError != "",
@@ -165,14 +166,14 @@ func (r *GatewayReloader) Close() {
 	r.closed.Store(true)
 }
 
-func (r *GatewayReloader) snapshotDesired() (uint64, map[gatewayKey]store.Trunk) {
+func (r *GatewayReloader) snapshotDesired() (uint64, map[gatewayKey]routing.Trunk) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.desiredGen, cloneGatewayMap(r.desired)
 }
 
-func cloneGatewayMap(src map[gatewayKey]store.Trunk) map[gatewayKey]store.Trunk {
-	dst := make(map[gatewayKey]store.Trunk, len(src))
+func cloneGatewayMap(src map[gatewayKey]routing.Trunk) map[gatewayKey]routing.Trunk {
+	dst := make(map[gatewayKey]routing.Trunk, len(src))
 	for key, trunk := range src {
 		dst[key] = trunk
 	}
@@ -190,14 +191,14 @@ func (r *GatewayReloader) nodeReady(node string) bool {
 	return ok && client != nil && client.Connected()
 }
 
-func (r *GatewayReloader) nodeState(node string) (applied map[gatewayKey]store.Trunk, gen uint64, force bool) {
+func (r *GatewayReloader) nodeState(node string) (applied map[gatewayKey]routing.Trunk, gen uint64, force bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	applied = cloneGatewayMap(r.nodeApplied[node])
 	return applied, r.nodeAppliedGen[node], r.nodeForce[node]
 }
 
-func (r *GatewayReloader) setNodeApplied(node string, gen uint64, desired map[gatewayKey]store.Trunk) {
+func (r *GatewayReloader) setNodeApplied(node string, gen uint64, desired map[gatewayKey]routing.Trunk) {
 	r.mu.Lock()
 	r.nodeApplied[node] = cloneGatewayMap(desired)
 	r.nodeAppliedGen[node] = gen
@@ -343,7 +344,7 @@ func (r *GatewayReloader) recordFailure(err error) {
 func (r *GatewayReloader) reconcile(
 	ctx context.Context,
 	gen uint64,
-	desired map[gatewayKey]store.Trunk,
+	desired map[gatewayKey]routing.Trunk,
 ) (bool, error) {
 	started := time.Now()
 	defer func() {
@@ -436,7 +437,7 @@ type profileOutcome struct {
 
 func markFailedProfiles(
 	profiles map[string]bool,
-	desired map[gatewayKey]store.Trunk,
+	desired map[gatewayKey]routing.Trunk,
 	mark func(string, bool),
 ) {
 	for profile := range profiles {
@@ -470,8 +471,8 @@ func emitGatewayMetrics(outcomes map[string]*profileOutcome) {
 }
 
 func planNodeGatewayChanges(
-	desired map[gatewayKey]store.Trunk,
-	applied map[gatewayKey]store.Trunk,
+	desired map[gatewayKey]routing.Trunk,
+	applied map[gatewayKey]routing.Trunk,
 	force bool,
 ) (profiles map[string]bool, kill map[string]map[string]struct{}) {
 	profiles = make(map[string]bool)
@@ -510,8 +511,8 @@ func planNodeGatewayChanges(
 
 func addStaleGateways(
 	actual map[gatewayKey]struct{},
-	desired map[gatewayKey]store.Trunk,
-	applied map[gatewayKey]store.Trunk,
+	desired map[gatewayKey]routing.Trunk,
+	applied map[gatewayKey]routing.Trunk,
 	kill map[string]map[string]struct{},
 	profiles map[string]bool,
 ) {

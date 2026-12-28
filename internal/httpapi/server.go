@@ -17,6 +17,7 @@ import (
 	"github.com/sjlit/opencc/internal/authz"
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/config"
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/identity"
@@ -106,7 +107,7 @@ type TrunkStore interface {
 type ConfigController interface {
 	Current() *store.ConfigSnapshot
 	Notify()
-	Status() store.ConfigStatus
+	Status() configstate.ConfigStatus
 }
 
 type OutboundRouteStore interface {

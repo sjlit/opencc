@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
+	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/store"
 )
 
@@ -29,8 +31,8 @@ type queueReloader interface {
 }
 
 type gatewayDesiredApplier interface {
-	SetDesired(gen uint64, gateways []store.Trunk)
-	Status() store.GatewayStatus
+	SetDesired(gen uint64, gateways []routing.Trunk)
+	Status() configstate.GatewayStatus
 }
 
 type ConfigController struct {
@@ -312,8 +314,8 @@ func (c *ConfigController) DomainExists(_ context.Context, raw string) (bool, er
 	return snap != nil && snap.DomainExists(raw), nil
 }
 
-func (c *ConfigController) Status() store.ConfigStatus {
-	status := store.ConfigStatus{}
+func (c *ConfigController) Status() configstate.ConfigStatus {
+	status := configstate.ConfigStatus{}
 	if c == nil {
 		return status
 	}
@@ -373,15 +375,15 @@ func (c *ConfigController) ListDevices(_ context.Context, domain string) ([]stor
 	return c.Current().ListDevices(domain), nil
 }
 
-func (c *ConfigController) GetRemoteRegister(_ context.Context, domain, user string) (*store.Trunk, error) {
+func (c *ConfigController) GetRemoteRegister(_ context.Context, domain, user string) (*routing.Trunk, error) {
 	return c.Current().GetRemoteRegister(domain, user)
 }
 
-func (c *ConfigController) ListRemoteRegisters(_ context.Context, domain string) ([]store.Trunk, error) {
+func (c *ConfigController) ListRemoteRegisters(_ context.Context, domain string) ([]routing.Trunk, error) {
 	return c.Current().ListRemoteRegisters(domain), nil
 }
 
-func (c *ConfigController) ListGateways(context.Context) ([]store.Trunk, error) {
+func (c *ConfigController) ListGateways(context.Context) ([]routing.Trunk, error) {
 	return c.Current().ListGateways(), nil
 }
 
@@ -389,7 +391,7 @@ func (c *ConfigController) LookupInbound(_ context.Context, domain, destination 
 	return c.Current().LookupInbound(domain, destination)
 }
 
-func (c *ConfigController) LookupOutbound(_ context.Context, domain, destination string) (*store.OutboundRoute, *store.Trunk, error) {
+func (c *ConfigController) LookupOutbound(_ context.Context, domain, destination string) (*store.OutboundRoute, *routing.Trunk, error) {
 	return c.Current().LookupOutbound(domain, destination)
 }
 

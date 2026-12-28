@@ -25,6 +25,7 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/fsxml"
+	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
 	"github.com/sjlit/opencc/internal/push"
@@ -66,7 +67,7 @@ type App struct {
 	reportReconcile      *cdrworkflow.ReportReconcile
 	janitor              *pipeline.Janitor
 	configController     *ConfigController
-	gatewayReloader      *GatewayReloader
+	gatewayReloader      *gatewayreload.GatewayReloader
 	api                  *httpapi.Server
 	auth                 *auth.Service
 	callStateProjector   *source.CallStateProjector
@@ -255,7 +256,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	domains := telephony.NewDomainRouter(cfg.Telephony.DefaultDomain, domainRoutes, allNodes)
 	nodes := esl.NewNodeManager(cfg.FreeSWITCH.EventBuffer, clients...)
 	cdrStore := st.CDR()
-	gatewayReloader := NewGatewayReloader(nodes, logger)
+	gatewayReloader := gatewayreload.NewGatewayReloader(nodes, logger)
 	cdrWriter := pipeline.NewWriter(cdrStore, logger, pipeline.WriterOptions{
 		QueueSize:         cfg.CDR.Writer.QueueSize,
 		BatchSize:         cfg.CDR.Writer.BatchSize,
