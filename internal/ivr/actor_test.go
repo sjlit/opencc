@@ -3,7 +3,6 @@ package ivr
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -824,12 +823,15 @@ func TestInputDigitsAreNotPersistedInFlowSteps(t *testing.T) {
 		t.Fatalf("steps = %+v", steps)
 	}
 	for _, record := range steps {
-		data, err := json.Marshal(record)
-		if err != nil {
-			t.Fatal(err)
+		fields := map[string]string{
+			"node": record.Node, "flow_node_id": record.FlowNodeID,
+			"title": record.Title, "runnable": record.Runnable,
+			"arguments": record.Arguments, "result": record.Result, "error": record.Error,
 		}
-		if strings.Contains(string(data), "4821") {
-			t.Fatalf("flow step leaked input digits: %s", data)
+		for name, value := range fields {
+			if strings.Contains(value, "4821") {
+				t.Fatalf("flow step field %s leaked input digits: %q", name, value)
+			}
 		}
 	}
 }
