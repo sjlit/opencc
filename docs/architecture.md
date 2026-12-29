@@ -791,6 +791,34 @@ Manager
   `docs/console-acceptance.md` 验收矩阵；
 - 安全加固：报表 CSV 文本单元格中和表格公式注入（`= + - @` 前缀加 `'`）。
 
+## 架构边界与依赖守卫
+
+Phase A/B 及后续解耦完成后，进程内的主要依赖方向如下：
+
+- **纯模型/端口**：`internal/cdr`、`internal/cdr/query`、`internal/flow`、`internal/telephony/types`、
+  `internal/telephony/registry`、`internal/telephony/api`、`internal/telephony/domain`、
+  `internal/acd/model`、`internal/realtime/schema`、`internal/tenant`。这些包不依赖
+  store、runtime、transport。
+- **应用服务**：`flowservice`、`queueservice`、`dispositionservice`、`monitorservice`、
+  `confignotify`、`internal/cdr/workflow`。它们依赖纯模型与窄端口，不直接依赖 `store`、
+  `httpapi` 或具体 telephony Manager。
+- **传输层**：`internal/httpapi` 只依赖 `CallQuery`、`AgentDirectory`、`RegistrationWriter`、
+  `CallService`/`DeviceService` 等端口和纯模型，不依赖 `internal/store`、`internal/ivr`、
+  具体 `*telephony.Manager` 或 telephony runtime/control/monitor 子包。
+- **控制面**：`internal/store` 只保存配置、权限、检查点与报表控制状态；CDR 事实通过
+  `sqlstore`/`chstore` 适配器注入。`reportstate` 负责 dirty marker 协议。
+- **CDR 适配器**：`cdr/sqlstore`、`cdr/chstore` 只依赖 CDR 模型与存储驱动；
+  `cdr/pipeline` 负责 spool/batch/retry；`cdr/ingest` 是 ACD 到 CDR 的转换适配器。
+- **组合根与生命周期**：`internal/app` 负责 wiring；`internal/app/builder.go` 通过
+  cleanup stack 逆序 unwind 初始化失败；`internal/app/lifecycle.go` 显式编排启动/关闭顺序；
+  `internal/lifecycle` 提供步骤执行器、清理栈和 loop 组。
+- **实时事件**：`internal/events` 只保留通用 envelope、selector、broker；业务 payload/filter/state
+  在 `internal/realtime/schema`，projector 在 `internal/realtime/projector`。
+- **状态与基础设施**：lease 在 `internal/lease`，目录与投影在 `internal/directory`；
+  `internal/logger` 和 `internal/clickhouse` 接收独立的 `Options`，不依赖 `internal/config`。
+
+依赖边界由 `internal/archtest` 守卫；新增包或调整依赖后应同步补充守卫规则。
+
 ## 后续阶段
 
 - 阶段 3：CDR 查询、录音/清理、场景测试与对账；

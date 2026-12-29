@@ -89,6 +89,16 @@ jobs:
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8
+        env:
+          CLICKHOUSE_DB: opencc
+          CLICKHOUSE_USER: opencc
+          CLICKHOUSE_PASSWORD: opencc
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+        ports:
+          - 9000:9000
+          - 8123:8123
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -119,3 +129,17 @@ jobs:
         env:
           OPENCC_TEST_DRIVER: postgres
           OPENCC_TEST_DSN: "host=127.0.0.1 user=opencc password=opencc dbname=opencc_test port=5432 sslmode=disable TimeZone=UTC"
+      - name: Wait for ClickHouse
+        run: |
+          for i in $(seq 1 60); do
+            if (echo > /dev/tcp/127.0.0.1/9000) 2>/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test ClickHouse contract
+        run: go test -p 1 ./internal/store -run 'TestCDRBackendContractClickHouse|TestClickHouseCDRFinalFactsContract' -count=1
+        env:
+          OPENCC_TEST_DRIVER: mysql
+          OPENCC_TEST_DSN: "opencc:opencc@tcp(127.0.0.1:3306)/opencc_test?charset=utf8mb4&parseTime=true&loc=Local"
+          OPENCC_CH_TEST_DSN: "clickhouse://opencc:opencc@127.0.0.1:9000/opencc?dial_timeout=5s&read_timeout=30s"
+          OPENCC_CH_TEST_DATABASE: opencc
