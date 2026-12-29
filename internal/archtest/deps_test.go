@@ -92,6 +92,24 @@ func TestCDRWorkflowDoesNotDependOnStoreOrTransport(t *testing.T) {
 	})
 }
 
+func TestPhaseBAdaptersAndBootstrapBoundaries(t *testing.T) {
+	assertNoDeps(t, "internal/cdr/ingest", []string{
+		"internal/store",
+		"internal/app",
+		"internal/httpapi",
+	})
+	assertNoDeps(t, "internal/esl/channelquery", []string{
+		"internal/store",
+		"internal/app",
+		"internal/httpapi",
+		"internal/cdr",
+	})
+	assertNoDeps(t, "internal/bootstrap", []string{
+		"internal/app",
+		"internal/httpapi",
+	})
+}
+
 func TestCDRAdaptersDoNotDependOnStoreRootOrRuntime(t *testing.T) {
 	for _, pkg := range []string{"internal/cdr/sqlstore", "internal/cdr/chstore"} {
 		assertNoDeps(t, pkg, []string{

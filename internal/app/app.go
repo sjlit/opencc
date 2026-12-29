@@ -16,7 +16,9 @@ import (
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/agentstate"
 	"github.com/sjlit/opencc/internal/auth"
+	"github.com/sjlit/opencc/internal/bootstrap"
 	"github.com/sjlit/opencc/internal/cdr/chstore"
+	"github.com/sjlit/opencc/internal/cdr/ingest"
 	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/cdr/sqlstore"
 	cdrworkflow "github.com/sjlit/opencc/internal/cdr/workflow"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjlit/opencc/internal/dispositionservice"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/esl/channelquery"
 	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/flowservice"
 	"github.com/sjlit/opencc/internal/fsxml"
@@ -284,7 +287,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	})
 	flowWriter := pipeline.NewFlowWriter(cdrStore, logger, pipeline.FlowWriterOptions{SpoolDir: cdrSpoolSubdir(cfg.CDR.Writer.SpoolDir, "flows")})
 	checkpointWriter := pipeline.NewCheckpointWriter(st, logger)
-	directoryStore, directoryCloser, err := newDirectoryStore(ctx, cfg, logger)
+	directoryStore, directoryCloser, err := bootstrap.NewDirectoryStore(ctx, cfg, logger)
 	if err != nil {
 		_ = st.Close()
 		nodes.Close()
@@ -298,7 +301,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 		}()
 	}
-	ownershipStore, ownershipCloser, err := newOwnershipStore(ctx, cfg, logger)
+	ownershipStore, ownershipCloser, err := bootstrap.NewOwnershipStore(ctx, cfg, logger)
 	if err != nil {
 		_ = st.Close()
 		nodes.Close()
@@ -312,7 +315,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 		}()
 	}
-	instanceID := resolveInstanceID(cfg)
+	instanceID := bootstrap.ResolveInstanceID(cfg)
 	enabledNodeNames := make([]string, 0, len(cfg.FreeSWITCH.Nodes))
 	for _, node := range cfg.FreeSWITCH.Nodes {
 		if node.IsEnabled() {
@@ -365,7 +368,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Checkpoints: st,
 		Calls:       cdrWriter,
 		Attempts:    queueAttemptWriter,
-		Channels:    nodeChannels{nodes: nodes, logger: logger, timeout: 10 * time.Second},
+		Channels:    channelquery.New(channelquery.NodeManagerLookup{Nodes: nodes}, logger, 10*time.Second),
 		Logger:      logger,
 		StaleAfter:  cfg.CDR.StaleAfter.Duration,
 		Interval:    cfg.CDR.JanitorInterval.Duration,
@@ -401,7 +404,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 			}
 		}
 	}
-	registrationStore, registrationCloser, err := newRegistrationStore(ctx, cfg, logger)
+	registrationStore, registrationCloser, err := bootstrap.NewRegistrationStore(ctx, cfg, logger)
 	if err != nil {
 		_ = st.Close()
 		nodes.Close()
@@ -476,7 +479,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 	var waitingStateChanged func(domain string)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueMedia(queueMedia),
-		acd.WithQueueAttemptSink(newQueueAttemptSink(queueAttemptWriter, checkpointWriter)),
+		acd.WithQueueAttemptSink(ingest.NewQueueAttemptSink(queueAttemptWriter, checkpointWriter)),
 		acd.WithAssignmentSink(source.NewAssignedSink(pushHub, logger)),
 		acd.WithWaitingChangeSink(waitingChangeSinkFunc(func(domain string) {
 			if waitingStateChanged != nil {

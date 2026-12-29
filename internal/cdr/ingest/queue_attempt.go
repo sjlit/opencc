@@ -1,31 +1,42 @@
-package app
+package ingest
 
 import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
-	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
-// queueAttemptSink adapts ACD queue attempt events to the CDR writer and the
-// active-attempt checkpoint writer. It must stay non-blocking because ACD
-// calls it from queue state transitions.
-type queueAttemptSink struct {
-	writer      *pipeline.QueueAttemptWriter
-	checkpoints *pipeline.CheckpointWriter
+// AttemptWriter persists finalized queue attempts.
+type AttemptWriter interface {
+	Enqueue(record cdr.QueueAttemptRecord) error
 }
 
-func newQueueAttemptSink(writer *pipeline.QueueAttemptWriter, checkpoints ...*pipeline.CheckpointWriter) *queueAttemptSink {
-	s := &queueAttemptSink{writer: writer}
+// AttemptCheckpointer keeps the active queue-attempt checkpoint in sync with
+// the durable attempt fact.
+type AttemptCheckpointer interface {
+	EnqueueQueueAttempt(record cdr.QueueAttemptRecord)
+	ClearQueueAttempt(id string)
+}
+
+// QueueAttemptSink adapts ACD queue attempt events to the CDR writer and the
+// active-attempt checkpoint writer. It must stay non-blocking because ACD
+// calls it from queue state transitions.
+type QueueAttemptSink struct {
+	writer      AttemptWriter
+	checkpoints AttemptCheckpointer
+}
+
+func NewQueueAttemptSink(writer AttemptWriter, checkpoints ...AttemptCheckpointer) *QueueAttemptSink {
+	s := &QueueAttemptSink{writer: writer}
 	if len(checkpoints) > 0 {
 		s.checkpoints = checkpoints[0]
 	}
 	return s
 }
 
-func (s *queueAttemptSink) EnqueueQueueAttempt(attempt acd.QueueAttempt) {
+func (s *QueueAttemptSink) EnqueueQueueAttempt(attempt acd.QueueAttempt) {
 	if s == nil || s.writer == nil || attempt.ID == "" {
 		return
 	}
