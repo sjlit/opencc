@@ -115,6 +115,9 @@ func (s *Service) SubmitWrapUp(
 		return "", nil, disposition.ErrAgentControlUnavailable
 	}
 	domain = tenantdomain.Normalize(domain)
+	if domain == "" {
+		return "", nil, disposition.ErrDomainRequired
+	}
 	view, callID, node, queueName, err := s.wrapUpTarget(domain, userID)
 	if err != nil {
 		return "", nil, err
@@ -160,6 +163,9 @@ func (s *Service) SubmitWrapUpDone(ctx context.Context, domain string, userID ui
 		return "", nil, disposition.ErrAgentControlUnavailable
 	}
 	domain = tenantdomain.Normalize(domain)
+	if domain == "" {
+		return "", nil, disposition.ErrDomainRequired
+	}
 	view, callID, node, queueName, err := s.wrapUpTarget(domain, userID)
 	if err != nil {
 		return "", nil, err
@@ -199,7 +205,7 @@ func (s *Service) wrapUpTarget(domain string, userID uint64) (telephony.AgentVie
 
 func (s *Service) finishWrapUp(ctx context.Context, domain string, userID uint64) error {
 	if _, err := s.wrapUp.AgentFinishWrapUp(ctx, domain, userID); err != nil && !errors.Is(err, telephony.ErrAgentNotInWrapUp) {
-		return err
+		return &disposition.DeviceControlError{Err: err}
 	}
 	return nil
 }

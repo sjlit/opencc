@@ -291,3 +291,31 @@ func TestDispositionCodeDelegation(t *testing.T) {
 		t.Fatalf("missing get error = %v", err)
 	}
 }
+
+func TestSubmitWrapUpWrapsDeviceControlError(t *testing.T) {
+	agents := &fakeAgents{
+		view: telephony.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1"},
+		ok:   true,
+	}
+	finisher := &fakeFinisher{err: telephony.ErrDeviceStateChanged}
+	service := New(Options{Store: newFakeStore(), Agents: agents, WrapUp: finisher})
+	_, _, err := service.SubmitWrapUp(context.Background(), "example.com", 1, "", "", true)
+	var controlErr *disposition.DeviceControlError
+	if !errors.As(err, &controlErr) || !errors.Is(err, telephony.ErrDeviceStateChanged) {
+		t.Fatalf("error = %v, want DeviceControlError wrapping device state error", err)
+	}
+}
+
+func TestSubmitWrapUpRequiresDomainAfterControlCheck(t *testing.T) {
+	service := New(Options{Store: newFakeStore()})
+	if _, _, err := service.SubmitWrapUp(context.Background(), "", 1, "", "", true); !errors.Is(err, disposition.ErrAgentControlUnavailable) {
+		t.Fatalf("missing control error = %v, want control unavailable", err)
+	}
+	service = New(Options{Store: newFakeStore(), Agents: &fakeAgents{}, WrapUp: &fakeFinisher{}})
+	if _, _, err := service.SubmitWrapUp(context.Background(), "", 1, "", "", true); !errors.Is(err, disposition.ErrDomainRequired) {
+		t.Fatalf("missing domain error = %v", err)
+	}
+	if _, _, err := service.SubmitWrapUpDone(context.Background(), "", 1); !errors.Is(err, disposition.ErrDomainRequired) {
+		t.Fatalf("done missing domain error = %v", err)
+	}
+}

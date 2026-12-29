@@ -250,6 +250,10 @@ func (s *Server) handleQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	var body queueBody
 	if err := decodeJSONBody(w, r, &body); err != nil {
+		if _, loadErr := s.loadQueue(r, domain); loadErr != nil {
+			s.writeQueueError(w, r, loadErr)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
@@ -289,6 +293,10 @@ func (s *Server) handleQueueMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	var body membersBody
 	if err := decodeJSONBody(w, r, &body); err != nil {
+		if _, loadErr := s.loadQueue(r, domain); loadErr != nil {
+			s.writeQueueError(w, r, loadErr)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}

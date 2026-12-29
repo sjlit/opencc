@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -274,5 +275,29 @@ func TestMonitorErrorMapping(t *testing.T) {
 		if recorder.Code != tc.status || !strings.Contains(recorder.Body.String(), tc.code) {
 			t.Fatalf("%v: status = %d body=%s", tc.err, recorder.Code, recorder.Body.String())
 		}
+	}
+}
+
+func TestMonitorCreateDeviceStoreErrorMapping(t *testing.T) {
+	devices := newFakeDeviceStore()
+	devices.err = context.DeadlineExceeded
+	server := newMonitorTestServer(devices, newFakeMonitorService())
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
+		"/api/v1/monitors/listen",
+		`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
+	if recorder.Code != http.StatusGatewayTimeout || !strings.Contains(recorder.Body.String(), "DEVICE_STORE_TIMEOUT") {
+		t.Fatalf("timeout status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+
+	devices.err = errors.New("Error 1045: Access denied")
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
+		"/api/v1/monitors/listen",
+		`{"supervisor_device_number":"1001","target_device_number":"1002"}`))
+	if recorder.Code != http.StatusInternalServerError ||
+		!strings.Contains(recorder.Body.String(), "DEVICE_STORE_ERROR") ||
+		strings.Contains(recorder.Body.String(), "Access denied") {
+		t.Fatalf("store error status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 }

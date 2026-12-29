@@ -120,3 +120,13 @@ func TestDelegatesMonitorOperations(t *testing.T) {
 		t.Fatalf("list states=%+v all=%v", states, control.all)
 	}
 }
+
+func TestStartWrapsDeviceLookupErrors(t *testing.T) {
+	cause := errors.New("database unavailable")
+	service := New(Options{Devices: fakeDevices{err: cause}, Control: &fakeControl{}})
+	_, err := service.Start(context.Background(), telephony.MonitorRequest{})
+	var lookupErr *DeviceLookupError
+	if !errors.As(err, &lookupErr) || !errors.Is(err, cause) {
+		t.Fatalf("error = %v, want DeviceLookupError wrapping cause", err)
+	}
+}

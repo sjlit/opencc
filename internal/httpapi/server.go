@@ -252,6 +252,7 @@ type Deps struct {
 	Devices           DeviceStore
 	CDR               CDRStore
 	Flows             FlowService
+	FlowCatalog       func() flowmodel.KindCatalog
 	FlowRuns          FlowRunStore
 	InboundRoutes     InboundRouteStore
 	Trunks            TrunkStore
@@ -296,6 +297,7 @@ type Server struct {
 	devices            DeviceStore
 	cdr                CDRStore
 	flows              FlowService
+	flowCatalog        func() flowmodel.KindCatalog
 	flowRuns           FlowRunStore
 	inboundRoutes      InboundRouteStore
 	trunks             TrunkStore
@@ -355,6 +357,7 @@ func New(deps Deps) *Server {
 		devices:           deps.Devices,
 		cdr:               deps.CDR,
 		flows:             deps.Flows,
+		flowCatalog:       deps.FlowCatalog,
 		flowRuns:          deps.FlowRuns,
 		inboundRoutes:     deps.InboundRoutes,
 		trunks:            deps.Trunks,

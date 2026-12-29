@@ -360,3 +360,14 @@ func TestDispositionCodeCRUDRequiresPermissionAndRevision(t *testing.T) {
 		t.Fatalf("second delete status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOwnWrapUpPreservesDeviceControlErrorMapping(t *testing.T) {
+	h := newWrapUpHarness(t, wrapUpQueue(false))
+	h.connectedCall(t, "call-wrap-control-error", "sales", time.Minute)
+	h.device.err = telephony.ErrDeviceStateChanged
+
+	rec := h.post(t, "/api/v1/me/agent/wrap-up", `{"code":"sold"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "DEVICE_STATE_CHANGED") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

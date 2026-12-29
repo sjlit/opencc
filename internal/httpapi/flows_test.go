@@ -710,3 +710,17 @@ func TestFlowPublishRollbackDirectionAndPermissions(t *testing.T) {
 		t.Fatalf("publish newer status %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFlowKindsAPIAvailableWithoutFlowStore(t *testing.T) {
+	cfg := config.Default()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(Deps{
+		Config:      cfg,
+		Logger:      logger,
+		FlowCatalog: ivr.NewFlowLanguage().Catalog,
+	})
+	rec := flowRequest(t, s, http.MethodGet, "/api/v1/flow-kinds", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"kinds"`) {
+		t.Fatalf("flow-kinds without store status %d: %s", rec.Code, rec.Body.String())
+	}
+}

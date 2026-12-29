@@ -15,6 +15,17 @@ var (
 	ErrSupervisorDisabled = errors.New("supervisor device is disabled")
 )
 
+// DeviceLookupError marks a device-store failure while resolving the
+// supervisor device. The HTTP layer maps it through the device error handler
+// so timeouts are not misreported as monitor control failures and internal
+// errors are not leaked.
+type DeviceLookupError struct {
+	Err error
+}
+
+func (e *DeviceLookupError) Error() string { return e.Err.Error() }
+func (e *DeviceLookupError) Unwrap() error { return e.Err }
+
 type Control interface {
 	Start(ctx context.Context, req telephony.MonitorRequest) (telephony.MonitorState, error)
 	Stop(ctx context.Context, domain, id string) error
@@ -47,7 +58,10 @@ func (s *Service) Start(ctx context.Context, req telephony.MonitorRequest) (tele
 	}
 	device, err := s.devices.GetDevice(ctx, req.Domain, req.SupervisorDeviceNumber)
 	if err != nil {
-		return telephony.MonitorState{}, err
+		if errors.Is(err, routing.ErrDeviceNotFound) {
+			return telephony.MonitorState{}, err
+		}
+		return telephony.MonitorState{}, &DeviceLookupError{Err: err}
 	}
 	if !device.Enabled {
 		return telephony.MonitorState{}, ErrSupervisorDisabled

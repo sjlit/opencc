@@ -219,13 +219,10 @@ func (s *Server) handleOwnAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 		return
 	}
-	domain := tenantdomain.Normalize(principal.Domain)
-	if domain == "" {
-		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
-		return
-	}
 	finish := body.Finish == nil || *body.Finish
-	result, agent, err := s.dispositions.SubmitWrapUp(r.Context(), domain, principal.UserID, body.Code, body.Note, finish)
+	result, agent, err := s.dispositions.SubmitWrapUp(
+		r.Context(), tenantdomain.Normalize(principal.Domain), principal.UserID, body.Code, body.Note, finish,
+	)
 	if err != nil {
 		s.writeWrapUpError(w, r, err)
 		return
@@ -242,12 +239,9 @@ func (s *Server) handleOwnAgentWrapUpDone(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	domain := tenantdomain.Normalize(principal.Domain)
-	if domain == "" {
-		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
-		return
-	}
-	result, agent, err := s.dispositions.SubmitWrapUpDone(r.Context(), domain, principal.UserID)
+	result, agent, err := s.dispositions.SubmitWrapUpDone(
+		r.Context(), tenantdomain.Normalize(principal.Domain), principal.UserID,
+	)
 	if err != nil {
 		s.writeWrapUpError(w, r, err)
 		return
@@ -264,6 +258,11 @@ func (s *Server) writeWrapUpResult(w http.ResponseWriter, result string, agent a
 }
 
 func (s *Server) writeWrapUpError(w http.ResponseWriter, r *http.Request, err error) {
+	var controlErr *dispositionmodel.DeviceControlError
+	if errors.As(err, &controlErr) {
+		s.writeDeviceControlError(w, r, controlErr.Err)
+		return
+	}
 	switch {
 	case errors.Is(err, dispositionmodel.ErrAgentControlUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", err.Error(), requestID(r.Context()))
@@ -279,6 +278,8 @@ func (s *Server) writeWrapUpError(w http.ResponseWriter, r *http.Request, err er
 		writeError(w, http.StatusBadRequest, "DISPOSITION_CODE_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, dispositionmodel.ErrNoteTooLong):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
+	case errors.Is(err, dispositionmodel.ErrDomainRequired):
+		writeError(w, http.StatusForbidden, "FORBIDDEN", err.Error(), requestID(r.Context()))
 	default:
 		s.writeDispositionError(w, r, err)
 	}

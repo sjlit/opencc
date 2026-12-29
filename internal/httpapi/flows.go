@@ -60,6 +60,10 @@ type flowVersionResponse struct {
 // handleFlowKinds exposes the registered node kinds, their outcomes and
 // argument fields. It is static registry data and needs no store.
 func (s *Server) handleFlowKinds(w http.ResponseWriter, r *http.Request) {
+	if s.flowCatalog != nil {
+		writeJSON(w, http.StatusOK, s.flowCatalog())
+		return
+	}
 	if s.flows == nil {
 		writeFlowUnavailable(w, r)
 		return

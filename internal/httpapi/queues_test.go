@@ -458,3 +458,22 @@ func (f *fakeQueueStore) ListQueuesPage(_ context.Context, filter queuemodel.Que
 	items, total := fakePage(result, filter.Limit, filter.Offset)
 	return items, total, nil
 }
+
+func TestQueueMutationMissingQueuePrecedesMalformedBody(t *testing.T) {
+	s := newQueueTestServer(newFakeQueueStore())
+	for _, path := range []string{"/api/v1/queues/missing", "/api/v1/queues/missing/members"} {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, path, "{"))
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "QUEUE_NOT_FOUND") {
+			t.Fatalf("%s status %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	store := newFakeQueueStore()
+	store.defs["example.com/support"] = acd.QueueDefinition{Domain: "example.com", Name: "support", Enabled: true}
+	s = newQueueTestServer(store)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, queueRequest(http.MethodPut, "/api/v1/queues/support", "{"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_ARGUMENT") {
+		t.Fatalf("existing queue malformed body status %d: %s", rec.Code, rec.Body.String())
+	}
+}

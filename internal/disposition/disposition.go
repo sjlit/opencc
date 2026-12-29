@@ -20,7 +20,17 @@ var (
 	ErrDispositionNoteRequired = errors.New("disposition code requires a note")
 	ErrDispositionCodeInvalid  = errors.New("disposition code is not available for this queue")
 	ErrNoteTooLong             = errors.New("note must be at most 2000 bytes")
+	ErrDomainRequired          = errors.New("login account has no domain")
 )
+
+// DeviceControlError marks a device-control failure during the wrap-up
+// workflow so the transport can preserve its original error mapping.
+type DeviceControlError struct {
+	Err error
+}
+
+func (e *DeviceControlError) Error() string { return e.Err.Error() }
+func (e *DeviceControlError) Unwrap() error { return e.Err }
 
 // DispositionCode is the API view of one selectable call outcome.
 type DispositionCode struct {

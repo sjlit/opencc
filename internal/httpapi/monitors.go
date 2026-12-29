@@ -281,6 +281,11 @@ func parseMonitorMode(rawMode, rawWhisper string) (telephony.MonitorMode, teleph
 }
 
 func (s *Server) writeMonitorError(w http.ResponseWriter, r *http.Request, err error) {
+	var deviceErr *monitorservice.DeviceLookupError
+	if errors.As(err, &deviceErr) {
+		s.writeDeviceError(w, r, deviceErr.Err)
+		return
+	}
 	switch {
 	case errors.Is(err, monitorservice.ErrDevicesUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", err.Error(), requestID(r.Context()))

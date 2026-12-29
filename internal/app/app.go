@@ -636,6 +636,7 @@ func New(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, er
 		Devices:          st.Devices(),
 		CDR:              cdrStore,
 		Flows:            flowService,
+		FlowCatalog:      flowService.Catalog,
 		FlowRuns:         st.FlowRuns(),
 		FSXML:            fsxml.NewFullProvider(configController, configController, configController, configController),
 		ConfigController: configController,
