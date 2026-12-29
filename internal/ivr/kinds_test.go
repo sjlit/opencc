@@ -336,3 +336,30 @@ func TestKindArgumentsWriteOnlyTheirVariables(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitRegistryIsolation(t *testing.T) {
+	empty := NewRegistry()
+	if names := empty.KindNames(); len(names) != 0 {
+		t.Fatalf("empty registry has kinds: %v", names)
+	}
+	if _, ok := empty.LookupKind("hangup"); ok {
+		t.Fatal("empty registry resolved a builtin kind")
+	}
+	def := `{"id":"t","name":"t","version":1,"start":"bye","nodes":[{"id":"bye","runnable":"hangup"}]}`
+	var parsed FlowDef
+	if err := json.Unmarshal([]byte(def), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if compiled, lint := Compile(&parsed, empty); compiled != nil || lint.Valid() {
+		t.Fatalf("empty registry compiled builtin flow: lint=%+v", lint)
+	}
+
+	reg := NewRegistry()
+	RegisterBuiltins(reg)
+	if got := reg.KindNames(); len(got) != 15 {
+		t.Fatalf("builtin registry kinds=%v", got)
+	}
+	if compiled, lint := Compile(&parsed, reg); compiled == nil || !lint.Valid() {
+		t.Fatalf("explicit registry failed to compile: lint=%+v", lint)
+	}
+}

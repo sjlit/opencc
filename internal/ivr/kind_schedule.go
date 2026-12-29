@@ -12,8 +12,8 @@ type scheduleArgs struct {
 	Calendar string `json:"calendar" v:"required;pattern=calendar;template"`
 }
 
-func init() {
-	Register(Def[*scheduleArgs]{
+func registerSchedule(r *Registry) {
+	RegisterKind(r, Def[*scheduleArgs]{
 		Name: "schedule",
 		Outcomes: []Outcome{
 			okOutcome(ResultOpen),

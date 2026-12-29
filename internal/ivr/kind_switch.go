@@ -13,8 +13,8 @@ type switchArgs struct {
 	Cases    []Scalar `json:"cases"`
 }
 
-func init() {
-	Register(Def[*switchArgs]{
+func registerSwitch(r *Registry) {
+	RegisterKind(r, Def[*switchArgs]{
 		Name: "switch",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),

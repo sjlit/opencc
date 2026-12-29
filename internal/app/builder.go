@@ -508,6 +508,7 @@ func (b *appBuilder) build() (*App, error) {
 	if err := b.checkpoint("config", st); err != nil {
 		return nil, err
 	}
+	flowRegistry := ivr.NewBuiltinRegistry()
 	queueService := queueservice.New(queueservice.Options{
 		Store:  st.Queues(),
 		Users:  st.Users(),
@@ -518,10 +519,11 @@ func (b *appBuilder) build() (*App, error) {
 		Queues:      queueService,
 		Calendars:   st.Calendars(),
 		CallerLists: st.CallerLists(),
-		Language:    ivr.NewFlowLanguage(),
+		Language:    ivr.NewFlowLanguage(flowRegistry),
 		Config:      configController,
 	})
 	flow := ivr.NewManager(ctx, calls, nodes, logger,
+		ivr.WithRegistry(flowRegistry),
 		ivr.WithFlowProvider(st.Flows()),
 		ivr.WithActiveFlowResolver(configController),
 		ivr.WithFlowSink(flowWriter),

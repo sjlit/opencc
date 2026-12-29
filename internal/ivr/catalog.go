@@ -8,11 +8,15 @@ import (
 )
 
 // Catalog returns every registered kind in sorted name order.
-func Catalog() KindCatalog {
-	names := KindNames()
+func Catalog(registries ...*Registry) KindCatalog {
+	registry := BuiltinRegistry()
+	if len(registries) > 0 && registries[0] != nil {
+		registry = registries[0]
+	}
+	names := registry.KindNames()
 	infos := make([]KindInfo, 0, len(names))
 	for _, name := range names {
-		kind := kinds[name]
+		kind, _ := registry.LookupKind(name)
 		outcomes := make([]OutcomeInfo, 0, len(kind.Outcomes()))
 		for _, outcome := range kind.Outcomes() {
 			outcomes = append(outcomes, OutcomeInfo{Value: outcome.Value, Failure: outcome.Failure})

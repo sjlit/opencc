@@ -7,8 +7,8 @@ type returnArgs struct {
 	ArgsBase
 }
 
-func init() {
-	Register(Def[*returnArgs]{
+func registerReturn(r *Registry) {
+	RegisterKind(r, Def[*returnArgs]{
 		Name:     "return",
 		Outcomes: []Outcome{okOutcome(ResultSuccess)},
 		EndsRun:  true,

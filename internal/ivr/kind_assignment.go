@@ -9,8 +9,8 @@ type assignmentArgs struct {
 	Value    Scalar `json:"value" v:"required;template"`
 }
 
-func init() {
-	Register(Def[*assignmentArgs]{
+func registerAssignment(r *Registry) {
+	RegisterKind(r, Def[*assignmentArgs]{
 		Name: "assignment",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),

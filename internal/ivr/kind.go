@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"sync"
 )
 
 // Outcome is one fixed result a kind can produce. A failure outcome with no
@@ -89,30 +90,76 @@ type Def[A Args] struct {
 	Execute func(ctx context.Context, run *Run, args A) (Step, error)
 }
 
-var kinds = make(map[string]Kind)
+// Registry holds an explicit set of node kinds. Builtins are registered
+// through RegisterBuiltins instead of package init side effects.
+type Registry struct {
+	kinds map[string]Kind
+}
 
-// Register adds a kind under def.Name. It is called from a package-level
-// variable in each kind_*.go.
-func Register[A Args](def Def[A]) Kind {
+func NewRegistry() *Registry {
+	return &Registry{kinds: make(map[string]Kind)}
+}
+
+// RegisterKind adds a kind under def.Name to registry.
+func RegisterKind[A Args](r *Registry, def Def[A]) Kind {
 	kind := &kind[A]{def: def}
-	kinds[def.Name] = kind
+	if r != nil {
+		r.kinds[def.Name] = kind
+	}
 	return kind
 }
 
 // LookupKind returns the kind registered under name.
-func LookupKind(name string) (Kind, bool) {
-	kind, ok := kinds[name]
+func (r *Registry) LookupKind(name string) (Kind, bool) {
+	if r == nil {
+		return nil, false
+	}
+	kind, ok := r.kinds[name]
 	return kind, ok
 }
 
-// KindNames lists every registered kind, sorted.
-func KindNames() []string {
-	names := make([]string, 0, len(kinds))
-	for name := range kinds {
+// KindNames lists every kind in registry, sorted.
+func (r *Registry) KindNames() []string {
+	if r == nil {
+		return nil
+	}
+	names := make([]string, 0, len(r.kinds))
+	for name := range r.kinds {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	return names
+}
+
+var (
+	builtinOnce sync.Once
+	builtinReg  *Registry
+)
+
+// BuiltinRegistry returns the shared read-only builtin registry. Use
+// NewBuiltinRegistry for an isolated instance.
+func BuiltinRegistry() *Registry {
+	builtinOnce.Do(func() {
+		builtinReg = NewBuiltinRegistry()
+	})
+	return builtinReg
+}
+
+// NewBuiltinRegistry constructs an isolated registry with all builtin kinds.
+func NewBuiltinRegistry() *Registry {
+	r := NewRegistry()
+	RegisterBuiltins(r)
+	return r
+}
+
+// LookupKind is a convenience wrapper over BuiltinRegistry.
+func LookupKind(name string) (Kind, bool) {
+	return BuiltinRegistry().LookupKind(name)
+}
+
+// KindNames is a convenience wrapper over BuiltinRegistry.
+func KindNames() []string {
+	return BuiltinRegistry().KindNames()
 }
 
 type kind[A Args] struct {

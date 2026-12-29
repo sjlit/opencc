@@ -24,8 +24,8 @@ type transferArgs struct {
 	TimeoutS Seconds `json:"timeout_seconds" v:"min=1;default=30"`
 }
 
-func init() {
-	Register(Def[*transferArgs]{
+func registerTransfer(r *Registry) {
+	RegisterKind(r, Def[*transferArgs]{
 		Name: "transfer",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),

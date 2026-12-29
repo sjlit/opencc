@@ -11,8 +11,8 @@ type sleepArgs struct {
 	Seconds Seconds `json:"seconds" v:"required;min=1;max=86400"`
 }
 
-func init() {
-	Register(Def[*sleepArgs]{
+func registerSleep(r *Registry) {
+	RegisterKind(r, Def[*sleepArgs]{
 		Name:     "sleep",
 		Outcomes: []Outcome{okOutcome(ResultSuccess)},
 		Warnings: func(args *sleepArgs) []Issue {

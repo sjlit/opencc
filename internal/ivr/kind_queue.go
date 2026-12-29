@@ -44,8 +44,8 @@ func (a *queueArgs) RequiresEdge(result string) bool {
 	return true
 }
 
-func init() {
-	Register(Def[*queueArgs]{
+func registerQueue(r *Registry) {
+	RegisterKind(r, Def[*queueArgs]{
 		Name: "queue",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),

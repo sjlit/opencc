@@ -22,8 +22,13 @@ var (
 // arguments. Publishing and runtime loading share it: a definition with
 // errors cannot be published, and one that fails at load is unavailable. The
 // returned Flow is nil when the result has errors.
-func Compile(def *FlowDef) (*Flow, LintResult) {
+func Compile(def *FlowDef, registries ...*Registry) (*Flow, LintResult) {
+	registry := BuiltinRegistry()
+	if len(registries) > 0 && registries[0] != nil {
+		registry = registries[0]
+	}
 	c := &compiler{
+		registry: registry,
 		def:      &FlowDef{},
 		lint:     LintResult{Errors: []Issue{}, Warnings: []Issue{}},
 		assigned: make(map[string]bool),
@@ -61,7 +66,11 @@ type compiledArgs struct {
 // FlowVariables lists the flow variables a definition declares or writes.
 // It uses the same kind decoding and VariableWriter contract as Compile, so
 // API validation does not duplicate a node-by-node list of variable writers.
-func FlowVariables(def *FlowDef) map[string]bool {
+func FlowVariables(def *FlowDef, registries ...*Registry) map[string]bool {
+	registry := BuiltinRegistry()
+	if len(registries) > 0 && registries[0] != nil {
+		registry = registries[0]
+	}
 	vars := make(map[string]bool)
 	if def == nil {
 		return vars
@@ -73,7 +82,7 @@ func FlowVariables(def *FlowDef) map[string]bool {
 	}
 	for i := range def.Nodes {
 		node := &def.Nodes[i]
-		kind, known := LookupKind(node.Runnable)
+		kind, known := registry.LookupKind(node.Runnable)
 		if !known {
 			continue
 		}
@@ -96,6 +105,7 @@ func FlowVariables(def *FlowDef) map[string]bool {
 
 // compiler holds the state of one Compile call.
 type compiler struct {
+	registry    *Registry
 	def         *FlowDef
 	lint        LintResult
 	byID        map[string]*NodeDef
@@ -253,10 +263,10 @@ func (c *compiler) decode() {
 			c.error(node.ID, "MISSING_RUNNABLE", "node has no runnable")
 			continue
 		}
-		kind, known := LookupKind(node.Runnable)
+		kind, known := c.registry.LookupKind(node.Runnable)
 		if !known {
 			c.error(node.ID, "UNKNOWN_RUNNABLE", fmt.Sprintf("unknown runnable %q; known: %s",
-				node.Runnable, strings.Join(KindNames(), ", ")))
+				node.Runnable, strings.Join(c.registry.KindNames(), ", ")))
 			continue
 		}
 		args, errs := kind.decode(node.Arguments)

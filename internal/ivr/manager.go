@@ -89,6 +89,15 @@ func WithDefaultDomain(domain string) Option {
 	}
 }
 
+// WithRegistry injects an explicit node kind registry.
+func WithRegistry(registry *Registry) Option {
+	return func(m *Manager) {
+		if registry != nil {
+			m.registry = registry
+		}
+	}
+}
+
 func WithConnectService(connect ConnectService) Option {
 	return func(m *Manager) {
 		m.connect = connect
@@ -158,6 +167,7 @@ type Manager struct {
 	callerLists    CallerListResolver
 	session        Session
 	defaultDomain  string
+	registry       *Registry
 
 	mutex     sync.Mutex
 	actors    map[telephony.CallKey]*Actor
@@ -204,6 +214,7 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 		flowCacheSize: defaultFlowCacheSize,
 		runStore:      newMemoryRunStore(),
 		session:       eslSession{},
+		registry:      BuiltinRegistry(),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -462,7 +473,7 @@ func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
 	} else if def.Version <= 0 {
 		def.Version = 1
 	}
-	flow, lint := Compile(def)
+	flow, lint := Compile(def, m.registry)
 	if flow == nil {
 		return nil, fmt.Errorf("invalid flow %s: %w", flowID, &ValidationError{Issues: lint.Errors})
 	}

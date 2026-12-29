@@ -41,8 +41,8 @@ func (a *waitBridgeEndArgs) RequiresEdge(result string) bool {
 	return result != ResultReleased
 }
 
-func init() {
-	Register(Def[*waitBridgeEndArgs]{
+func registerWaitBridgeEnd(r *Registry) {
+	RegisterKind(r, Def[*waitBridgeEndArgs]{
 		Name: "wait_bridge_end",
 		Outcomes: []Outcome{
 			okOutcome(ResultEnded),

@@ -8,8 +8,8 @@ type hangupArgs struct {
 	Cause string `json:"cause" v:"pattern=cause;default=\"NORMAL_CLEARING\""`
 }
 
-func init() {
-	Register(Def[*hangupArgs]{
+func registerHangup(r *Registry) {
+	RegisterKind(r, Def[*hangupArgs]{
 		Name:    "hangup",
 		EndsRun: true,
 		Execute: func(_ context.Context, run *Run, args *hangupArgs) (Step, error) {

@@ -10,8 +10,8 @@ type expressionArgs struct {
 	parsed     *ParsedExpression
 }
 
-func init() {
-	Register(Def[*expressionArgs]{
+func registerExpression(r *Registry) {
+	RegisterKind(r, Def[*expressionArgs]{
 		Name: "expression",
 		Outcomes: []Outcome{
 			okOutcome(ResultTrue),

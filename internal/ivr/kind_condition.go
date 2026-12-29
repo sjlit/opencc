@@ -18,8 +18,8 @@ type conditionArgs struct {
 	match *regexp.Regexp
 }
 
-func init() {
-	Register(Def[*conditionArgs]{
+func registerCondition(r *Registry) {
+	RegisterKind(r, Def[*conditionArgs]{
 		Name: "condition",
 		Outcomes: []Outcome{
 			okOutcome(ResultTrue),

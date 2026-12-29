@@ -30,8 +30,8 @@ type inputArgs struct {
 // this needs an explicit timeout_seconds.
 const promptAllowance = 60 * time.Second
 
-func init() {
-	Register(Def[*inputArgs]{
+func registerInput(r *Registry) {
+	RegisterKind(r, Def[*inputArgs]{
 		Name: "input",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),

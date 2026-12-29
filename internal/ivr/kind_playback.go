@@ -11,8 +11,8 @@ type playbackArgs struct {
 	TimeoutS Seconds `json:"timeout_seconds" v:"min=1;max=300;default=60"`
 }
 
-func init() {
-	Register(Def[*playbackArgs]{
+func registerPlayback(r *Registry) {
+	RegisterKind(r, Def[*playbackArgs]{
 		Name: "playback",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),

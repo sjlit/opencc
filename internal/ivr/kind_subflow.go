@@ -11,8 +11,8 @@ type subflowArgs struct {
 	Outputs map[string]string `json:"outputs,omitempty"`
 }
 
-func init() {
-	Register(Def[*subflowArgs]{
+func registerSubflow(r *Registry) {
+	RegisterKind(r, Def[*subflowArgs]{
 		Name: "subflow",
 		Outcomes: []Outcome{
 			okOutcome(ResultSuccess),
