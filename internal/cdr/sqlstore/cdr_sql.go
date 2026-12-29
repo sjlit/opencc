@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -59,6 +60,14 @@ func mapCDRWriteError(err error) error {
 	if errors.As(err, &mysqlErr) {
 		switch mysqlErr.Number {
 		case 1048, 1264, 1292, 1366, 1406:
+			return fmt.Errorf("%w: %w", cdr.ErrPermanent, err)
+		}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		// Data exceptions (22xxx) and integrity constraint violations (23xxx)
+		// cannot be fixed by retrying the same record.
+		if len(pgErr.Code) == 5 && (pgErr.Code[:2] == "22" || pgErr.Code[:2] == "23") {
 			return fmt.Errorf("%w: %w", cdr.ErrPermanent, err)
 		}
 	}
