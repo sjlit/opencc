@@ -469,22 +469,37 @@ func (r *Backend) InsertFlows(ctx context.Context, records []cdr.FlowRecord) err
 	if len(records) == 0 {
 		return nil
 	}
-	index := make(map[string]int, len(records))
 	rows := make([]chFlowStepRow, 0, len(records))
 	for _, record := range records {
 		if record.ExecID == "" {
 			return fmt.Errorf("insert flow run step: missing exec_id")
 		}
-		row := chFlowStepRowFromRecord(record, r.loc)
-		key := fmt.Sprintf("%d\x00%s", row.CallMonth, row.ID)
+		rows = append(rows, chFlowStepRowFromRecord(record, r.loc))
+	}
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, "flow\x00"+chFlowStepKey(row.CallMonth, row.ID))
+	}
+	unlock := r.locks.Lock(keys)
+	defer unlock()
+
+	index := make(map[string]int, len(rows))
+	unique := make([]chFlowStepRow, 0, len(rows))
+	for _, row := range rows {
+		key := chFlowStepKey(row.CallMonth, row.ID)
 		if _, ok := index[key]; ok {
 			continue
 		}
-		index[key] = len(rows)
-		rows = append(rows, row)
+		index[key] = len(unique)
+		unique = append(unique, row)
 	}
-	if err := chCreateRows(ctx, r.ch, rows); err != nil {
-		return fmt.Errorf("insert %d flow run steps: %w", len(rows), err)
+	var err error
+	unique, err = r.existingFlowsFiltered(ctx, unique)
+	if err != nil {
+		return fmt.Errorf("check existing flow run steps: %w", err)
+	}
+	if err := chCreateRows(ctx, r.ch, unique); err != nil {
+		return fmt.Errorf("insert %d flow run steps: %w", len(unique), err)
 	}
 	return nil
 }
@@ -620,6 +635,15 @@ func (r *Backend) AppendFinalCalls(ctx context.Context, records []cdr.Record) er
 			}
 		}
 	}
+	var err error
+	callRows, err = r.existingCallsFiltered(ctx, callRows)
+	if err != nil {
+		return fmt.Errorf("check existing cdr calls: %w", err)
+	}
+	legRows, err = r.existingLegsFiltered(ctx, legRows)
+	if err != nil {
+		return fmt.Errorf("check existing cdr legs: %w", err)
+	}
 	if len(legRows) > 0 {
 		if err := chCreateRows(ctx, r.ch, legRows); err != nil {
 			return fmt.Errorf("append cdr legs: %w", err)
@@ -696,8 +720,14 @@ func (r *Backend) AppendFinalQueueAttempts(ctx context.Context, records []cdr.Qu
 			EnqueuedAt: timebase.In(record.EnqueuedAt), Finished: true,
 		})
 	}
-	if err := chCreateRows(ctx, r.ch, rows); err != nil {
-		return fmt.Errorf("append cdr queue attempts: %w", err)
+	rows, err := r.existingQueueAttemptsFiltered(ctx, rows)
+	if err != nil {
+		return fmt.Errorf("check existing cdr queue attempts: %w", err)
+	}
+	if len(rows) > 0 {
+		if err := chCreateRows(ctx, r.ch, rows); err != nil {
+			return fmt.Errorf("append cdr queue attempts: %w", err)
+		}
 	}
 	if r.db != nil {
 		if err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

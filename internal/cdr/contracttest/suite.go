@@ -116,6 +116,17 @@ func Run(t *testing.T, backend Backend, opts Options) {
 		fail(t, "duplicate final call: %v", err)
 	}
 
+	// A conflicting delivery with the same timestamp must not overwrite the
+	// first terminal fact (first-write-wins), including its legs.
+	conflict := record
+	conflict.Call.Caller = "1000-conflict"
+	conflict.Call.BillSeconds = 99
+	conflict.Legs = append([]cdr.LegRecord(nil), record.Legs...)
+	conflict.Legs[0].DeviceNumber = "9999"
+	if err := backend.AppendFinalCall(ctx, conflict); err != nil {
+		fail(t, "conflicting final call: %v", err)
+	}
+
 	// Interrupted recovery record must not supersede a real terminal fact.
 	progress := record
 	progress.Final = false
@@ -142,6 +153,12 @@ func Run(t *testing.T, backend Backend, opts Options) {
 	if err := backend.AppendFinalQueueAttempt(ctx, attempt); err != nil {
 		fail(t, "duplicate queue attempt: %v", err)
 	}
+	attemptConflict := attempt
+	attemptConflict.Result = "abandoned"
+	attemptConflict.WaitSeconds = 99
+	if err := backend.AppendFinalQueueAttempt(ctx, attemptConflict); err != nil {
+		fail(t, "conflicting queue attempt: %v", err)
+	}
 	flowRecord := cdr.FlowRecord{
 		Domain: domain, CallStartedAt: started, Node: node, CallID: callID,
 		ExecID: execID, RunID: runID, Seq: 1, FlowID: "default", FlowVersion: 1,
@@ -154,6 +171,11 @@ func Run(t *testing.T, backend Backend, opts Options) {
 	if err := backend.InsertFlow(ctx, flowRecord); err != nil {
 		fail(t, "duplicate flow: %v", err)
 	}
+	flowConflict := flowRecord
+	flowConflict.Result = "failed"
+	if err := backend.InsertFlow(ctx, flowConflict); err != nil {
+		fail(t, "conflicting flow: %v", err)
+	}
 
 	detail, err := backend.GetCall(ctx, domain, node, callID)
 	if err != nil {
@@ -162,7 +184,7 @@ func Run(t *testing.T, backend Backend, opts Options) {
 	if detail.Call.EndReason != "normal" || detail.Call.BillSeconds != 25 || detail.Call.Caller != "1000" {
 		fail(t, "final fact was overwritten: %+v", detail.Call)
 	}
-	if len(detail.Legs) != 1 || detail.Legs[0].LegID != legID || detail.Legs[0].RecordingID != "rec-1" {
+	if len(detail.Legs) != 1 || detail.Legs[0].LegID != legID || detail.Legs[0].RecordingID != "rec-1" || detail.Legs[0].DeviceNumber != "1001" {
 		fail(t, "legs = %+v", detail.Legs)
 	}
 	if len(detail.QueueAttempts) != 1 || detail.QueueAttempts[0].ID != attemptID ||
