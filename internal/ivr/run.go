@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // Outcomes a kind reports with an error because the flow cannot route them.
@@ -50,7 +50,7 @@ func (r *Run) ContinuesAfterBridge() bool {
 	return ok && next.Runnable == "wait_bridge_end"
 }
 
-func (r *Run) Key() telephony.CallKey { return r.actor.key }
+func (r *Run) Key() tptypes.CallKey { return r.actor.key }
 
 func (r *Run) LegID() string { return r.actor.legID }
 

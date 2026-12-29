@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/logger"
 	"github.com/sjlit/opencc/internal/telephony/edge"
@@ -773,7 +772,7 @@ func monitorModeDigit(mode MonitorMode, whisperTo WhisperTarget) string {
 	}
 }
 
-// CallEvent implements telephony.CallEventSink.
+// CallEvent forwards a call event to the monitor manager.
 func (m *MonitorManager) CallEvent(key CallKey, event *esl.Event) {
 	if m == nil || event == nil {
 		return
@@ -963,7 +962,7 @@ func (m *MonitorManager) hangupSync(nodeName, leg string) {
 	}
 }
 
-// CallClosed implements telephony.CallEventSink.
+// CallClosed notifies the monitor manager that the call closed.
 func (m *MonitorManager) CallClosed(key CallKey) {
 	if m == nil {
 		return

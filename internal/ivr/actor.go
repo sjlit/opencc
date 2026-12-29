@@ -10,11 +10,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 const (
@@ -43,7 +42,7 @@ type actorMessage struct {
 
 // flowLeg identifies the call leg a flow runs on.
 type flowLeg struct {
-	key   telephony.CallKey
+	key   tptypes.CallKey
 	call  CallAttributes
 	legID string
 	// binding is "<flow id>@<version>" as parked. Once the flow hands the
@@ -54,7 +53,7 @@ type flowLeg struct {
 
 type Actor struct {
 	manager           *Manager
-	key               telephony.CallKey
+	key               tptypes.CallKey
 	call              CallAttributes
 	legID             string
 	binding           string

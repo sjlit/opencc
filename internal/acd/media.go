@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type mediaCommandKind int
@@ -36,7 +36,7 @@ func (k mediaCommandKind) String() string {
 
 type mediaCommand struct {
 	kind     mediaCommandKind
-	key      telephony.CallKey
+	key      tptypes.CallKey
 	leg      string
 	sound    string
 	engine   string
@@ -84,7 +84,7 @@ func newMediaPool(m *manager, n int) *mediaPool {
 	return p
 }
 
-func callSlot(key telephony.CallKey, n int) int {
+func callSlot(key tptypes.CallKey, n int) int {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(key.Node))
 	_, _ = h.Write([]byte{0})

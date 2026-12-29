@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
 )
 
 func TestEdgeRegistrationPush(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	cfg := config.Default()
@@ -50,7 +51,7 @@ func TestEdgeRegistrationPush(t *testing.T) {
 	}
 	reg, ok := mgr.Devices().Registration("example.com", "1001")
 	if !ok || !reg.Registered || reg.Registrar != "kamailio-1" || reg.NetworkPort != 5060 ||
-		reg.Source != telephony.RegistrationSourceEdge || reg.Scope != "kamailio-1" || reg.Node != "" {
+		reg.Source != tpregistry.RegistrationSourceEdge || reg.Scope != "kamailio-1" || reg.Node != "" {
 		t.Fatalf("unexpected registration: %+v ok=%v", reg, ok)
 	}
 
@@ -69,7 +70,7 @@ func TestEdgeRegistrationPush(t *testing.T) {
 
 func TestEdgeRegistrationPushCIDR(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	cfg := config.Default()
@@ -95,7 +96,7 @@ func TestEdgeRegistrationPushCIDR(t *testing.T) {
 
 func TestEdgeRegistrationRejectsInvalidPayload(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	cfg := config.Default()
@@ -114,14 +115,14 @@ func TestEdgeRegistrationRejectsInvalidPayload(t *testing.T) {
 
 func TestEdgeRegistrationOutOfOrderPush(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	cfg := config.Default()
 	cfg.Telephony.Edge.Gateway = "edge"
 	cfg.Telephony.Edge.PushToken = "edge-secret"
 	mgr.Devices().SetEdgeMode(true)
-	mgr.Devices().SetRegistrationAuthority(telephony.RegistrationSourceEdge)
+	mgr.Devices().SetRegistrationAuthority(tpregistry.RegistrationSourceEdge)
 	s := New(Deps{Config: cfg, Logger: logger, Calls: mgr})
 
 	push := func(body string) {

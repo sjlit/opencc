@@ -7,11 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/realtime/schema"
-
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/events"
-	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type capturePublisher struct {
@@ -64,12 +63,12 @@ func TestCallEventSinkLifecycle(t *testing.T) {
 	start := time.Now().Add(-10 * time.Second).UTC()
 	answered := start.Add(2 * time.Second)
 	hangup := start.Add(12 * time.Second)
-	info := telephony.CallInfo{
+	info := tptypes.CallInfo{
 		CallID: "call-1", Node: "fs1", Domain: "example.com",
 		Caller: "13800000000", Callee: "400", Direction: "inbound",
 		EndReason: "caller_hangup",
-		Legs: []telephony.LegInfo{{
-			LegID: "leg-agent", State: string(telephony.LegEnded),
+		Legs: []tptypes.LegInfo{{
+			LegID: "leg-agent", State: string(tptypes.LegEnded),
 			UserID: 7, DeviceNumber: "1007", Username: "agent7",
 			QueueName: "sales", QueueAttemptID: "attempt-1",
 			StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
@@ -110,11 +109,11 @@ func TestCallEventSinkSkipsUnansweredLegHangup(t *testing.T) {
 	sink := NewCallEventSink(pub, nil)
 	start := time.Now().UTC()
 	hangup := start.Add(time.Second)
-	info := telephony.CallInfo{
+	info := tptypes.CallInfo{
 		CallID: "call-2", Node: "fs1", Domain: "example.com", EndReason: "no_answer",
-		Legs: []telephony.LegInfo{
-			{LegID: "leg-a", State: string(telephony.LegEnded), UserID: 1, DeviceNumber: "1001", StartedAt: start, HangupAt: &hangup},
-			{LegID: "leg-b", State: string(telephony.LegEnded), UserID: 2, DeviceNumber: "1002", StartedAt: start, HangupAt: &hangup},
+		Legs: []tptypes.LegInfo{
+			{LegID: "leg-a", State: string(tptypes.LegEnded), UserID: 1, DeviceNumber: "1001", StartedAt: start, HangupAt: &hangup},
+			{LegID: "leg-b", State: string(tptypes.LegEnded), UserID: 2, DeviceNumber: "1002", StartedAt: start, HangupAt: &hangup},
 		},
 	}
 	// Unanswered offers are finalized by the ACD assignment sink; the call

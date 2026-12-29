@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestNormalizeQueueMOH(t *testing.T) {
@@ -36,18 +36,18 @@ func TestNormalizeQueueMOH(t *testing.T) {
 	}
 
 	def.MOH = "bad sound with spaces"
-	if err := NormalizeQueueDefinition(&def); !errors.Is(err, telephony.ErrInvalidArgument) {
+	if err := NormalizeQueueDefinition(&def); !errors.Is(err, tptypes.ErrInvalidArgument) {
 		t.Fatalf("expected invalid argument, got %v", err)
 	}
 
 	def.MOH = "local_stream://default"
 	def.AnnounceTemplate = "you are | number {position}"
-	if err := NormalizeQueueDefinition(&def); !errors.Is(err, telephony.ErrInvalidArgument) {
+	if err := NormalizeQueueDefinition(&def); !errors.Is(err, tptypes.ErrInvalidArgument) {
 		t.Fatalf("expected invalid announce template, got %v", err)
 	}
 	def.AnnounceTemplate = "您当前排在第{position}位，请稍候。"
 	def.TTSVoice = "bad voice"
-	if err := NormalizeQueueDefinition(&def); !errors.Is(err, telephony.ErrInvalidArgument) {
+	if err := NormalizeQueueDefinition(&def); !errors.Is(err, tptypes.ErrInvalidArgument) {
 		t.Fatalf("expected invalid tts voice, got %v", err)
 	}
 }

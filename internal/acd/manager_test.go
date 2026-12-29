@@ -16,7 +16,12 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tpmedia "github.com/sjlit/opencc/internal/telephony/media"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 var connectIDPattern = regexp.MustCompile(`cc_connect_id=([^,}]+)`)
@@ -32,7 +37,7 @@ func newFakeQueueProvider() *fakeQueueProvider {
 
 func (p *fakeQueueProvider) set(t *testing.T, def QueueDefinition) {
 	t.Helper()
-	def.Domain = telephony.NormalizeDomain(def.Domain)
+	def.Domain = tpdomain.NormalizeDomain(def.Domain)
 	if def.Domain == "" {
 		def.Domain = "test.local"
 	}
@@ -56,7 +61,7 @@ func (p *fakeQueueProvider) set(t *testing.T, def QueueDefinition) {
 func (p *fakeQueueProvider) remove(domain, name string) {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	delete(p.queues, queueKey{Domain: telephony.NormalizeDomain(domain), Name: name})
+	delete(p.queues, queueKey{Domain: tpdomain.NormalizeDomain(domain), Name: name})
 }
 
 func (p *fakeQueueProvider) all() []QueueDefinition {
@@ -90,8 +95,8 @@ func (s *collectingQueueAttemptSink) all() []QueueAttempt {
 
 type queueHarness struct {
 	server      *fake.Server
-	calls       *telephony.Manager
-	connect     *telephony.ConnectManager
+	calls       *tpruntime.Manager
+	connect     *tpcontrol.ConnectManager
 	acd         Manager
 	provider    *fakeQueueProvider
 	attemptSink *collectingQueueAttemptSink
@@ -133,12 +138,12 @@ func newQueueHarness(t *testing.T, extra ...Option) *queueHarness {
 	if err := nodes.Start(h.ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.calls = telephony.NewManager(h.ctx, logger, telephony.ManagerOptions{DefaultDomain: "test.local"})
-	domains := telephony.NewDomainRouter("test.local", nil, []string{"fs1"})
-	h.connect = telephony.NewConnectManager(h.ctx, h.calls, nodes, domains, logger)
+	h.calls = tpruntime.NewManager(h.ctx, logger, tpruntime.ManagerOptions{DefaultDomain: "test.local"})
+	domains := tpdomain.NewDomainRouter("test.local", nil, []string{"fs1"})
+	h.connect = tpcontrol.NewConnectManager(h.ctx, h.calls, nodes, domains, logger)
 	h.provider = newFakeQueueProvider()
 	h.attemptSink = &collectingQueueAttemptSink{}
-	media := telephony.NewQueueMedia(nodes, logger)
+	media := tpmedia.NewQueueMedia(nodes, logger)
 	options := []Option{
 		WithQueueMedia(media),
 		WithQueueAttemptSink(h.attemptSink),
@@ -225,7 +230,7 @@ func (h *queueHarness) createCaller(t *testing.T, callID, leg string) {
 	e.Set("Call-Direction", "inbound")
 	h.calls.HandleEvent(e)
 	waitFor(t, time.Second, func() bool {
-		call, ok := h.calls.Get(telephony.CallKey{Node: "fs1", ID: callID})
+		call, ok := h.calls.Get(tptypes.CallKey{Node: "fs1", ID: callID})
 		return ok && call.Snapshot().ActiveLegCount == 1
 	})
 }
@@ -285,7 +290,7 @@ func TestQueueConnectsFirstAvailableAgent(t *testing.T) {
 	h.createCaller(t, "call-queue", "caller-leg")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-queue"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-queue"},
 		CallerLegID: "caller-leg",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -347,7 +352,7 @@ func TestQueueAttemptLifecycle(t *testing.T) {
 	h.createCaller(t, "call-attempt", "caller-leg")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-attempt"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-attempt"},
 		CallerLegID: "caller-leg",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -407,7 +412,7 @@ func TestQueueStateSnapshot(t *testing.T) {
 	})
 	h.createCaller(t, "call-state", "caller-state")
 	handle, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-state"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-state"},
 		CallerLegID: "caller-state",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -495,7 +500,7 @@ func TestQueueStateCountsNotReadyAgents(t *testing.T) {
 	}
 
 	expires := time.Now().Add(time.Minute)
-	h.calls.Devices().SetRegistration("test.local", "1001", telephony.Registration{
+	h.calls.Devices().SetRegistration("test.local", "1001", tpregistry.Registration{
 		Registrar: "kamailio-1",
 		ExpiresAt: &expires,
 	})
@@ -525,7 +530,7 @@ func TestQueueMOHStartsAndStops(t *testing.T) {
 	h.login(t, "1001")
 	h.createCaller(t, "call-moh", "caller-moh")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-moh"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-moh"},
 		CallerLegID: "caller-moh",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -563,7 +568,7 @@ func TestQueueTTSAnnouncementRestartsMOH(t *testing.T) {
 	})
 	h.createCaller(t, "call-tts", "caller-tts")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-tts"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-tts"},
 		CallerLegID: "caller-tts",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -611,7 +616,7 @@ func TestQueueTimeoutReleasesAgent(t *testing.T) {
 	h.createCaller(t, "call-timeout", "caller-timeout")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-timeout"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-timeout"},
 		CallerLegID: "caller-timeout",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -652,7 +657,7 @@ func TestQueueSkipsBusyDevice(t *testing.T) {
 	}
 	h.createCaller(t, "call-busy", "caller-busy")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-busy"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-busy"},
 		CallerLegID: "caller-busy",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -679,7 +684,7 @@ func TestQueuePenaltyChoosesLowerGroup(t *testing.T) {
 	h.login(t, "1001", "1002")
 	h.createCaller(t, "call-penalty", "caller-penalty")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-penalty"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-penalty"},
 		CallerLegID: "caller-penalty",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -707,7 +712,7 @@ func TestQueuePausedAgentStaysQueued(t *testing.T) {
 	h.createCaller(t, "call-paused", "caller-paused")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-paused"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-paused"},
 		CallerLegID: "caller-paused",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -741,7 +746,7 @@ func TestQueueTickerWakesAfterDirectCall(t *testing.T) {
 	}
 	h.createCaller(t, "call-wake", "caller-wake")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-wake"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-wake"},
 		CallerLegID: "caller-wake",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -760,7 +765,7 @@ func TestQueueTickerWakesAfterDirectCall(t *testing.T) {
 func TestQueueNotFound(t *testing.T) {
 	h := newQueueHarness(t)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-missing"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-missing"},
 		CallerLegID: "caller-missing",
 		Domain:      "test.local",
 		QueueName:   "missing",
@@ -779,7 +784,7 @@ func TestQueueDisabled(t *testing.T) {
 	})
 	h.reloadAll(t)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-disabled"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-disabled"},
 		CallerLegID: "caller-disabled",
 		Domain:      "test.local",
 		QueueName:   "disabled",
@@ -797,7 +802,7 @@ func TestQueueFull(t *testing.T) {
 		Members:         enabledMembers("1001"),
 	})
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-full-1"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-full-1"},
 		CallerLegID: "caller-full-1",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -806,7 +811,7 @@ func TestQueueFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-full-2"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-full-2"},
 		CallerLegID: "caller-full-2",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -826,7 +831,7 @@ func TestQueueReloadAddsMember(t *testing.T) {
 	h.login(t, "1002")
 	h.createCaller(t, "call-reload", "caller-reload")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-reload"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-reload"},
 		CallerLegID: "caller-reload",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -860,7 +865,7 @@ func TestQueueReloadDisabledCancelsWaiter(t *testing.T) {
 	h.createCaller(t, "call-disable", "caller-disable")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-disable"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-disable"},
 		CallerLegID: "caller-disable",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -893,7 +898,7 @@ func TestQueueDomainIsolation(t *testing.T) {
 		Members: enabledMembers("1001"),
 	})
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-domain"},
 		CallerLegID: "caller-domain",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -914,7 +919,7 @@ func TestQueueRetriesNextAgent(t *testing.T) {
 	h.createCaller(t, "call-retry", "caller-retry")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-retry"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-retry"},
 		CallerLegID: "caller-retry",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -982,7 +987,7 @@ func TestQueueStopsTTSOnAgentAnswer(t *testing.T) {
 	h.login(t, "1001")
 	h.createCaller(t, "call-tts-answer", "caller-tts-answer")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-tts-answer"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-tts-answer"},
 		CallerLegID: "caller-tts-answer",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1044,7 +1049,7 @@ func TestQueueTTSFailureRestoresMOH(t *testing.T) {
 	}
 	h.createCaller(t, "call-tts-fail", "caller-tts-fail")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-tts-fail"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-tts-fail"},
 		CallerLegID: "caller-tts-fail",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1085,7 +1090,7 @@ func TestQueueCancelsWaiterWhenCallerHangsUp(t *testing.T) {
 	h.createCaller(t, "call-abandon", "caller-abandon")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-abandon"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-abandon"},
 		CallerLegID: "caller-abandon",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1128,7 +1133,7 @@ func TestQueueReleasesAgentWhenCallerHangsUpWhileRinging(t *testing.T) {
 	h.createCaller(t, "call-abandon-ring", "caller-abandon-ring")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-abandon-ring"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-abandon-ring"},
 		CallerLegID: "caller-abandon-ring",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1165,7 +1170,7 @@ func TestQueueCountsOverflowWhenFull(t *testing.T) {
 	h.createCaller(t, "call-overflow-1", "caller-overflow-1")
 	h.createCaller(t, "call-overflow-2", "caller-overflow-2")
 	first, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-overflow-1"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-overflow-1"},
 		CallerLegID: "caller-overflow-1",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1176,7 +1181,7 @@ func TestQueueCountsOverflowWhenFull(t *testing.T) {
 	}
 	defer first.Cancel(CancelByFlow)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-overflow-2"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-overflow-2"},
 		CallerLegID: "caller-overflow-2",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1245,7 +1250,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 	h.createCallerWithExtension(t, "call-domain-3", "caller-domain-3", "2003")
 
 	first, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain-1"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-domain-1"},
 		CallerLegID: "caller-domain-1",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1256,7 +1261,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 	}
 	defer first.Cancel(CancelByFlow)
 	second, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain-2"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-domain-2"},
 		CallerLegID: "caller-domain-2",
 		Domain:      "test.local",
 		QueueName:   "sales",
@@ -1267,7 +1272,7 @@ func TestQueueEnforcesDomainWaitingLimit(t *testing.T) {
 	}
 	defer second.Cancel(CancelByFlow)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-domain-3"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-domain-3"},
 		CallerLegID: "caller-domain-3",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1297,7 +1302,7 @@ func TestQueueNodeReconnectMarksAttemptNodeRestart(t *testing.T) {
 	h.createCaller(t, "call-node-restart", "leg-node-restart")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-node-restart"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-node-restart"},
 		CallerLegID: "leg-node-restart",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1310,7 +1315,7 @@ func TestQueueNodeReconnectMarksAttemptNodeRestart(t *testing.T) {
 		return err == nil && state.WaitingCalls == 1
 	})
 
-	h.acd.CallClosedWithReason(telephony.CallKey{Node: "fs1", ID: "call-node-restart"}, "node_reconnect")
+	h.acd.CallClosedWithReason(tptypes.CallKey{Node: "fs1", ID: "call-node-restart"}, "node_reconnect")
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrQueueCanceled) {
@@ -1345,7 +1350,7 @@ func TestQueueNodeRestartMarkerSurvivesHandleCancel(t *testing.T) {
 	})
 	h.createCaller(t, "call-node-cancel", "leg-node-cancel")
 	handle, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-node-cancel"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-node-cancel"},
 		CallerLegID: "leg-node-cancel",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1354,7 +1359,7 @@ func TestQueueNodeRestartMarkerSurvivesHandleCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.acd.MarkNodeRestartCalls(map[telephony.CallKey]struct{}{
+	h.acd.MarkNodeRestartCalls(map[tptypes.CallKey]struct{}{
 		{Node: "fs1", ID: "call-node-cancel"}: {},
 	})
 	handle.Cancel(CancelByFlow)
@@ -1393,7 +1398,7 @@ func (h *queueHarness) connectCaller(t *testing.T, callID, callerLeg, agentLeg, 
 	h.createCaller(t, callID, callerLeg)
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: callID},
 		CallerLegID: callerLeg,
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1428,7 +1433,7 @@ func (h *queueHarness) enqueueCaller(t *testing.T, callID, callerLeg string) {
 	t.Helper()
 	h.createCaller(t, callID, callerLeg)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: callID},
 		CallerLegID: callerLeg,
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1533,7 +1538,7 @@ func TestQueueCancelReasonSelectsResult(t *testing.T) {
 		h.createCaller(t, tc.callID, tc.callID+"-leg")
 		done := make(chan error, 1)
 		handle, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: tc.callID},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: tc.callID},
 			CallerLegID: tc.callID + "-leg",
 			Domain:      "test.local",
 			QueueName:   "support",
@@ -1578,7 +1583,7 @@ func TestQueueHangupResultIsAlwaysAbandoned(t *testing.T) {
 		t.Helper()
 		h.createCaller(t, callID, leg)
 		handle, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: callID},
 			CallerLegID: leg,
 			Domain:      "test.local",
 			QueueName:   "support",
@@ -1621,7 +1626,7 @@ func TestQueueUnavailableRecordsUnavailable(t *testing.T) {
 		h.createCaller(t, callID, leg)
 		done := make(chan error, 1)
 		if _, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: callID},
 			CallerLegID: leg,
 			Domain:      "test.local",
 			QueueName:   "support",
@@ -1707,7 +1712,7 @@ func TestOnDoneWaitsForMediaStop(t *testing.T) {
 	h.createCaller(t, "call-media-stop", "caller-media-stop")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-media-stop"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-media-stop"},
 		CallerLegID: "caller-media-stop",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1747,7 +1752,7 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		h.createCaller(t, "call-platform", "caller-platform")
 		done := make(chan error, 1)
 		handle, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: "call-platform"},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-platform"},
 			CallerLegID: "caller-platform",
 			Domain:      "test.local",
 			QueueName:   "support",
@@ -1785,7 +1790,7 @@ func TestPlatformFailureDoesNotCountAsMissed(t *testing.T) {
 		h.login(t, "1001")
 		h.createCaller(t, "call-noanswer", "caller-noanswer")
 		handle, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: "call-noanswer"},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-noanswer"},
 			CallerLegID: "caller-noanswer",
 			Domain:      "test.local",
 			QueueName:   "support",
@@ -1842,7 +1847,7 @@ func TestStaleReloadIsIgnored(t *testing.T) {
 	h.reloadAll(t)
 	h.createCaller(t, "call-stale", "caller-stale")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-stale"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-stale"},
 		CallerLegID: "caller-stale",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1857,7 +1862,7 @@ func TestStaleReloadIsIgnored(t *testing.T) {
 	})
 	h.reloadAll(t)
 	handle, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-stale"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-stale"},
 		CallerLegID: "caller-stale",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1879,7 +1884,7 @@ func TestCloseCancelsWaitersAndStopsMedia(t *testing.T) {
 	h.createCaller(t, "call-close", "caller-close")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-close"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-close"},
 		CallerLegID: "caller-close",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1912,7 +1917,7 @@ func TestStaleReloadAllDoesNotResurrectQueue(t *testing.T) {
 	h.createCaller(t, "call-gen", "caller-gen")
 	done := make(chan error, 1)
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-gen"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-gen"},
 		CallerLegID: "caller-gen",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -1936,7 +1941,7 @@ func TestStaleReloadAllDoesNotResurrectQueue(t *testing.T) {
 	tryEnqueue := func(callID, leg string) error {
 		h.createCaller(t, callID, leg)
 		handle, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: callID},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: callID},
 			CallerLegID: leg,
 			Domain:      "test.local",
 			QueueName:   "support",

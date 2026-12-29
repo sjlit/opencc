@@ -12,7 +12,11 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 var errMediaStopped = errors.New("queue media stopped")
@@ -60,9 +64,9 @@ type agentKey struct {
 type manager struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
-	calls   *telephony.Manager
-	devices *telephony.DeviceAPI
-	connect *telephony.ConnectManager
+	calls   *tpruntime.Manager
+	devices *tpruntime.DeviceAPI
+	connect *tpcontrol.ConnectManager
 	logger  *slog.Logger
 
 	attemptSink QueueAttemptSink
@@ -128,12 +132,12 @@ func WithMaxWaitingCallsPerDomain(limit int) Option {
 	}
 }
 
-// QueueMedia is implemented by telephony.QueueMedia. ACD invokes it from the
+// QueueMedia is implemented by tpmedia.QueueMedia. ACD invokes it from the
 // media worker pool so ESL commands never block the actor.
 type QueueMedia interface {
-	Start(ctx context.Context, callKey telephony.CallKey, leg, sound string) error
-	Stop(ctx context.Context, callKey telephony.CallKey, leg string) error
-	Announce(ctx context.Context, callKey telephony.CallKey, leg, engine, voice, text string) error
+	Start(ctx context.Context, callKey tptypes.CallKey, leg, sound string) error
+	Stop(ctx context.Context, callKey tptypes.CallKey, leg string) error
+	Announce(ctx context.Context, callKey tptypes.CallKey, leg, engine, voice, text string) error
 }
 
 func WithQueueMedia(media QueueMedia) Option {
@@ -145,7 +149,7 @@ func WithQueueMedia(media QueueMedia) Option {
 // NewManager creates the in-memory ACD and starts its actor goroutine. Queue
 // definitions must be seeded with ReloadAll before Enqueue can succeed;
 // agent availability lives in the telephony Runtime, never here.
-func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephony.ConnectManager, logger *slog.Logger, opts ...Option) Manager {
+func NewManager(ctx context.Context, calls *tpruntime.Manager, connect *tpcontrol.ConnectManager, logger *slog.Logger, opts ...Option) Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -153,7 +157,7 @@ func NewManager(ctx context.Context, calls *telephony.Manager, connect *telephon
 		ctx = context.Background()
 	}
 	mgrCtx, cancel := context.WithCancel(ctx)
-	var devices *telephony.DeviceAPI
+	var devices *tpruntime.DeviceAPI
 	if calls != nil {
 		devices = calls.Devices()
 	}
@@ -208,16 +212,16 @@ func (m *manager) Enqueue(ctx context.Context, req Request) (Handle, error) {
 	if m == nil || m.calls == nil || m.devices == nil || m.connect == nil {
 		return nil, ErrQueueUnavailable
 	}
-	domain := telephony.NormalizeDomain(req.Domain)
+	domain := tpdomain.NormalizeDomain(req.Domain)
 	if domain == "" {
-		return nil, fmt.Errorf("%w: domain is required", telephony.ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: domain is required", tptypes.ErrInvalidArgument)
 	}
 	queueName := strings.TrimSpace(req.QueueName)
 	if queueName == "" {
-		return nil, fmt.Errorf("%w: queue is required", telephony.ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: queue is required", tptypes.ErrInvalidArgument)
 	}
 	if req.CallKey.ID == "" || req.CallKey.Node == "" || req.CallerLegID == "" {
-		return nil, fmt.Errorf("%w: missing caller", telephony.ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: missing caller", tptypes.ErrInvalidArgument)
 	}
 	if m.calls != nil && !m.calls.NodeReady(req.CallKey.Node) {
 		return nil, ErrQueueUnavailable
@@ -266,9 +270,9 @@ func (m *manager) WaitingCalls(ctx context.Context, domain string) ([]WaitingCal
 	if m == nil {
 		return nil, ErrQueueUnavailable
 	}
-	domain = telephony.NormalizeDomain(domain)
+	domain = tpdomain.NormalizeDomain(domain)
 	if domain == "" {
-		return nil, fmt.Errorf("%w: domain is required", telephony.ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: domain is required", tptypes.ErrInvalidArgument)
 	}
 	rep := make(chan reply, 1)
 	if !m.post(message{kind: msgWaitingCalls, qk: queueKey{Domain: domain}, reply: rep}) {
@@ -295,10 +299,10 @@ func (m *manager) QueueState(ctx context.Context, domain, name string) (QueueSta
 	if m == nil || m.devices == nil {
 		return QueueState{}, ErrQueueUnavailable
 	}
-	domain = telephony.NormalizeDomain(domain)
+	domain = tpdomain.NormalizeDomain(domain)
 	name = strings.TrimSpace(name)
 	if domain == "" || name == "" {
-		return QueueState{}, fmt.Errorf("%w: domain and queue are required", telephony.ErrInvalidArgument)
+		return QueueState{}, fmt.Errorf("%w: domain and queue are required", tptypes.ErrInvalidArgument)
 	}
 	rep := make(chan reply, 1)
 	if !m.post(message{kind: msgQueueState, qk: queueKey{Domain: domain, Name: name}, reply: rep}) {
@@ -335,7 +339,7 @@ func (m *manager) QueueState(ctx context.Context, domain, name string) (QueueSta
 			state.Agents.Busy++
 			continue
 		}
-		if m.devices.RegistrationRequired() && info.ACDState == telephony.AcdAvailable && !info.Registered {
+		if m.devices.RegistrationRequired() && info.ACDState == tpregistry.AcdStateAvailable && !info.Registered {
 			state.Agents.NotReady++
 			continue
 		}
@@ -344,11 +348,11 @@ func (m *manager) QueueState(ctx context.Context, domain, name string) (QueueSta
 			continue
 		}
 		switch info.ACDState {
-		case telephony.AcdPaused:
+		case tpregistry.AcdStatePaused:
 			state.Agents.Paused++
-		case telephony.AcdWrapUp:
+		case tpregistry.AcdStateWrapUp:
 			state.Agents.WrapUp++
-		case telephony.AcdLoggedOut:
+		case tpregistry.AcdStateLoggedOut:
 			state.Agents.LoggedOut++
 		default:
 			state.Agents.Busy++
@@ -417,7 +421,7 @@ func (m *manager) Close() {
 
 // CallEvent is a CallEventSink. It only posts to the mailbox: it runs on the
 // global call event loop and must never block or mutate state there.
-func (m *manager) CallEvent(key telephony.CallKey, event *esl.Event) {
+func (m *manager) CallEvent(key tptypes.CallKey, event *esl.Event) {
 	if event == nil {
 		return
 	}
@@ -443,14 +447,14 @@ func isSpeakEvent(event *esl.Event) bool {
 	return application == "speak" || strings.Contains(playbackFile, "speak:")
 }
 
-// CallClosed implements telephony.CallEventSink.
-func (m *manager) CallClosed(key telephony.CallKey) {
+// CallClosed notifies the ACD manager that the call closed.
+func (m *manager) CallClosed(key tptypes.CallKey) {
 	m.post(message{kind: msgCallClosed, key: key})
 }
 
-// CallClosedWithReason implements telephony.CallClosedReasonSink. A node
+// CallClosedWithReason implements tptypes.CallClosedReasonSink. A node
 // reconnect is a platform event, not a caller abandonment.
-func (m *manager) CallClosedWithReason(key telephony.CallKey, reason string) {
+func (m *manager) CallClosedWithReason(key tptypes.CallKey, reason string) {
 	m.post(message{kind: msgCallClosed, key: key, end: reason})
 }
 
@@ -458,7 +462,7 @@ func (m *manager) CallClosedWithReason(key telephony.CallKey, reason string) {
 // reconnect. FlowActor shutdown can call Handle.Cancel before
 // CallClosedWithReason is delivered, so this explicit marker prevents that
 // cancellation from being recorded as a caller abandon.
-func (m *manager) MarkNodeRestartCalls(calls map[telephony.CallKey]struct{}) {
+func (m *manager) MarkNodeRestartCalls(calls map[tptypes.CallKey]struct{}) {
 	if len(calls) > 0 {
 		m.post(message{kind: msgMarkRestart, keys: calls})
 	}

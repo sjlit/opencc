@@ -4,14 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestQueueAttemptsCarryCallStartedAt(t *testing.T) {
 	callStarted := time.Date(2026, 1, 31, 23, 59, 30, 0, time.Local)
 	enqueued := time.Date(2026, 2, 1, 0, 0, 10, 0, time.Local)
 	req := &Request{
-		CallKey:       telephony.CallKey{Node: "fs1", ID: "call-1"},
+		CallKey:       tptypes.CallKey{Node: "fs1", ID: "call-1"},
 		Domain:        "example.com",
 		QueueName:     "support",
 		CallStartedAt: callStarted,

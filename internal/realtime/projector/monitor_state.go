@@ -9,12 +9,11 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/realtime/schema"
-
 	telapi "github.com/sjlit/opencc/internal/telephony/api"
 )
 
 // MonitorLister lists monitor sessions for a domain.
-// *telephony.MonitorManager implements it.
+// *tpmonitor.MonitorManager implements it.
 type MonitorLister interface {
 	List(ctx context.Context, domain string, all bool) []telapi.MonitorState
 }

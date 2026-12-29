@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
 )
 
 // playbackFlow plays a.wav, then b.wav, and ends the call. Every outcome of
@@ -613,11 +613,11 @@ func TestTransferDeviceWaitsForTheAnswer(t *testing.T) {
 		name, cause, results string
 		done, reject         error
 	}{
-		{"target busy", "USER_BUSY", "x:@busy busy:@hangup", telephony.ErrConnectTargetBusy, nil},
-		{"target did not answer", "NO_ANSWER", "x:@no_answer silent:@hangup", telephony.ErrConnectTargetNoAnswer, nil},
-		{"connect timed out", "NO_ANSWER", "x:@no_answer silent:@hangup", telephony.ErrConnectTimeout, nil},
+		{"target busy", "USER_BUSY", "x:@busy busy:@hangup", tpcontrol.ErrConnectTargetBusy, nil},
+		{"target did not answer", "NO_ANSWER", "x:@no_answer silent:@hangup", tpcontrol.ErrConnectTargetNoAnswer, nil},
+		{"connect timed out", "NO_ANSWER", "x:@no_answer silent:@hangup", tpcontrol.ErrConnectTimeout, nil},
 		{"connect failed", "CALL_REJECTED", "x:@error failed:@hangup",
-			fmt.Errorf("%w: originate failed", telephony.ErrConnectFailed), nil},
+			fmt.Errorf("%w: originate failed", tpcontrol.ErrConnectFailed), nil},
 		{"connect not submitted", "CALL_REJECTED", "x:@error failed:@hangup", nil, errors.New("node unavailable")},
 	}
 	for _, tc := range cases {

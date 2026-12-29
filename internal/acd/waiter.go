@@ -7,7 +7,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type waiterPhase uint8
@@ -269,7 +270,7 @@ func finishedAttempt(w *waiter) QueueAttempt {
 // callerHungUp finishes every waiter of the hung-up caller leg as abandoned.
 // Waiting for CallClosed would delay abandonment by the Call actor's close
 // grace and let the dispatcher offer dead callers to agents.
-func (s *actorState) callerHungUp(key telephony.CallKey, leg string) {
+func (s *actorState) callerHungUp(key tptypes.CallKey, leg string) {
 	var matched []*waiter
 	for _, w := range s.byCall[key] {
 		if w.req.CallerLegID == leg {
@@ -299,7 +300,7 @@ func (s *actorState) cancel(id uint64, reason CancelReason) {
 	s.dispatchAll()
 }
 
-func (s *actorState) callClosed(key telephony.CallKey, reason string) {
+func (s *actorState) callClosed(key tptypes.CallKey, reason string) {
 	_, marked := s.restartCalls[key]
 	delete(s.restartCalls, key)
 	var matched []*waiter
@@ -343,11 +344,11 @@ const (
 // classifyConnectFailure attributes one Connect failure.
 func classifyConnectFailure(err error) offerFault {
 	switch {
-	case errors.Is(err, telephony.ErrCallNotFound), errors.Is(err, telephony.ErrCallNotActive):
+	case errors.Is(err, tptypes.ErrCallNotFound), errors.Is(err, tptypes.ErrCallNotActive):
 		return faultCaller
-	case errors.Is(err, telephony.ErrConnectTargetNoAnswer),
-		errors.Is(err, telephony.ErrConnectTargetBusy),
-		errors.Is(err, telephony.ErrConnectTimeout):
+	case errors.Is(err, tpcontrol.ErrConnectTargetNoAnswer),
+		errors.Is(err, tpcontrol.ErrConnectTargetBusy),
+		errors.Is(err, tpcontrol.ErrConnectTimeout):
 		return faultAgent
 	default:
 		return faultPlatform
@@ -384,14 +385,14 @@ func faultLabel(fault offerFault) string {
 // already-originated) agent leg via the result's own agent identity.
 
 // offerSubmitted handles Connect having returned (originate accepted or not).
-func (s *actorState) offerSubmitted(id uint64, seq uint64, result telephony.ConnectResult, err error) {
+func (s *actorState) offerSubmitted(id uint64, seq uint64, result tpcontrol.ConnectResult, err error) {
 	defer s.dispatchAll()
 	w := s.waiters[id]
 	if w == nil || w.phase != phaseOffering {
 		// Waiter already finished but Connect was submitted: tear the
 		// possibly-originated agent leg down using the result's agent.
 		if err == nil {
-			key := telephony.CallKey{Node: result.Node, ID: result.CallID}
+			key := tptypes.CallKey{Node: result.Node, ID: result.CallID}
 			s.m.connect.CancelCall(key)
 			s.m.devices.ReleaseOffer(result.Domain, result.UserID, key, 0, false)
 		}
@@ -401,7 +402,7 @@ func (s *actorState) offerSubmitted(id uint64, seq uint64, result telephony.Conn
 		return // stale attempt result; a newer offer is in flight
 	}
 	if err != nil {
-		if errors.Is(err, telephony.ErrCallNotFound) || errors.Is(err, telephony.ErrCallNotActive) {
+		if errors.Is(err, tptypes.ErrCallNotFound) || errors.Is(err, tptypes.ErrCallNotActive) {
 			s.finish(w, QueueAttemptAbandoned, ErrQueueCanceled, faultCaller)
 			return
 		}
@@ -416,13 +417,13 @@ func (s *actorState) offerSubmitted(id uint64, seq uint64, result telephony.Conn
 }
 
 // offerDone handles the Connect completion callback.
-func (s *actorState) offerDone(id uint64, seq uint64, result telephony.ConnectResult, err error) {
+func (s *actorState) offerDone(id uint64, seq uint64, result tpcontrol.ConnectResult, err error) {
 	defer s.dispatchAll()
 	w := s.waiters[id]
 	if w == nil || w.phase != phaseOffering {
 		// Waiter already finished; tear down a possibly-established leg.
 		if err == nil {
-			key := telephony.CallKey{Node: result.Node, ID: result.CallID}
+			key := tptypes.CallKey{Node: result.Node, ID: result.CallID}
 			s.m.connect.CancelCall(key)
 			s.m.devices.ReleaseOffer(result.Domain, result.UserID, key, 0, false)
 		}
@@ -558,12 +559,12 @@ func (s *actorState) callerAlive(w *waiter) bool {
 		return false
 	}
 	info := call.Snapshot()
-	if info.State == telephony.StateEnded.String() {
+	if info.State == tptypes.StateEnded.String() {
 		return false
 	}
 	for _, leg := range info.Legs {
 		if leg.LegID == w.req.CallerLegID {
-			return leg.State != string(telephony.LegEnded)
+			return leg.State != string(tptypes.LegEnded)
 		}
 	}
 	return true

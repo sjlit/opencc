@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // TestFromCallInfoScenarioMatrix pins the CDR output for the call scenarios
@@ -16,10 +16,10 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 	hangup := start.Add(30 * time.Second)
 	timeout := start.Add(60 * time.Second)
 
-	leg := func(id, direction, extension, role string, legAnswered, legHangup *time.Time, cause string) telephony.LegInfo {
-		info := telephony.LegInfo{
+	leg := func(id, direction, extension, role string, legAnswered, legHangup *time.Time, cause string) tptypes.LegInfo {
+		info := tptypes.LegInfo{
 			LegID:        id,
-			State:        string(telephony.LegEnded),
+			State:        string(tptypes.LegEnded),
 			Direction:    direction,
 			Domain:       "test.local",
 			DeviceNumber: extension,
@@ -38,7 +38,7 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 
 	cases := []struct {
 		name       string
-		info       telephony.CallInfo
+		info       tptypes.CallInfo
 		wantStatus string
 		wantDevice string
 		wantLegs   int
@@ -46,13 +46,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 	}{
 		{
 			name: "inbound ivr to queue agent answered",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-normal", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				HangupCause: "NORMAL_CLEARING",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", &answered, &hangup, "NORMAL_CLEARING"),
 				},
@@ -64,13 +64,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		},
 		{
 			name: "agent does not answer",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-no-answer", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, HangupAt: &timeout, EndReason: "no_answer",
 				HangupCause: "NO_ANSWER",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", nil, &timeout, "NO_ANSWER"),
 				},
@@ -82,13 +82,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		},
 		{
 			name: "queue timeout without agent",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-queue-timeout", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
 				EndReason: "timeout", HangupCause: "ALLOTTED_TIMEOUT",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "ALLOTTED_TIMEOUT"),
 				},
 			},
@@ -99,13 +99,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		},
 		{
 			name: "caller hangs up in ivr",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-ivr-hangup", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				EndReason: "normal", HangupCause: "NORMAL_CLEARING",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 				},
 			},
@@ -116,13 +116,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		},
 		{
 			name: "agent transfer to second extension",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-transfer", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				HangupCause: "NORMAL_CLEARING",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-target", "outbound", "1001", "callee", &answered, &hangup, "NORMAL_CLEARING"),
@@ -135,13 +135,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		},
 		{
 			name: "caller abandons while waiting",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-canceled", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &timeout,
 				EndReason: "canceled", HangupCause: "ORIGINATOR_CANCEL",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &timeout, "ORIGINATOR_CANCEL"),
 				},
 			},
@@ -152,13 +152,13 @@ func TestFromCallInfoScenarioMatrix(t *testing.T) {
 		},
 		{
 			name: "agent rejects the call",
-			info: telephony.CallInfo{
+			info: tptypes.CallInfo{
 				CallID: "call-agent-busy", Node: "fs1", Domain: "test.local",
-				State: telephony.StateEnded.String(), Direction: "inbound",
+				State: tptypes.StateEnded.String(), Direction: "inbound",
 				Caller: "15626585645", Callee: "9999",
 				StartedAt: start, AnsweredAt: &answered, HangupAt: &hangup,
 				EndReason: "busy", HangupCause: "CALL_REJECTED",
-				Legs: []telephony.LegInfo{
+				Legs: []tptypes.LegInfo{
 					leg("leg-caller", "inbound", "", "caller", &answered, &hangup, "NORMAL_CLEARING"),
 					leg("leg-agent", "outbound", "15625229038", "agent", nil, &hangup, "CALL_REJECTED"),
 				},

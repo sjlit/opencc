@@ -11,24 +11,27 @@ import (
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type fakeDeviceService struct {
 	lastDeviceNumber string
 	lastUserID       uint64
-	info             telephony.DeviceInfo
-	result           telephony.DeviceResult
+	info             tpregistry.DeviceInfo
+	result           tpcontrol.DeviceResult
 	err              error
 	actions          []string
-	transfer         telephony.TransferRequest
-	dtmf             telephony.DTMFRequest
+	transfer         tpcontrol.TransferRequest
+	dtmf             tpcontrol.DTMFRequest
 }
 
-func (f *fakeDeviceService) Device(_ context.Context, domain, number string) (telephony.DeviceInfo, error) {
+func (f *fakeDeviceService) Device(_ context.Context, domain, number string) (tpregistry.DeviceInfo, error) {
 	f.lastDeviceNumber = number
 	if f.err != nil {
-		return telephony.DeviceInfo{}, f.err
+		return tpregistry.DeviceInfo{}, f.err
 	}
 	info := f.info
 	if info.Number == "" {
@@ -40,10 +43,10 @@ func (f *fakeDeviceService) Device(_ context.Context, domain, number string) (te
 	return info, nil
 }
 
-func (f *fakeDeviceService) action(name string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) action(name string) (tpcontrol.DeviceResult, error) {
 	f.actions = append(f.actions, name)
 	if f.err != nil {
-		return telephony.DeviceResult{}, f.err
+		return tpcontrol.DeviceResult{}, f.err
 	}
 	result := f.result
 	if result.DeviceNumber == "" {
@@ -55,14 +58,14 @@ func (f *fakeDeviceService) action(name string) (telephony.DeviceResult, error) 
 	return result, nil
 }
 
-func (f *fakeDeviceService) Agents(context.Context, string) ([]telephony.AgentView, error) {
+func (f *fakeDeviceService) Agents(context.Context, string) ([]tpregistry.AgentView, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
-	return []telephony.AgentView{{
+	return []tpregistry.AgentView{{
 		UserID:              1,
 		Domain:              "example.com",
-		ACDState:            telephony.AcdWrapUp,
+		ACDState:            tpregistry.AcdStateWrapUp,
 		CurrentDeviceNumber: "1001",
 		WrapUpCallID:        "call-wrap-1",
 		WrapUpQueueName:     "support",
@@ -72,108 +75,108 @@ func (f *fakeDeviceService) Agents(context.Context, string) ([]telephony.AgentVi
 	}}, nil
 }
 
-func (f *fakeDeviceService) AgentLogin(_ context.Context, _ string, userID uint64, deviceNumber string) (telephony.AgentView, error) {
+func (f *fakeDeviceService) AgentLogin(_ context.Context, _ string, userID uint64, deviceNumber string) (tpregistry.AgentView, error) {
 	f.lastUserID = userID
 	f.lastDeviceNumber = deviceNumber
 	if f.err != nil {
-		return telephony.AgentView{}, f.err
+		return tpregistry.AgentView{}, f.err
 	}
 	f.actions = append(f.actions, "login")
-	return telephony.AgentView{UserID: userID, Domain: "example.com", ACDState: telephony.AcdAvailable, CurrentDeviceNumber: deviceNumber}, nil
+	return tpregistry.AgentView{UserID: userID, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable, CurrentDeviceNumber: deviceNumber}, nil
 }
 
-func (f *fakeDeviceService) AgentLogout(context.Context, string, uint64) (telephony.AgentView, error) {
+func (f *fakeDeviceService) AgentLogout(context.Context, string, uint64) (tpregistry.AgentView, error) {
 	if f.err != nil {
-		return telephony.AgentView{}, f.err
+		return tpregistry.AgentView{}, f.err
 	}
 	f.actions = append(f.actions, "logout")
-	return telephony.AgentView{UserID: 1, Domain: "example.com", ACDState: telephony.AcdLoggedOut}, nil
+	return tpregistry.AgentView{UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateLoggedOut}, nil
 }
 
-func (f *fakeDeviceService) AgentPause(_ context.Context, _ string, _ uint64, reason string) (telephony.AgentView, error) {
+func (f *fakeDeviceService) AgentPause(_ context.Context, _ string, _ uint64, reason string) (tpregistry.AgentView, error) {
 	if f.err != nil {
-		return telephony.AgentView{}, f.err
+		return tpregistry.AgentView{}, f.err
 	}
 	f.actions = append(f.actions, "pause:"+reason)
-	return telephony.AgentView{UserID: 1, Domain: "example.com", ACDState: telephony.AcdPaused, PauseReason: reason}, nil
+	return tpregistry.AgentView{UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStatePaused, PauseReason: reason}, nil
 }
 
-func (f *fakeDeviceService) AgentResume(context.Context, string, uint64) (telephony.AgentView, error) {
+func (f *fakeDeviceService) AgentResume(context.Context, string, uint64) (tpregistry.AgentView, error) {
 	if f.err != nil {
-		return telephony.AgentView{}, f.err
+		return tpregistry.AgentView{}, f.err
 	}
 	f.actions = append(f.actions, "resume")
-	return telephony.AgentView{UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable}, nil
+	return tpregistry.AgentView{UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable}, nil
 }
 
-func (f *fakeDeviceService) AgentFinishWrapUp(context.Context, string, uint64) (telephony.AgentView, error) {
+func (f *fakeDeviceService) AgentFinishWrapUp(context.Context, string, uint64) (tpregistry.AgentView, error) {
 	if f.err != nil {
-		return telephony.AgentView{}, f.err
+		return tpregistry.AgentView{}, f.err
 	}
 	f.actions = append(f.actions, "finish_wrap_up")
-	return telephony.AgentView{UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable}, nil
+	return tpregistry.AgentView{UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable}, nil
 }
 
-func (f *fakeDeviceService) AnswerDevice(context.Context, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) AnswerDevice(context.Context, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("answer")
 }
 
-func (f *fakeDeviceService) HangupDevice(context.Context, string, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) HangupDevice(context.Context, string, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("hangup")
 }
 
-func (f *fakeDeviceService) HangupDeviceLeg(context.Context, string, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) HangupDeviceLeg(context.Context, string, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("hangup_leg")
 }
 
-func (f *fakeDeviceService) SendDTMFDevice(_ context.Context, _ string, number string, req telephony.DTMFRequest) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) SendDTMFDevice(_ context.Context, _ string, number string, req tpcontrol.DTMFRequest) (tpcontrol.DeviceResult, error) {
 	f.lastDeviceNumber = number
 	f.dtmf = req
 	return f.action("dtmf")
 }
 
-func (f *fakeDeviceService) StartConsult(_ context.Context, domain, number string, req telephony.ConsultRequest) (telephony.ConsultView, error) {
-	return telephony.ConsultView{Domain: domain, DeviceNumber: number, TargetDeviceNumber: req.Target, State: telephony.ConsultRinging}, nil
+func (f *fakeDeviceService) StartConsult(_ context.Context, domain, number string, req tpcontrol.ConsultRequest) (tpcontrol.ConsultView, error) {
+	return tpcontrol.ConsultView{Domain: domain, DeviceNumber: number, TargetDeviceNumber: req.Target, State: tpcontrol.ConsultRinging}, nil
 }
 
-func (f *fakeDeviceService) CompleteConsult(_ context.Context, domain, number string) (telephony.ConsultView, error) {
-	return telephony.ConsultView{Domain: domain, DeviceNumber: number, State: telephony.ConsultCompleting}, nil
+func (f *fakeDeviceService) CompleteConsult(_ context.Context, domain, number string) (tpcontrol.ConsultView, error) {
+	return tpcontrol.ConsultView{Domain: domain, DeviceNumber: number, State: tpcontrol.ConsultCompleting}, nil
 }
 
-func (f *fakeDeviceService) CancelConsult(_ context.Context, domain, number string) (telephony.ConsultView, error) {
-	return telephony.ConsultView{Domain: domain, DeviceNumber: number, State: telephony.ConsultCanceling}, nil
+func (f *fakeDeviceService) CancelConsult(_ context.Context, domain, number string) (tpcontrol.ConsultView, error) {
+	return tpcontrol.ConsultView{Domain: domain, DeviceNumber: number, State: tpcontrol.ConsultCanceling}, nil
 }
 
-func (f *fakeDeviceService) GetConsult(_ context.Context, _ string, _ string) (*telephony.ConsultView, error) {
+func (f *fakeDeviceService) GetConsult(_ context.Context, _ string, _ string) (*tpcontrol.ConsultView, error) {
 	return nil, nil
 }
 
-func (f *fakeDeviceService) ReleaseDevice(_ context.Context, _ string, number string) (telephony.DeviceResult, error) {
-	return telephony.DeviceResult{DeviceNumber: number}, nil
+func (f *fakeDeviceService) ReleaseDevice(_ context.Context, _ string, number string) (tpcontrol.DeviceResult, error) {
+	return tpcontrol.DeviceResult{DeviceNumber: number}, nil
 }
 
-func (f *fakeDeviceService) TransferDevice(_ context.Context, _ string, _ string, req telephony.TransferRequest) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) TransferDevice(_ context.Context, _ string, _ string, req tpcontrol.TransferRequest) (tpcontrol.DeviceResult, error) {
 	f.transfer = req
 	return f.action("transfer")
 }
 
-func (f *fakeDeviceService) HoldDevice(context.Context, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) HoldDevice(context.Context, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("hold")
 }
 
-func (f *fakeDeviceService) UnholdDevice(context.Context, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) UnholdDevice(context.Context, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("unhold")
 }
 
-func (f *fakeDeviceService) MuteDevice(context.Context, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) MuteDevice(context.Context, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("mute")
 }
 
-func (f *fakeDeviceService) UnmuteDevice(context.Context, string, string) (telephony.DeviceResult, error) {
+func (f *fakeDeviceService) UnmuteDevice(context.Context, string, string) (tpcontrol.DeviceResult, error) {
 	return f.action("unmute")
 }
 
-func newExtensionTestServer(svc telephony.DeviceService) *Server {
+func newExtensionTestServer(svc tpcontrol.DeviceService) *Server {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(Deps{Config: cfg, Logger: logger, DeviceControl: svc})
@@ -213,7 +216,7 @@ func TestDTMFEndpoints(t *testing.T) {
 
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 	e := esl.NewEvent()
 	e.Node = "fs1"
@@ -279,13 +282,13 @@ func TestExtensionTransferRejectsCrossDomain(t *testing.T) {
 
 func TestExtensionAPI(t *testing.T) {
 	svc := &fakeDeviceService{
-		info: telephony.DeviceInfo{
+		info: tpregistry.DeviceInfo{
 			Number: "1001",
 			Domain: "example.com",
 			State:  "talking",
-			Call:   &telephony.DeviceCall{CallID: "call-1", Node: "fs1", LegID: "leg-a"},
+			Call:   &tpregistry.DeviceCall{CallID: "call-1", Node: "fs1", LegID: "leg-a"},
 		},
-		result: telephony.DeviceResult{DeviceNumber: "1001", CallID: "call-1", Node: "fs1"},
+		result: tpcontrol.DeviceResult{DeviceNumber: "1001", CallID: "call-1", Node: "fs1"},
 	}
 	s := newExtensionTestServer(svc)
 
@@ -389,7 +392,7 @@ func TestAgentAPI(t *testing.T) {
 		}
 	}
 
-	svc.err = telephony.ErrAgentBusy
+	svc.err = tpregistry.ErrAgentBusy
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/me/agent/logout", nil)
 	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
@@ -400,7 +403,7 @@ func TestAgentAPI(t *testing.T) {
 }
 
 func TestExtensionAPIErrors(t *testing.T) {
-	svc := &fakeDeviceService{err: telephony.ErrNoActiveCall}
+	svc := &fakeDeviceService{err: tptypes.ErrNoActiveCall}
 	s := newExtensionTestServer(svc)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/1001/hangup", nil)
@@ -411,7 +414,7 @@ func TestExtensionAPIErrors(t *testing.T) {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 
-	svc.err = telephony.ErrDeviceBusy
+	svc.err = tpregistry.ErrDeviceBusy
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/devices/1001/answer", nil)
 	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
@@ -420,7 +423,7 @@ func TestExtensionAPIErrors(t *testing.T) {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 
-	svc.err = telephony.ErrCallNotBridged
+	svc.err = tptypes.ErrCallNotBridged
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/devices/1001/hold", nil)
 	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()

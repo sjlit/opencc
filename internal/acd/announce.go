@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // scheduleAnnounce arms the next announcement timer for a waiting caller.
@@ -141,7 +141,7 @@ func (s *actorState) announceDone(id uint64) {
 	s.scheduleAnnounce(w)
 }
 
-func (s *actorState) announceStopped(key telephony.CallKey, leg string) {
+func (s *actorState) announceStopped(key tptypes.CallKey, leg string) {
 	var matched []*waiter
 	for _, w := range s.byCall[key] {
 		if w.req.CallerLegID == leg && w.announcePlaying {

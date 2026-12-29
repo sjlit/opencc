@@ -81,7 +81,7 @@ func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
 	})
 }
 
-func TestTelephonyFacadeIsNotPulledIntoPureConsumers(t *testing.T) {
+func TestTelephonyRuntimeIsNotPulledIntoPureConsumers(t *testing.T) {
 	heavy := []string{
 		"internal/telephony",
 		"internal/telephony/runtime",

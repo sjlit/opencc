@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/logger"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
 )
 
 // transferArgs hands the caller to an extension or to the dialplan.
@@ -45,9 +45,9 @@ func (a *transferArgs) Validate() []ArgError {
 	}
 	// The connect manager enforces the same bound; asking for more would fail
 	// at runtime instead of at publish time.
-	if a.TimeoutS.Duration() > telephony.MaxConnectTimeout {
+	if a.TimeoutS.Duration() > tpcontrol.MaxConnectTimeout {
 		return []ArgError{{Field: "timeout_seconds", Code: "INVALID_TIMEOUT_SECONDS",
-			Message: fmt.Sprintf("timeout_seconds must not exceed %s", telephony.MaxConnectTimeout)}}
+			Message: fmt.Sprintf("timeout_seconds must not exceed %s", tpcontrol.MaxConnectTimeout)}}
 	}
 	return nil
 }
@@ -119,7 +119,7 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		}
 	}()
 	done := make(chan error, 1)
-	_, err = connect.Connect(run.Context(), telephony.ConnectRequest{
+	_, err = connect.Connect(run.Context(), tpcontrol.ConnectRequest{
 		CallKey:            run.Key(),
 		SourceLegID:        run.LegID(),
 		TargetDomain:       domain,
@@ -127,7 +127,7 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		Timeout:            args.TimeoutS.Duration(),
 		LegRole:            "callee",
 		Vars:               exported,
-		OnComplete: func(_ telephony.ConnectResult, err error) {
+		OnComplete: func(_ tpcontrol.ConnectResult, err error) {
 			select {
 			case done <- err:
 			default:
@@ -157,11 +157,11 @@ func transferDevice(run *Run, args *transferArgs, target string) (Step, error) {
 		clearPark = false
 		run.Info("flow connect", "target", logger.MaskNumber(target), "target_domain", domain)
 		return Step{Result: ResultSuccess}, nil
-	case errors.Is(completion, telephony.ErrConnectTargetBusy):
+	case errors.Is(completion, tpcontrol.ErrConnectTargetBusy):
 		run.Info("transfer target busy", "target", logger.MaskNumber(target))
 		return Step{Result: ResultBusy}, nil
-	case errors.Is(completion, telephony.ErrConnectTimeout),
-		errors.Is(completion, telephony.ErrConnectTargetNoAnswer):
+	case errors.Is(completion, tpcontrol.ErrConnectTimeout),
+		errors.Is(completion, tpcontrol.ErrConnectTargetNoAnswer):
 		run.Info("transfer target did not answer", "target", logger.MaskNumber(target))
 		return Step{Result: ResultNoAnswer}, nil
 	}

@@ -18,7 +18,9 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 const (
@@ -32,8 +34,8 @@ func testManagerLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func testKey() telephony.CallKey {
-	return telephony.CallKey{Node: "fs1", ID: testCallID}
+func testKey() tptypes.CallKey {
+	return tptypes.CallKey{Node: "fs1", ID: testCallID}
 }
 
 // flowHarness runs the engine against a fake FreeSWITCH that answers the way
@@ -45,7 +47,7 @@ type flowHarness struct {
 	server  *fake.Server
 	nodes   *esl.NodeManager
 	client  *esl.Client
-	calls   *telephony.Manager
+	calls   *tpruntime.Manager
 	flow    *Manager
 	sink    *recordingFlowSink
 	closed  *closedCallSink
@@ -99,7 +101,7 @@ func newFlowHarness(t *testing.T, opts ...Option) *flowHarness {
 	if err := h.nodes.Start(h.ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.calls = telephony.NewManager(h.ctx, testManagerLogger(), telephony.ManagerOptions{
+	h.calls = tpruntime.NewManager(h.ctx, testManagerLogger(), tpruntime.ManagerOptions{
 		DefaultDomain: testDomain, Sink: h.closed,
 	})
 	h.flow = NewManager(h.ctx, h.calls, h.nodes, testManagerLogger(), append([]Option{
@@ -460,22 +462,22 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 // closedCallSink remembers how the test call ended.
 type closedCallSink struct {
 	mutex  sync.Mutex
-	closed map[telephony.CallKey]telephony.CallInfo
+	closed map[tptypes.CallKey]tptypes.CallInfo
 }
 
-func (s *closedCallSink) CallUpdated(telephony.CallInfo) {}
+func (s *closedCallSink) CallUpdated(tptypes.CallInfo) {}
 
-func (s *closedCallSink) CallClosed(info telephony.CallInfo) {
+func (s *closedCallSink) CallClosed(info tptypes.CallInfo) {
 	s.mutex.Lock()
 	if s.closed == nil {
-		s.closed = make(map[telephony.CallKey]telephony.CallInfo)
+		s.closed = make(map[tptypes.CallKey]tptypes.CallInfo)
 	}
-	s.closed[telephony.CallKey{Node: info.Node, ID: info.CallID}] = info
+	s.closed[tptypes.CallKey{Node: info.Node, ID: info.CallID}] = info
 	s.mutex.Unlock()
 }
 
 // endInfo is how the test call ended, once it has.
-func (h *flowHarness) endInfo() (telephony.CallInfo, bool) {
+func (h *flowHarness) endInfo() (tptypes.CallInfo, bool) {
 	h.closed.mutex.Lock()
 	defer h.closed.mutex.Unlock()
 	info, ok := h.closed.closed[testKey()]
@@ -593,14 +595,14 @@ func (q *fakeQueueService) cancelReason() acd.CancelReason {
 
 type fakeConnectService struct {
 	mutex    sync.Mutex
-	request  telephony.ConnectRequest
+	request  tpcontrol.ConnectRequest
 	enqueued chan struct{}
 	// reject makes Connect fail with this error.
 	reject  error
 	cancels atomic.Int32
 }
 
-func (c *fakeConnectService) Connect(_ context.Context, req telephony.ConnectRequest) (telephony.ConnectResult, error) {
+func (c *fakeConnectService) Connect(_ context.Context, req tpcontrol.ConnectRequest) (tpcontrol.ConnectResult, error) {
 	c.mutex.Lock()
 	if c.enqueued == nil {
 		c.enqueued = make(chan struct{})
@@ -610,12 +612,12 @@ func (c *fakeConnectService) Connect(_ context.Context, req telephony.ConnectReq
 	err := c.reject
 	c.mutex.Unlock()
 	if err != nil {
-		return telephony.ConnectResult{}, err
+		return tpcontrol.ConnectResult{}, err
 	}
-	return telephony.ConnectResult{ConnectID: "connect-1"}, nil
+	return tpcontrol.ConnectResult{ConnectID: "connect-1"}, nil
 }
 
-func (c *fakeConnectService) CancelCall(telephony.CallKey) { c.cancels.Add(1) }
+func (c *fakeConnectService) CancelCall(tptypes.CallKey) { c.cancels.Add(1) }
 
 func (c *fakeConnectService) awaitEnqueued(t *testing.T) {
 	t.Helper()
@@ -630,10 +632,10 @@ func (c *fakeConnectService) finish(err error) {
 	c.mutex.Lock()
 	onComplete := c.request.OnComplete
 	c.mutex.Unlock()
-	onComplete(telephony.ConnectResult{}, err)
+	onComplete(tpcontrol.ConnectResult{}, err)
 }
 
-func (c *fakeConnectService) sentRequest() telephony.ConnectRequest {
+func (c *fakeConnectService) sentRequest() tpcontrol.ConnectRequest {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	return c.request

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	acdmodel "github.com/sjlit/opencc/internal/acd/model"
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // WaitingChangeSink receives a non-blocking notification whenever the set of
@@ -63,7 +63,7 @@ type QueueState = acdmodel.QueueState
 
 // Request asks the ACD manager to find an agent for one waiting caller.
 type Request struct {
-	CallKey       telephony.CallKey
+	CallKey       tptypes.CallKey
 	CallerLegID   string
 	Domain        string
 	QueueName     string
@@ -132,7 +132,7 @@ type Manager interface {
 	// deleted queues. Generation 0 always applies.
 	ReloadAll(ctx context.Context, defs []QueueDefinition, generation uint64) error
 	Close()
-	telephony.CallEventSink
-	CallClosedWithReason(key telephony.CallKey, reason string)
-	MarkNodeRestartCalls(calls map[telephony.CallKey]struct{})
+	tptypes.CallEventSink
+	CallClosedWithReason(key tptypes.CallKey, reason string)
+	MarkNodeRestartCalls(calls map[tptypes.CallKey]struct{})
 }

@@ -4,10 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjlit/opencc/internal/realtime/schema"
-
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type recordingCallSink struct {
@@ -15,11 +14,11 @@ type recordingCallSink struct {
 	closed  []string
 }
 
-func (r *recordingCallSink) CallUpdated(info telephony.CallInfo) {
+func (r *recordingCallSink) CallUpdated(info tptypes.CallInfo) {
 	r.updated = append(r.updated, info.CallID)
 }
 
-func (r *recordingCallSink) CallClosed(info telephony.CallInfo) {
+func (r *recordingCallSink) CallClosed(info tptypes.CallInfo) {
 	r.closed = append(r.closed, info.CallID)
 }
 
@@ -35,8 +34,8 @@ func TestCallSinkFanoutFiltersNilAndPreservesOrder(t *testing.T) {
 	first := &recordingCallSink{}
 	second := &recordingCallSink{}
 	fanout := newCallSinkFanout(nil, first, nil, second)
-	fanout.CallUpdated(telephony.CallInfo{CallID: "c1"})
-	fanout.CallClosed(telephony.CallInfo{CallID: "c2"})
+	fanout.CallUpdated(tptypes.CallInfo{CallID: "c1"})
+	fanout.CallClosed(tptypes.CallInfo{CallID: "c2"})
 	if !reflect.DeepEqual(first.updated, []string{"c1"}) || !reflect.DeepEqual(second.updated, []string{"c1"}) {
 		t.Fatalf("updated first=%v second=%v", first.updated, second.updated)
 	}
@@ -45,9 +44,9 @@ func TestCallSinkFanoutFiltersNilAndPreservesOrder(t *testing.T) {
 	}
 
 	var nilFanout *callSinkFanout
-	nilFanout.CallUpdated(telephony.CallInfo{})
-	nilFanout.CallClosed(telephony.CallInfo{})
-	(&callSinkFanout{}).CallUpdated(telephony.CallInfo{})
+	nilFanout.CallUpdated(tptypes.CallInfo{})
+	nilFanout.CallClosed(tptypes.CallInfo{})
+	(&callSinkFanout{}).CallUpdated(tptypes.CallInfo{})
 }
 
 func TestStateSinkFanoutFiltersNilAndPreservesOrder(t *testing.T) {

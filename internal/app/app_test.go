@@ -14,7 +14,8 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
 	"github.com/sjlit/opencc/internal/httpapi"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestRunShutdownWithoutNodes(t *testing.T) {
@@ -56,8 +57,8 @@ func TestCloseHangsUpCallsBeforeNodes(t *testing.T) {
 	})
 
 	var connected atomic.Bool
-	calls := telephony.NewManager(ctx, log, telephony.ManagerOptions{
-		ForceHangup: func(info telephony.CallInfo) {
+	calls := tpruntime.NewManager(ctx, log, tpruntime.ManagerOptions{
+		ForceHangup: func(info tptypes.CallInfo) {
 			if node, ok := nodes.Get(info.Node); ok && node.Connected() {
 				connected.Store(true)
 			}

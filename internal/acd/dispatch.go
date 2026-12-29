@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // workerPool is a fixed-size work pool. reserve() takes a slot without
@@ -307,7 +308,7 @@ func (s *actorState) pick(qs *queueState, w *waiter) (agentKey, bool) {
 
 func (s *actorState) acquire(qs *queueState, w *waiter, userID uint64) (agentKey, bool) {
 	key := agentKey{Domain: qs.def.Domain, UserID: userID}
-	info, err := s.m.devices.TryAcquireForACD(key.Domain, key.UserID, telephony.AcquireRequest{
+	info, err := s.m.devices.TryAcquireForACD(key.Domain, key.UserID, tpregistry.AcquireRequest{
 		QueueName:  qs.def.Name,
 		CallKey:    w.req.CallKey,
 		WrapUp:     qs.def.WrapUp,
@@ -357,7 +358,7 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 	// caller ID. A number that cannot travel in the originate command is left
 	// out rather than failing the offer.
 	callerID := ""
-	if inboundCaller != "" && telephony.CallerIDPattern.MatchString(inboundCaller) {
+	if inboundCaller != "" && tptypes.CallerIDPattern.MatchString(inboundCaller) {
 		callerID = inboundCaller
 	}
 	// Publish call.assigned before submitting the worker so it always precedes
@@ -379,7 +380,7 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		EnqueuedAt:     w.enqueuedAt,
 		WaitSeconds:    max(0, int64(w.offeredAt.Sub(w.enqueuedAt)/time.Second)),
 	})
-	req := telephony.ConnectRequest{
+	req := tpcontrol.ConnectRequest{
 		CallKey:            w.req.CallKey,
 		SourceLegID:        w.req.CallerLegID,
 		TargetDomain:       w.req.Domain,
@@ -393,10 +394,10 @@ func (s *actorState) offer(qs *queueState, w *waiter, agent agentKey) {
 		Vars:               copyQueueVars(w.req.Vars),
 		QueueAttemptID:     w.attemptID,
 		QueueName:          w.req.QueueName,
-		PrepareBridge: func(ctx context.Context, _ telephony.ConnectResult) error {
+		PrepareBridge: func(ctx context.Context, _ tpcontrol.ConnectResult) error {
 			return s.m.prepareBridge(ctx, w)
 		},
-		OnComplete: func(result telephony.ConnectResult, err error) {
+		OnComplete: func(result tpcontrol.ConnectResult, err error) {
 			s.m.post(message{kind: msgOfferDone, id: id, seq: seq, result: result, err: err})
 		},
 	}

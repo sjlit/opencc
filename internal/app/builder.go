@@ -41,7 +41,15 @@ import (
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tpedge "github.com/sjlit/opencc/internal/telephony/edge"
+	tpmedia "github.com/sjlit/opencc/internal/telephony/media"
+	tpmonitor "github.com/sjlit/opencc/internal/telephony/monitor"
+	tprecording "github.com/sjlit/opencc/internal/telephony/recording"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 	webassets "github.com/sjlit/opencc/web"
 )
 
@@ -296,14 +304,14 @@ func (b *appBuilder) build() (*App, error) {
 	if err := b.checkpoint("nodes", st); err != nil {
 		return nil, err
 	}
-	domainRoutes := make([]telephony.DomainRoute, 0, len(cfg.Telephony.Domains))
+	domainRoutes := make([]tpdomain.DomainRoute, 0, len(cfg.Telephony.Domains))
 	for _, domain := range cfg.Telephony.Domains {
-		domainRoutes = append(domainRoutes, telephony.DomainRoute{
+		domainRoutes = append(domainRoutes, tpdomain.DomainRoute{
 			Name:  domain.Name,
 			Nodes: domain.Nodes,
 		})
 	}
-	domains := telephony.NewDomainRouter(cfg.Telephony.DefaultDomain, domainRoutes, enabledNodeNames)
+	domains := tpdomain.NewDomainRouter(cfg.Telephony.DefaultDomain, domainRoutes, enabledNodeNames)
 	cdrStore := st.CDR()
 	gatewayReloader := gatewayreload.NewGatewayReloader(nodes, logger)
 	cdrWriter, queueAttemptWriter, flowWriter, checkpointWriter := b.buildCDRPipeline(st)
@@ -324,7 +332,7 @@ func (b *appBuilder) build() (*App, error) {
 		return nil, err
 	}
 	instanceID := bootstrap.ResolveInstanceID(cfg)
-	var callsRef *telephony.Manager
+	var callsRef *tpruntime.Manager
 	var recoveryRef *noderecovery.NodeRecovery
 	var appRef *App
 	leaseManager, err := lease.NewNodeLeaseManager(lease.NodeLeaseOptions{
@@ -377,7 +385,7 @@ func (b *appBuilder) build() (*App, error) {
 		StaleAfter:  cfg.CDR.StaleAfter.Duration,
 		Interval:    cfg.CDR.JanitorInterval.Duration,
 	})
-	forceHangup := func(info telephony.CallInfo) {
+	forceHangup := func(info tptypes.CallInfo) {
 		hasForceClose := false
 		for _, leg := range info.Legs {
 			if leg.ForceClosed {
@@ -417,11 +425,11 @@ func (b *appBuilder) build() (*App, error) {
 		return nil, err
 	}
 	edgeEnabled := cfg.Telephony.Edge.Enabled()
-	registrationAuthority := telephony.RegistrationSourceFS
+	registrationAuthority := tpregistry.RegistrationSourceFS
 	if edgeEnabled {
-		registrationAuthority = telephony.RegistrationSourceEdge
+		registrationAuthority = tpregistry.RegistrationSourceEdge
 	}
-	calls := telephony.NewManager(ctx, logger, telephony.ManagerOptions{
+	calls := tpruntime.NewManager(ctx, logger, tpruntime.ManagerOptions{
 		PrimaryHangupGrace:    cfg.Telephony.PrimaryHangupGrace.Duration,
 		MaxCallDuration:       cfg.Telephony.MaxCallDuration.Duration,
 		DefaultDomain:         cfg.Telephony.DefaultDomain,
@@ -436,11 +444,11 @@ func (b *appBuilder) build() (*App, error) {
 		return nil
 	})
 	callsRef = calls
-	edgeConfig := telephony.EdgeConfig{
+	edgeConfig := tpedge.Config{
 		Gateway:      cfg.Telephony.Edge.Gateway,
 		Address:      cfg.Telephony.Edge.Address,
 		InviteDomain: cfg.Telephony.Edge.InviteDomain,
-		Headers: telephony.EdgeHeaders{
+		Headers: tpedge.HeaderNames{
 			Domain:       cfg.Telephony.Edge.Headers.Domain,
 			CallID:       cfg.Telephony.Edge.Headers.CallID,
 			DeviceNumber: cfg.Telephony.Edge.Headers.DeviceNumber,
@@ -454,15 +462,15 @@ func (b *appBuilder) build() (*App, error) {
 		requireRegistration = *cfg.Telephony.RequireRegistration
 	}
 	calls.Devices().SetRequireRegistration(requireRegistration)
-	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
+	connect := tpcontrol.NewConnectManager(ctx, calls, nodes, domains, logger, tpcontrol.WithConnectEdge(edgeConfig))
 	cleanups.Add("connect manager", 10*time.Second, func(context.Context) error {
 		connect.Close()
 		return nil
 	})
 	var monitorStateChanged func(domain string)
-	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger,
-		telephony.WithMonitorEdge(edgeConfig),
-		telephony.WithMonitorStateChange(func(domain string) {
+	monitors := tpmonitor.NewMonitorManager(calls, nodes, domains, logger,
+		tpmonitor.WithMonitorEdge(edgeConfig),
+		tpmonitor.WithMonitorStateChange(func(domain string) {
 			if monitorStateChanged != nil {
 				monitorStateChanged(domain)
 			}
@@ -473,13 +481,13 @@ func (b *appBuilder) build() (*App, error) {
 		return nil
 	})
 	recordingMetaWriter := recordingmeta.New(st.Recordings(), cfg.Recording.Root, logger)
-	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
+	recordingMgr := tprecording.NewManager(calls, nodes, logger, tprecording.Options{
 		Enabled: cfg.Recording.Enabled,
 		Root:    cfg.Recording.Root,
-		OnStart: func(meta telephony.RecordingMeta) {
+		OnStart: func(meta tprecording.RecordingMeta) {
 			recordingMetaWriter.Enqueue(meta, true)
 		},
-		OnStop: func(meta telephony.RecordingMeta) {
+		OnStop: func(meta tprecording.RecordingMeta) {
 			recordingMetaWriter.Enqueue(meta, false)
 		},
 	})
@@ -487,9 +495,9 @@ func (b *appBuilder) build() (*App, error) {
 		recordingMgr.Close()
 		return nil
 	})
-	queueMedia := telephony.NewQueueMedia(nodes, logger)
-	consultMgr := telephony.NewConsultManager(calls, nodes, connect, logger,
-		telephony.WithConsultMedia(queueMedia, ""))
+	queueMedia := tpmedia.NewQueueMedia(nodes, logger)
+	consultMgr := tpcontrol.NewConsultManager(calls, nodes, connect, logger,
+		tpcontrol.WithConsultMedia(queueMedia, ""))
 	cleanups.Add("consult manager", 10*time.Second, func(context.Context) error {
 		consultMgr.Close()
 		return nil
@@ -554,7 +562,7 @@ func (b *appBuilder) build() (*App, error) {
 	calls.AddEventSink(acdMgr)
 	calls.AddEventSink(monitors)
 	calls.AddEventSink(recordingMgr)
-	control := telephony.NewService(calls, nodes, logger, telephony.ServiceOptions{
+	control := tpcontrol.NewService(calls, nodes, logger, tpcontrol.ServiceOptions{
 		Domains: domains,
 		Connect: connect,
 		Consult: consultMgr,

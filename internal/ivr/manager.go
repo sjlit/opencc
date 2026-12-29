@@ -3,18 +3,20 @@ package ivr
 import (
 	"context"
 	"fmt"
-	"github.com/sjlit/opencc/internal/flow"
 	"log/slog"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/flow"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type FlowProvider interface {
@@ -32,9 +34,9 @@ type FlowSink interface {
 }
 
 type ConnectService interface {
-	Connect(ctx context.Context, req telephony.ConnectRequest) (telephony.ConnectResult, error)
+	Connect(ctx context.Context, req tpcontrol.ConnectRequest) (tpcontrol.ConnectResult, error)
 	// CancelCall abandons a connect that is still pending.
-	CancelCall(key telephony.CallKey)
+	CancelCall(key tptypes.CallKey)
 }
 
 type QueueService interface {
@@ -85,7 +87,7 @@ func WithFlowSink(sink FlowSink) Option {
 
 func WithDefaultDomain(domain string) Option {
 	return func(m *Manager) {
-		m.defaultDomain = telephony.NormalizeDomain(domain)
+		m.defaultDomain = tpdomain.NormalizeDomain(domain)
 	}
 }
 
@@ -151,11 +153,11 @@ func WithFlowRunSpoolDir(dir string) Option {
 	}
 }
 
-// Manager owns all per-call Flow Actors. It is wired into telephony.Manager as
+// Manager owns all per-call Flow Actors. It is wired into tpruntime.Manager as
 // a CallEventSink and starts a flow when a call with cc_flow_id parks.
 type Manager struct {
 	ctx            context.Context
-	calls          *telephony.Manager
+	calls          *tpruntime.Manager
 	nodes          *esl.NodeManager
 	logger         *slog.Logger
 	provider       FlowProvider
@@ -170,9 +172,9 @@ type Manager struct {
 	registry       *Registry
 
 	mutex     sync.Mutex
-	actors    map[telephony.CallKey]*Actor
-	starting  map[telephony.CallKey]struct{}
-	completed map[telephony.CallKey]completedFlow
+	actors    map[tptypes.CallKey]*Actor
+	starting  map[tptypes.CallKey]struct{}
+	completed map[tptypes.CallKey]completedFlow
 	closed    bool
 
 	runStore    FlowRunStore
@@ -199,7 +201,7 @@ type completedFlow struct {
 	runID       string
 }
 
-func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...Option) *Manager {
+func NewManager(ctx context.Context, calls *tpruntime.Manager, nodes *esl.NodeManager, logger *slog.Logger, opts ...Option) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -208,9 +210,9 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 		calls:         calls,
 		nodes:         nodes,
 		logger:        logger,
-		actors:        make(map[telephony.CallKey]*Actor),
-		starting:      make(map[telephony.CallKey]struct{}),
-		completed:     make(map[telephony.CallKey]completedFlow),
+		actors:        make(map[tptypes.CallKey]*Actor),
+		starting:      make(map[tptypes.CallKey]struct{}),
+		completed:     make(map[tptypes.CallKey]completedFlow),
 		flowCacheSize: defaultFlowCacheSize,
 		runStore:      newMemoryRunStore(),
 		session:       eslSession{},
@@ -223,12 +225,12 @@ func NewManager(ctx context.Context, calls *telephony.Manager, nodes *esl.NodeMa
 	m.runWriter = newRunWriter(m.runStore, m.logger, m.runSpoolDir)
 	m.runWriter.start()
 	if m.defaultDomain == "" {
-		m.defaultDomain = telephony.DefaultDomain
+		m.defaultDomain = tpdomain.DefaultDomain
 	}
 	return m
 }
 
-func (m *Manager) CallEvent(key telephony.CallKey, event *esl.Event) {
+func (m *Manager) CallEvent(key tptypes.CallKey, event *esl.Event) {
 	if event == nil {
 		return
 	}
@@ -260,7 +262,7 @@ func (m *Manager) CallEvent(key telephony.CallKey, event *esl.Event) {
 	}
 }
 
-func (m *Manager) CallClosed(key telephony.CallKey) {
+func (m *Manager) CallClosed(key tptypes.CallKey) {
 	m.mutex.Lock()
 	delete(m.starting, key)
 	delete(m.completed, key)
@@ -274,7 +276,7 @@ func (m *Manager) CallClosed(key telephony.CallKey) {
 
 // forceCloseCall force-closes the call when legID is still up. The call's own
 // teardown then hangs up its legs and records reason as the end reason.
-func (m *Manager) forceCloseCall(key telephony.CallKey, legID, reason string) {
+func (m *Manager) forceCloseCall(key tptypes.CallKey, legID, reason string) {
 	if m.calls == nil {
 		return
 	}
@@ -283,18 +285,18 @@ func (m *Manager) forceCloseCall(key telephony.CallKey, legID, reason string) {
 		return
 	}
 	info := call.Snapshot()
-	if info.State == telephony.StateEnded.String() {
+	if info.State == tptypes.StateEnded.String() {
 		return
 	}
 	for _, leg := range info.Legs {
-		if leg.LegID == legID && leg.State != string(telephony.LegEnded) {
+		if leg.LegID == legID && leg.State != string(tptypes.LegEnded) {
 			call.ForceClose(reason)
 			return
 		}
 	}
 }
 
-func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
+func (m *Manager) startFlow(key tptypes.CallKey, park *esl.Event) {
 	defer func() {
 		m.mutex.Lock()
 		delete(m.starting, key)
@@ -305,7 +307,7 @@ func (m *Manager) startFlow(key telephony.CallKey, park *esl.Event) {
 		m.failStart(key, park.UniqueID(), "missing cc_flow_id")
 		return
 	}
-	domain := telephony.DomainFromEvent(park, m.defaultDomain)
+	domain := tpdomain.DomainFromEvent(park, m.defaultDomain)
 	call, ok := m.calls.Get(key)
 	if !ok {
 		m.failStart(key, park.UniqueID(), "call not found")
@@ -420,7 +422,7 @@ func callAttributes(park *esl.Event, id, domain string) CallAttributes {
 // release through the resolver when available, with a short-lived fallback
 // cache for providers that only expose LoadFlow.
 func (m *Manager) loadFlow(domain, flowID string, version int) (*Flow, error) {
-	domain = telephony.NormalizeDomain(domain)
+	domain = tpdomain.NormalizeDomain(domain)
 	if domain == "" {
 		domain = m.defaultDomain
 	}
@@ -500,7 +502,7 @@ func (m *Manager) resolveActiveFlow(domain, flowID string) (int, bool) {
 	return active, true
 }
 
-func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {
+func (m *Manager) failStart(key tptypes.CallKey, legID, reason string) {
 	m.mutex.Lock()
 	delete(m.actors, key)
 	m.mutex.Unlock()
@@ -521,7 +523,7 @@ func (m *Manager) failStart(key telephony.CallKey, legID, reason string) {
 	}()
 }
 
-func (m *Manager) actorDone(key telephony.CallKey, actor *Actor) {
+func (m *Manager) actorDone(key tptypes.CallKey, actor *Actor) {
 	m.mutex.Lock()
 	if m.actors[key] == actor {
 		delete(m.actors, key)
@@ -531,7 +533,7 @@ func (m *Manager) actorDone(key telephony.CallKey, actor *Actor) {
 
 // markFlowFinished remembers the terminal flow binding for a live call so a
 // repeated park cannot restart it. CallClosed clears the entry.
-func (m *Manager) markFlowFinished(key telephony.CallKey, flowID string, version int, runID string) {
+func (m *Manager) markFlowFinished(key tptypes.CallKey, flowID string, version int, runID string) {
 	m.mutex.Lock()
 	m.completed[key] = completedFlow{flowID: flowID, flowVersion: version, runID: runID}
 	m.mutex.Unlock()
@@ -550,9 +552,9 @@ func (m *Manager) Close() {
 			actors = append(actors, actor)
 		}
 	}
-	m.actors = make(map[telephony.CallKey]*Actor)
-	m.starting = make(map[telephony.CallKey]struct{})
-	m.completed = make(map[telephony.CallKey]completedFlow)
+	m.actors = make(map[tptypes.CallKey]*Actor)
+	m.starting = make(map[tptypes.CallKey]struct{})
+	m.completed = make(map[tptypes.CallKey]completedFlow)
 	m.mutex.Unlock()
 	for _, actor := range actors {
 		actor.Stop()

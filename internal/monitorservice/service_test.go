@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpmonitor "github.com/sjlit/opencc/internal/telephony/monitor"
 )
 
 type fakeDevices struct {
@@ -26,22 +26,22 @@ func (f fakeDevices) GetDevice(context.Context, string, string) (*routing.Device
 
 type fakeControl struct {
 	started  int
-	lastReq  telephony.MonitorRequest
+	lastReq  tpmonitor.MonitorRequest
 	stopID   string
 	stopErr  error
-	mode     telephony.MonitorMode
-	whisper  telephony.WhisperTarget
+	mode     tpmonitor.MonitorMode
+	whisper  tpmonitor.WhisperTarget
 	getID    string
 	all      bool
-	state    telephony.MonitorState
+	state    tpmonitor.MonitorState
 	startErr error
 }
 
-func (f *fakeControl) Start(_ context.Context, req telephony.MonitorRequest) (telephony.MonitorState, error) {
+func (f *fakeControl) Start(_ context.Context, req tpmonitor.MonitorRequest) (tpmonitor.MonitorState, error) {
 	f.started++
 	f.lastReq = req
 	if f.startErr != nil {
-		return telephony.MonitorState{}, f.startErr
+		return tpmonitor.MonitorState{}, f.startErr
 	}
 	return f.state, nil
 }
@@ -51,29 +51,29 @@ func (f *fakeControl) Stop(_ context.Context, _, id string) error {
 	return f.stopErr
 }
 
-func (f *fakeControl) SetMode(_ context.Context, _, _ string, mode telephony.MonitorMode, whisperTo telephony.WhisperTarget) (telephony.MonitorState, error) {
+func (f *fakeControl) SetMode(_ context.Context, _, _ string, mode tpmonitor.MonitorMode, whisperTo tpmonitor.WhisperTarget) (tpmonitor.MonitorState, error) {
 	f.mode = mode
 	f.whisper = whisperTo
 	return f.state, nil
 }
 
-func (f *fakeControl) Get(_ context.Context, _, id string) (telephony.MonitorState, error) {
+func (f *fakeControl) Get(_ context.Context, _, id string) (tpmonitor.MonitorState, error) {
 	f.getID = id
 	return f.state, nil
 }
 
-func (f *fakeControl) List(_ context.Context, _ string, all bool) []telephony.MonitorState {
+func (f *fakeControl) List(_ context.Context, _ string, all bool) []tpmonitor.MonitorState {
 	f.all = all
-	return []telephony.MonitorState{f.state}
+	return []tpmonitor.MonitorState{f.state}
 }
 
 func TestStartChecksSupervisorDevice(t *testing.T) {
-	control := &fakeControl{state: telephony.MonitorState{ID: "monitor-1"}}
+	control := &fakeControl{state: tpmonitor.MonitorState{ID: "monitor-1"}}
 	service := New(Options{
 		Devices: fakeDevices{device: &routing.Device{Domain: "example.com", Number: "1003", Enabled: true}},
 		Control: control,
 	})
-	req := telephony.MonitorRequest{Domain: "example.com", SupervisorDeviceNumber: "1003", Mode: telephony.MonitorListen}
+	req := tpmonitor.MonitorRequest{Domain: "example.com", SupervisorDeviceNumber: "1003", Mode: tpmonitor.MonitorListen}
 	state, err := service.Start(context.Background(), req)
 	if err != nil || state.ID != "monitor-1" || control.started != 1 || control.lastReq.SupervisorDeviceNumber != "1003" {
 		t.Fatalf("state=%+v err=%v control=%+v", state, err, control)
@@ -82,35 +82,35 @@ func TestStartChecksSupervisorDevice(t *testing.T) {
 
 func TestStartSupervisorErrors(t *testing.T) {
 	svc := New(Options{Devices: fakeDevices{}, Control: &fakeControl{}})
-	if _, err := svc.Start(context.Background(), telephony.MonitorRequest{}); !errors.Is(err, routing.ErrDeviceNotFound) {
+	if _, err := svc.Start(context.Background(), tpmonitor.MonitorRequest{}); !errors.Is(err, routing.ErrDeviceNotFound) {
 		t.Fatalf("not found error = %v", err)
 	}
 	svc = New(Options{Devices: fakeDevices{device: &routing.Device{Enabled: false}}, Control: &fakeControl{}})
-	if _, err := svc.Start(context.Background(), telephony.MonitorRequest{}); !errors.Is(err, ErrSupervisorDisabled) {
+	if _, err := svc.Start(context.Background(), tpmonitor.MonitorRequest{}); !errors.Is(err, ErrSupervisorDisabled) {
 		t.Fatalf("disabled error = %v", err)
 	}
 	svc = New(Options{Control: &fakeControl{}})
-	if _, err := svc.Start(context.Background(), telephony.MonitorRequest{}); !errors.Is(err, ErrDevicesUnavailable) {
+	if _, err := svc.Start(context.Background(), tpmonitor.MonitorRequest{}); !errors.Is(err, ErrDevicesUnavailable) {
 		t.Fatalf("devices unavailable error = %v", err)
 	}
 }
 
 func TestStartSurfacesControlError(t *testing.T) {
-	control := &fakeControl{startErr: telephony.ErrMonitorSupervisorBusy}
+	control := &fakeControl{startErr: tpmonitor.ErrMonitorSupervisorBusy}
 	svc := New(Options{Devices: fakeDevices{device: &routing.Device{Enabled: true}}, Control: control})
-	if _, err := svc.Start(context.Background(), telephony.MonitorRequest{}); !errors.Is(err, telephony.ErrMonitorSupervisorBusy) {
+	if _, err := svc.Start(context.Background(), tpmonitor.MonitorRequest{}); !errors.Is(err, tpmonitor.ErrMonitorSupervisorBusy) {
 		t.Fatalf("control error = %v", err)
 	}
 }
 
 func TestDelegatesMonitorOperations(t *testing.T) {
-	control := &fakeControl{state: telephony.MonitorState{ID: "monitor-1"}}
+	control := &fakeControl{state: tpmonitor.MonitorState{ID: "monitor-1"}}
 	svc := New(Options{Devices: fakeDevices{}, Control: control})
 	if err := svc.Stop(context.Background(), "example.com", "monitor-1"); err != nil || control.stopID != "monitor-1" {
 		t.Fatalf("stop err=%v id=%q", err, control.stopID)
 	}
-	if _, err := svc.SetMode(context.Background(), "example.com", "monitor-1", telephony.MonitorWhisper, telephony.WhisperTargetPeer); err != nil ||
-		control.mode != telephony.MonitorWhisper || control.whisper != telephony.WhisperTargetPeer {
+	if _, err := svc.SetMode(context.Background(), "example.com", "monitor-1", tpmonitor.MonitorWhisper, tpmonitor.WhisperTargetPeer); err != nil ||
+		control.mode != tpmonitor.MonitorWhisper || control.whisper != tpmonitor.WhisperTargetPeer {
 		t.Fatalf("set mode err=%v mode=%q whisper=%q", err, control.mode, control.whisper)
 	}
 	if _, err := svc.Get(context.Background(), "example.com", "monitor-1"); err != nil || control.getID != "monitor-1" {
@@ -124,7 +124,7 @@ func TestDelegatesMonitorOperations(t *testing.T) {
 func TestStartWrapsDeviceLookupErrors(t *testing.T) {
 	cause := errors.New("database unavailable")
 	service := New(Options{Devices: fakeDevices{err: cause}, Control: &fakeControl{}})
-	_, err := service.Start(context.Background(), telephony.MonitorRequest{})
+	_, err := service.Start(context.Background(), tpmonitor.MonitorRequest{})
 	var lookupErr *DeviceLookupError
 	if !errors.As(err, &lookupErr) || !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want DeviceLookupError wrapping cause", err)

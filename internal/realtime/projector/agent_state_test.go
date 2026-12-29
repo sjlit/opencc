@@ -8,29 +8,28 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/realtime/schema"
-
 	"github.com/sjlit/opencc/internal/identity"
-	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
 )
 
 type fakeViews struct {
 	mu    sync.Mutex
-	views map[string][]telephony.AgentView
+	views map[string][]tpregistry.AgentView
 }
 
-func (f *fakeViews) Agents(domain string) []telephony.AgentView {
+func (f *fakeViews) Agents(domain string) []tpregistry.AgentView {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]telephony.AgentView, len(f.views[domain]))
+	out := make([]tpregistry.AgentView, len(f.views[domain]))
 	copy(out, f.views[domain])
 	return out
 }
 
-func (f *fakeViews) set(domain string, views ...telephony.AgentView) {
+func (f *fakeViews) set(domain string, views ...tpregistry.AgentView) {
 	f.mu.Lock()
 	if f.views == nil {
-		f.views = make(map[string][]telephony.AgentView)
+		f.views = make(map[string][]tpregistry.AgentView)
 	}
 	f.views[domain] = views
 	f.mu.Unlock()
@@ -66,8 +65,8 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 		identity.User{ID: 3, Domain: "example.com", Username: "sup", Enabled: true, ACDEnabled: false},
 	)
 	views := &fakeViews{}
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable,
 		CurrentDeviceNumber: "1001", Registered: true, StateSince: time.Now().UTC(),
 	})
 	sink := &captureStateSink{}
@@ -83,15 +82,15 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	}
 	var item schema.AgentState
 	if err := json.Unmarshal(init[0].changes[0].Item, &item); err != nil || item.UserID != 1 ||
-		item.ACDState != string(telephony.AcdAvailable) || item.Username != "a1" {
+		item.ACDState != string(tpregistry.AcdStateAvailable) || item.Username != "a1" {
 		t.Fatalf("unexpected item: %s err=%v", init[0].changes[0].Item, err)
 	}
 
 	go projector.Run(ctx)
 
 	// Runtime pause -> one upsert.
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdPaused,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStatePaused,
 		PauseReason: "break", CurrentDeviceNumber: "1001", Registered: true,
 		StateSince: time.Now().UTC(),
 	})
@@ -113,8 +112,8 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 
 	// Time-derived wrap-up expiry wakes the projector without polling.
 	until := time.Now().UTC().Add(60 * time.Millisecond)
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdWrapUp,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateWrapUp,
 		CurrentDeviceNumber: "1001", Registered: true, WrapUpUntil: &until,
 	})
 	projector.NotifyRuntimeChanged()
@@ -122,13 +121,13 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionUpsert {
 		t.Fatalf("unexpected wrapup batch: %+v", batch)
 	}
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable,
 		CurrentDeviceNumber: "1001", Registered: true,
 	})
 	batch = waitForBatch(t, sink, time.Second)
 	var available schema.AgentState
-	if err := json.Unmarshal(batch.changes[0].Item, &available); err != nil || available.ACDState != string(telephony.AcdAvailable) {
+	if err := json.Unmarshal(batch.changes[0].Item, &available); err != nil || available.ACDState != string(tpregistry.AcdStateAvailable) {
 		t.Fatalf("deadline refresh did not publish available: %+v err=%v", batch, err)
 	}
 }
@@ -140,8 +139,8 @@ func TestAgentStateProjectorRegistrationExpiryDeadline(t *testing.T) {
 	})
 	expires := time.Now().UTC().Add(60 * time.Millisecond)
 	views := &fakeViews{}
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable,
 		CurrentDeviceNumber: "1001", Registered: true, RegistrationExpiresAt: &expires,
 	})
 	sink := &captureStateSink{}
@@ -155,8 +154,8 @@ func TestAgentStateProjectorRegistrationExpiryDeadline(t *testing.T) {
 	go projector.Run(ctx)
 
 	// The registry view recomputes registered=false once the deadline passes.
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable,
 		CurrentDeviceNumber: "1001", Registered: false,
 	})
 	batch := waitForBatch(t, sink, time.Second)
@@ -201,8 +200,8 @@ func TestAgentStateProjectorDirectoryLoadDoesNotBlockRuntimeRefresh(t *testing.T
 		}},
 	}
 	views := &fakeViews{}
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdAvailable,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable,
 		CurrentDeviceNumber: "1001", Registered: true,
 	})
 	sink := &captureStateSink{}
@@ -222,8 +221,8 @@ func TestAgentStateProjectorDirectoryLoadDoesNotBlockRuntimeRefresh(t *testing.T
 		t.Fatal("directory refresh did not start")
 	}
 	// Directory query is blocked, but runtime state must still refresh.
-	views.set("example.com", telephony.AgentView{
-		UserID: 1, Domain: "example.com", ACDState: telephony.AcdPaused,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 1, Domain: "example.com", ACDState: tpregistry.AcdStatePaused,
 		CurrentDeviceNumber: "1001", Registered: true, PauseReason: "break",
 	})
 	projector.NotifyRuntimeChanged()

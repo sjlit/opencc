@@ -9,20 +9,16 @@ import (
 	"sync"
 	"time"
 
-	auditmodel "github.com/sjlit/opencc/internal/audit"
-	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
-	flowmodel "github.com/sjlit/opencc/internal/flow"
-	telapi "github.com/sjlit/opencc/internal/telephony/api"
-	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
-	teltypes "github.com/sjlit/opencc/internal/telephony/types"
-
 	acdmodel "github.com/sjlit/opencc/internal/acd/model"
+	auditmodel "github.com/sjlit/opencc/internal/audit"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/authz"
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configstate"
+	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
 	"github.com/sjlit/opencc/internal/esl"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/metrics"
@@ -32,6 +28,9 @@ import (
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/routing"
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // QueueService is the queue administration surface used by HTTP handlers. The
@@ -119,7 +118,7 @@ type RegistrationWriter interface {
 }
 
 // CallRuntime composes the runtime call/agent/registration ports used by the
-// HTTP API. The concrete implementation is telephony.Manager, exposed only
+// HTTP API. The concrete implementation is the telephony runtime manager, exposed only
 // through these narrow interfaces.
 type CallRuntime interface {
 	CallQuery

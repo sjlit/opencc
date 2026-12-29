@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/recording"
-	"github.com/sjlit/opencc/internal/telephony"
+	tprecording "github.com/sjlit/opencc/internal/telephony/recording"
 )
 
 const (
@@ -22,7 +22,7 @@ const (
 
 type recordingMetaEvent struct {
 	started bool
-	meta    telephony.RecordingMeta
+	meta    tprecording.RecordingMeta
 }
 
 type pendingRecordingMeta struct {
@@ -64,7 +64,7 @@ func New(store Store, root string, logger *slog.Logger) *Writer {
 	}
 }
 
-func (w *Writer) Enqueue(meta telephony.RecordingMeta, started bool) {
+func (w *Writer) Enqueue(meta tprecording.RecordingMeta, started bool) {
 	if w == nil {
 		return
 	}

@@ -17,7 +17,9 @@ import (
 	"github.com/sjlit/opencc/internal/configstate"
 	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
 	"github.com/sjlit/opencc/internal/dispositionservice"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // fakeDispositionStore keeps disposition codes and filed call dispositions in
@@ -104,7 +106,7 @@ func (f *fakeDispositionStore) GetCallDisposition(_ context.Context, _, node, ca
 
 type wrapUpHarness struct {
 	server *Server
-	calls  *telephony.Manager
+	calls  *tpruntime.Manager
 	store  *fakeDispositionStore
 	device *fakeDeviceService
 	queues *fakeQueueStore
@@ -114,7 +116,7 @@ func newWrapUpHarness(t *testing.T, queue acd.QueueDefinition) *wrapUpHarness {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := &wrapUpHarness{store: newFakeDispositionStore(), device: &fakeDeviceService{}, queues: newFakeQueueStore()}
-	h.calls = telephony.NewManager(context.Background(), logger, telephony.ManagerOptions{DefaultDomain: testDomain})
+	h.calls = tpruntime.NewManager(context.Background(), logger, tpruntime.ManagerOptions{DefaultDomain: testDomain})
 	t.Cleanup(h.calls.Close)
 	queue.Domain = testDomain
 	h.queues.defs[queueStoreKey(testDomain, queue.Name)] = queue
@@ -144,8 +146,8 @@ func newWrapUpHarness(t *testing.T, queue acd.QueueDefinition) *wrapUpHarness {
 // wrap-up that has already expired.
 func (h *wrapUpHarness) connectedCall(t *testing.T, callID, queue string, wrapUp time.Duration) {
 	t.Helper()
-	key := telephony.CallKey{Node: "fs1", ID: callID}
-	if _, err := h.calls.Devices().TryAcquireForACD(testDomain, 1, telephony.AcquireRequest{
+	key := tptypes.CallKey{Node: "fs1", ID: callID}
+	if _, err := h.calls.Devices().TryAcquireForACD(testDomain, 1, tpregistry.AcquireRequest{
 		CallKey: key, QueueName: queue, WrapUp: wrapUp, Caller: "13800138000",
 		EnqueuedAt: time.Now().Add(-12 * time.Second),
 	}); err != nil {
@@ -197,7 +199,7 @@ func TestOwnWrapUpCanBeRecordedWithoutFinishing(t *testing.T) {
 	if len(h.device.actions) != 0 {
 		t.Fatalf("wrap-up must stay active when finish=false, actions=%v", h.device.actions)
 	}
-	if view, _ := h.calls.Devices().AgentInfo(testDomain, 1); view.ACDState != telephony.AcdWrapUp || view.WrapUpCallID != "call-wrap-2" {
+	if view, _ := h.calls.Devices().AgentInfo(testDomain, 1); view.ACDState != tpregistry.AcdStateWrapUp || view.WrapUpCallID != "call-wrap-2" {
 		t.Fatalf("agent view after recording = %+v", view)
 	}
 }
@@ -205,13 +207,13 @@ func TestOwnWrapUpCanBeRecordedWithoutFinishing(t *testing.T) {
 func TestOwnWrapUpStillFilesAfterTimerExpired(t *testing.T) {
 	h := newWrapUpHarness(t, wrapUpQueue(false))
 	h.connectedCall(t, "call-wrap-3", "sales", time.Nanosecond)
-	if view, _ := h.calls.Devices().AgentInfo(testDomain, 1); view.ACDState != telephony.AcdAvailable || view.LastCallID != "call-wrap-3" {
+	if view, _ := h.calls.Devices().AgentInfo(testDomain, 1); view.ACDState != tpregistry.AcdStateAvailable || view.LastCallID != "call-wrap-3" {
 		t.Fatalf("agent view = %+v, want available with last call", view)
 	}
 
 	// The wrap-up already ended: the disposition is filed and finishing the
 	// (absent) wrap-up is an idempotent no-op rather than an error.
-	h.device.err = telephony.ErrAgentNotInWrapUp
+	h.device.err = tpregistry.ErrAgentNotInWrapUp
 	rec := h.post(t, "/api/v1/me/agent/wrap-up", `{"code":"sold"}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"result":"wrap_up_finished"`) {
 		t.Fatalf("late wrap-up status=%d body=%s", rec.Code, rec.Body.String())
@@ -364,7 +366,7 @@ func TestDispositionCodeCRUDRequiresPermissionAndRevision(t *testing.T) {
 func TestOwnWrapUpPreservesDeviceControlErrorMapping(t *testing.T) {
 	h := newWrapUpHarness(t, wrapUpQueue(false))
 	h.connectedCall(t, "call-wrap-control-error", "sales", time.Minute)
-	h.device.err = telephony.ErrDeviceStateChanged
+	h.device.err = tptypes.ErrDeviceStateChanged
 
 	rec := h.post(t, "/api/v1/me/agent/wrap-up", `{"code":"sold"}`)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "DEVICE_STATE_CHANGED") {

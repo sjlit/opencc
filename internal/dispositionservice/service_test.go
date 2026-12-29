@@ -8,7 +8,8 @@ import (
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/disposition"
 	"github.com/sjlit/opencc/internal/queue"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type fakeStore struct {
@@ -93,11 +94,11 @@ func (f fakeQueues) LoadQueue(_ context.Context, domain, name string) (*queue.Qu
 }
 
 type fakeAgents struct {
-	view telephony.AgentView
+	view tpregistry.AgentView
 	ok   bool
 }
 
-func (f *fakeAgents) AgentInfo(string, uint64) (telephony.AgentView, bool) {
+func (f *fakeAgents) AgentInfo(string, uint64) (tpregistry.AgentView, bool) {
 	return f.view, f.ok
 }
 
@@ -106,9 +107,9 @@ type fakeFinisher struct {
 	err   error
 }
 
-func (f *fakeFinisher) AgentFinishWrapUp(context.Context, string, uint64) (telephony.AgentView, error) {
+func (f *fakeFinisher) AgentFinishWrapUp(context.Context, string, uint64) (tpregistry.AgentView, error) {
 	f.calls++
-	return telephony.AgentView{}, f.err
+	return tpregistry.AgentView{}, f.err
 }
 
 func TestOwnDispositionCodesUsesWrapUpQueue(t *testing.T) {
@@ -119,7 +120,7 @@ func TestOwnDispositionCodesUsesWrapUpQueue(t *testing.T) {
 		{Domain: "example.com", Code: "global", Enabled: true},
 		{Domain: "example.com", QueueName: "sales", Code: "off", Enabled: false},
 	}
-	agents := &fakeAgents{view: telephony.AgentView{WrapUpQueueName: "sales"}, ok: true}
+	agents := &fakeAgents{view: tpregistry.AgentView{WrapUpQueueName: "sales"}, ok: true}
 	service := New(Options{Store: store, Agents: agents})
 	codes, err := service.OwnDispositionCodes(context.Background(), "example.com", 1, "")
 	if err != nil {
@@ -135,7 +136,7 @@ func TestSubmitWrapUpFilesAndFinishes(t *testing.T) {
 	store.codes = []disposition.DispositionCode{{Domain: "example.com", QueueName: "sales", Code: "sold", Label: "Sold", Enabled: true}}
 	queues := fakeQueues{defs: map[string]queue.QueueDefinition{"example.com/sales": {Domain: "example.com", Name: "sales", Enabled: true}}}
 	agents := &fakeAgents{
-		view: telephony.AgentView{
+		view: tpregistry.AgentView{
 			Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1",
 			WrapUpQueueName: "sales", LastCallID: "call-1",
 		},
@@ -161,7 +162,7 @@ func TestSubmitWrapUpDoesNotFinishWhenRequested(t *testing.T) {
 	store := newFakeStore()
 	store.codes = []disposition.DispositionCode{{Domain: "example.com", QueueName: "sales", Code: "sold", Enabled: true}}
 	agents := &fakeAgents{
-		view: telephony.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1", WrapUpQueueName: "sales"},
+		view: tpregistry.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1", WrapUpQueueName: "sales"},
 		ok:   true,
 	}
 	finisher := &fakeFinisher{}
@@ -181,7 +182,7 @@ func TestSubmitWrapUpValidationErrors(t *testing.T) {
 		"example.com/required": {Domain: "example.com", Name: "required", DispositionRequired: true},
 	}}
 	agents := &fakeAgents{
-		view: telephony.AgentView{Domain: "example.com", LastCallID: "call-1", LastCallNode: "fs1", LastQueueName: "required"},
+		view: tpregistry.AgentView{Domain: "example.com", LastCallID: "call-1", LastCallNode: "fs1", LastQueueName: "required"},
 		ok:   true,
 	}
 	service := New(Options{Store: store, Queues: queues, Agents: agents, WrapUp: &fakeFinisher{}})
@@ -230,7 +231,7 @@ func TestSubmitWrapUpDoneChecksRequiredDisposition(t *testing.T) {
 		"example.com/required": {Domain: "example.com", Name: "required", DispositionRequired: true},
 	}}
 	agents := &fakeAgents{
-		view: telephony.AgentView{
+		view: tpregistry.AgentView{
 			Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1",
 			WrapUpQueueName: "required", LastCallID: "call-1",
 		},
@@ -254,10 +255,10 @@ func TestSubmitWrapUpDoneChecksRequiredDisposition(t *testing.T) {
 func TestSubmitWrapUpIgnoresNotInWrapUpAndRejectsLongNote(t *testing.T) {
 	store := newFakeStore()
 	agents := &fakeAgents{
-		view: telephony.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1"},
+		view: tpregistry.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1"},
 		ok:   true,
 	}
-	finisher := &fakeFinisher{err: telephony.ErrAgentNotInWrapUp}
+	finisher := &fakeFinisher{err: tpregistry.ErrAgentNotInWrapUp}
 	service := New(Options{Store: store, Agents: agents, WrapUp: finisher})
 	if result, _, err := service.SubmitWrapUp(context.Background(), "example.com", 1, "", "", true); err != nil || result != "wrap_up_finished" {
 		t.Fatalf("result=%q err=%v", result, err)
@@ -294,14 +295,14 @@ func TestDispositionCodeDelegation(t *testing.T) {
 
 func TestSubmitWrapUpWrapsDeviceControlError(t *testing.T) {
 	agents := &fakeAgents{
-		view: telephony.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1"},
+		view: tpregistry.AgentView{Domain: "example.com", WrapUpCallID: "call-1", LastCallNode: "fs1"},
 		ok:   true,
 	}
-	finisher := &fakeFinisher{err: telephony.ErrDeviceStateChanged}
+	finisher := &fakeFinisher{err: tptypes.ErrDeviceStateChanged}
 	service := New(Options{Store: newFakeStore(), Agents: agents, WrapUp: finisher})
 	_, _, err := service.SubmitWrapUp(context.Background(), "example.com", 1, "", "", true)
 	var controlErr *disposition.DeviceControlError
-	if !errors.As(err, &controlErr) || !errors.Is(err, telephony.ErrDeviceStateChanged) {
+	if !errors.As(err, &controlErr) || !errors.Is(err, tptypes.ErrDeviceStateChanged) {
 		t.Fatalf("error = %v, want DeviceControlError wrapping device state error", err)
 	}
 }

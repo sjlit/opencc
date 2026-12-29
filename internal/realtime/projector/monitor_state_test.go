@@ -8,24 +8,23 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/realtime/schema"
-
-	"github.com/sjlit/opencc/internal/telephony"
+	tpmonitor "github.com/sjlit/opencc/internal/telephony/monitor"
 )
 
 type fakeMonitorSource struct {
 	mu       sync.Mutex
-	sessions []telephony.MonitorState
+	sessions []tpmonitor.MonitorState
 }
 
-func (f *fakeMonitorSource) List(_ context.Context, _ string, _ bool) []telephony.MonitorState {
+func (f *fakeMonitorSource) List(_ context.Context, _ string, _ bool) []tpmonitor.MonitorState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]telephony.MonitorState, len(f.sessions))
+	out := make([]tpmonitor.MonitorState, len(f.sessions))
 	copy(out, f.sessions)
 	return out
 }
 
-func (f *fakeMonitorSource) set(sessions ...telephony.MonitorState) {
+func (f *fakeMonitorSource) set(sessions ...tpmonitor.MonitorState) {
 	f.mu.Lock()
 	f.sessions = sessions
 	f.mu.Unlock()
@@ -33,7 +32,7 @@ func (f *fakeMonitorSource) set(sessions ...telephony.MonitorState) {
 
 func TestMonitorStateProjectorPublishesChanges(t *testing.T) {
 	src := &fakeMonitorSource{}
-	src.set(telephony.MonitorState{
+	src.set(tpmonitor.MonitorState{
 		ID: "mon-1", Domain: "example.com", Node: "fs1", TargetCallID: "call-1",
 		SupervisorDeviceNumber: "1001", TargetDeviceNumber: "2001", Mode: "listen", State: "active",
 		RequestedAt: time.Unix(1700000000, 0),
@@ -53,13 +52,13 @@ func TestMonitorStateProjectorPublishesChanges(t *testing.T) {
 	if change.Action != schema.ActionUpsert || change.Key != "mon-1" || change.CallID != "call-1" || len(change.DeviceNumbers) != 2 {
 		t.Fatalf("unexpected init change: %+v", change)
 	}
-	var state telephony.MonitorState
-	if err := json.Unmarshal(change.Item, &state); err != nil || state.Mode != telephony.MonitorListen {
+	var state tpmonitor.MonitorState
+	if err := json.Unmarshal(change.Item, &state); err != nil || state.Mode != tpmonitor.MonitorListen {
 		t.Fatalf("item = %s err=%v", change.Item, err)
 	}
 
 	go projector.Run(ctx)
-	src.set(telephony.MonitorState{
+	src.set(tpmonitor.MonitorState{
 		ID: "mon-1", Domain: "example.com", Node: "fs1", TargetCallID: "call-1",
 		SupervisorDeviceNumber: "1001", TargetDeviceNumber: "2001", Mode: "barge", State: "active",
 		RequestedAt: time.Unix(1700000000, 0),

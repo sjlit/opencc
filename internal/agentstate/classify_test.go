@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/reports"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
 )
 
 func TestClassifyAgentState(t *testing.T) {
@@ -14,17 +14,17 @@ func TestClassifyAgentState(t *testing.T) {
 	connected := now.Add(-5 * time.Second)
 	cases := []struct {
 		name string
-		view telephony.AgentView
+		view tpregistry.AgentView
 		want string
 	}{
-		{"logged out", telephony.AgentView{Domain: "example.com", ACDState: telephony.AcdLoggedOut}, reports.StateLoggedOut},
-		{"paused", telephony.AgentView{ACDState: telephony.AcdPaused, PauseReason: "break"}, reports.StatePaused},
-		{"ringing", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true, Assignment: &telephony.AcdAssignmentInfo{CallID: "c1", OfferedAt: now}}, reports.StateRinging},
-		{"talking", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true, Assignment: &telephony.AcdAssignmentInfo{CallID: "c1", ConnectedAt: &connected}}, reports.StateTalking},
-		{"wrap up state", telephony.AgentView{ACDState: telephony.AcdWrapUp, Registered: true, WrapUpUntil: &until}, reports.StateWrapUp},
-		{"cooldown", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true, NextEligibleAt: &until}, reports.StateWrapUp},
-		{"unavailable", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: false}, reports.StateUnavailable},
-		{"idle", telephony.AgentView{ACDState: telephony.AcdAvailable, Registered: true}, reports.StateIdle},
+		{"logged out", tpregistry.AgentView{Domain: "example.com", ACDState: tpregistry.AcdStateLoggedOut}, reports.StateLoggedOut},
+		{"paused", tpregistry.AgentView{ACDState: tpregistry.AcdStatePaused, PauseReason: "break"}, reports.StatePaused},
+		{"ringing", tpregistry.AgentView{ACDState: tpregistry.AcdStateAvailable, Registered: true, Assignment: &tpregistry.AcdAssignmentInfo{CallID: "c1", OfferedAt: now}}, reports.StateRinging},
+		{"talking", tpregistry.AgentView{ACDState: tpregistry.AcdStateAvailable, Registered: true, Assignment: &tpregistry.AcdAssignmentInfo{CallID: "c1", ConnectedAt: &connected}}, reports.StateTalking},
+		{"wrap up state", tpregistry.AgentView{ACDState: tpregistry.AcdStateWrapUp, Registered: true, WrapUpUntil: &until}, reports.StateWrapUp},
+		{"cooldown", tpregistry.AgentView{ACDState: tpregistry.AcdStateAvailable, Registered: true, NextEligibleAt: &until}, reports.StateWrapUp},
+		{"unavailable", tpregistry.AgentView{ACDState: tpregistry.AcdStateAvailable, Registered: false}, reports.StateUnavailable},
+		{"idle", tpregistry.AgentView{ACDState: tpregistry.AcdStateAvailable, Registered: true}, reports.StateIdle},
 	}
 	for _, tc := range cases {
 		got := Classify(tc.view, now)
@@ -32,11 +32,11 @@ func TestClassifyAgentState(t *testing.T) {
 			t.Errorf("%s: state = %q, want %q", tc.name, got.State, tc.want)
 		}
 	}
-	ring := Classify(telephony.AgentView{ACDState: telephony.AcdAvailable, Assignment: &telephony.AcdAssignmentInfo{CallID: "call-9"}}, now)
+	ring := Classify(tpregistry.AgentView{ACDState: tpregistry.AcdStateAvailable, Assignment: &tpregistry.AcdAssignmentInfo{CallID: "call-9"}}, now)
 	if ring.CallID != "call-9" {
 		t.Fatalf("ringing call_id = %q", ring.CallID)
 	}
-	pause := Classify(telephony.AgentView{ACDState: telephony.AcdPaused, PauseReason: "break"}, now)
+	pause := Classify(tpregistry.AgentView{ACDState: tpregistry.AcdStatePaused, PauseReason: "break"}, now)
 	if pause.PauseReason != "break" {
 		t.Fatalf("pause reason = %q", pause.PauseReason)
 	}

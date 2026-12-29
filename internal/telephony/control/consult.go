@@ -588,7 +588,7 @@ func (m *ConsultManager) onCanceledBridgeRestored(session *consultSession, view 
 		"call_id", view.CallID, "target", view.TargetDeviceNumber, "target_leg", view.TargetLegID)
 }
 
-// CallEvent implements telephony.CallEventSink.
+// CallEvent forwards a call event to the consult manager.
 func (m *ConsultManager) CallEvent(key CallKey, event *esl.Event) {
 	if m == nil || event == nil {
 		return
@@ -622,7 +622,7 @@ func (m *ConsultManager) CallEvent(key CallKey, event *esl.Event) {
 	}
 }
 
-// CallClosed implements telephony.CallEventSink.
+// CallClosed notifies the consult manager that the call closed.
 func (m *ConsultManager) CallClosed(key CallKey) {
 	if m == nil {
 		return

@@ -34,7 +34,10 @@ import (
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/spool"
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpmonitor "github.com/sjlit/opencc/internal/telephony/monitor"
+	tprecording "github.com/sjlit/opencc/internal/telephony/recording"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
 	"github.com/sjlit/opencc/internal/tenant"
 	"github.com/sjlit/opencc/internal/timebase"
 	"github.com/sjlit/opencc/internal/version"
@@ -45,12 +48,12 @@ type App struct {
 	logger               *slog.Logger
 	store                *store.Store
 	nodes                *esl.NodeManager
-	calls                *telephony.Manager
+	calls                *tpruntime.Manager
 	flow                 *ivr.Manager
-	connect              *telephony.ConnectManager
-	consult              *telephony.ConsultManager
-	monitors             *telephony.MonitorManager
-	recording            *telephony.RecordingManager
+	connect              *tpcontrol.ConnectManager
+	consult              *tpcontrol.ConsultManager
+	monitors             *tpmonitor.MonitorManager
+	recording            *tprecording.Manager
 	recordingMeta        *recordingmeta.Writer
 	reportHistory        *agentstate.StateRecorder
 	reportService        *reports.Service

@@ -19,7 +19,10 @@ import (
 	"github.com/sjlit/opencc/internal/push"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
 	"github.com/sjlit/opencc/internal/store"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpmonitor "github.com/sjlit/opencc/internal/telephony/monitor"
+	tprecording "github.com/sjlit/opencc/internal/telephony/recording"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
 )
 
 func stepIndex(t *testing.T, names []string, name string) int {
@@ -40,12 +43,12 @@ func TestShutdownStepOrderInvariants(t *testing.T) {
 		logger:               logger,
 		store:                new(store.Store),
 		nodes:                new(esl.NodeManager),
-		calls:                new(telephony.Manager),
+		calls:                new(tpruntime.Manager),
 		flow:                 new(ivr.Manager),
-		connect:              new(telephony.ConnectManager),
-		consult:              new(telephony.ConsultManager),
-		monitors:             new(telephony.MonitorManager),
-		recording:            new(telephony.RecordingManager),
+		connect:              new(tpcontrol.ConnectManager),
+		consult:              new(tpcontrol.ConsultManager),
+		monitors:             new(tpmonitor.MonitorManager),
+		recording:            new(tprecording.Manager),
 		recordingMeta:        new(recordingmeta.Writer),
 		gatewayReloader:      new(gatewayreload.GatewayReloader),
 		api:                  new(httpapi.Server),

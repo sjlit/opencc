@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
 )
 
 const (
@@ -58,8 +59,8 @@ type NodeLookup interface {
 }
 
 type DeviceRegistry interface {
-	SetRegistrationFromSync(domain, user string, info telephony.Registration, startedAt time.Time) bool
-	ReconcileNodeRegistrations(nodeName string, seen map[telephony.DeviceKey]struct{}, startedAt time.Time) int
+	SetRegistrationFromSync(domain, user string, info tpregistry.Registration, startedAt time.Time) bool
+	ReconcileNodeRegistrations(nodeName string, seen map[tpregistry.DeviceKey]struct{}, startedAt time.Time) int
 }
 
 func SyncNode(ctx context.Context, nodes NodeLookup, devices DeviceRegistry, logger *slog.Logger, nodeName string, prune bool) (int, error) {
@@ -78,17 +79,17 @@ func SyncNode(ctx context.Context, nodes NodeLookup, devices DeviceRegistry, log
 		return 0, err
 	}
 
-	seen := make(map[telephony.DeviceKey]struct{}, len(registrations))
+	seen := make(map[tpregistry.DeviceKey]struct{}, len(registrations))
 	for _, registration := range registrations {
-		domain := telephony.NormalizeDomain(registration.Realm)
+		domain := tpdomain.NormalizeDomain(registration.Realm)
 		if domain == "" || registration.User == "" {
 			continue
 		}
-		seen[telephony.NewDeviceKey(domain, registration.User)] = struct{}{}
+		seen[tpregistry.NewDeviceKey(domain, registration.User)] = struct{}{}
 
 		now := time.Now()
-		info := telephony.Registration{
-			Source:       telephony.RegistrationSourceFS,
+		info := tpregistry.Registration{
+			Source:       tpregistry.RegistrationSourceFS,
 			Scope:        nodeName,
 			Node:         nodeName,
 			Contact:      registration.Contact,

@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // TestStaleOfferResultIsIgnored drives the actor state directly: a result
@@ -18,7 +21,7 @@ import (
 // offer's agent, connect ID or phase.
 func TestStaleOfferResultIsIgnored(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 	devices := mgr.Devices()
 	for _, ext := range []string{"1001", "1002"} {
@@ -39,8 +42,8 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 	s.applyQueue(def)
 	qs := s.queues[queueKey{Domain: "test.local", Name: "support"}]
 
-	key := telephony.CallKey{Node: "fs1", ID: "call-stale-offer"}
-	info, err := devices.TryAcquireForACD("test.local", userIDFor("1002"), telephony.AcquireRequest{
+	key := tptypes.CallKey{Node: "fs1", ID: "call-stale-offer"}
+	info, err := devices.TryAcquireForACD("test.local", userIDFor("1002"), tpregistry.AcquireRequest{
 		QueueName: "support", CallKey: key, RetryDelay: 50 * time.Millisecond,
 	})
 	if err != nil {
@@ -63,12 +66,12 @@ func TestStaleOfferResultIsIgnored(t *testing.T) {
 	s.byCall[key] = map[uint64]*waiter{w.id: w}
 	s.domainWait["test.local"]++
 
-	staleResult := telephony.ConnectResult{
+	staleResult := tpcontrol.ConnectResult{
 		ConnectID: "conn-1", CallID: key.ID, Domain: "test.local",
 		DeviceNumber: "1001", UserID: userIDFor("1001"), Node: "fs1", TargetLegID: "leg-old",
 	}
 	s.offerSubmitted(w.id, 1, staleResult, nil)
-	s.offerDone(w.id, 1, staleResult, telephony.ErrConnectTargetNoAnswer)
+	s.offerDone(w.id, 1, staleResult, tpcontrol.ErrConnectTargetNoAnswer)
 
 	if w.phase != phaseOffering {
 		t.Fatalf("phase = %v, want offering (stale result requeued the waiter)", w.phase)
@@ -102,7 +105,7 @@ func TestFinishCompletesWhenMediaStopResultLost(t *testing.T) {
 	w := &waiter{
 		id: 7, attemptID: "attempt-7", phase: phaseQueued,
 		req: Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: "call-lost-stop"},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-lost-stop"},
 			CallerLegID: "caller-leg", Domain: "test.local", QueueName: "support",
 			OnDone: func(err error) { done <- err },
 		},
@@ -141,9 +144,9 @@ func TestFinishCompletesWhenMediaStopResultLost(t *testing.T) {
 
 type stubQueueMedia struct{}
 
-func (stubQueueMedia) Start(context.Context, telephony.CallKey, string, string) error { return nil }
-func (stubQueueMedia) Stop(context.Context, telephony.CallKey, string) error          { return nil }
-func (stubQueueMedia) Announce(context.Context, telephony.CallKey, string, string, string, string) error {
+func (stubQueueMedia) Start(context.Context, tptypes.CallKey, string, string) error { return nil }
+func (stubQueueMedia) Stop(context.Context, tptypes.CallKey, string) error          { return nil }
+func (stubQueueMedia) Announce(context.Context, tptypes.CallKey, string, string, string, string) error {
 	return nil
 }
 
@@ -168,7 +171,7 @@ func TestMediaPoolSubmitRacingCloseSignalsEveryCommand(t *testing.T) {
 					done := make(chan error, 1)
 					local = append(local, done)
 					pool.submit(mediaCommand{kind: mediaStart,
-						key:  telephony.CallKey{Node: "fs1", ID: "call-x"},
+						key:  tptypes.CallKey{Node: "fs1", ID: "call-x"},
 						leg:  "leg-1",
 						done: done})
 				}

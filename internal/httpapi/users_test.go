@@ -16,7 +16,10 @@ import (
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
 )
 
 type fakeUserStore struct {
@@ -314,7 +317,7 @@ func TestUserUpdateMissing(t *testing.T) {
 	}
 }
 
-func newAgentACDTestServer(t *testing.T) (*Server, *telephony.Manager, uint64, *fakeUserStore) {
+func newAgentACDTestServer(t *testing.T) (*Server, *tpruntime.Manager, uint64, *fakeUserStore) {
 	t.Helper()
 	users := newFakeUserStore()
 	if err := users.CreateUser(context.Background(), identity.User{
@@ -334,13 +337,13 @@ func newAgentACDTestServer(t *testing.T) (*Server, *telephony.Manager, uint64, *
 	}
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	calls := telephony.NewManager(context.Background(), logger, telephony.ManagerOptions{DefaultDomain: testDomain})
+	calls := tpruntime.NewManager(context.Background(), logger, tpruntime.ManagerOptions{DefaultDomain: testDomain})
 	t.Cleanup(calls.Close)
 	if _, err := calls.Devices().AgentLogin(testDomain, agent.ID, "1001"); err != nil {
 		t.Fatal(err)
 	}
-	svc := telephony.NewService(calls, nil, logger, telephony.ServiceOptions{
-		Domains: telephony.NewDomainRouter(testDomain, nil, []string{"fs1"}),
+	svc := tpcontrol.NewService(calls, nil, logger, tpcontrol.ServiceOptions{
+		Domains: tpdomain.NewDomainRouter(testDomain, nil, []string{"fs1"}),
 	})
 	s := New(Deps{Config: cfg, Logger: logger, Users: users, Calls: calls, DeviceControl: svc})
 	return s, calls, agent.ID, users
@@ -356,7 +359,7 @@ func TestUserUpdateDisablingACDLogsAgentOut(t *testing.T) {
 		t.Fatalf("update status = %d: %s", rec.Code, rec.Body.String())
 	}
 	info, ok := calls.Devices().AgentInfo(testDomain, agentID)
-	if !ok || info.ACDState != telephony.AcdLoggedOut {
+	if !ok || info.ACDState != tpregistry.AcdStateLoggedOut {
 		t.Fatalf("agent state after acd disable = %+v (ok=%v), want logged_out", info, ok)
 	}
 	stored, err := users.GetUserByID(context.Background(), agentID)

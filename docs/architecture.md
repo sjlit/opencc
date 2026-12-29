@@ -335,13 +335,12 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
 
 目标 leg 注入 `cc_call_id`、`cc_call_id`、`cc_domain`、`cc_device_number`、
 `cc_connect_id`。`ConnectManager`、`ivr.Manager` 和 ACD Manager 都作为
-`CallEventSink` 挂在 `telephony.Manager` 上；事件按注册顺序分发，sink 内部
+`CallEventSink` 挂在 runtime Manager 上；事件按注册顺序分发，sink 内部
 必须非阻塞。
 
 ## telephony 包结构
 
-`internal/telephony` 现在是稳定的 facade，根包只保留 type/error/function 别名，
-实际实现位于子包：
+`internal/telephony` 根包 facade 已移除，各调用方直接导入所需子包：
 
 - `internal/telephony/types`：`CallKey` / `CallInfo` / `LegInfo` / 状态、公共错误
   和 SIP 校验规则；
@@ -354,13 +353,13 @@ Manager 内部使用 `{node, call_uuid}` 作为 Call key，leg 映射使用
   recording id 回写；
 - `internal/telephony/media`：队列 MOH/TTS 的 ESL 命令封装。
 
-依赖方向固定为 `facade -> call/control/monitor/recording -> types/registry/domain -> esl`，
-子包之间没有反向依赖。外部包（`acd`、`ivr`、`httpapi`、`app`）仍然只导入
-`internal/telephony`，不需要跟随内部拆分调整 import。
+依赖方向固定为 `control/monitor/recording -> runtime/registry/types/domain -> esl`，
+子包之间没有反向依赖。`acd`、`ivr`、`httpapi`、`app` 等直接导入各自需要的
+子包；纯模型消费者（例如 `httpapi`）不会传递依赖 runtime/control/monitor。
 
 ## ACD
 
-设备运行时状态只有一个 owner：`telephony.Manager` 的 Runtime 状态（内部使用 registry 状态实现）。ACD 不再保存第二份坐席状态：
+设备运行时状态只有一个 owner：runtime Manager 的状态（内部使用 registry 状态实现）。ACD 不再保存第二份坐席状态：
 
 - Runtime 同时维护呼叫占用/预留、坐席登录/暂停、当前队列分配、
   话后处理截止时间和坐席统计；
@@ -804,7 +803,7 @@ Phase A/B 及后续解耦完成后，进程内的主要依赖方向如下：
   `httpapi` 或具体 telephony Manager。
 - **传输层**：`internal/httpapi` 只依赖 `CallQuery`、`AgentDirectory`、`RegistrationWriter`、
   `CallService`/`DeviceService` 等端口和纯模型，不依赖 `internal/store`、`internal/ivr`、
-  具体 `*telephony.Manager` 或 telephony runtime/control/monitor 子包。
+  具体 telephony runtime/control/monitor 实现或子包。
 - **控制面**：`internal/store` 只保存配置、权限、检查点与报表控制状态；CDR 事实通过
   `sqlstore`/`chstore` 适配器注入。`reportstate` 负责 dirty marker 协议。
 - **CDR 适配器**：`cdr/sqlstore`、`cdr/chstore` 只依赖 CDR 模型与存储驱动；

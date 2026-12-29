@@ -3,17 +3,18 @@ package app
 import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/realtime/schema"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpdomain "github.com/sjlit/opencc/internal/telephony/domain"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // callSinkFanout delivers immutable call snapshots to multiple sinks. Every
 // sink must be non-blocking because the callbacks run on runtime callbacks.
 type callSinkFanout struct {
-	sinks []telephony.CallSink
+	sinks []tptypes.CallSink
 }
 
-func newCallSinkFanout(sinks ...telephony.CallSink) *callSinkFanout {
-	filtered := make([]telephony.CallSink, 0, len(sinks))
+func newCallSinkFanout(sinks ...tptypes.CallSink) *callSinkFanout {
+	filtered := make([]tptypes.CallSink, 0, len(sinks))
 	for _, sink := range sinks {
 		if sink != nil {
 			filtered = append(filtered, sink)
@@ -22,7 +23,7 @@ func newCallSinkFanout(sinks ...telephony.CallSink) *callSinkFanout {
 	return &callSinkFanout{sinks: filtered}
 }
 
-func (f *callSinkFanout) CallUpdated(info telephony.CallInfo) {
+func (f *callSinkFanout) CallUpdated(info tptypes.CallInfo) {
 	if f == nil {
 		return
 	}
@@ -31,7 +32,7 @@ func (f *callSinkFanout) CallUpdated(info telephony.CallInfo) {
 	}
 }
 
-func (f *callSinkFanout) CallClosed(info telephony.CallInfo) {
+func (f *callSinkFanout) CallClosed(info tptypes.CallInfo) {
 	if f == nil {
 		return
 	}
@@ -55,7 +56,7 @@ func pushDomains(cfg *config.Config) []string {
 	seen := make(map[string]struct{})
 	result := make([]string, 0, len(cfg.Telephony.Domains)+1)
 	add := func(domain string) {
-		normalized := telephony.NormalizeDomain(domain)
+		normalized := tpdomain.NormalizeDomain(domain)
 		if normalized == "" {
 			return
 		}
@@ -70,7 +71,7 @@ func pushDomains(cfg *config.Config) []string {
 	}
 	if len(result) == 0 {
 		defaultDomain := cfg.Telephony.DefaultDomain
-		if telephony.NormalizeDomain(defaultDomain) == "" {
+		if tpdomain.NormalizeDomain(defaultDomain) == "" {
 			defaultDomain = "default"
 		}
 		add(defaultDomain)

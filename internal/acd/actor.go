@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // mailbox is the actor's unbounded mailbox. post never blocks and never
@@ -97,16 +97,16 @@ type message struct {
 	kind    msgKind
 	id      uint64 // waiter id
 	qk      queueKey
-	key     telephony.CallKey
+	key     tptypes.CallKey
 	leg     string
 	reason  CancelReason
 	end     string // Call end reason
 	err     error
-	result  telephony.ConnectResult
+	result  tpcontrol.ConnectResult
 	req     *Request
 	def     *QueueDefinition
 	defs    []QueueDefinition
-	keys    map[telephony.CallKey]struct{}
+	keys    map[tptypes.CallKey]struct{}
 	media   mediaCommandKind
 	attempt int
 	seq     uint64 // offer attempt sequence (msgOfferSubmitted / msgOfferDone)
@@ -126,9 +126,9 @@ type actorState struct {
 	m            *manager
 	queues       map[queueKey]*queueState
 	waiters      map[uint64]*waiter
-	byCall       map[telephony.CallKey]map[uint64]*waiter
+	byCall       map[tptypes.CallKey]map[uint64]*waiter
 	finishing    map[uint64]*waiter // finished, waiting for the media-stop result before OnDone
-	restartCalls map[telephony.CallKey]time.Time
+	restartCalls map[tptypes.CallKey]time.Time
 	domainWait   map[string]int // live waiters (queued + offering) per domain
 	reloadGen    uint64         // last applied ReloadAll generation (0 = none yet)
 	nextWaitSeq  uint64         // global arrival sequence for queued callers
@@ -151,9 +151,9 @@ func newActorState(m *manager) *actorState {
 		m:            m,
 		queues:       make(map[queueKey]*queueState),
 		waiters:      make(map[uint64]*waiter),
-		byCall:       make(map[telephony.CallKey]map[uint64]*waiter),
+		byCall:       make(map[tptypes.CallKey]map[uint64]*waiter),
 		finishing:    make(map[uint64]*waiter),
-		restartCalls: make(map[telephony.CallKey]time.Time),
+		restartCalls: make(map[tptypes.CallKey]time.Time),
 		domainWait:   make(map[string]int),
 	}
 }
@@ -504,7 +504,7 @@ func enabledMembersOf(def *QueueDefinition) []QueueMember {
 	return members
 }
 
-func (s *actorState) markRestart(calls map[telephony.CallKey]struct{}) {
+func (s *actorState) markRestart(calls map[tptypes.CallKey]struct{}) {
 	now := time.Now()
 	for key := range calls {
 		s.restartCalls[key] = now

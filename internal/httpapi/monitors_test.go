@@ -15,42 +15,42 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/monitorservice"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpmonitor "github.com/sjlit/opencc/internal/telephony/monitor"
 )
 
 type fakeMonitorService struct {
 	mutex    sync.Mutex
-	startReq telephony.MonitorRequest
-	state    telephony.MonitorState
+	startReq tpmonitor.MonitorRequest
+	state    tpmonitor.MonitorState
 	err      error
 	stopID   string
-	mode     telephony.MonitorMode
-	whisper  telephony.WhisperTarget
+	mode     tpmonitor.MonitorMode
+	whisper  tpmonitor.WhisperTarget
 	all      bool
 }
 
 func newFakeMonitorService() *fakeMonitorService {
 	return &fakeMonitorService{
-		state: telephony.MonitorState{
+		state: tpmonitor.MonitorState{
 			ID:                     "monitor-1",
 			Domain:                 "test.local",
 			Node:                   "fs1",
 			SupervisorDeviceNumber: "1001",
 			TargetCallID:           "call-1",
 			TargetLegID:            "leg-b",
-			Mode:                   telephony.MonitorListen,
+			Mode:                   tpmonitor.MonitorListen,
 			State:                  "originating",
 			RequestedAt:            time.Now(),
 		},
 	}
 }
 
-func (f *fakeMonitorService) Start(_ context.Context, req telephony.MonitorRequest) (telephony.MonitorState, error) {
+func (f *fakeMonitorService) Start(_ context.Context, req tpmonitor.MonitorRequest) (tpmonitor.MonitorState, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.startReq = req
 	if f.err != nil {
-		return telephony.MonitorState{}, f.err
+		return tpmonitor.MonitorState{}, f.err
 	}
 	state := f.state
 	state.Mode = req.Mode
@@ -66,13 +66,13 @@ func (f *fakeMonitorService) Stop(_ context.Context, domain, id string) error {
 	return f.err
 }
 
-func (f *fakeMonitorService) SetMode(_ context.Context, domain, id string, mode telephony.MonitorMode, whisperTo telephony.WhisperTarget) (telephony.MonitorState, error) {
+func (f *fakeMonitorService) SetMode(_ context.Context, domain, id string, mode tpmonitor.MonitorMode, whisperTo tpmonitor.WhisperTarget) (tpmonitor.MonitorState, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.mode = mode
 	f.whisper = whisperTo
 	if f.err != nil {
-		return telephony.MonitorState{}, f.err
+		return tpmonitor.MonitorState{}, f.err
 	}
 	state := f.state
 	state.Mode = mode
@@ -80,20 +80,20 @@ func (f *fakeMonitorService) SetMode(_ context.Context, domain, id string, mode 
 	return state, nil
 }
 
-func (f *fakeMonitorService) Get(_ context.Context, domain, id string) (telephony.MonitorState, error) {
+func (f *fakeMonitorService) Get(_ context.Context, domain, id string) (tpmonitor.MonitorState, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	if f.err != nil {
-		return telephony.MonitorState{}, f.err
+		return tpmonitor.MonitorState{}, f.err
 	}
 	return f.state, nil
 }
 
-func (f *fakeMonitorService) List(_ context.Context, domain string, all bool) []telephony.MonitorState {
+func (f *fakeMonitorService) List(_ context.Context, domain string, all bool) []tpmonitor.MonitorState {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.all = all
-	return []telephony.MonitorState{f.state}
+	return []tpmonitor.MonitorState{f.state}
 }
 
 func newMonitorTestServer(devices DeviceStore, monitors MonitorService) *Server {
@@ -134,7 +134,7 @@ func TestMonitorCreateAPI(t *testing.T) {
 	if req.Domain != "test.local" || req.SupervisorDeviceNumber != "1001" || req.TargetDeviceNumber != "1002" {
 		t.Fatalf("unexpected request: %+v", req)
 	}
-	if req.Mode != telephony.MonitorWhisper || req.WhisperTo != telephony.WhisperTarget("target") {
+	if req.Mode != tpmonitor.MonitorWhisper || req.WhisperTo != tpmonitor.WhisperTarget("target") {
 		t.Fatalf("unexpected mode: %+v", req)
 	}
 	if !req.DTMFControl || req.Timeout != 15*time.Second {
@@ -199,7 +199,7 @@ func TestMonitorCreateSupervisorErrors(t *testing.T) {
 			Domain: "test.local", Number: "1001", Enabled: true,
 		}
 		monitors := newFakeMonitorService()
-		monitors.err = telephony.ErrMonitorSupervisorBusy
+		monitors.err = tpmonitor.ErrMonitorSupervisorBusy
 		server := newMonitorTestServer(devices, monitors)
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPost,
@@ -244,7 +244,7 @@ func TestMonitorListGetStopModeAPI(t *testing.T) {
 	server.Handler().ServeHTTP(recorder, monitorTestRequest(http.MethodPut,
 		"/api/v1/monitors/monitor-1/mode/whisper",
 		`{"whisper_side":"peer"}`))
-	if recorder.Code != http.StatusOK || monitors.mode != telephony.MonitorWhisper || monitors.whisper != telephony.WhisperTargetPeer {
+	if recorder.Code != http.StatusOK || monitors.mode != tpmonitor.MonitorWhisper || monitors.whisper != tpmonitor.WhisperTargetPeer {
 		t.Fatalf("status = %d body=%s mode=%q whisper=%q", recorder.Code, recorder.Body.String(), monitors.mode, monitors.whisper)
 	}
 
@@ -260,10 +260,10 @@ func TestMonitorErrorMapping(t *testing.T) {
 		status int
 		code   string
 	}{
-		{telephony.ErrMonitorAlreadyActive, http.StatusConflict, "MONITOR_ALREADY_ACTIVE"},
-		{telephony.ErrMonitorTargetNotBridged, http.StatusConflict, "CALL_NOT_MONITORABLE"},
-		{telephony.ErrMonitorTargetNotFound, http.StatusNotFound, "TARGET_NOT_FOUND"},
-		{telephony.ErrMonitorDTMFDisabled, http.StatusConflict, "MONITOR_DTMF_DISABLED"},
+		{tpmonitor.ErrMonitorAlreadyActive, http.StatusConflict, "MONITOR_ALREADY_ACTIVE"},
+		{tpmonitor.ErrMonitorTargetNotBridged, http.StatusConflict, "CALL_NOT_MONITORABLE"},
+		{tpmonitor.ErrMonitorTargetNotFound, http.StatusNotFound, "TARGET_NOT_FOUND"},
+		{tpmonitor.ErrMonitorDTMFDisabled, http.StatusConflict, "MONITOR_DTMF_DISABLED"},
 	} {
 		monitors := newFakeMonitorService()
 		monitors.err = tc.err

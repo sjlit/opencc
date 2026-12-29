@@ -13,7 +13,8 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type fakeNodeChannels struct {
@@ -83,7 +84,7 @@ func (f *fakeNodeChannels) snapshotHangups() []string {
 
 type recoveryTestApp struct {
 	recovery *NodeRecovery
-	calls    *telephony.Manager
+	calls    *tpruntime.Manager
 }
 
 func newRecoveryTestApp(t *testing.T, channels *fakeNodeChannels) (*recoveryTestApp, *esl.NodeManager) {
@@ -110,7 +111,7 @@ func newRecoveryTestApp(t *testing.T, channels *fakeNodeChannels) (*recoveryTest
 		nodes.Close()
 		_ = server.Close()
 	})
-	calls := telephony.NewManager(ctx, logger)
+	calls := tpruntime.NewManager(ctx, logger)
 	t.Cleanup(calls.Close)
 	cfg := config.Default()
 	cfg.FreeSWITCH.Nodes = []config.Node{{Name: "fs1", Addr: server.Addr(), Password: "test"}}
@@ -191,7 +192,7 @@ func TestNodeRecoveryClosesCallsAndReleasesDevices(t *testing.T) {
 		t.Fatal("device binding was not created")
 	}
 
-	closed := make(chan telephony.CallKey, 1)
+	closed := make(chan tptypes.CallKey, 1)
 	app.calls.AddEventSink(closedSink{ch: closed})
 	if err := app.recovery.recoverNodeOnce(ctx, "fs1"); err != nil {
 		t.Fatalf("recoverNodeOnce: %v", err)
@@ -220,11 +221,11 @@ func TestNodeRecoveryClosesCallsAndReleasesDevices(t *testing.T) {
 }
 
 type closedSink struct {
-	ch chan telephony.CallKey
+	ch chan tptypes.CallKey
 }
 
-func (s closedSink) CallEvent(telephony.CallKey, *esl.Event) {}
-func (s closedSink) CallClosed(key telephony.CallKey)        { s.ch <- key }
+func (s closedSink) CallEvent(tptypes.CallKey, *esl.Event) {}
+func (s closedSink) CallClosed(key tptypes.CallKey)        { s.ch <- key }
 
 func TestNodeRecoveryStaysRecoveringWhenChannelQueryFails(t *testing.T) {
 	withFastRecovery(t)

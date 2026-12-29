@@ -12,7 +12,8 @@ import (
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 // Node recovery follows a clean-slate policy: when call-state continuity cannot
@@ -38,7 +39,7 @@ type NodeRecovery struct {
 	cfg        *config.Config
 	logger     *slog.Logger
 	nodes      *esl.NodeManager
-	calls      *telephony.Manager
+	calls      *tpruntime.Manager
 	acd        acd.Manager
 	singleNode bool
 
@@ -65,7 +66,7 @@ func New(
 	cfg *config.Config,
 	logger *slog.Logger,
 	nodes *esl.NodeManager,
-	calls *telephony.Manager,
+	calls *tpruntime.Manager,
 	acdMgr acd.Manager,
 ) *NodeRecovery {
 	if logger == nil {
@@ -435,9 +436,9 @@ func (r *NodeRecovery) recoverNodeOnce(ctx context.Context, node string) error {
 	// the node recovery rather than caller abandonment.
 	if r.calls != nil {
 		snapshots := r.calls.Snapshots("", node)
-		keys := make(map[telephony.CallKey]struct{}, len(snapshots))
+		keys := make(map[tptypes.CallKey]struct{}, len(snapshots))
 		for _, info := range snapshots {
-			keys[telephony.CallKey{Node: node, ID: info.CallID}] = struct{}{}
+			keys[tptypes.CallKey{Node: node, ID: info.CallID}] = struct{}{}
 		}
 		if r.acd != nil && len(keys) > 0 {
 			r.acd.MarkNodeRestartCalls(keys)

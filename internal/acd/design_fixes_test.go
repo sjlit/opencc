@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestFlowCancelIsNotCountedAsAbandoned(t *testing.T) {
@@ -14,7 +14,7 @@ func TestFlowCancelIsNotCountedAsAbandoned(t *testing.T) {
 	h.setQueue(t, QueueDefinition{MaxWait: time.Minute, MOH: "none", Members: enabledMembers()})
 	h.createCaller(t, "call-cancel-stat", "caller-cancel-stat")
 	handle, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-cancel-stat"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-cancel-stat"},
 		CallerLegID: "caller-cancel-stat",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -81,11 +81,11 @@ func TestSharedAgentGoesToQueueWithOldestWaitingCaller(t *testing.T) {
 	h.createCaller(t, "call-newer", "caller-newer")
 	for _, req := range []Request{
 		{
-			CallKey: telephony.CallKey{Node: "fs1", ID: "call-oldest"}, CallerLegID: "caller-oldest",
+			CallKey: tptypes.CallKey{Node: "fs1", ID: "call-oldest"}, CallerLegID: "caller-oldest",
 			Domain: "test.local", QueueName: "support", OnDone: func(error) {},
 		},
 		{
-			CallKey: telephony.CallKey{Node: "fs1", ID: "call-newer"}, CallerLegID: "caller-newer",
+			CallKey: tptypes.CallKey{Node: "fs1", ID: "call-newer"}, CallerLegID: "caller-newer",
 			Domain: "test.local", QueueName: "sales", OnDone: func(error) {},
 		},
 	} {
@@ -132,7 +132,7 @@ func TestSharedAgentsGlobalFIFOAcrossQueues(t *testing.T) {
 	}
 	for _, c := range callers {
 		if _, err := h.acd.Enqueue(h.ctx, Request{
-			CallKey:     telephony.CallKey{Node: "fs1", ID: c.id},
+			CallKey:     tptypes.CallKey{Node: "fs1", ID: c.id},
 			CallerLegID: "caller-" + c.id,
 			Domain:      "test.local",
 			QueueName:   c.queue,
@@ -174,7 +174,7 @@ func TestBlockedOnDoneDoesNotStallActor(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-blocked-done"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-blocked-done"},
 		CallerLegID: "caller-blocked-done",
 		Domain:      "test.local",
 		QueueName:   "support",

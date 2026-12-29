@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestFromCallInfo(t *testing.T) {
@@ -12,10 +12,10 @@ func TestFromCallInfo(t *testing.T) {
 	answered := start.Add(5 * time.Second)
 	hangup := start.Add(30 * time.Second)
 
-	info := telephony.CallInfo{
+	info := tptypes.CallInfo{
 		CallID:      "call-1",
 		Node:        "fs1",
-		State:       telephony.StateEnded.String(),
+		State:       tptypes.StateEnded.String(),
 		Caller:      "1000",
 		Callee:      "2000",
 		Domain:      "example.com",
@@ -24,10 +24,10 @@ func TestFromCallInfo(t *testing.T) {
 		AnsweredAt:  &answered,
 		HangupAt:    &hangup,
 		HangupCause: "NORMAL_CLEARING",
-		Legs: []telephony.LegInfo{
+		Legs: []tptypes.LegInfo{
 			{
 				LegID:        "leg-1",
-				State:        string(telephony.LegEnded),
+				State:        string(tptypes.LegEnded),
 				Direction:    "inbound",
 				Domain:       "example.com",
 				DeviceNumber: "1000",
@@ -59,7 +59,7 @@ func TestFromCallInfo(t *testing.T) {
 	if len(record.Legs) != 1 {
 		t.Fatalf("legs = %d, want 1", len(record.Legs))
 	}
-	if record.Legs[0].LegID != "leg-1" || record.Legs[0].State != string(telephony.LegEnded) {
+	if record.Legs[0].LegID != "leg-1" || record.Legs[0].State != string(tptypes.LegEnded) {
 		t.Fatalf("unexpected leg: %+v", record.Legs[0])
 	}
 	if record.Legs[0].DeviceNumber != "1000" {
@@ -70,13 +70,13 @@ func TestFromCallInfo(t *testing.T) {
 func timePtr(t time.Time) *time.Time { return &t }
 
 func TestFromCallInfoPrefersAgentDevice(t *testing.T) {
-	info := telephony.CallInfo{
+	info := tptypes.CallInfo{
 		CallID: "call-1",
 		Node:   "fs1",
-		State:  telephony.StateEnded.String(),
+		State:  tptypes.StateEnded.String(),
 		Caller: "1000",
 		Callee: "2000",
-		Legs: []telephony.LegInfo{
+		Legs: []tptypes.LegInfo{
 			{LegID: "leg-caller", Primary: true, DeviceNumber: "1000", LegRole: "caller", AnsweredAt: timePtr(time.Unix(1700000001, 0))},
 			{LegID: "leg-agent", LegRole: "agent", DeviceNumber: "2000", UserID: 2000, Username: "agent-2000", AnsweredAt: timePtr(time.Unix(1700000002, 0))},
 		},
@@ -101,10 +101,10 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 	secondHangup := start.Add(50 * time.Second)
 	callHangup := start.Add(50 * time.Second)
 
-	info := telephony.CallInfo{
+	info := tptypes.CallInfo{
 		CallID:     "call-agent",
 		Node:       "fs1",
-		State:      telephony.StateEnded.String(),
+		State:      tptypes.StateEnded.String(),
 		Domain:     "example.com",
 		Direction:  "inbound",
 		Caller:     "1000",
@@ -112,10 +112,10 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 		StartedAt:  start,
 		AnsweredAt: &systemAnswer,
 		HangupAt:   &callHangup,
-		Legs: []telephony.LegInfo{
+		Legs: []tptypes.LegInfo{
 			{
 				LegID:        "leg-caller",
-				State:        string(telephony.LegEnded),
+				State:        string(tptypes.LegEnded),
 				LegRole:      "caller",
 				DeviceNumber: "1000",
 				Primary:      true,
@@ -126,7 +126,7 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 			},
 			{
 				LegID:          "leg-agent-a",
-				State:          string(telephony.LegEnded),
+				State:          string(tptypes.LegEnded),
 				LegRole:        "agent",
 				DeviceNumber:   "2000",
 				UserID:         2000,
@@ -142,7 +142,7 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 			},
 			{
 				LegID:          "leg-agent-b",
-				State:          string(telephony.LegEnded),
+				State:          string(tptypes.LegEnded),
 				LegRole:        "agent",
 				DeviceNumber:   "2001",
 				UserID:         2001,
@@ -190,10 +190,10 @@ func TestFromCallInfoAgentTimeline(t *testing.T) {
 func TestFromCallInfoEndReasons(t *testing.T) {
 	cases := []string{"", "normal", "busy", "no_answer", "canceled", "failed", "timeout", "shutdown", "max_duration"}
 	for _, reason := range cases {
-		info := telephony.CallInfo{
+		info := tptypes.CallInfo{
 			CallID:    "call-" + reason,
 			Node:      "fs1",
-			State:     telephony.StateEnded.String(),
+			State:     tptypes.StateEnded.String(),
 			EndReason: reason,
 		}
 		record := FromCallInfo(info)

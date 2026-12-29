@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/fake"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
 )
 
 func TestSyncNodeRegistrationsPrunesStaleEntries(t *testing.T) {
@@ -40,9 +41,9 @@ func TestSyncNodeRegistrationsPrunesStaleEntries(t *testing.T) {
 	}
 	defer nodes.Close()
 
-	calls := telephony.NewManager(ctx, logger)
+	calls := tpruntime.NewManager(ctx, logger)
 	defer calls.Close()
-	calls.Devices().SetRegistration("example.com", "1002", telephony.Registration{Registrar: "fs1"})
+	calls.Devices().SetRegistration("example.com", "1002", tpregistry.Registration{Registrar: "fs1"})
 
 	synced, err := SyncNode(ctx, nodes, calls.Devices(), logger, "fs1", true)
 	if err != nil {
@@ -90,7 +91,7 @@ func TestReconcileNodeRegistrationsRetriesTransientFailure(t *testing.T) {
 	}
 	defer nodes.Close()
 
-	calls := telephony.NewManager(ctx, logger)
+	calls := tpruntime.NewManager(ctx, logger)
 	defer calls.Close()
 	previousDelay := reconnectSyncRetryDelay
 	reconnectSyncRetryDelay = time.Millisecond
@@ -130,9 +131,9 @@ func TestSyncNodeRegistrationsKeepsStateOnQueryFailure(t *testing.T) {
 	}
 	defer nodes.Close()
 
-	calls := telephony.NewManager(ctx, logger)
+	calls := tpruntime.NewManager(ctx, logger)
 	defer calls.Close()
-	calls.Devices().SetRegistration("example.com", "1001", telephony.Registration{Registrar: "fs1"})
+	calls.Devices().SetRegistration("example.com", "1001", tpregistry.Registration{Registrar: "fs1"})
 
 	synced, err := SyncNode(ctx, nodes, calls.Devices(), logger, "fs1", true)
 	if err == nil {

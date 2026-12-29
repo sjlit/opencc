@@ -1,7 +1,6 @@
 package agentstate
 
 import (
-	"github.com/sjlit/opencc/internal/realtime/schema"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -9,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
-
 	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/metrics"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 	"github.com/sjlit/opencc/internal/reports"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func (h *queueHarness) createCallerWithExtension(t *testing.T, callID, leg, extension string) {
@@ -26,7 +26,7 @@ func (h *queueHarness) createCallerWithExtension(t *testing.T, callID, leg, exte
 	e.Set("Call-Direction", "inbound")
 	h.calls.HandleEvent(e)
 	waitFor(t, time.Second, func() bool {
-		call, ok := h.calls.Get(telephony.CallKey{Node: "fs1", ID: callID})
+		call, ok := h.calls.Get(tptypes.CallKey{Node: "fs1", ID: callID})
 		return ok && call.Snapshot().ActiveLegCount == 1
 	})
 }
@@ -61,7 +61,7 @@ func TestConcurrentQueueEnqueueRespectsAgentCapacity(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			handle, err := h.acd.Enqueue(h.ctx, Request{
-				CallKey:     telephony.CallKey{Node: "fs1", ID: fmt.Sprintf("queue-concurrent-call-%d", i)},
+				CallKey:     tptypes.CallKey{Node: "fs1", ID: fmt.Sprintf("queue-concurrent-call-%d", i)},
 				CallerLegID: fmt.Sprintf("queue-concurrent-leg-%d", i),
 				Domain:      "test.local",
 				QueueName:   "support",
@@ -145,7 +145,7 @@ func TestActorConcurrentMessages(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			handle, err := h.acd.Enqueue(h.ctx, Request{
-				CallKey:     telephony.CallKey{Node: "fs1", ID: fmt.Sprintf("actor-call-%d", i)},
+				CallKey:     tptypes.CallKey{Node: "fs1", ID: fmt.Sprintf("actor-call-%d", i)},
 				CallerLegID: fmt.Sprintf("actor-leg-%d", i),
 				Domain:      "test.local",
 				QueueName:   "support",

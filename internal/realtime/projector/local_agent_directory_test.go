@@ -7,14 +7,13 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/realtime/schema"
-
-	"github.com/sjlit/opencc/internal/telephony"
+	tpregistry "github.com/sjlit/opencc/internal/telephony/registry"
 )
 
 func TestLocalAgentDirectoryProjectorOnlyPublishesLocalViews(t *testing.T) {
 	views := &fakeViews{}
-	views.set("example.com", telephony.AgentView{
-		UserID: 7, Domain: "example.com", ACDState: telephony.AcdAvailable,
+	views.set("example.com", tpregistry.AgentView{
+		UserID: 7, Domain: "example.com", ACDState: tpregistry.AcdStateAvailable,
 		CurrentDeviceNumber: "1001", Registered: true, StateSince: time.Now().UTC(),
 	})
 	sink := &captureStateSink{}
@@ -34,7 +33,7 @@ func TestLocalAgentDirectoryProjectorOnlyPublishesLocalViews(t *testing.T) {
 	if err := json.Unmarshal(init[0].changes[0].Item, &item); err != nil {
 		t.Fatal(err)
 	}
-	if item.UserID != 7 || item.ACDState != string(telephony.AcdAvailable) || item.Username != "" {
+	if item.UserID != 7 || item.ACDState != string(tpregistry.AcdStateAvailable) || item.Username != "" {
 		t.Fatalf("unexpected local agent item: %+v", item)
 	}
 

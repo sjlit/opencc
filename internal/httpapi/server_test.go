@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/telephony"
+	tpcontrol "github.com/sjlit/opencc/internal/telephony/control"
+	tpruntime "github.com/sjlit/opencc/internal/telephony/runtime"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestHealthAndAuth(t *testing.T) {
@@ -46,7 +48,7 @@ func TestHealthAndAuth(t *testing.T) {
 func TestCallNodeFiltering(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	for _, node := range []string{"fs1", "fs2"} {
@@ -73,7 +75,7 @@ func TestCallNodeFiltering(t *testing.T) {
 		t.Fatalf("list status %d: %s", rec.Code, rec.Body.String())
 	}
 	var page struct {
-		Items []telephony.CallInfo `json:"items"`
+		Items []tptypes.CallInfo `json:"items"`
 	}
 	if err := decodeAPIData(t, rec, &page); err != nil {
 		t.Fatal(err)
@@ -118,34 +120,34 @@ func TestCallNodeFiltering(t *testing.T) {
 }
 
 type fakeCallService struct {
-	key          telephony.CallKey
+	key          tptypes.CallKey
 	cause        string
 	err          error
-	originateReq telephony.OriginateRequest
-	transferReq  telephony.TransferRequest
-	dtmfReq      telephony.DTMFRequest
+	originateReq tpcontrol.OriginateRequest
+	transferReq  tpcontrol.TransferRequest
+	dtmfReq      tpcontrol.DTMFRequest
 	actions      []string
 }
 
-func (f *fakeCallService) Originate(_ context.Context, req telephony.OriginateRequest) (telephony.OriginateResult, error) {
+func (f *fakeCallService) Originate(_ context.Context, req tpcontrol.OriginateRequest) (tpcontrol.OriginateResult, error) {
 	f.originateReq = req
 	if f.err != nil {
-		return telephony.OriginateResult{}, f.err
+		return tpcontrol.OriginateResult{}, f.err
 	}
-	return telephony.OriginateResult{Node: req.Node, CallID: "generated-call-id", JobID: "job-1"}, nil
+	return tpcontrol.OriginateResult{Node: req.Node, CallID: "generated-call-id", JobID: "job-1"}, nil
 }
 
-func (f *fakeCallService) Hangup(_ context.Context, key telephony.CallKey, cause string) error {
+func (f *fakeCallService) Hangup(_ context.Context, key tptypes.CallKey, cause string) error {
 	f.key = key
 	f.cause = cause
 	return f.err
 }
 
-func (f *fakeCallService) Transfer(_ context.Context, key telephony.CallKey, req telephony.TransferRequest) (telephony.TransferResult, error) {
+func (f *fakeCallService) Transfer(_ context.Context, key tptypes.CallKey, req tpcontrol.TransferRequest) (tpcontrol.TransferResult, error) {
 	f.key = key
 	f.transferReq = req
 	f.actions = append(f.actions, "transfer")
-	result := telephony.TransferResult{
+	result := tpcontrol.TransferResult{
 		CallID:      key.ID,
 		Node:        key.Node,
 		SourceLegID: req.SourceLegID,
@@ -159,32 +161,32 @@ func (f *fakeCallService) Transfer(_ context.Context, key telephony.CallKey, req
 	return result, f.err
 }
 
-func (f *fakeCallService) HoldLeg(_ context.Context, key telephony.CallKey, legID string) error {
+func (f *fakeCallService) HoldLeg(_ context.Context, key tptypes.CallKey, legID string) error {
 	f.key = key
 	f.actions = append(f.actions, "hold:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) SendDTMFLeg(_ context.Context, key telephony.CallKey, legID string, req telephony.DTMFRequest) error {
+func (f *fakeCallService) SendDTMFLeg(_ context.Context, key tptypes.CallKey, legID string, req tpcontrol.DTMFRequest) error {
 	f.key = key
 	f.dtmfReq = req
 	f.actions = append(f.actions, "dtmf:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) UnholdLeg(_ context.Context, key telephony.CallKey, legID string) error {
+func (f *fakeCallService) UnholdLeg(_ context.Context, key tptypes.CallKey, legID string) error {
 	f.key = key
 	f.actions = append(f.actions, "unhold:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) MuteLeg(_ context.Context, key telephony.CallKey, legID string) error {
+func (f *fakeCallService) MuteLeg(_ context.Context, key tptypes.CallKey, legID string) error {
 	f.key = key
 	f.actions = append(f.actions, "mute:"+legID)
 	return f.err
 }
 
-func (f *fakeCallService) UnmuteLeg(_ context.Context, key telephony.CallKey, legID string) error {
+func (f *fakeCallService) UnmuteLeg(_ context.Context, key tptypes.CallKey, legID string) error {
 	f.key = key
 	f.actions = append(f.actions, "unmute:"+legID)
 	return f.err
@@ -193,7 +195,7 @@ func (f *fakeCallService) UnmuteLeg(_ context.Context, key telephony.CallKey, le
 func TestHangupAPI(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	e := esl.NewEvent()
@@ -214,14 +216,14 @@ func TestHangupAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("hangup status %d: %s", rec.Code, rec.Body.String())
 	}
-	if svc.key != (telephony.CallKey{Node: "fs1", ID: "call-hangup"}) {
+	if svc.key != (tptypes.CallKey{Node: "fs1", ID: "call-hangup"}) {
 		t.Fatalf("unexpected service key: %+v", svc.key)
 	}
 	if svc.cause != "USER_BUSY" {
 		t.Fatalf("unexpected cause %q", svc.cause)
 	}
 
-	svc.err = telephony.ErrCallNotFound
+	svc.err = tptypes.ErrCallNotFound
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/calls/call-hangup/hangup?node=fs1", nil)
 	req = authorizeTestRequest(req, testDomain)
 	rec = httptest.NewRecorder()
@@ -267,7 +269,7 @@ func TestOriginateAPI(t *testing.T) {
 func TestTransferAndSimpleControls(t *testing.T) {
 	cfg := config.Default()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := telephony.NewManager(context.Background(), logger)
+	mgr := tpruntime.NewManager(context.Background(), logger)
 	defer mgr.Close()
 
 	e := esl.NewEvent()
@@ -343,7 +345,7 @@ func TestDebugAndFSXMLAreGated(t *testing.T) {
 	}
 }
 
-var _ CallRuntime = (*telephony.Manager)(nil)
+var _ CallRuntime = (*tpruntime.Manager)(nil)
 
 func TestServerCallDependenciesArePorts(t *testing.T) {
 	depsType := reflect.TypeOf(Deps{})

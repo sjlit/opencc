@@ -7,8 +7,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/realtime/schema"
-
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 func TestCallStateProjectorUpsertAndRemove(t *testing.T) {
@@ -18,10 +17,10 @@ func TestCallStateProjectorUpsertAndRemove(t *testing.T) {
 	defer cancel()
 	go projector.Run(ctx)
 	started := time.Unix(1700000000, 0)
-	info := telephony.CallInfo{
+	info := tptypes.CallInfo{
 		CallID: "call-1", Node: "fs1", Domain: "example.com", State: "ringing",
 		Caller: "1000", Callee: "1001", StartedAt: started,
-		Legs: []telephony.LegInfo{{
+		Legs: []tptypes.LegInfo{{
 			LegID: "leg-1", State: "ringing", DeviceNumber: "2001", UserID: 7, QueueName: "sales",
 		}},
 	}
@@ -37,7 +36,7 @@ func TestCallStateProjectorUpsertAndRemove(t *testing.T) {
 		len(change.QueueNames) != 1 || change.QueueNames[0] != "sales" {
 		t.Fatalf("unexpected change: %+v", change)
 	}
-	var decoded telephony.CallInfo
+	var decoded tptypes.CallInfo
 	if err := json.Unmarshal(change.Item, &decoded); err != nil || decoded.CallID != "call-1" {
 		t.Fatalf("item = %s err=%v", change.Item, err)
 	}

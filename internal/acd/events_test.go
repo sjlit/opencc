@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	tptypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type collectingAssignmentSink struct {
@@ -50,7 +50,7 @@ func TestWaitingCallsReturnsQueuedDetails(t *testing.T) {
 	})
 	h.createCaller(t, "call-waiting", "caller-leg")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-waiting"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-waiting"},
 		CallerLegID: "caller-leg",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -83,7 +83,7 @@ func TestOfferSuccessEmitsAssignedCall(t *testing.T) {
 	h.login(t, "1001")
 	h.createCaller(t, "call-assigned", "caller-leg")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-assigned"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-assigned"},
 		CallerLegID: "caller-leg",
 		Domain:      "test.local",
 		QueueName:   "support",
@@ -118,7 +118,7 @@ func TestOfferFailureEmitsAssignedThenEnded(t *testing.T) {
 	}
 	h.createCaller(t, "call-fail", "caller-leg")
 	if _, err := h.acd.Enqueue(h.ctx, Request{
-		CallKey:     telephony.CallKey{Node: "fs1", ID: "call-fail"},
+		CallKey:     tptypes.CallKey{Node: "fs1", ID: "call-fail"},
 		CallerLegID: "caller-leg",
 		Domain:      "test.local",
 		QueueName:   "support",
