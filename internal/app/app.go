@@ -11,14 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/agentstate"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/cdr/pipeline"
 	cdrworkflow "github.com/sjlit/opencc/internal/cdr/workflow"
-	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configsync"
 	tenantdomain "github.com/sjlit/opencc/internal/domain"
@@ -27,6 +25,7 @@ import (
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/lifecycle"
 	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
@@ -83,9 +82,11 @@ type App struct {
 	directoryProjector   *state.DirectoryProjector
 	leaseManager         *state.NodeLeaseManager
 
-	loops     sync.WaitGroup
-	callsWG   sync.WaitGroup
-	closeOnce sync.Once
+	loops   lifecycle.LoopGroup
+	callsWG lifecycle.LoopGroup
+
+	closeOnce        sync.Once
+	pushHubCloseOnce sync.Once
 }
 
 func configuredDomainNames(cfg *config.Config) []string {
@@ -140,138 +141,10 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if a.checkpointWriter != nil {
-		a.checkpointWriter.Start()
-	}
-	if a.cdrWriter != nil {
-		a.cdrWriter.Start()
-	}
-	if a.queueAttemptWriter != nil {
-		a.queueAttemptWriter.Start()
-	}
-	if a.flowWriter != nil {
-		a.flowWriter.Start()
-	}
-	if a.store != nil {
-		if a.leaseManager != nil {
-			a.leaseManager.RunOnce(runCtx)
-			for _, node := range a.cfg.FreeSWITCH.Nodes {
-				if !node.IsEnabled() || !a.leaseManager.Owned(node.Name) {
-					continue
-				}
-				if err := cdrworkflow.RecoverNode(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
-					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
-				}
-			}
-		} else {
-			for _, node := range a.cfg.FreeSWITCH.Nodes {
-				if !node.IsEnabled() {
-					continue
-				}
-				if err := cdrworkflow.RecoverNode(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
-					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
-				}
-			}
-		}
-		if a.cdrRecovery != nil {
-			a.runLoop(func() { a.cdrRecovery.Run(runCtx) })
-		}
-	}
-	if a.recordingMeta != nil {
-		go a.recordingMeta.Run()
-	}
-	if a.reportHistory != nil {
-		a.runLoop(func() { a.reportHistory.Run(runCtx) })
-	}
-	if a.rollupWorker != nil {
-		a.runLoop(func() { a.rollupWorker.Run(runCtx) })
-	}
-	if a.retention != nil {
-		a.runLoop(func() { a.retention.Run(runCtx) })
-	}
-	if a.pushHub != nil {
-		if err := a.pushHub.Start(runCtx); err != nil {
-			cancel()
-			a.close()
-			return fmt.Errorf("start push hub: %w", err)
-		}
-	}
-	if a.directoryProjector != nil {
-		projector := a.directoryProjector
-		a.runLoop(func() { projector.Run(runCtx) })
-	}
-	if a.callStateProjector != nil {
-		projector := a.callStateProjector
-		a.runLoop(func() { projector.Run(runCtx) })
-	}
-	if a.agentProjector != nil {
-		projector := a.agentProjector
-		a.runLoop(func() { projector.Run(runCtx) })
-	}
-	if a.localAgentProjector != nil {
-		projector := a.localAgentProjector
-		a.runLoop(func() { projector.Run(runCtx) })
-	}
-	if a.waitingProjector != nil {
-		projector := a.waitingProjector
-		a.runLoop(func() { projector.Run(runCtx) })
-	}
-	if a.monitorProjector != nil {
-		projector := a.monitorProjector
-		a.runLoop(func() { projector.Run(runCtx) })
-	}
-	if a.leaseManager != nil {
-		manager := a.leaseManager
-		a.runLoop(func() { manager.Run(runCtx) })
-	}
-	if a.nodes != nil {
-		if err := a.nodes.Start(runCtx); err != nil {
-			cancel()
-			a.close()
-			return fmt.Errorf("start esl nodes: %w", err)
-		}
-	}
-	if a.calls != nil && a.nodes != nil {
-		a.callsWG.Add(1)
-		go func() {
-			defer a.callsWG.Done()
-			a.calls.Run(runCtx, a.nodes.Events())
-		}()
-	}
-	if a.janitor != nil {
-		a.runLoop(func() { a.janitor.Run(runCtx) })
-	}
-	if a.store != nil && a.cfg.CDR.FlowRunPurgeInterval.Duration > 0 {
-		a.runLoop(func() { a.flowRunPurgeLoop(runCtx) })
-	}
-	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" && a.cfg.ClickHouse.RetentionYears > 0 {
-		a.runLoop(func() { a.clickHouseRetentionLoop(runCtx) })
-	}
-	if a.store != nil && a.store.CDRBackendKind() == "sql" {
-		a.runLoop(func() { a.sqlCDRPartitionLoop(runCtx) })
-	}
-	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" {
-		if a.annotationSync != nil {
-			a.runLoop(func() { a.annotationSync.Run(runCtx) })
-		}
-		if a.reportReconcile != nil {
-			a.runLoop(func() { a.reportReconcile.Run(runCtx) })
-		}
-	}
-	if a.monitors != nil {
-		a.runLoop(func() { a.monitors.Run(runCtx) })
-	}
-	if a.recovery != nil {
-		a.runLoop(func() { a.recovery.Run(runCtx) })
-	}
-	if a.gatewayReloader != nil {
-		a.runLoop(func() { a.gatewayReloader.Run(runCtx) })
-	}
-	if a.configController != nil {
-		a.runLoop(func() { a.configController.Run(runCtx) })
-	}
-	if a.auth != nil {
-		a.runLoop(func() { a.sessionJanitor(runCtx) })
+	if err := a.start(runCtx); err != nil {
+		cancel()
+		a.close()
+		return err
 	}
 
 	srv := &http.Server{
@@ -317,9 +190,7 @@ func (a *App) Run(ctx context.Context) error {
 	// Close push clients first: hijacked WebSocket connections are not
 	// waited on by http.Server.Shutdown, and their handlers must exit before
 	// shutdown can complete.
-	if a.pushHub != nil {
-		a.pushHub.Close()
-	}
+	a.closePushHub()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), a.cfg.HTTP.ShutdownTimeout.Duration)
 	defer shutdownCancel()
@@ -335,319 +206,136 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
-// runLoop starts a periodic background loop tracked for shutdown.
-func (a *App) runLoop(fn func()) {
-	a.loops.Add(1)
-	go func() {
-		defer a.loops.Done()
-		fn()
-	}()
-}
-
-// waitTimeout waits for a WaitGroup but never blocks shutdown forever.
-func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) {
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(timeout):
+// start launches writers, projectors, ESL event processing and periodic
+// maintenance loops in the order required by recovery and ownership.
+func (a *App) start(runCtx context.Context) error {
+	if a.checkpointWriter != nil {
+		a.checkpointWriter.Start()
 	}
-}
-
-type sqlCDRMaintainer interface {
-	EnsurePartitions(ctx context.Context, now time.Time) error
-	DropExpiredPartitions(ctx context.Context, cutoff time.Time) (int64, error)
-}
-
-type clickHousePartitionMaintainer interface {
-	DropExpiredPartitions(
-		ctx context.Context, now time.Time, years int, grace time.Duration,
-	) ([]clickhouse.DroppedPartition, error)
-}
-
-type sqlPartitionRetention struct {
-	store      *store.Store
-	maintainer sqlCDRMaintainer
-}
-
-func (r sqlPartitionRetention) PurgeCDRBefore(ctx context.Context, cutoff time.Time, batch int, node string) (int64, error) {
-	if r.store == nil || r.maintainer == nil || node != "" {
-		return 0, nil
+	if a.cdrWriter != nil {
+		a.cdrWriter.Start()
 	}
-	var dropped int64
-	err := r.store.WithMaintenanceLease(ctx, "cdr-retention", func() error {
-		var dropErr error
-		dropped, dropErr = r.maintainer.DropExpiredPartitions(ctx, cutoff)
-		if dropErr != nil {
-			return dropErr
+	if a.queueAttemptWriter != nil {
+		a.queueAttemptWriter.Start()
+	}
+	if a.flowWriter != nil {
+		a.flowWriter.Start()
+	}
+	if a.store != nil {
+		if a.leaseManager != nil {
+			a.leaseManager.RunOnce(runCtx)
+			for _, node := range a.cfg.FreeSWITCH.Nodes {
+				if !node.IsEnabled() || !a.leaseManager.Owned(node.Name) {
+					continue
+				}
+				if err := cdrworkflow.RecoverNode(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
+					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
+				}
+			}
+		} else {
+			for _, node := range a.cfg.FreeSWITCH.Nodes {
+				if !node.IsEnabled() {
+					continue
+				}
+				if err := cdrworkflow.RecoverNode(runCtx, a.store, a.cdrWriter, a.queueAttemptWriter, node.Name, timebase.Now(), a.logger); err != nil {
+					a.logger.Warn("recover cdr checkpoints failed", "node", node.Name, "error", err)
+				}
+			}
 		}
-		return r.store.PurgeCDRReportStateBefore(ctx, cutoff)
-	})
-	return dropped, err
-}
-
-// sqlCDRPartitionLoop keeps future monthly SQL partitions available and
-// drops expired whole-month partitions after the mandatory retention window.
-func (a *App) sqlCDRPartitionLoop(ctx context.Context) {
-	if a.store == nil || a.store.CDRBackendKind() != "sql" {
-		return
+		if a.cdrRecovery != nil {
+			a.loops.Go(func() { a.cdrRecovery.Run(runCtx) })
+		}
 	}
-	maintainer, ok := a.store.CDR().(sqlCDRMaintainer)
-	if !ok {
-		return
+	if a.recordingMeta != nil {
+		go a.recordingMeta.Run()
 	}
-	run := func() {
-		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		err := a.store.WithMaintenanceLease(runCtx, "cdr-retention", func() error {
-			if err := maintainer.EnsurePartitions(runCtx, timebase.Now()); err != nil {
-				return fmt.Errorf("ensure sql cdr partitions: %w", err)
-			}
-			cutoff := timebase.Now().Add(-a.cfg.CDR.CallRetention.Duration)
-			dropped, err := maintainer.DropExpiredPartitions(runCtx, cutoff)
-			if err != nil {
-				return fmt.Errorf("drop sql cdr partitions: %w", err)
-			}
-			if err := a.store.PurgeCDRReportStateBefore(runCtx, cutoff); err != nil {
-				return fmt.Errorf("purge sql cdr report state: %w", err)
-			}
-			if dropped > 0 {
-				a.logger.Info("sql cdr partitions dropped", "partitions", dropped)
-			}
-			return nil
+	if a.reportHistory != nil {
+		a.loops.Go(func() { a.reportHistory.Run(runCtx) })
+	}
+	if a.rollupWorker != nil {
+		a.loops.Go(func() { a.rollupWorker.Run(runCtx) })
+	}
+	if a.retention != nil {
+		a.loops.Go(func() { a.retention.Run(runCtx) })
+	}
+	if a.pushHub != nil {
+		if err := a.pushHub.Start(runCtx); err != nil {
+			return fmt.Errorf("start push hub: %w", err)
+		}
+	}
+	if a.directoryProjector != nil {
+		projector := a.directoryProjector
+		a.loops.Go(func() { projector.Run(runCtx) })
+	}
+	if a.callStateProjector != nil {
+		projector := a.callStateProjector
+		a.loops.Go(func() { projector.Run(runCtx) })
+	}
+	if a.agentProjector != nil {
+		projector := a.agentProjector
+		a.loops.Go(func() { projector.Run(runCtx) })
+	}
+	if a.localAgentProjector != nil {
+		projector := a.localAgentProjector
+		a.loops.Go(func() { projector.Run(runCtx) })
+	}
+	if a.waitingProjector != nil {
+		projector := a.waitingProjector
+		a.loops.Go(func() { projector.Run(runCtx) })
+	}
+	if a.monitorProjector != nil {
+		projector := a.monitorProjector
+		a.loops.Go(func() { projector.Run(runCtx) })
+	}
+	if a.leaseManager != nil {
+		manager := a.leaseManager
+		a.loops.Go(func() { manager.Run(runCtx) })
+	}
+	if a.nodes != nil {
+		if err := a.nodes.Start(runCtx); err != nil {
+			return fmt.Errorf("start esl nodes: %w", err)
+		}
+	}
+	if a.calls != nil && a.nodes != nil {
+		a.callsWG.Go(func() {
+			a.calls.Run(runCtx, a.nodes.Events())
 		})
-		if err != nil {
-			a.logger.Warn("sql cdr partition retention failed", "error", err)
+	}
+	if a.janitor != nil {
+		a.loops.Go(func() { a.janitor.Run(runCtx) })
+	}
+	if a.store != nil && a.cfg.CDR.FlowRunPurgeInterval.Duration > 0 {
+		a.loops.Go(func() { a.flowRunPurgeLoop(runCtx) })
+	}
+	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" && a.cfg.ClickHouse.RetentionYears > 0 {
+		a.loops.Go(func() { a.clickHouseRetentionLoop(runCtx) })
+	}
+	if a.store != nil && a.store.CDRBackendKind() == "sql" {
+		a.loops.Go(func() { a.sqlCDRPartitionLoop(runCtx) })
+	}
+	if a.store != nil && a.store.CDRBackendKind() == "clickhouse" {
+		if a.annotationSync != nil {
+			a.loops.Go(func() { a.annotationSync.Run(runCtx) })
+		}
+		if a.reportReconcile != nil {
+			a.loops.Go(func() { a.reportReconcile.Run(runCtx) })
 		}
 	}
-	run()
-	ticker := time.NewTicker(24 * time.Hour)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		}
+	if a.monitors != nil {
+		a.loops.Go(func() { a.monitors.Run(runCtx) })
 	}
-}
+	if a.recovery != nil {
+		a.loops.Go(func() { a.recovery.Run(runCtx) })
+	}
+	if a.gatewayReloader != nil {
+		a.loops.Go(func() { a.gatewayReloader.Run(runCtx) })
+	}
+	if a.configController != nil {
+		a.loops.Go(func() { a.configController.Run(runCtx) })
+	}
+	if a.auth != nil {
+		a.loops.Go(func() { a.sessionJanitor(runCtx) })
+	}
 
-// clickHouseRetentionLoop drops monthly ClickHouse partitions only after the
-// configured whole-year retention window and grace period have elapsed.
-func (a *App) clickHouseRetentionLoop(ctx context.Context) {
-	if a.store == nil || a.store.CDRBackendKind() != "clickhouse" {
-		return
-	}
-	maintainer, ok := a.store.CDR().(clickHousePartitionMaintainer)
-	if !ok {
-		return
-	}
-	interval := 24 * time.Hour
-	run := func() {
-		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		err := a.store.WithMaintenanceLease(runCtx, "cdr-retention", func() error {
-			now := timebase.Now()
-			dropped, err := maintainer.DropExpiredPartitions(
-				runCtx,
-				now,
-				a.cfg.ClickHouse.RetentionYears,
-				a.cfg.ClickHouse.RetentionGrace.Duration,
-			)
-			if err != nil {
-				return fmt.Errorf("drop clickhouse partitions: %w", err)
-			}
-			for _, item := range dropped {
-				a.logger.Info("clickhouse partition dropped",
-					"table", item.Table, "partition", item.Partition)
-			}
-			cutoff := now.AddDate(-a.cfg.ClickHouse.RetentionYears, 0, 0).Add(-a.cfg.ClickHouse.RetentionGrace.Duration)
-			if err := a.store.PurgeCDRReportStateBefore(runCtx, cutoff); err != nil {
-				return fmt.Errorf("purge report state: %w", err)
-			}
-			return nil
-		})
-		if err != nil {
-			a.logger.Warn("clickhouse partition retention failed", "error", err)
-		}
-	}
-	run()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		}
-	}
-}
-
-// flowRunPurgeLoop removes finished flow runs older than the configured
-// retention window. The interval and retention of zero disable it.
-func (a *App) flowRunPurgeLoop(ctx context.Context) {
-	interval := a.cfg.CDR.FlowRunPurgeInterval.Duration
-	retention := a.cfg.CDR.FlowRunRetention.Duration
-	if interval <= 0 || retention <= 0 || a.store == nil {
-		return
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	purge := func() {
-		cutoff := time.Now().Add(-retention)
-		purgeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		deleted, err := a.store.FlowRuns().PurgeBefore(purgeCtx, cutoff)
-		if err != nil {
-			a.logger.Warn("flow run purge failed", "error", err)
-			return
-		}
-		if deleted > 0 {
-			a.logger.Info("flow runs purged", "runs", deleted, "before", cutoff)
-		}
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			purge()
-		}
-	}
-}
-
-// sessionJanitor deletes expired and long-revoked auth sessions off the
-// credential path. Login and refresh no longer run table cleanup.
-func (a *App) sessionJanitor(ctx context.Context) {
-	const (
-		interval  = 10 * time.Minute
-		retention = 24 * time.Hour
-	)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if err := a.auth.CleanupSessions(cleanupCtx, time.Now().Add(-retention)); err != nil {
-				a.logger.Warn("auth session cleanup failed", "error", err)
-			}
-			cancel()
-		}
-	}
-}
-
-func (a *App) close() {
-	if a == nil {
-		return
-	}
-	a.closeOnce.Do(func() {
-		// Stop accepting new gateway reload work before loops are drained. Timers
-		// created by retries check this flag before enqueueing.
-		if a.gatewayReloader != nil {
-			a.gatewayReloader.Close()
-		}
-		// Periodic loops observe runCtx cancellation; wait briefly so they do not
-		// touch dependencies that are about to close.
-		waitTimeout(&a.loops, 5*time.Second)
-		if a.pushHub != nil {
-			a.pushHub.Close()
-		}
-
-		if a.monitors != nil {
-			a.monitors.Close()
-		}
-		if a.recording != nil {
-			a.recording.Close()
-		}
-		if a.recordingMeta != nil {
-			metaCtx, metaCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			a.recordingMeta.Close(metaCtx)
-			metaCancel()
-		}
-		if a.flow != nil {
-			a.flow.Close()
-		}
-		if a.acdMgr != nil {
-			a.acdMgr.Close()
-		}
-		if a.connect != nil {
-			a.connect.Close()
-		}
-
-		// Calls must close while the ESL nodes are still connected so
-		// forceHangup can actually kill the FreeSWITCH channels. Manager.Close
-		// waits for its runtime calls and force-hangup goroutines.
-		waitTimeout(&a.callsWG, 10*time.Second)
-		if a.calls != nil {
-			a.calls.Close()
-		}
-		if a.nodes != nil {
-			a.nodes.Close()
-		}
-		// Stop audit writes before the database is closed.
-		if a.api != nil {
-			auditCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			a.api.Close(auditCtx)
-			cancel()
-		}
-		if a.flowWriter != nil {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			if err := a.flowWriter.Close(flushCtx); err != nil {
-				a.logger.Warn("flow cdr flush failed", "error", err)
-			}
-			cancel()
-		}
-		if a.queueAttemptWriter != nil {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			if err := a.queueAttemptWriter.Close(flushCtx); err != nil {
-				a.logger.Warn("queue attempt cdr flush failed", "error", err)
-			}
-			cancel()
-		}
-		if a.cdrWriter != nil {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			if err := a.cdrWriter.Close(flushCtx); err != nil {
-				a.logger.Warn("cdr flush failed", "error", err)
-			}
-			cancel()
-		}
-		if a.checkpointWriter != nil {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := a.checkpointWriter.Close(closeCtx); err != nil {
-				a.logger.Warn("cdr checkpoint writer close failed", "error", err)
-			}
-			cancel()
-		}
-		if a.registrationStore != nil {
-			if err := a.registrationStore.Close(); err != nil {
-				a.logger.Warn("registration state store close failed", "error", err)
-			}
-		}
-		if a.directoryStoreCloser != nil {
-			if err := a.directoryStoreCloser.Close(); err != nil {
-				a.logger.Warn("directory state store close failed", "error", err)
-			}
-		}
-		if a.ownershipStoreCloser != nil {
-			if err := a.ownershipStoreCloser.Close(); err != nil {
-				a.logger.Warn("ownership state store close failed", "error", err)
-			}
-		}
-		if a.cdrCloser != nil {
-			if err := a.cdrCloser.Close(); err != nil {
-				a.logger.Warn("cdr backend close failed", "error", err)
-			}
-		}
-		if a.store != nil {
-			_ = a.store.Close()
-		}
-	})
+	return nil
 }
