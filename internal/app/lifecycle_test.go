@@ -43,6 +43,7 @@ func TestShutdownStepOrderInvariants(t *testing.T) {
 		calls:                new(telephony.Manager),
 		flow:                 new(ivr.Manager),
 		connect:              new(telephony.ConnectManager),
+		consult:              new(telephony.ConsultManager),
 		monitors:             new(telephony.MonitorManager),
 		recording:            new(telephony.RecordingManager),
 		recordingMeta:        new(recordingmeta.Writer),
@@ -71,6 +72,7 @@ func TestShutdownStepOrderInvariants(t *testing.T) {
 	}
 	less("gateway reloader close", "periodic loops drain")
 	less("periodic loops drain", "push hub close")
+	less("consult close", "connect close")
 	less("calls drain", "calls close")
 	less("calls close", "esl nodes close")
 	less("http api close", "flow writer flush")

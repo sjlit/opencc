@@ -79,7 +79,7 @@ func (r *Runner) Run(ctx context.Context, logger *slog.Logger) error {
 		return nil
 	}
 	r.run = true
-	steps := r.steps
+	steps := append([]Step(nil), r.steps...)
 	r.mu.Unlock()
 	if len(steps) == 0 {
 		return nil

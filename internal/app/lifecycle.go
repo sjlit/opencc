@@ -98,6 +98,15 @@ func (a *App) shutdownSteps() []lifecycle.Step {
 			},
 		})
 	}
+	if a.consult != nil {
+		add(lifecycle.Step{
+			Name: "consult close",
+			Run: func(context.Context) error {
+				a.consult.Close()
+				return nil
+			},
+		})
+	}
 	if a.connect != nil {
 		add(lifecycle.Step{
 			Name: "connect close",

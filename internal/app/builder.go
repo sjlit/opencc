@@ -353,6 +353,10 @@ func (b *appBuilder) build() (*App, error) {
 			return authService.ValidateSessionID(ctx, sessionID)
 		},
 	})
+	cleanups.Add("push hub", 5*time.Second, func(context.Context) error {
+		pushHub.Close()
+		return nil
+	})
 	callEventSink := source.NewCallEventSink(pushHub, logger)
 	callStateProjector := source.NewCallStateProjector(newStateSinkFanout(pushHub, directoryProjector), logger)
 	janitor := pipeline.NewJanitor(pipeline.JanitorOptions{
@@ -418,6 +422,10 @@ func (b *appBuilder) build() (*App, error) {
 		RegistrationEdge:      edgeEnabled,
 		RegistrationAuthority: registrationAuthority,
 	})
+	cleanups.Add("call manager", 10*time.Second, func(context.Context) error {
+		calls.Close()
+		return nil
+	})
 	callsRef = calls
 	edgeConfig := telephony.EdgeConfig{
 		Gateway:      cfg.Telephony.Edge.Gateway,
@@ -438,6 +446,10 @@ func (b *appBuilder) build() (*App, error) {
 	}
 	calls.Devices().SetRequireRegistration(requireRegistration)
 	connect := telephony.NewConnectManager(ctx, calls, nodes, domains, logger, telephony.WithConnectEdge(edgeConfig))
+	cleanups.Add("connect manager", 10*time.Second, func(context.Context) error {
+		connect.Close()
+		return nil
+	})
 	var monitorStateChanged func(domain string)
 	monitors := telephony.NewMonitorManager(calls, nodes, domains, logger,
 		telephony.WithMonitorEdge(edgeConfig),
@@ -447,6 +459,10 @@ func (b *appBuilder) build() (*App, error) {
 			}
 		}),
 	)
+	cleanups.Add("monitor manager", 10*time.Second, func(context.Context) error {
+		monitors.Close()
+		return nil
+	})
 	recordingMetaWriter := recordingmeta.New(st.Recordings(), cfg.Recording.Root, logger)
 	recordingMgr := telephony.NewRecordingManager(calls, nodes, logger, telephony.RecordingOptions{
 		Enabled: cfg.Recording.Enabled,
@@ -458,9 +474,17 @@ func (b *appBuilder) build() (*App, error) {
 			recordingMetaWriter.Enqueue(meta, false)
 		},
 	})
+	cleanups.Add("recording manager", 15*time.Second, func(context.Context) error {
+		recordingMgr.Close()
+		return nil
+	})
 	queueMedia := telephony.NewQueueMedia(nodes, logger)
 	consultMgr := telephony.NewConsultManager(calls, nodes, connect, logger,
 		telephony.WithConsultMedia(queueMedia, ""))
+	cleanups.Add("consult manager", 10*time.Second, func(context.Context) error {
+		consultMgr.Close()
+		return nil
+	})
 	var waitingStateChanged func(domain string)
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueMedia(queueMedia),
@@ -473,6 +497,10 @@ func (b *appBuilder) build() (*App, error) {
 		})),
 		acd.WithMaxWaitingCallsPerDomain(cfg.ACD.MaxWaitingCallsPerDomain),
 	)
+	cleanups.Add("acd manager", 10*time.Second, func(context.Context) error {
+		acdMgr.Close()
+		return nil
+	})
 	configController := configsync.NewConfigController(st, logger, acdMgr, gatewayReloader)
 	if err := configController.Initialize(ctx); err != nil {
 		return nil, fmt.Errorf("initialize config: %w", err)
@@ -505,6 +533,10 @@ func (b *appBuilder) build() (*App, error) {
 		ivr.WithCalendarResolver(configController),
 		ivr.WithCallerListResolver(configController),
 	)
+	cleanups.Add("flow manager", 10*time.Second, func(context.Context) error {
+		flow.Close()
+		return nil
+	})
 	calls.SetEventSink(flow)
 	calls.AddEventSink(connect)
 	calls.AddEventSink(consultMgr)
@@ -676,6 +708,7 @@ func (b *appBuilder) build() (*App, error) {
 		calls:                calls,
 		flow:                 flow,
 		connect:              connect,
+		consult:              consultMgr,
 		monitors:             monitors,
 		recording:            recordingMgr,
 		recordingMeta:        recordingMetaWriter,

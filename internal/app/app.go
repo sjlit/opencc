@@ -47,6 +47,7 @@ type App struct {
 	calls                *telephony.Manager
 	flow                 *ivr.Manager
 	connect              *telephony.ConnectManager
+	consult              *telephony.ConsultManager
 	monitors             *telephony.MonitorManager
 	recording            *telephony.RecordingManager
 	recordingMeta        *recordingmeta.Writer
