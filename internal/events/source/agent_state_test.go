@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/events"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -37,21 +37,21 @@ func (f *fakeViews) set(domain string, views ...telephony.AgentView) {
 
 type fakeUsers struct {
 	mu    sync.Mutex
-	users map[string][]store.User
+	users map[string][]identity.User
 }
 
-func (f *fakeUsers) ListUsers(_ context.Context, domain string) ([]store.User, error) {
+func (f *fakeUsers) ListUsers(_ context.Context, domain string) ([]identity.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]store.User, len(f.users[domain]))
+	out := make([]identity.User, len(f.users[domain]))
 	copy(out, f.users[domain])
 	return out, nil
 }
 
-func (f *fakeUsers) set(domain string, users ...store.User) {
+func (f *fakeUsers) set(domain string, users ...identity.User) {
 	f.mu.Lock()
 	if f.users == nil {
-		f.users = make(map[string][]store.User)
+		f.users = make(map[string][]identity.User)
 	}
 	f.users[domain] = users
 	f.mu.Unlock()
@@ -60,9 +60,9 @@ func (f *fakeUsers) set(domain string, users ...store.User) {
 func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	users := &fakeUsers{}
 	users.set("example.com",
-		store.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Enabled: true, ACDEnabled: true},
-		store.User{ID: 2, Domain: "example.com", Username: "a2", DisplayName: "Agent 2", Enabled: true, ACDEnabled: true},
-		store.User{ID: 3, Domain: "example.com", Username: "sup", Enabled: true, ACDEnabled: false},
+		identity.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Enabled: true, ACDEnabled: true},
+		identity.User{ID: 2, Domain: "example.com", Username: "a2", DisplayName: "Agent 2", Enabled: true, ACDEnabled: true},
+		identity.User{ID: 3, Domain: "example.com", Username: "sup", Enabled: true, ACDEnabled: false},
 	)
 	views := &fakeViews{}
 	views.set("example.com", telephony.AgentView{
@@ -102,7 +102,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 
 	// Directory change removes agent 2.
 	users.set("example.com",
-		store.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Enabled: true, ACDEnabled: true},
+		identity.User{ID: 1, Domain: "example.com", Username: "a1", DisplayName: "Agent 1", Enabled: true, ACDEnabled: true},
 	)
 	projector.NotifyDirectoryChanged("example.com")
 	batch = waitForBatch(t, sink, time.Second)
@@ -134,7 +134,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 
 func TestAgentStateProjectorRegistrationExpiryDeadline(t *testing.T) {
 	users := &fakeUsers{}
-	users.set("example.com", store.User{
+	users.set("example.com", identity.User{
 		ID: 1, Domain: "example.com", Username: "a1", Enabled: true, ACDEnabled: true,
 	})
 	expires := time.Now().UTC().Add(60 * time.Millisecond)
@@ -172,10 +172,10 @@ type blockingUserLister struct {
 	calls   atomic.Int32
 	started chan struct{}
 	release chan struct{}
-	users   []store.User
+	users   []identity.User
 }
 
-func (f *blockingUserLister) ListUsers(ctx context.Context, _ string) ([]store.User, error) {
+func (f *blockingUserLister) ListUsers(ctx context.Context, _ string) ([]identity.User, error) {
 	if f.calls.Add(1) == 1 {
 		return f.users, nil
 	}
@@ -195,7 +195,7 @@ func TestAgentStateProjectorDirectoryLoadDoesNotBlockRuntimeRefresh(t *testing.T
 	users := &blockingUserLister{
 		started: make(chan struct{}, 1),
 		release: make(chan struct{}),
-		users: []store.User{{
+		users: []identity.User{{
 			ID: 1, Domain: "example.com", Username: "a1", Enabled: true, ACDEnabled: true,
 		}},
 	}

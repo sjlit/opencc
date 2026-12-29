@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/events"
-	"github.com/sjlit/opencc/internal/store"
+	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -20,10 +20,10 @@ type AgentViewSource interface {
 	Agents(domain string) []telephony.AgentView
 }
 
-// UserLister supplies the agent directory. *store.UserRepository implements
+// UserLister supplies the agent directory. *identity.UserRepository implements
 // it through ListUsers(ctx, domain).
 type UserLister interface {
-	ListUsers(ctx context.Context, domain string) ([]store.User, error)
+	ListUsers(ctx context.Context, domain string) ([]identity.User, error)
 }
 
 // AgentStateProjectorOptions configures AgentStateProjector.
@@ -55,7 +55,7 @@ type AgentStateProjector struct {
 	dirWake     chan struct{}
 	dirResults  chan directoryLoadResult
 
-	directory map[string]map[uint64]store.User
+	directory map[string]map[uint64]identity.User
 	dirReady  map[string]bool
 	states    map[string]map[uint64]events.AgentState
 	deadlines map[string]time.Time
@@ -78,7 +78,7 @@ func NewAgentStateProjector(opts AgentStateProjectorOptions) *AgentStateProjecto
 		dirFailures: make(map[string]int),
 		dirWake:     make(chan struct{}, 1),
 		dirResults:  make(chan directoryLoadResult, 16),
-		directory:   make(map[string]map[uint64]store.User),
+		directory:   make(map[string]map[uint64]identity.User),
 		dirReady:    make(map[string]bool),
 		states:      make(map[string]map[uint64]events.AgentState),
 		deadlines:   make(map[string]time.Time),
@@ -87,7 +87,7 @@ func NewAgentStateProjector(opts AgentStateProjectorOptions) *AgentStateProjecto
 
 type directoryLoadResult struct {
 	domain string
-	users  map[uint64]store.User
+	users  map[uint64]identity.User
 	err    error
 }
 
@@ -204,7 +204,7 @@ func (w *AgentStateProjector) NotifyUserDirectoryChanged(domain string) {
 	w.NotifyDirectoryChanged(domain)
 }
 
-func (w *AgentStateProjector) fetchDirectory(ctx context.Context, domain string) (map[uint64]store.User, error) {
+func (w *AgentStateProjector) fetchDirectory(ctx context.Context, domain string) (map[uint64]identity.User, error) {
 	if w.users == nil {
 		return nil, nil
 	}
@@ -214,7 +214,7 @@ func (w *AgentStateProjector) fetchDirectory(ctx context.Context, domain string)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[uint64]store.User, len(users))
+	byID := make(map[uint64]identity.User, len(users))
 	for _, user := range users {
 		if !user.Enabled || !user.ACDEnabled {
 			continue
