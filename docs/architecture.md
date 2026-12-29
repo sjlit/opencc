@@ -159,7 +159,7 @@ Runtime Manager（单状态锁）
 
 ## 共享状态目录
 
-各状态 projector 在推送 WebSocket 的同时，可把状态变更写入 `internal/state` 的
+各状态 projector 在推送 WebSocket 的同时，可把状态变更写入 `internal/directory` 的
 `DirectoryStore`（`state.backend=memory|redis`）：
 
 - `call.state.changed`、`monitor.state.changed`、`queue.waiting.changed` 按

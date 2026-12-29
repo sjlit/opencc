@@ -50,7 +50,8 @@ func TestStoreDoesNotDependOnRuntimePackages(t *testing.T) {
 		"internal/spool",
 		"internal/events",
 		"internal/push",
-		"internal/state",
+		"internal/lease",
+		"internal/directory",
 	})
 }
 
@@ -98,6 +99,14 @@ func TestTelephonyFacadeIsNotPulledIntoPureConsumers(t *testing.T) {
 	} {
 		assertNoDeps(t, pkg, heavy)
 	}
+}
+
+func TestStatePackagesAreSplitAndIndependent(t *testing.T) {
+	for _, pkg := range []string{"internal/lease", "internal/directory"} {
+		assertNoDeps(t, pkg, []string{"internal/store", "internal/app", "internal/httpapi"})
+	}
+	assertNoDeps(t, "internal/lease", []string{"internal/directory"})
+	assertNoDeps(t, "internal/directory", []string{"internal/lease"})
 }
 
 func TestCDRWorkflowDoesNotDependOnStoreOrTransport(t *testing.T) {

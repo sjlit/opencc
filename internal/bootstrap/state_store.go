@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/state"
+	"github.com/sjlit/opencc/internal/directory"
+	"github.com/sjlit/opencc/internal/lease"
 	"github.com/sjlit/opencc/internal/telephony/registry"
 )
 
@@ -58,13 +59,13 @@ func NewRegistrationStore(ctx context.Context, cfg *config.Config, logger *slog.
 
 // NewDirectoryStore builds the configured shared directory backend. Memory is
 // the default and preserves the single-process behavior.
-func NewDirectoryStore(ctx context.Context, cfg *config.Config, logger *slog.Logger) (state.DirectoryStore, io.Closer, error) {
+func NewDirectoryStore(ctx context.Context, cfg *config.Config, logger *slog.Logger) (directory.DirectoryStore, io.Closer, error) {
 	backend := stateBackend(cfg)
 	switch backend {
 	case "memory":
-		return state.NewMemoryDirectoryStore(), nil, nil
+		return directory.NewMemoryDirectoryStore(), nil, nil
 	case "redis":
-		store, err := state.NewRedisDirectoryStore(ctx, state.RedisDirectoryOptions{
+		store, err := directory.NewRedisDirectoryStore(ctx, directory.RedisDirectoryOptions{
 			Addr:         cfg.State.Redis.Addr,
 			Username:     cfg.State.Redis.Username,
 			Password:     cfg.State.Redis.Password,
@@ -87,13 +88,13 @@ func NewDirectoryStore(ctx context.Context, cfg *config.Config, logger *slog.Log
 }
 
 // NewOwnershipStore builds the configured node ownership backend.
-func NewOwnershipStore(ctx context.Context, cfg *config.Config, logger *slog.Logger) (state.OwnershipStore, io.Closer, error) {
+func NewOwnershipStore(ctx context.Context, cfg *config.Config, logger *slog.Logger) (lease.OwnershipStore, io.Closer, error) {
 	backend := stateBackend(cfg)
 	switch backend {
 	case "memory":
-		return state.NewMemoryOwnershipStore(), nil, nil
+		return lease.NewMemoryOwnershipStore(), nil, nil
 	case "redis":
-		store, err := state.NewRedisOwnershipStore(ctx, state.RedisOwnershipOptions{
+		store, err := lease.NewRedisOwnershipStore(ctx, lease.RedisOwnershipOptions{
 			Addr:         cfg.State.Redis.Addr,
 			Username:     cfg.State.Redis.Username,
 			Password:     cfg.State.Redis.Password,

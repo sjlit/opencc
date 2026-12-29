@@ -20,6 +20,7 @@ import (
 	"github.com/sjlit/opencc/internal/clickhouse"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configsync"
+	"github.com/sjlit/opencc/internal/directory"
 	"github.com/sjlit/opencc/internal/dispositionservice"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/channelquery"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/lease"
 	"github.com/sjlit/opencc/internal/lifecycle"
 	"github.com/sjlit/opencc/internal/monitorservice"
 	"github.com/sjlit/opencc/internal/noderecovery"
@@ -38,7 +40,6 @@ import (
 	"github.com/sjlit/opencc/internal/registration"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
-	"github.com/sjlit/opencc/internal/state"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	webassets "github.com/sjlit/opencc/web"
@@ -318,14 +319,14 @@ func (b *appBuilder) build() (*App, error) {
 	var callsRef *telephony.Manager
 	var recoveryRef *noderecovery.NodeRecovery
 	var appRef *App
-	leaseManager, err := state.NewNodeLeaseManager(state.NodeLeaseOptions{
+	leaseManager, err := lease.NewNodeLeaseManager(lease.NodeLeaseOptions{
 		Store:         ownershipStore,
 		InstanceID:    instanceID,
 		Nodes:         enabledNodeNames,
 		TTL:           cfg.State.NodeLeaseTTL.Duration,
 		RenewInterval: cfg.State.NodeLeaseRenewInterval.Duration,
 		Logger:        logger,
-		OnChange: func(node string, owned bool, owner state.NodeOwner) {
+		OnChange: func(node string, owned bool, owner lease.NodeOwner) {
 			if callsRef != nil {
 				callsRef.SetNodeOwned(node, owned)
 			}
@@ -346,7 +347,7 @@ func (b *appBuilder) build() (*App, error) {
 		return nil, fmt.Errorf("initialize node lease manager: %w", err)
 	}
 	logger.Info("runtime instance identity", "instance_id", instanceID)
-	directoryProjector := state.NewDirectoryProjector(directoryStore, logger)
+	directoryProjector := directory.NewDirectoryProjector(directoryStore, logger)
 	pushHub := push.NewHub(push.HubOptions{
 		Logger: logger,
 		ValidateSession: func(ctx context.Context, sessionID string) bool {

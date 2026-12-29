@@ -19,11 +19,13 @@ import (
 	cdrworkflow "github.com/sjlit/opencc/internal/cdr/workflow"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configsync"
+	"github.com/sjlit/opencc/internal/directory"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
+	"github.com/sjlit/opencc/internal/lease"
 	"github.com/sjlit/opencc/internal/lifecycle"
 	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
@@ -31,7 +33,6 @@ import (
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/spool"
-	"github.com/sjlit/opencc/internal/state"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/tenant"
@@ -80,8 +81,8 @@ type App struct {
 	directoryStoreCloser io.Closer
 	ownershipStoreCloser io.Closer
 	cdrCloser            io.Closer
-	directoryProjector   *state.DirectoryProjector
-	leaseManager         *state.NodeLeaseManager
+	directoryProjector   *directory.DirectoryProjector
+	leaseManager         *lease.NodeLeaseManager
 
 	loops   lifecycle.LoopGroup
 	callsWG lifecycle.LoopGroup
