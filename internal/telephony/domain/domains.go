@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 var (
@@ -26,12 +26,12 @@ var (
 )
 
 // DefaultDomain is used when an event or API request does not carry a domain.
-const DefaultDomain = tenantdomain.Default
+const DefaultDomain = tenant.Default
 
 // NormalizeDomain lower-cases and trims a domain. SIP domains are
 // case-insensitive, and the domain is used as a state key.
 func NormalizeDomain(raw string) string {
-	return tenantdomain.Normalize(raw)
+	return tenant.Normalize(raw)
 }
 
 // DomainFromEvent returns the domain carried by a FreeSWITCH event. A

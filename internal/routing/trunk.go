@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 var (
@@ -19,7 +19,7 @@ func NormalizeTrunk(trunk *Trunk) error {
 	if trunk == nil {
 		return fmt.Errorf("%w: nil trunk", ErrTrunkInvalid)
 	}
-	trunk.Domain = tenantdomain.Normalize(trunk.Domain)
+	trunk.Domain = tenant.Normalize(trunk.Domain)
 	trunk.Name = strings.TrimSpace(trunk.Name)
 	trunk.TrunkMode = TrunkMode(strings.ToLower(strings.TrimSpace(string(trunk.TrunkMode))))
 	trunk.Profile = strings.TrimSpace(trunk.Profile)

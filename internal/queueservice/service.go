@@ -9,9 +9,9 @@ import (
 
 	"github.com/sjlit/opencc/internal/confignotify"
 	"github.com/sjlit/opencc/internal/configstate"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/queue"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type Store interface {
@@ -133,7 +133,7 @@ func (s *Service) validateMembers(ctx context.Context, domain string, members []
 	if s.users == nil {
 		return nil
 	}
-	normalized := tenantdomain.Normalize(domain)
+	normalized := tenant.Normalize(domain)
 	for _, member := range members {
 		user, err := s.users.GetUserByID(ctx, member.UserID)
 		if err != nil {
@@ -142,7 +142,7 @@ func (s *Service) validateMembers(ctx context.Context, domain string, members []
 			}
 			return err
 		}
-		if tenantdomain.Normalize(user.Domain) != normalized {
+		if tenant.Normalize(user.Domain) != normalized {
 			return &memberValidationError{message: fmt.Sprintf("queue member user %d is not in the queue domain", member.UserID)}
 		}
 		if member.Enabled && (!user.Enabled || !user.ACDEnabled) {

@@ -14,8 +14,8 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sjlit/opencc/internal/cdr"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/tenant"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -37,7 +37,7 @@ func (s DirtySet) Add(kind, domain string, at time.Time) {
 	if s == nil || at.IsZero() {
 		return
 	}
-	domain = tenantdomain.Normalize(domain)
+	domain = tenant.Normalize(domain)
 	if domain == "" {
 		return
 	}
@@ -103,10 +103,10 @@ func MarkCDRRecordsDirtyTx(tx *gorm.DB, records []cdr.Record) error {
 		if !finalCDRRecord(record) {
 			continue
 		}
-		domain := tenantdomain.Normalize(record.Call.Domain)
+		domain := tenant.Normalize(record.Call.Domain)
 		if domain == "" {
 			for _, leg := range record.Legs {
-				if d := tenantdomain.Normalize(leg.Domain); d != "" {
+				if d := tenant.Normalize(leg.Domain); d != "" {
 					domain = d
 					break
 				}
@@ -125,7 +125,7 @@ func MarkCDRRecordsDirtyTx(tx *gorm.DB, records []cdr.Record) error {
 			if strings.TrimSpace(leg.QueueAttemptID) == "" && strings.TrimSpace(leg.QueueName) == "" {
 				continue
 			}
-			legDomain := tenantdomain.Normalize(leg.Domain)
+			legDomain := tenant.Normalize(leg.Domain)
 			if legDomain == "" {
 				legDomain = domain
 			}

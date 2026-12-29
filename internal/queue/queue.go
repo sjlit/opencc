@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 var (
@@ -108,7 +108,7 @@ func NormalizeQueueDefinition(def *QueueDefinition) error {
 	if def == nil {
 		return fmt.Errorf("%w: queue definition is required", ErrInvalidArgument)
 	}
-	def.Domain = tenantdomain.Normalize(def.Domain)
+	def.Domain = tenant.Normalize(def.Domain)
 	if def.Domain == "" {
 		return fmt.Errorf("%w: queue domain is required", ErrInvalidArgument)
 	}

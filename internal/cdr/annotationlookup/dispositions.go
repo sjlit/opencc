@@ -10,8 +10,8 @@ import (
 	"gorm.io/gorm"
 
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type callRef struct {
@@ -39,7 +39,7 @@ func PopulateDispositions(ctx context.Context, db *gorm.DB, domain string, calls
 	}
 	var rows []model.CallDisposition
 	if err := db.WithContext(ctx).
-		Where("domain = ? AND call_id IN ?", tenantdomain.Normalize(domain), ids).
+		Where("domain = ? AND call_id IN ?", tenant.Normalize(domain), ids).
 		Find(&rows).Error; err != nil {
 		return fmt.Errorf("list call dispositions: %w", err)
 	}

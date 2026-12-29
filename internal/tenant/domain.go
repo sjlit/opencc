@@ -1,5 +1,5 @@
 // Package domain contains the canonical tenant domain validation rules.
-package domain
+package tenant
 
 import (
 	"errors"

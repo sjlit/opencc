@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 // Domain is one tenant boundary row.
@@ -35,7 +35,7 @@ func (r *DomainRepository) Ensure(ctx context.Context, names ...string) error {
 	rows := make([]model.Domain, 0, len(names))
 	now := time.Now()
 	for _, raw := range names {
-		name, err := tenantdomain.Validate(raw)
+		name, err := tenant.Validate(raw)
 		if err != nil {
 			return err
 		}
@@ -59,7 +59,7 @@ func (r *DomainRepository) Ensure(ctx context.Context, names ...string) error {
 
 // Exists reports whether a canonical domain row exists.
 func (r *DomainRepository) Exists(ctx context.Context, raw string) (bool, error) {
-	name, err := tenantdomain.Validate(raw)
+	name, err := tenant.Validate(raw)
 	if err != nil {
 		return false, err
 	}
@@ -93,5 +93,5 @@ func (r *DomainRepository) List(ctx context.Context) ([]Domain, error) {
 // NormalizeAndValidate exposes the shared canonical domain validation to
 // callers that need to distinguish empty/invalid values from storage errors.
 func NormalizeAndValidate(raw string) (string, error) {
-	return tenantdomain.Validate(strings.TrimSpace(raw))
+	return tenant.Validate(strings.TrimSpace(raw))
 }

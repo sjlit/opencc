@@ -10,9 +10,9 @@ import (
 
 	"gorm.io/gorm"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 // autoMigrateModels is the authoritative schema during development. Order is
@@ -86,7 +86,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // smoke flow and its own active release.
 func (s *Store) EnsureDefaultFlows(ctx context.Context, domains ...string) error {
 	for _, raw := range domains {
-		name, err := tenantdomain.Validate(raw)
+		name, err := tenant.Validate(raw)
 		if err != nil {
 			return err
 		}

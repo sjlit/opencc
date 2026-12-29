@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 var (
@@ -28,7 +28,7 @@ var roleCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
 var instanceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 func normalizeDomain(raw string) string {
-	return tenantdomain.Normalize(raw)
+	return tenant.Normalize(raw)
 }
 
 const defaultConfigPath = "configs/config.yaml"
@@ -766,9 +766,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("recording.root must not contain quotes or newlines")
 	}
 	if strings.TrimSpace(c.Telephony.DefaultDomain) == "" {
-		c.Telephony.DefaultDomain = tenantdomain.Default
+		c.Telephony.DefaultDomain = tenant.Default
 	}
-	defaultDomain, err := tenantdomain.Validate(c.Telephony.DefaultDomain)
+	defaultDomain, err := tenant.Validate(c.Telephony.DefaultDomain)
 	if err != nil {
 		return fmt.Errorf("telephony.default_domain is invalid: %w", err)
 	}
@@ -806,7 +806,7 @@ func (c *Config) Validate() error {
 	seenDomains := make(map[string]struct{}, len(c.Telephony.Domains))
 	for i := range c.Telephony.Domains {
 		d := &c.Telephony.Domains[i]
-		name, err := tenantdomain.Validate(d.Name)
+		name, err := tenant.Validate(d.Name)
 		if err != nil {
 			return fmt.Errorf("telephony.domains[%d].name is invalid: %w", i, err)
 		}
@@ -936,7 +936,7 @@ func validateEdge(e *Edge) error {
 		}
 	}
 	if e.InviteDomain != "" {
-		inviteDomain, err := tenantdomain.Validate(e.InviteDomain)
+		inviteDomain, err := tenant.Validate(e.InviteDomain)
 		if err != nil {
 			return fmt.Errorf("telephony.edge.invite_domain is invalid: %w", err)
 		}
@@ -1015,7 +1015,7 @@ func validateBootstrap(b *Bootstrap) error {
 			return fmt.Errorf("auth.bootstrap.permissions[%d] must not be empty", i)
 		}
 	}
-	bootDomain, err := tenantdomain.Validate(b.Domain)
+	bootDomain, err := tenant.Validate(b.Domain)
 	if err != nil {
 		return fmt.Errorf("auth.bootstrap.domain is invalid: %w", err)
 	}

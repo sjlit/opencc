@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjlit/opencc/internal/configstate"
 	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/queue"
+	"github.com/sjlit/opencc/internal/tenant"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -93,7 +93,7 @@ func (s *Server) handleOwnDispositionCodes(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	domain := tenantdomain.Normalize(principal.Domain)
+	domain := tenant.Normalize(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return
@@ -221,7 +221,7 @@ func (s *Server) handleOwnAgentWrapUp(w http.ResponseWriter, r *http.Request) {
 	}
 	finish := body.Finish == nil || *body.Finish
 	result, agent, err := s.dispositions.SubmitWrapUp(
-		r.Context(), tenantdomain.Normalize(principal.Domain), principal.UserID, body.Code, body.Note, finish,
+		r.Context(), tenant.Normalize(principal.Domain), principal.UserID, body.Code, body.Note, finish,
 	)
 	if err != nil {
 		s.writeWrapUpError(w, r, err)
@@ -240,7 +240,7 @@ func (s *Server) handleOwnAgentWrapUpDone(w http.ResponseWriter, r *http.Request
 		return
 	}
 	result, agent, err := s.dispositions.SubmitWrapUpDone(
-		r.Context(), tenantdomain.Normalize(principal.Domain), principal.UserID,
+		r.Context(), tenant.Normalize(principal.Domain), principal.UserID,
 	)
 	if err != nil {
 		s.writeWrapUpError(w, r, err)
@@ -305,7 +305,7 @@ func (s *Server) writeDispositionError(w http.ResponseWriter, r *http.Request, e
 		writeError(w, http.StatusBadRequest, "QUEUE_NOT_FOUND", "queue does not exist in this domain", requestID(r.Context()))
 	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "disposition code was modified by another request", requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("disposition operation failed", "error", err, "request_id", requestID(r.Context()))

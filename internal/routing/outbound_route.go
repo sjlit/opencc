@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 var (
@@ -19,7 +19,7 @@ func NormalizeOutboundRoute(route *OutboundRoute) error {
 	if route == nil {
 		return fmt.Errorf("%w: nil route", ErrOutboundRouteInvalid)
 	}
-	route.Domain = tenantdomain.Normalize(route.Domain)
+	route.Domain = tenant.Normalize(route.Domain)
 	route.Name = strings.TrimSpace(route.Name)
 	route.MatchPrefix = strings.TrimSpace(route.MatchPrefix)
 	route.Prepend = strings.TrimSpace(route.Prepend)

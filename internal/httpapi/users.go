@@ -13,10 +13,10 @@ import (
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/configstate"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/routing"
 	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_.@+-]{1,64}$`)
@@ -572,7 +572,7 @@ func (s *Server) writeUserError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusBadRequest, "ROLE_NOT_FOUND", "role not found in domain", requestID(r.Context()))
 	case errors.Is(err, identity.ErrDepartmentNotFound):
 		writeError(w, http.StatusBadRequest, "DEPARTMENT_NOT_FOUND", "department not found in domain", requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, routing.ErrDeviceNotFound):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "device not found", requestID(r.Context()))

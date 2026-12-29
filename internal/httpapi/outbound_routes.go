@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/configstate"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/routing"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type outboundRouteBody struct {
@@ -275,7 +275,7 @@ func (s *Server) writeOutboundRouteError(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
 	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config version conflict", requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		s.logger.Error("outbound route store timeout", "request_id", requestID(r.Context()), "error", err)

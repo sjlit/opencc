@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjlit/opencc/internal/configstate"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -420,7 +420,7 @@ func (s *Server) writeCallerListError(w http.ResponseWriter, r *http.Request, er
 		writeError(w, http.StatusBadRequest, "CALLER_LIST_INVALID", err.Error(), requestID(r.Context()))
 	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("caller list operation failed", "request_id", requestID(r.Context()), "error", err)

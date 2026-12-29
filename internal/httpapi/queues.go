@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/configstate"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/queue"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type queueMemberBody struct {
@@ -413,7 +413,7 @@ func (s *Server) writeQueueError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusConflict, "CONFIG_REVISION_CONFLICT", "config revision conflict", requestID(r.Context()))
 	case errors.Is(err, configstate.ErrRevisionRequired):
 		writeError(w, http.StatusBadRequest, "VERSION_REQUIRED", "version is required", requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, queue.ErrQueueMemberInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))

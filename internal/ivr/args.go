@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 // ArgError is one problem found while decoding a node's arguments. Code is
@@ -462,7 +462,7 @@ func validatePattern(pattern *regexp.Regexp, problem string) func(string) error 
 }
 
 func validateDomain(value string) error {
-	if _, err := tenantdomain.Validate(value); err != nil {
+	if _, err := tenant.Validate(value); err != nil {
 		return errors.New("has an invalid format")
 	}
 	return nil

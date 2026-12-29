@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type flowBody struct {
@@ -498,7 +498,7 @@ func (s *Server) writeFlowError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusConflict, "FLOW_VERSION_ACTION_MISMATCH", err.Error(), requestID(r.Context()))
 	case errors.Is(err, flowmodel.ErrFlowExists):
 		writeError(w, http.StatusConflict, "FLOW_EXISTS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	case errors.Is(err, flowmodel.ErrFlowInvalid):
 		writeError(w, http.StatusBadRequest, "FLOW_INVALID", err.Error(), requestID(r.Context()))

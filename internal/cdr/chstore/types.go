@@ -4,7 +4,7 @@ import (
 	"time"
 
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type (
@@ -33,5 +33,5 @@ var (
 )
 
 func normalizeFlowDomain(domain string) string {
-	return tenantdomain.Normalize(domain)
+	return tenant.Normalize(domain)
 }

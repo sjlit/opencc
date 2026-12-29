@@ -8,10 +8,10 @@ import (
 
 	"github.com/sjlit/opencc/internal/calendar"
 	"github.com/sjlit/opencc/internal/callerlist"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/routing"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 // ConfigSnapshot is an immutable view of all configuration read by /fs/xml
@@ -170,7 +170,7 @@ func BuildSnapshot(input SnapshotInput) *ConfigSnapshot {
 }
 
 func normalizeDomain(raw string) string {
-	return tenantdomain.Normalize(raw)
+	return tenant.Normalize(raw)
 }
 
 // Counts returns the item counts shown by the config status API.

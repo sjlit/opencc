@@ -19,7 +19,6 @@ import (
 	cdrworkflow "github.com/sjlit/opencc/internal/cdr/workflow"
 	"github.com/sjlit/opencc/internal/config"
 	"github.com/sjlit/opencc/internal/configsync"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/gatewayreload"
@@ -35,6 +34,7 @@ import (
 	"github.com/sjlit/opencc/internal/state"
 	"github.com/sjlit/opencc/internal/store"
 	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/tenant"
 	"github.com/sjlit/opencc/internal/timebase"
 	"github.com/sjlit/opencc/internal/version"
 )
@@ -92,12 +92,12 @@ type App struct {
 
 func configuredDomainNames(cfg *config.Config) []string {
 	if cfg == nil {
-		return []string{tenantdomain.Default}
+		return []string{tenant.Default}
 	}
 	seen := map[string]struct{}{}
 	result := make([]string, 0, len(cfg.Telephony.Domains)+3)
 	add := func(raw string) {
-		name := tenantdomain.Normalize(raw)
+		name := tenant.Normalize(raw)
 		if name == "" {
 			return
 		}

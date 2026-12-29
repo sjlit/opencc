@@ -10,9 +10,9 @@ import (
 
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/disposition"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/queue"
 	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type Store interface {
@@ -114,7 +114,7 @@ func (s *Service) SubmitWrapUp(
 	if s.agents == nil || s.wrapUp == nil {
 		return "", nil, disposition.ErrAgentControlUnavailable
 	}
-	domain = tenantdomain.Normalize(domain)
+	domain = tenant.Normalize(domain)
 	if domain == "" {
 		return "", nil, disposition.ErrDomainRequired
 	}
@@ -127,7 +127,7 @@ func (s *Service) SubmitWrapUp(
 	if len(note) > 2000 {
 		return "", nil, disposition.ErrNoteTooLong
 	}
-	viewDomain := tenantdomain.Normalize(view.Domain)
+	viewDomain := tenant.Normalize(view.Domain)
 	if viewDomain == "" {
 		viewDomain = domain
 	}
@@ -162,7 +162,7 @@ func (s *Service) SubmitWrapUpDone(ctx context.Context, domain string, userID ui
 	if s.agents == nil || s.wrapUp == nil {
 		return "", nil, disposition.ErrAgentControlUnavailable
 	}
-	domain = tenantdomain.Normalize(domain)
+	domain = tenant.Normalize(domain)
 	if domain == "" {
 		return "", nil, disposition.ErrDomainRequired
 	}
@@ -170,7 +170,7 @@ func (s *Service) SubmitWrapUpDone(ctx context.Context, domain string, userID ui
 	if err != nil {
 		return "", nil, err
 	}
-	viewDomain := tenantdomain.Normalize(view.Domain)
+	viewDomain := tenant.Normalize(view.Domain)
 	if viewDomain == "" {
 		viewDomain = domain
 	}

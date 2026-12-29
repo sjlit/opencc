@@ -12,9 +12,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"github.com/sjlit/opencc/internal/store/model"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type FlowRepository struct {
@@ -568,5 +568,5 @@ func upsertFlowRelease(tx *gorm.DB, domain, flowID string, version int) error {
 }
 
 func normalizeFlowDomain(domain string) string {
-	return tenantdomain.Normalize(domain)
+	return tenant.Normalize(domain)
 }

@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/sjlit/opencc/internal/configstate"
-	tenantdomain "github.com/sjlit/opencc/internal/domain"
 	"github.com/sjlit/opencc/internal/identity"
+	"github.com/sjlit/opencc/internal/tenant"
 )
 
 type departmentCreateBody struct {
@@ -295,7 +295,7 @@ func (s *Server) writeDepartmentError(w http.ResponseWriter, r *http.Request, er
 		writeError(w, http.StatusConflict, "DEPARTMENT_IN_USE", "department is assigned to users", requestID(r.Context()))
 	case errors.Is(err, configstate.ErrRevisionConflict):
 		writeError(w, http.StatusConflict, "DEPARTMENT_REVISION_CONFLICT", "department was modified by another request", requestID(r.Context()))
-	case errors.Is(err, tenantdomain.ErrNotFound):
+	case errors.Is(err, tenant.ErrNotFound):
 		writeError(w, http.StatusNotFound, "DOMAIN_NOT_FOUND", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("department operation failed", "error", err, "request_id", requestID(r.Context()))
