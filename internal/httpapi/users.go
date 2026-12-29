@@ -390,8 +390,8 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	wantsDisable := body.Enabled != nil && !*body.Enabled
 	acdDisable := body.ACDEnabled != nil && !*body.ACDEnabled && wasACDEnabled
 	revokesACD := wantsDisable || acdDisable
-	if revokesACD && s.calls != nil {
-		if info, ok := s.calls.Devices().AgentInfo(domain, user.ID); ok && info.Assignment != nil {
+	if revokesACD && s.agents != nil {
+		if info, ok := s.agents.AgentInfo(domain, user.ID); ok && info.Assignment != nil {
 			writeError(w, http.StatusConflict, "USER_BUSY", "user has an active ACD assignment", requestID(r.Context()))
 			return
 		}
@@ -408,16 +408,16 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		user.Enabled = *body.Enabled
 	}
 	acdRevoked := false
-	if revokesACD && s.calls != nil && s.calls.Devices() != nil {
-		if !s.calls.Devices().DisableAgentACD(domain, user.ID) {
+	if revokesACD && s.agents != nil {
+		if !s.agents.DisableAgentACD(domain, user.ID) {
 			writeError(w, http.StatusConflict, "USER_BUSY", "user has an active ACD assignment", requestID(r.Context()))
 			return
 		}
 		acdRevoked = true
 	}
 	restoreACD := func() {
-		if acdRevoked && s.calls != nil && s.calls.Devices() != nil {
-			s.calls.Devices().RestoreAgentACD(domain, user.ID)
+		if acdRevoked && s.agents != nil {
+			s.agents.RestoreAgentACD(domain, user.ID)
 		}
 	}
 	exceptSession := ""
@@ -446,8 +446,8 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if revokesACD {
 		s.logoutAgent(r, domain, user.ID)
-	} else if user.Enabled && user.ACDEnabled && s.calls != nil && s.calls.Devices() != nil {
-		s.calls.Devices().RestoreAgentACD(domain, user.ID)
+	} else if user.Enabled && user.ACDEnabled && s.agents != nil {
+		s.agents.RestoreAgentACD(domain, user.ID)
 	}
 	if disabled && s.authService != nil {
 		if err := s.authService.RevokeUserSessions(r.Context(), user.ID, exceptSession); err != nil {
@@ -478,10 +478,10 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logoutAgent(r *http.Request, domain string, userID uint64) {
-	if s.calls == nil || s.deviceControl == nil {
+	if s.agents == nil || s.deviceControl == nil {
 		return
 	}
-	info, ok := s.calls.Devices().AgentInfo(domain, userID)
+	info, ok := s.agents.AgentInfo(domain, userID)
 	if !ok || info.CurrentDeviceNumber == "" {
 		return
 	}
@@ -512,8 +512,8 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "cannot delete your own account", requestID(r.Context()))
 		return
 	}
-	if s.calls != nil {
-		if info, ok := s.calls.Devices().AgentInfo(domain, user.ID); ok && (info.Assignment != nil || info.CurrentDeviceNumber != "") {
+	if s.agents != nil {
+		if info, ok := s.agents.AgentInfo(domain, user.ID); ok && (info.Assignment != nil || info.CurrentDeviceNumber != "") {
 			writeError(w, http.StatusConflict, "USER_BUSY", "user is logged in or assigned", requestID(r.Context()))
 			return
 		}

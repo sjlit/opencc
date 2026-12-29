@@ -232,7 +232,7 @@ func (s *Server) handleDeviceAgentResume(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDeviceAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
-	if s.deviceControl == nil || s.calls == nil {
+	if s.deviceControl == nil || s.agents == nil {
 		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
 	}
@@ -244,7 +244,7 @@ func (s *Server) handleDeviceAgentAction(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	user, ok := s.calls.Devices().UserByDevice(domain, number)
+	user, ok := s.agents.UserByDevice(domain, number)
 	if !ok {
 		writeError(w, http.StatusConflict, "AGENT_NOT_LOGGED_IN", "device has no logged-in user", requestID(r.Context()))
 		return
@@ -598,8 +598,8 @@ func (s *Server) handleOwnAgentLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceNumber := strings.TrimSpace(body.DeviceNumber)
 	if deviceNumber == "" {
-		if s.calls != nil {
-			if current, found := s.calls.Devices().DeviceByUser(domain, principal.UserID); found {
+		if s.agents != nil {
+			if current, found := s.agents.DeviceByUser(domain, principal.UserID); found {
 				deviceNumber = current
 			}
 		}
@@ -674,8 +674,8 @@ func (s *Server) ownDevice(w http.ResponseWriter, r *http.Request) (string, stri
 		return "", "", false
 	}
 	number := ""
-	if s.calls != nil {
-		if current, found := s.calls.Devices().DeviceByUser(domain, principal.UserID); found {
+	if s.agents != nil {
+		if current, found := s.agents.DeviceByUser(domain, principal.UserID); found {
 			number = current
 		}
 	}

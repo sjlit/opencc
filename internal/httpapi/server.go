@@ -92,6 +92,38 @@ type EventTicketService interface {
 	Consume(token string) (identity.Principal, bool)
 }
 
+// CallQuery is the read-side call snapshot surface used by HTTP handlers.
+type CallQuery interface {
+	Count() int
+	Snapshots(domain, node string) []telephony.CallInfo
+	GetCall(key telephony.CallKey) (telephony.CallInfo, bool)
+	FindCallKeys(domain, id string) []telephony.CallKey
+}
+
+// AgentDirectory is the agent/device runtime view used by HTTP handlers.
+type AgentDirectory interface {
+	AgentInfo(domain string, userID uint64) (telephony.AgentView, bool)
+	DisableAgentACD(domain string, userID uint64) bool
+	RestoreAgentACD(domain string, userID uint64)
+	UserByDevice(domain, number string) (telephony.DeviceUser, bool)
+	DeviceByUser(domain string, userID uint64) (string, bool)
+}
+
+// RegistrationWriter applies edge SIP registration updates.
+type RegistrationWriter interface {
+	ApplyRegistration(ctx context.Context, domain, number string, reg telephony.Registration) (bool, error)
+	ClearRegistrationFromSource(ctx context.Context, domain, number string, source telephony.RegistrationSource, scope string, identity telephony.RegistrationIdentity) (bool, error)
+}
+
+// CallRuntime composes the runtime call/agent/registration ports used by the
+// HTTP API. The concrete implementation is telephony.Manager, exposed only
+// through these narrow interfaces.
+type CallRuntime interface {
+	CallQuery
+	AgentDirectory
+	RegistrationWriter
+}
+
 // FlowService is the flow administration surface used by HTTP handlers. The
 // production implementation lives in internal/flowservice.
 type FlowService interface {
@@ -243,7 +275,7 @@ type Deps struct {
 	Config            *config.Config
 	Logger            *slog.Logger
 	Nodes             NodeManager
-	Calls             *telephony.Manager
+	Calls             CallRuntime
 	Service           telephony.CallService
 	DeviceControl     telephony.DeviceService
 	Queues            QueueService
@@ -288,7 +320,9 @@ type Server struct {
 	cfg                *config.Config
 	logger             *slog.Logger
 	nodes              NodeManager
-	calls              *telephony.Manager
+	calls              CallQuery
+	agents             AgentDirectory
+	registrations      RegistrationWriter
 	service            telephony.CallService
 	deviceControl      telephony.DeviceService
 	queues             QueueService
@@ -349,6 +383,8 @@ func New(deps Deps) *Server {
 		logger:            logger,
 		nodes:             deps.Nodes,
 		calls:             deps.Calls,
+		agents:            deps.Calls,
+		registrations:     deps.Calls,
 		service:           deps.Service,
 		deviceControl:     deps.DeviceControl,
 		queues:            deps.Queues,

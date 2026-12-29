@@ -35,7 +35,7 @@ type edgeRegistrationBody struct {
 }
 
 func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) {
-	if s.calls == nil {
+	if s.registrations == nil {
 		writeError(w, http.StatusServiceUnavailable, "REGISTRY_UNAVAILABLE",
 			"registration registry is not configured", requestID(r.Context()))
 		return
@@ -100,7 +100,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	}
 	remove := event == "unregister" || event == "expire" || body.ExpiresInSeconds <= 0
 	if remove {
-		applied, err := s.calls.Devices().ClearRegistrationFromSource(
+		applied, err := s.registrations.ClearRegistrationFromSource(
 			r.Context(), domain, deviceNumber, telephony.RegistrationSourceEdge,
 			strings.TrimSpace(body.Registrar), identity,
 		)
@@ -137,7 +137,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		registeredAt = *body.RegisteredAt
 	}
 	expiresAt := now.Add(time.Duration(body.ExpiresInSeconds) * time.Second)
-	applied, err := s.calls.Devices().ApplyRegistration(r.Context(), domain, deviceNumber, telephony.Registration{
+	applied, err := s.registrations.ApplyRegistration(r.Context(), domain, deviceNumber, telephony.Registration{
 		Source:       telephony.RegistrationSourceEdge,
 		Scope:        registrar,
 		Contact:      strings.TrimSpace(body.Contact),

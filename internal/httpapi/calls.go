@@ -109,12 +109,12 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	call, ok := s.calls.Get(key)
+	call, ok := s.calls.GetCall(key)
 	if !ok {
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
 		return
 	}
-	writeJSON(w, http.StatusOK, call.Snapshot())
+	writeJSON(w, http.StatusOK, call)
 }
 
 func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
@@ -375,23 +375,21 @@ func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephon
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	if node != "" {
 		key := telephony.CallKey{Node: node, ID: id}
-		if call, ok := s.calls.Get(key); !ok {
-			writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
-			return telephony.CallKey{}, false
-		} else if info := call.Snapshot(); info.Domain != domain {
+		info, ok := s.calls.GetCall(key)
+		if !ok || info.Domain != domain {
 			writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
 			return telephony.CallKey{}, false
 		}
 		return key, true
 	}
 
-	calls := s.calls.FindByID(domain, id)
+	calls := s.calls.FindCallKeys(domain, id)
 	switch len(calls) {
 	case 0:
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
 		return telephony.CallKey{}, false
 	case 1:
-		return calls[0].Key(), true
+		return calls[0], true
 	default:
 		writeError(w, http.StatusConflict, "CALL_AMBIGUOUS",
 			"call id exists on multiple nodes; specify the node query parameter", requestID(r.Context()))

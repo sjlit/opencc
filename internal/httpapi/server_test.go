@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -339,5 +340,24 @@ func TestDebugAndFSXMLAreGated(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("fsxml should be disabled, got %d", rec.Code)
+	}
+}
+
+var _ CallRuntime = (*telephony.Manager)(nil)
+
+func TestServerCallDependenciesArePorts(t *testing.T) {
+	depsType := reflect.TypeOf(Deps{})
+	for _, name := range []string{"Calls"} {
+		field, ok := depsType.FieldByName(name)
+		if !ok || field.Type.Kind() != reflect.Interface {
+			t.Fatalf("Deps.%s must be an interface port, got %v", name, field.Type)
+		}
+	}
+	serverType := reflect.TypeOf(Server{})
+	for _, name := range []string{"calls", "agents", "registrations"} {
+		field, ok := serverType.FieldByName(name)
+		if !ok || field.Type.Kind() != reflect.Interface {
+			t.Fatalf("Server.%s must be an interface port, got %v", name, field.Type)
+		}
 	}
 }
