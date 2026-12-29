@@ -106,14 +106,19 @@ func (r *QueueRepository) CreateQueue(ctx context.Context, def queue.QueueDefini
 	}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row := newQueueModel(def)
-		if err := tx.Omit("Members").Create(&row).Error; err != nil {
-			if isDuplicateKey(err) {
+		var createErr error
+		_ = tx.Transaction(func(sp *gorm.DB) error {
+			createErr = sp.Omit("Members").Create(&row).Error
+			return createErr
+		})
+		if createErr != nil {
+			if isDuplicateKey(createErr) {
 				return queue.ErrQueueExists
 			}
-			if mapped := classifyDomainError(ctx, tx, def.Domain, err); mapped != nil {
+			if mapped := classifyDomainError(ctx, tx, def.Domain, createErr); mapped != nil {
 				return mapped
 			}
-			return fmt.Errorf("create queue %s/%s: %w", def.Domain, def.Name, err)
+			return fmt.Errorf("create queue %s/%s: %w", def.Domain, def.Name, createErr)
 		}
 		if err := insertMembers(ctx, tx, def.Domain, row.ID, def.Members); err != nil {
 			return err

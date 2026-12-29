@@ -113,14 +113,19 @@ func (r *CallerListRepository) CreateCallerListWithEntries(ctx context.Context, 
 			Description: normalized.Description, Enabled: normalized.Enabled,
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}
-		if err := tx.Create(&row).Error; err != nil {
-			if isDuplicateKey(err) {
+		var createErr error
+		_ = tx.Transaction(func(sp *gorm.DB) error {
+			createErr = sp.Create(&row).Error
+			return createErr
+		})
+		if createErr != nil {
+			if isDuplicateKey(createErr) {
 				return ErrCallerListExists
 			}
-			if mapped := classifyDomainError(ctx, tx, normalized.Domain, err); mapped != nil {
+			if mapped := classifyDomainError(ctx, tx, normalized.Domain, createErr); mapped != nil {
 				return mapped
 			}
-			return fmt.Errorf("create caller list: %w", err)
+			return fmt.Errorf("create caller list: %w", createErr)
 		}
 		if len(normalizedEntries) > 0 {
 			batch := make([]model.CallerEntry, 0, len(normalizedEntries))

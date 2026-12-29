@@ -397,14 +397,19 @@ func (r *FlowRepository) CreateFlow(ctx context.Context, domain string, flow flo
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
-		if err := tx.Create(&row).Error; err != nil {
-			if isDuplicateKey(err) {
+		var createErr error
+		_ = tx.Transaction(func(sp *gorm.DB) error {
+			createErr = sp.Create(&row).Error
+			return createErr
+		})
+		if createErr != nil {
+			if isDuplicateKey(createErr) {
 				return ErrFlowExists
 			}
-			if mapped := classifyDomainError(ctx, tx, domain, err); mapped != nil {
+			if mapped := classifyDomainError(ctx, tx, domain, createErr); mapped != nil {
 				return mapped
 			}
-			return fmt.Errorf("create flow %s/%s: %w", domain, flow.ID, err)
+			return fmt.Errorf("create flow %s/%s: %w", domain, flow.ID, createErr)
 		}
 		release := model.FlowRelease{
 			Domain:        domain,
@@ -464,11 +469,16 @@ func (r *FlowRepository) CreateFlowVersion(ctx context.Context, domain, flowID s
 				CreatedAt:  now,
 				UpdatedAt:  now,
 			}
-			if err := tx.Create(&row).Error; err != nil {
-				if mapped := classifyDomainError(ctx, tx, domain, err); mapped != nil {
+			var createErr error
+			_ = tx.Transaction(func(sp *gorm.DB) error {
+				createErr = sp.Create(&row).Error
+				return createErr
+			})
+			if createErr != nil {
+				if mapped := classifyDomainError(ctx, tx, domain, createErr); mapped != nil {
 					return mapped
 				}
-				return err
+				return createErr
 			}
 			createdVersion = flow.Version
 			return nil

@@ -77,14 +77,19 @@ func (r *DispositionRepository) CreateDispositionCode(ctx context.Context, code 
 			Label: normalized.Label, RequireNote: normalized.RequireNote, Enabled: normalized.Enabled,
 			Sort: normalized.Sort, Revision: 1, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
-		if err := tx.Create(&row).Error; err != nil {
-			if isDuplicateKey(err) {
+		var createErr error
+		_ = tx.Transaction(func(sp *gorm.DB) error {
+			createErr = sp.Create(&row).Error
+			return createErr
+		})
+		if createErr != nil {
+			if isDuplicateKey(createErr) {
 				return ErrDispositionCodeExists
 			}
-			if mapped := classifyDomainError(ctx, tx, normalized.Domain, err); mapped != nil {
+			if mapped := classifyDomainError(ctx, tx, normalized.Domain, createErr); mapped != nil {
 				return mapped
 			}
-			return fmt.Errorf("create disposition code: %w", err)
+			return fmt.Errorf("create disposition code: %w", createErr)
 		}
 		created = dispositionCodeFromModel(row)
 		return nil
