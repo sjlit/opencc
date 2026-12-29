@@ -108,6 +108,13 @@ func TestPhaseBAdaptersAndBootstrapBoundaries(t *testing.T) {
 		"internal/app",
 		"internal/httpapi",
 	})
+	assertNoDeps(t, "internal/lifecycle", []string{
+		"internal/app",
+		"internal/httpapi",
+		"internal/store",
+		"internal/config",
+		"internal/telephony",
+	})
 }
 
 func TestCDRAdaptersDoNotDependOnStoreRootOrRuntime(t *testing.T) {
