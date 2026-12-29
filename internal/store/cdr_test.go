@@ -82,7 +82,7 @@ func finalCallRecord(node, callID, domain string, started time.Time) cdr.Record 
 }
 
 func TestCDRFinalCallAppendAndQuery(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -158,7 +158,7 @@ func TestCDRFinalCallAppendAndQuery(t *testing.T) {
 }
 
 func TestCDRQueueAttemptAppendFinalOnly(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -250,7 +250,7 @@ func TestCDRQueueAttemptAppendFinalOnly(t *testing.T) {
 }
 
 func TestCDRCallBatchAppend(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -282,7 +282,7 @@ func TestCDRCallBatchAppend(t *testing.T) {
 }
 
 func TestCDRCallQueryAmbiguousAcrossNodes(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -313,7 +313,7 @@ func TestCDRCallQueryAmbiguousAcrossNodes(t *testing.T) {
 }
 
 func TestCDRFlowInsertIsIdempotent(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -384,7 +384,7 @@ func TestCDRFlowInsertIsIdempotent(t *testing.T) {
 }
 
 func TestCDRFlowRequiresExecID(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -398,7 +398,7 @@ func TestCDRFlowRequiresExecID(t *testing.T) {
 }
 
 func TestCDRCheckpointStoreLifecycle(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	node := cdrTestNode(t)
@@ -531,7 +531,7 @@ func TestCDRConcurrentFinalAppends(t *testing.T) {
 }
 
 func TestCDRFlowBatchInsertAndDedup(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()
@@ -583,7 +583,7 @@ func TestCDRFlowBatchInsertAndDedup(t *testing.T) {
 }
 
 func TestCDRCrossMonthChildFactsUseCallMonth(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()

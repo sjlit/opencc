@@ -11,7 +11,7 @@ import (
 )
 
 func TestFlowLoad(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	flow, err := st.Flows().LoadFlow(ctx, "default", "default", 1)
@@ -44,7 +44,7 @@ func TestFlowLoad(t *testing.T) {
 }
 
 func TestFlowCRUD(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("test-%d.example.com", time.Now().UnixNano())

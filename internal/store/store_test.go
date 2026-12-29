@@ -55,11 +55,13 @@ func openTestStore(t *testing.T, ctx context.Context) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if err = st.Migrate(ctx); err != nil {
+	setupCtx, setupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer setupCancel()
+	if err = st.Migrate(setupCtx); err != nil {
 		t.Fatal(err)
 	}
 	sqlBackend := sqlstore.New(st.GORM(), time.Hour)
-	if err = sqlBackend.Migrate(ctx, time.Now()); err != nil {
+	if err = sqlBackend.Migrate(setupCtx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	st.AttachCDRBackend("sql", sqlBackend)
@@ -144,13 +146,13 @@ func testExec(tb testing.TB, st *Store, ctx context.Context, query string, args 
 // set. It is intentionally skipped by default so unit tests do not mutate a
 // shared development database.
 func TestMigrate(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	openTestStore(t, ctx)
 }
 
 func TestCDRUpsert(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.CDR()

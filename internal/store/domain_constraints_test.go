@@ -12,7 +12,7 @@ import (
 )
 
 func TestDomainUsernameAndPrimaryDeviceConstraints(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domainA := fmt.Sprintf("constraint-a-%d.example.com", time.Now().UnixNano())
@@ -76,7 +76,7 @@ func TestDomainUsernameAndPrimaryDeviceConstraints(t *testing.T) {
 }
 
 func TestQueueMemberCompositeForeignKey(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domainA := fmt.Sprintf("member-a-%d.example.com", time.Now().UnixNano())

@@ -252,3 +252,26 @@ histogram_quantile(0.95,
 | 配置未收敛 | `config_reconcile_failures_total` 增加，或 `/api/v1/system/config/status` 长时间 `pending=true` | 配置协调失败（队列/gateway 未应用） |
 | 报表 rollup 滞后 | `report_rollup_lag_seconds > 300` 或 `report_rollup_backlog_total` 增加 | 报表查询会返回 409 重算中 |
 | 推送慢客户端 | `push_slow_clients_closed_total` 持续增加 | 客户端消费能力不足或网络问题 |
+
+## 测试数据库
+
+集成测试通过环境变量选择后端；未设置 DSN 时相关测试会跳过。
+
+```bash
+# MySQL（覆盖控制面 + SQL CDR）
+OPENCC_TEST_DRIVER=mysql \
+OPENCC_TEST_DSN='opencc:opencc@tcp(127.0.0.1:3306)/opencc_test?charset=utf8mb4&parseTime=true&loc=Local' \
+  go test -p 1 ./internal/store ./internal/cdr/... -count=1
+
+# PostgreSQL（空库首次启动会创建 5 年历史 + 3 个月未来月度分区，耗时较长）
+OPENCC_TEST_DRIVER=postgres \
+OPENCC_TEST_DSN='host=127.0.0.1 user=opencc password=opencc dbname=opencc_test port=5432 sslmode=disable TimeZone=Asia/Shanghai' \
+  go test -p 1 ./internal/store ./internal/cdr/... -count=1
+
+# ClickHouse（CDR 事实后端）
+OPENCC_CH_TEST_DSN='clickhouse://opencc:opencc@127.0.0.1:9000/opencc?dial_timeout=5s&read_timeout=30s' \
+OPENCC_CH_TEST_DATABASE=opencc \
+  go test -p 1 ./internal/store ./internal/cdr/... -count=1
+```
+
+PostgreSQL 测试需使用独立空库或清理 schema 后运行；`TimeZone` 应与运行环境本地时区一致。

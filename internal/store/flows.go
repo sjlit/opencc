@@ -558,7 +558,7 @@ func upsertFlowRelease(tx *gorm.DB, domain, flowID string, version int) error {
 		Columns: []clause.Column{{Name: "domain"}, {Name: "flow_id"}},
 		DoUpdates: clause.Assignments(map[string]any{
 			"active_version": version,
-			"revision":       gorm.Expr("revision + 1"),
+			"revision":       gorm.Expr("flow_releases.revision + 1"),
 			"updated_at":     now,
 		}),
 	}).Create(&release).Error; err != nil {

@@ -16,7 +16,7 @@ func phase4TestDomain() string {
 }
 
 func TestRecordingRepositoryLifecycle(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Recordings()
@@ -117,7 +117,7 @@ func TestRecordingRepositoryLifecycle(t *testing.T) {
 }
 
 func TestReportRepositoryAndPurge(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Reports()

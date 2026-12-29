@@ -10,7 +10,7 @@ import (
 )
 
 func TestLoadConfigSnapshot(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domain := "snapshot-test.example.com"
@@ -73,7 +73,7 @@ func TestLoadConfigSnapshot(t *testing.T) {
 }
 
 func TestConfigSnapshotResolvesFlowActiveVersion(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("flow-snapshot-%d.example.com", time.Now().UnixNano())

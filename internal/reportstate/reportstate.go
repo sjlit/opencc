@@ -73,7 +73,7 @@ func (s DirtySet) MarkTx(tx *gorm.DB) error {
 				{Name: "kind"}, {Name: "domain"}, {Name: "bucket_start"},
 			},
 			DoUpdates: clause.Assignments(map[string]any{
-				"revision":   gorm.Expr("revision + 1"),
+				"revision":   gorm.Expr("report_buckets.revision + 1"),
 				"status":     BucketStatusDirty,
 				"updated_at": now,
 			}),

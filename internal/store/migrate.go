@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -60,6 +61,17 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return errors.New("store is not open")
 	}
 	if s.autoMigrate {
+		driver := strings.ToLower(strings.TrimSpace(s.db.Dialector.Name()))
+		if driver == "postgres" || driver == "postgresql" {
+			// PostgreSQL adds foreign keys inline during CREATE TABLE while
+			// composite unique indexes are created afterwards. Create tables
+			// and indexes first, then run a second pass that adds constraints.
+			base := s.db.Session(&gorm.Session{})
+			base.Config.IgnoreRelationshipsWhenMigrating = true
+			if err := base.WithContext(ctx).AutoMigrate(autoMigrateModels...); err != nil {
+				return fmt.Errorf("auto migrate: %w", err)
+			}
+		}
 		if err := s.db.WithContext(ctx).AutoMigrate(autoMigrateModels...); err != nil {
 			return fmt.Errorf("auto migrate: %w", err)
 		}

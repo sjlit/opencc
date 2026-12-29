@@ -38,11 +38,16 @@ func (r *RoleRepository) CreateRole(ctx context.Context, role Role) error {
 			Domain: role.Domain, Code: role.Code, Name: role.Name, Description: role.Description,
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}
-		if err := tx.Create(&row).Error; err != nil {
-			if isDuplicateKey(err) || isForeignKeyViolation(err) {
-				return r.classifyRoleWriteError(ctx, tx, role, err)
+		var createErr error
+		_ = tx.Transaction(func(sp *gorm.DB) error {
+			createErr = sp.Create(&row).Error
+			return createErr
+		})
+		if createErr != nil {
+			if isDuplicateKey(createErr) || isForeignKeyViolation(createErr) {
+				return r.classifyRoleWriteError(ctx, tx, role, createErr)
 			}
-			return fmt.Errorf("create role %s/%s: %w", role.Domain, role.Code, err)
+			return fmt.Errorf("create role %s/%s: %w", role.Domain, role.Code, createErr)
 		}
 		return replaceRolePermissions(tx, row.ID, perms)
 	})

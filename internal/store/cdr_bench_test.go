@@ -33,7 +33,7 @@ func BenchmarkCDRAppendFinalCalls(b *testing.B) {
 	repo := st.CDR()
 	node := fmt.Sprintf("cdr-bench-%d", time.Now().UnixNano())
 	b.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		testExec(b, st, cleanupCtx, "DELETE FROM cdr_legs WHERE node = ?", node)
 		testExec(b, st, cleanupCtx, "DELETE FROM cdr_calls WHERE node = ?", node)

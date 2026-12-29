@@ -11,7 +11,7 @@ import (
 )
 
 func TestUserRepositoryCRUD(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Users()
@@ -90,7 +90,7 @@ func TestUserRepositoryCRUD(t *testing.T) {
 }
 
 func TestUserRepositoryLastRoleManagerGuard(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Users()
@@ -147,7 +147,7 @@ func TestUserRepositoryLastRoleManagerGuard(t *testing.T) {
 }
 
 func TestUserRepositoryExtensionUnique(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Users()
@@ -188,7 +188,7 @@ func TestUserRepositoryExtensionUnique(t *testing.T) {
 }
 
 func TestSessionRepositoryLifecycle(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	users := st.Users()
@@ -261,7 +261,7 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 }
 
 func TestUserDeleteCascadesSessions(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	users := st.Users()
@@ -321,7 +321,7 @@ func TestUserDeleteCascadesSessions(t *testing.T) {
 }
 
 func TestAuditRepositoryWriteList(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.AuditLogs()

@@ -14,7 +14,7 @@ import (
 // TestDispositions covers outcome code CRUD and the dispositions agents file
 // for calls, including their appearance in CDR queries.
 func TestDispositions(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	const domain = "example.com"

@@ -18,8 +18,8 @@ import (
 // same whole-month retention semantics as ClickHouse.
 
 const (
-	sqlPartitionMonthsBack   = 72
-	sqlPartitionMonthsAhead  = 24
+	sqlPartitionMonthsBack   = 60
+	sqlPartitionMonthsAhead  = 3
 	sqlPartitionTableMaxName = 60
 )
 
@@ -324,7 +324,8 @@ func (r *Backend) DropExpiredPartitions(ctx context.Context, cutoff time.Time) (
 				"SELECT child.relname FROM pg_inherits i "+
 					"JOIN pg_class parent ON parent.oid = i.inhparent "+
 					"JOIN pg_class child ON child.oid = i.inhrelid "+
-					"WHERE parent.relname = ?", table,
+					"JOIN pg_namespace n ON n.oid = parent.relnamespace "+
+					"WHERE n.nspname = current_schema() AND parent.relname = ?", table,
 			).Scan(&names).Error; err != nil {
 				return dropped, fmt.Errorf("list postgres partitions for %s: %w", table, err)
 			}
@@ -359,25 +360,44 @@ func (r *Backend) DropExpiredPartitions(ctx context.Context, cutoff time.Time) (
 }
 
 func migratePostgresCDRSchema(ctx context.Context, db *gorm.DB, now time.Time) error {
-	for _, statement := range postgresCDRParentDDL() {
-		if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
-			return fmt.Errorf("create postgres cdr table: %w", err)
-		}
-	}
-	defs := sqlPartitionDefs(now)
-	for _, table := range []string{"cdr_calls", "cdr_legs", "cdr_queue_attempts", "flow_run_steps"} {
-		for _, def := range defs {
-			name := fmt.Sprintf("%s_%s", table, def.name)
-			statement := fmt.Sprintf(
-				"CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM (%d) TO (%d)",
-				name, table, def.from, def.to,
-			)
-			if err := db.WithContext(ctx).Exec(statement).Error; err != nil {
-				return fmt.Errorf("create postgres partition %s: %w", name, err)
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, statement := range postgresCDRParentDDL() {
+			if err := tx.Exec(statement).Error; err != nil {
+				return fmt.Errorf("create postgres cdr table: %w", err)
 			}
 		}
-	}
-	return nil
+		defs := sqlPartitionDefs(now)
+		for _, table := range []string{"cdr_calls", "cdr_legs", "cdr_queue_attempts", "flow_run_steps"} {
+			var existing []string
+			if err := tx.Raw(
+				"SELECT child.relname FROM pg_inherits i "+
+					"JOIN pg_class parent ON parent.oid = i.inhparent "+
+					"JOIN pg_class child ON child.oid = i.inhrelid "+
+					"JOIN pg_namespace n ON n.oid = parent.relnamespace "+
+					"WHERE n.nspname = current_schema() AND parent.relname = ?", table,
+			).Scan(&existing).Error; err != nil {
+				return fmt.Errorf("list postgres partitions for %s: %w", table, err)
+			}
+			have := make(map[string]struct{}, len(existing))
+			for _, name := range existing {
+				have[name] = struct{}{}
+			}
+			for _, def := range defs {
+				name := fmt.Sprintf("%s_%s", table, def.name)
+				if _, ok := have[name]; ok {
+					continue
+				}
+				statement := fmt.Sprintf(
+					"CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM (%d) TO (%d)",
+					name, table, def.from, def.to,
+				)
+				if err := tx.Exec(statement).Error; err != nil {
+					return fmt.Errorf("create postgres partition %s: %w", name, err)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func postgresCDRParentDDL() []string {

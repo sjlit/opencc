@@ -28,7 +28,7 @@ func TestJanitorIntegration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("OPENCC_TEST_DSN is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	driver := strings.ToLower(strings.TrimSpace(os.Getenv("OPENCC_TEST_DRIVER")))
 	if driver == "" {

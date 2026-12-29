@@ -36,7 +36,7 @@ func TestReportBucketsRebuildAndDirtyLifecycle(t *testing.T) {
 	ensureTestDomain(t, st, domain)
 	node := "rn-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})
@@ -198,7 +198,7 @@ func TestReportDirtyMarkerStartsDirtyRevision(t *testing.T) {
 	ensureTestDomain(t, st, domain)
 	node := "rd-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})
@@ -250,7 +250,7 @@ func TestReportBucketClaimLeaseAndOwnerGuard(t *testing.T) {
 	ensureTestDomain(t, st, domain)
 	node := "rl-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})
@@ -320,7 +320,7 @@ func TestReportAnsweredCallsCrossBucketDeduplication(t *testing.T) {
 	ensureTestDomain(t, st, domain)
 	node := "ra-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})
@@ -399,7 +399,7 @@ func TestReportBucketRollupExcludesOpenFacts(t *testing.T) {
 	ensureTestDomain(t, st, domain)
 	node := "ro-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})
@@ -455,7 +455,7 @@ func TestReportRetentionPurgesOldBucketsAndKeepsWatermarksConsistent(t *testing.
 	ensureTestDomain(t, st, domain)
 	node := "rr-" + domain
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		cleanupReportTest(t, st, cleanupCtx, domain, node)
 	})

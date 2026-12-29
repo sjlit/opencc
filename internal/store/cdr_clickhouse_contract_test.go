@@ -63,7 +63,7 @@ func TestClickHouseCDRFinalFactsContract(t *testing.T) {
 	domain := fmt.Sprintf("chc-%d.example.com", suffix)
 	callID := "ch-call-1"
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
 		for _, table := range []string{"cdr_calls", "cdr_legs", "cdr_queue_attempts", "flow_run_steps", "cdr_call_annotations"} {
 			_ = chDB.WithContext(cleanupCtx).Exec("ALTER TABLE "+table+" DELETE WHERE node = ?", node).Error

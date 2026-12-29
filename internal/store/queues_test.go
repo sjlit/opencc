@@ -12,7 +12,7 @@ import (
 )
 
 func TestQueueDeleteCascadesMembers(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Queues()
@@ -70,7 +70,7 @@ func TestQueueDeleteCascadesMembers(t *testing.T) {
 }
 
 func TestQueueRepositoryCRUD(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	repo := st.Queues()

@@ -10,7 +10,7 @@ import (
 )
 
 func TestRoleLifecyclePermissionsAndLastManager(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("role-test-%d.example.com", time.Now().UnixNano())
@@ -88,7 +88,7 @@ func TestRoleLifecyclePermissionsAndLastManager(t *testing.T) {
 }
 
 func TestDepartmentTreeMoveFilterAndDeleteGuards(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("dept-test-%d.example.com", time.Now().UnixNano())
@@ -168,7 +168,7 @@ func TestDepartmentTreeMoveFilterAndDeleteGuards(t *testing.T) {
 }
 
 func TestRoleRepositoryRequiresPageView(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st := openTestStore(t, ctx)
 	domain := fmt.Sprintf("role-view-test-%d.example.com", time.Now().UnixNano())
