@@ -108,7 +108,15 @@ func (b *appBuilder) openCDRBackend(st *store.Store, lookback time.Duration) (st
 	cfg := b.cfg
 	switch cfg.CDR.Backend {
 	case "clickhouse":
-		chDB, _, chErr := clickhouse.Open(b.ctx, cfg.ClickHouse)
+		chDB, _, chErr := clickhouse.Open(b.ctx, clickhouse.Options{
+			DSN:             cfg.ClickHouse.DSN,
+			Database:        cfg.ClickHouse.Database,
+			Timezone:        cfg.ClickHouse.Timezone,
+			Timeout:         cfg.ClickHouse.Timeout.Duration,
+			MaxOpenConns:    cfg.ClickHouse.MaxOpenConns,
+			MaxIdleConns:    cfg.ClickHouse.MaxIdleConns,
+			ConnMaxLifetime: cfg.ClickHouse.ConnMaxLifetime.Duration,
+		})
 		if chErr != nil {
 			return nil, "sql", nil, fmt.Errorf("initialize clickhouse: %w", chErr)
 		}

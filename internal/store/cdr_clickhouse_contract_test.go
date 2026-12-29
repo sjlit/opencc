@@ -13,7 +13,6 @@ import (
 	"github.com/sjlit/opencc/internal/cdr"
 	"github.com/sjlit/opencc/internal/cdr/chstore"
 	"github.com/sjlit/opencc/internal/clickhouse"
-	"github.com/sjlit/opencc/internal/config"
 )
 
 func openClickHouseTestStore(t *testing.T, ctx context.Context) (*Store, *gorm.DB) {
@@ -27,14 +26,14 @@ func openClickHouseTestStore(t *testing.T, ctx context.Context) (*Store, *gorm.D
 	if dbName == "" {
 		dbName = "opencc"
 	}
-	cfg := config.ClickHouse{
+	cfg := clickhouse.Options{
 		DSN:             dsn,
 		Database:        dbName,
 		Timezone:        "Asia/Shanghai",
-		Timeout:         config.Duration{Duration: 30 * time.Second},
+		Timeout:         30 * time.Second,
 		MaxOpenConns:    2,
 		MaxIdleConns:    1,
-		ConnMaxLifetime: config.Duration{Duration: time.Minute},
+		ConnMaxLifetime: time.Minute,
 	}
 	chDB, _, err := clickhouse.Open(ctx, cfg)
 	if err != nil {

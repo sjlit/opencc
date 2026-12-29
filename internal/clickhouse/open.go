@@ -13,15 +13,23 @@ import (
 	gormclickhouse "gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
-
-	"github.com/sjlit/opencc/internal/config"
 )
 
 // Open creates a GORM handle using gorm.io/driver/clickhouse. The driver uses
 // GORM's default transaction wrapper to flush prepared INSERT batches, so
 // SkipDefaultTransaction must remain false. These are driver-level batches,
 // not multi-statement ClickHouse transactions.
-func Open(ctx context.Context, cfg config.ClickHouse) (*gorm.DB, *sql.DB, error) {
+type Options struct {
+	DSN             string
+	Database        string
+	Timezone        string
+	Timeout         time.Duration
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+}
+
+func Open(ctx context.Context, cfg Options) (*gorm.DB, *sql.DB, error) {
 	dsn := strings.TrimSpace(cfg.DSN)
 	if dsn == "" {
 		return nil, nil, fmt.Errorf("clickhouse.dsn is required when cdr.backend=clickhouse")
@@ -45,13 +53,13 @@ func Open(ctx context.Context, cfg config.ClickHouse) (*gorm.DB, *sql.DB, error)
 	if cfg.MaxIdleConns >= 0 {
 		sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
 	}
-	if cfg.ConnMaxLifetime.Duration > 0 {
-		sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime.Duration)
+	if cfg.ConnMaxLifetime > 0 {
+		sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	}
 	pingCtx := ctx
 	var cancel context.CancelFunc
-	if cfg.Timeout.Duration > 0 {
-		pingCtx, cancel = context.WithTimeout(ctx, cfg.Timeout.Duration)
+	if cfg.Timeout > 0 {
+		pingCtx, cancel = context.WithTimeout(ctx, cfg.Timeout)
 		defer cancel()
 	}
 	if err := sqlDB.PingContext(pingCtx); err != nil {

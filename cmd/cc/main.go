@@ -23,7 +23,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	log := logger.New(cfg.Log)
+	log := logger.New(logger.Options{Level: cfg.Log.Level, Format: cfg.Log.Format})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

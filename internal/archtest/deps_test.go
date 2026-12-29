@@ -101,6 +101,11 @@ func TestTelephonyFacadeIsNotPulledIntoPureConsumers(t *testing.T) {
 	}
 }
 
+func TestInfrastructurePackagesDoNotDependOnConfig(t *testing.T) {
+	assertNoDeps(t, "internal/logger", []string{"internal/config"})
+	assertNoDeps(t, "internal/clickhouse", []string{"internal/config"})
+}
+
 func TestEventsSplitGenericAndBusinessSchema(t *testing.T) {
 	assertNoDeps(t, "internal/events", []string{
 		"internal/realtime/schema",
