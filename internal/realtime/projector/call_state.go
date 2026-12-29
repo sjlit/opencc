@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -7,10 +7,10 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
 	teltypes "github.com/sjlit/opencc/internal/telephony/types"
-
-	"github.com/sjlit/opencc/internal/events"
 )
 
 // CallStateProjector turns immutable CallInfo updates from the runtime
@@ -18,7 +18,7 @@ import (
 // coalesced per call in a non-blocking mailbox so JSON encoding and Hub fanout
 // never run on the runtime event path.
 type CallStateProjector struct {
-	sink   events.StateSink
+	sink   schema.StateSink
 	logger *slog.Logger
 
 	mu      sync.Mutex
@@ -32,7 +32,7 @@ type callStatePending struct {
 	closed bool
 }
 
-func NewCallStateProjector(sink events.StateSink, logger *slog.Logger) *CallStateProjector {
+func NewCallStateProjector(sink schema.StateSink, logger *slog.Logger) *CallStateProjector {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -112,15 +112,15 @@ func (p *CallStateProjector) flush(pending map[string]callStatePending) {
 	for _, domain := range domains {
 		keys := byDomain[domain]
 		sort.Strings(keys)
-		changes := make([]events.StateChange, 0, len(keys))
+		changes := make([]schema.StateChange, 0, len(keys))
 		for _, key := range keys {
 			item := pending[key]
 			info := item.info
 			changeKey := info.Node + ":" + info.CallID
 			if item.closed {
 				userIDs, devices, queues := callStateMeta(info)
-				changes = append(changes, events.StateChange{
-					Action:        events.ActionRemove,
+				changes = append(changes, schema.StateChange{
+					Action:        schema.ActionRemove,
 					Key:           changeKey,
 					CallID:        info.CallID,
 					UserIDs:       userIDs,
@@ -137,8 +137,8 @@ func (p *CallStateProjector) flush(pending map[string]callStatePending) {
 				continue
 			}
 			userIDs, devices, queues := callStateMeta(info)
-			changes = append(changes, events.StateChange{
-				Action:        events.ActionUpsert,
+			changes = append(changes, schema.StateChange{
+				Action:        schema.ActionUpsert,
 				Key:           changeKey,
 				Item:          raw,
 				CallID:        info.CallID,
@@ -148,7 +148,7 @@ func (p *CallStateProjector) flush(pending map[string]callStatePending) {
 			})
 		}
 		if len(changes) > 0 {
-			p.sink.ApplyState(domain, events.TypeCallState, changes)
+			p.sink.ApplyState(domain, schema.TypeCallState, changes)
 		}
 	}
 }

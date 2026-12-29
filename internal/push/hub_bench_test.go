@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 )
 
 func BenchmarkHubApplyState100Clients(b *testing.B) {
@@ -26,7 +26,7 @@ func BenchmarkHubApplyState100Clients(b *testing.B) {
 			subs: map[string]*subscription{
 				"sub": {
 					id:    "sub",
-					types: []string{events.TypeCallState},
+					types: []string{schema.TypeCallState},
 				},
 			},
 		}
@@ -49,8 +49,8 @@ func BenchmarkHubApplyState100Clients(b *testing.B) {
 		json.RawMessage(`{"call_id":"call-1","node":"fs1","state":"ringing"}`),
 		json.RawMessage(`{"call_id":"call-1","node":"fs1","state":"answered"}`),
 	}
-	change := events.StateChange{
-		Action: events.ActionUpsert,
+	change := schema.StateChange{
+		Action: schema.ActionUpsert,
 		Key:    "fs1/call-1",
 		CallID: "call-1",
 	}
@@ -58,6 +58,6 @@ func BenchmarkHubApplyState100Clients(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		change.Item = items[i&1]
-		h.ApplyState("example.com", events.TypeCallState, []events.StateChange{change})
+		h.ApplyState("example.com", schema.TypeCallState, []schema.StateChange{change})
 	}
 }

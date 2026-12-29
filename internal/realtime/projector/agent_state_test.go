@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/telephony"
 )
@@ -80,7 +81,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	if len(init) != 1 || len(init[0].changes) != 2 {
 		t.Fatalf("init batches: %+v", init)
 	}
-	var item events.AgentState
+	var item schema.AgentState
 	if err := json.Unmarshal(init[0].changes[0].Item, &item); err != nil || item.UserID != 1 ||
 		item.ACDState != string(telephony.AcdAvailable) || item.Username != "a1" {
 		t.Fatalf("unexpected item: %s err=%v", init[0].changes[0].Item, err)
@@ -96,7 +97,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	})
 	projector.NotifyRuntimeChanged()
 	batch := waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Action != events.ActionUpsert || batch.changes[0].Key != "1" {
+	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionUpsert || batch.changes[0].Key != "1" {
 		t.Fatalf("unexpected pause batch: %+v", batch)
 	}
 
@@ -106,7 +107,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	)
 	projector.NotifyDirectoryChanged("example.com")
 	batch = waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Action != events.ActionRemove || batch.changes[0].Key != "2" {
+	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionRemove || batch.changes[0].Key != "2" {
 		t.Fatalf("unexpected directory batch: %+v", batch)
 	}
 
@@ -118,7 +119,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 	})
 	projector.NotifyRuntimeChanged()
 	batch = waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Action != events.ActionUpsert {
+	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionUpsert {
 		t.Fatalf("unexpected wrapup batch: %+v", batch)
 	}
 	views.set("example.com", telephony.AgentView{
@@ -126,7 +127,7 @@ func TestAgentStateProjectorDirectoryRuntimeAndDeadline(t *testing.T) {
 		CurrentDeviceNumber: "1001", Registered: true,
 	})
 	batch = waitForBatch(t, sink, time.Second)
-	var available events.AgentState
+	var available schema.AgentState
 	if err := json.Unmarshal(batch.changes[0].Item, &available); err != nil || available.ACDState != string(telephony.AcdAvailable) {
 		t.Fatalf("deadline refresh did not publish available: %+v err=%v", batch, err)
 	}
@@ -159,7 +160,7 @@ func TestAgentStateProjectorRegistrationExpiryDeadline(t *testing.T) {
 		CurrentDeviceNumber: "1001", Registered: false,
 	})
 	batch := waitForBatch(t, sink, time.Second)
-	var state events.AgentState
+	var state schema.AgentState
 	if err := json.Unmarshal(batch.changes[0].Item, &state); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestAgentStateProjectorDirectoryLoadDoesNotBlockRuntimeRefresh(t *testing.T
 	})
 	projector.NotifyRuntimeChanged()
 	batch := waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Action != events.ActionUpsert {
+	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionUpsert {
 		t.Fatalf("unexpected runtime batch: %+v", batch)
 	}
 	close(users.release)

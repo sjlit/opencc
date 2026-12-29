@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/coder/websocket"
 
 	"github.com/sjlit/opencc/internal/config"
@@ -61,8 +63,8 @@ func writeWSFrame(t *testing.T, conn *websocket.Conn, value any) {
 func TestEventPushEndToEnd(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	hub := push.NewHub(push.HubOptions{Logger: logger})
-	hub.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{{
-		Action: events.ActionUpsert,
+	hub.ApplyState("example.com", schema.TypeDeviceState, []schema.StateChange{{
+		Action: schema.ActionUpsert,
 		Key:    "1",
 		UserID: 1,
 		Item:   json.RawMessage(`{"user_id":1,"acd_state":"available"}`),
@@ -153,7 +155,7 @@ func TestEventPushEndToEnd(t *testing.T) {
 	if frame := readWSFrame(t, conn); frame.Op != "ack" || frame.ID != "calls" {
 		t.Fatalf("unexpected call subscribe ack: %+v", frame)
 	}
-	event, err := events.NewEvent(events.TypeCallAnswered, "example.com", events.CallAnswered{
+	event, err := events.NewEvent(schema.TypeCallAnswered, "example.com", schema.CallAnswered{
 		CallID: "call-1", UserID: 1, DeviceNumber: "1001", LegID: "leg-1",
 		QueueName: "sales", AnsweredAt: time.Now().UTC(),
 	})
@@ -164,7 +166,7 @@ func TestEventPushEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventFrame := readWSFrame(t, conn)
-	if eventFrame.Op != "event" || eventFrame.Type != events.TypeCallAnswered || eventFrame.ID != event.ID {
+	if eventFrame.Op != "event" || eventFrame.Type != schema.TypeCallAnswered || eventFrame.ID != event.ID {
 		t.Fatalf("unexpected event frame: %+v", eventFrame)
 	}
 
@@ -176,7 +178,7 @@ func TestEventPushEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected state subscribe ack: %+v", frame)
 	}
 	snapshot := readWSFrame(t, conn)
-	if snapshot.Op != "snapshot" || snapshot.Revision != 1 || snapshot.Type != events.TypeDeviceState {
+	if snapshot.Op != "snapshot" || snapshot.Revision != 1 || snapshot.Type != schema.TypeDeviceState {
 		t.Fatalf("unexpected snapshot frame: %+v", snapshot)
 	}
 

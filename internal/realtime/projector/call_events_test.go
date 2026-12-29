@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/realtime/schema"
 
 	"github.com/sjlit/opencc/internal/acd"
 	"github.com/sjlit/opencc/internal/events"
@@ -43,10 +45,10 @@ func TestAssignedSinkPublishesCallAssigned(t *testing.T) {
 		Direction: "inbound", OfferedAt: now, Attempt: 2,
 	})
 	got := pub.take()
-	if len(got) != 1 || got[0].Type != events.TypeCallAssigned || got[0].Domain != "example.com" {
+	if len(got) != 1 || got[0].Type != schema.TypeCallAssigned || got[0].Domain != "example.com" {
 		t.Fatalf("unexpected events: %+v", got)
 	}
-	var payload events.CallAssigned
+	var payload schema.CallAssigned
 	if err := json.Unmarshal(got[0].Data, &payload); err != nil {
 		t.Fatal(err)
 	}
@@ -81,20 +83,20 @@ func TestCallEventSinkLifecycle(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("event count = %d: %+v", len(got), got)
 	}
-	if got[0].Type != events.TypeCallAnswered {
+	if got[0].Type != schema.TypeCallAnswered {
 		t.Fatalf("first event = %s", got[0].Type)
 	}
-	if got[1].Type != events.TypeCallHungup {
+	if got[1].Type != schema.TypeCallHungup {
 		t.Fatalf("second event = %s", got[1].Type)
 	}
-	var answeredPayload events.CallAnswered
+	var answeredPayload schema.CallAnswered
 	if err := json.Unmarshal(got[0].Data, &answeredPayload); err != nil {
 		t.Fatal(err)
 	}
 	if answeredPayload.LegID != "leg-agent" || answeredPayload.UserID != 7 || !answeredPayload.AnsweredAt.Equal(answered) {
 		t.Fatalf("unexpected answered payload: %+v", answeredPayload)
 	}
-	var hungupPayload events.CallHungup
+	var hungupPayload schema.CallHungup
 	if err := json.Unmarshal(got[1].Data, &hungupPayload); err != nil {
 		t.Fatal(err)
 	}
@@ -136,10 +138,10 @@ func TestAssignedSinkCallEndedPublishesUnansweredHungup(t *testing.T) {
 		AssignedAt: assignedAt, HangupAt: hangupAt, EndReason: "agent",
 	})
 	got := pub.take()
-	if len(got) != 1 || got[0].Type != events.TypeCallHungup {
+	if len(got) != 1 || got[0].Type != schema.TypeCallHungup {
 		t.Fatalf("unexpected events: %+v", got)
 	}
-	var payload events.CallHungup
+	var payload schema.CallHungup
 	if err := json.Unmarshal(got[0].Data, &payload); err != nil {
 		t.Fatal(err)
 	}

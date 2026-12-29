@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -8,8 +8,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	acdmodel "github.com/sjlit/opencc/internal/acd/model"
-	"github.com/sjlit/opencc/internal/events"
 )
 
 // WaitingCallsSource provides the current queued waiters of a domain.
@@ -22,7 +23,7 @@ type WaitingCallsSource interface {
 type QueueWaitingProjectorOptions struct {
 	Domains []string
 	Source  WaitingCallsSource
-	Sink    events.StateSink
+	Sink    schema.StateSink
 	Logger  *slog.Logger
 }
 
@@ -32,10 +33,10 @@ type QueueWaitingProjectorOptions struct {
 type QueueWaitingProjector struct {
 	domains []string
 	source  WaitingCallsSource
-	sink    events.StateSink
+	sink    schema.StateSink
 	logger  *slog.Logger
 	signal  *refreshSignal
-	states  map[string]map[string]events.QueueWaitingCall
+	states  map[string]map[string]schema.QueueWaitingCall
 	retries map[string]int
 }
 
@@ -49,7 +50,7 @@ func NewQueueWaitingProjector(opts QueueWaitingProjectorOptions) *QueueWaitingPr
 		sink:    opts.Sink,
 		logger:  opts.Logger,
 		signal:  newRefreshSignal(),
-		states:  make(map[string]map[string]events.QueueWaitingCall),
+		states:  make(map[string]map[string]schema.QueueWaitingCall),
 		retries: make(map[string]int),
 	}
 }
@@ -107,12 +108,12 @@ func (w *QueueWaitingProjector) refresh(ctx context.Context, domain string) {
 		return
 	}
 	delete(w.retries, domain)
-	next := make(map[string]events.QueueWaitingCall, len(waiters))
+	next := make(map[string]schema.QueueWaitingCall, len(waiters))
 	for _, waiter := range waiters {
 		if waiter.CallID == "" {
 			continue
 		}
-		next[waiter.CallID] = events.QueueWaitingCall{
+		next[waiter.CallID] = schema.QueueWaitingCall{
 			CallID:         waiter.CallID,
 			Node:           waiter.Node,
 			QueueAttemptID: waiter.QueueAttemptID,
@@ -137,7 +138,7 @@ func (w *QueueWaitingProjector) refresh(ctx context.Context, domain string) {
 		sorted = append(sorted, id)
 	}
 	sort.Strings(sorted)
-	changes := make([]events.StateChange, 0)
+	changes := make([]schema.StateChange, 0)
 	for _, id := range sorted {
 		newItem, hasNew := next[id]
 		oldItem, hadOld := prev[id]
@@ -150,8 +151,8 @@ func (w *QueueWaitingProjector) refresh(ctx context.Context, domain string) {
 		case hasNew:
 			changes = append(changes, queueWaitingUpsert(newItem))
 		case hadOld:
-			changes = append(changes, events.StateChange{
-				Action:     events.ActionRemove,
+			changes = append(changes, schema.StateChange{
+				Action:     schema.ActionRemove,
 				Key:        id,
 				CallID:     id,
 				QueueNames: []string{oldItem.QueueName},
@@ -162,7 +163,7 @@ func (w *QueueWaitingProjector) refresh(ctx context.Context, domain string) {
 	if len(changes) == 0 {
 		return
 	}
-	w.sink.ApplyState(domain, events.TypeQueueWaiting, changes)
+	w.sink.ApplyState(domain, schema.TypeQueueWaiting, changes)
 }
 
 func (w *QueueWaitingProjector) scheduleRetry(domain string) {
@@ -178,10 +179,10 @@ func (w *QueueWaitingProjector) scheduleRetry(domain string) {
 	time.AfterFunc(delay, func() { w.NotifyWaitingChanged(domain) })
 }
 
-func queueWaitingUpsert(item events.QueueWaitingCall) events.StateChange {
+func queueWaitingUpsert(item schema.QueueWaitingCall) schema.StateChange {
 	raw, _ := json.Marshal(item)
-	return events.StateChange{
-		Action:     events.ActionUpsert,
+	return schema.StateChange{
+		Action:     schema.ActionUpsert,
 		Key:        item.CallID,
 		Item:       raw,
 		CallID:     item.CallID,

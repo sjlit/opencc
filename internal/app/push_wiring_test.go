@@ -4,8 +4,9 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/config"
-	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -26,7 +27,7 @@ type recordingStateSink struct {
 	events []string
 }
 
-func (r *recordingStateSink) ApplyState(domain, eventType string, changes []events.StateChange) {
+func (r *recordingStateSink) ApplyState(domain, eventType string, changes []schema.StateChange) {
 	r.events = append(r.events, domain+":"+eventType)
 }
 

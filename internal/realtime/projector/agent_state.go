@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/sjlit/opencc/internal/realtime/schema"
 
 	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
 
@@ -32,7 +34,7 @@ type AgentStateProjectorOptions struct {
 	Domains []string
 	Views   AgentViewSource
 	Users   UserLister
-	Sink    events.StateSink
+	Sink    schema.StateSink
 	Logger  *slog.Logger
 }
 
@@ -44,7 +46,7 @@ type AgentStateProjector struct {
 	domains []string
 	views   AgentViewSource
 	users   UserLister
-	sink    events.StateSink
+	sink    schema.StateSink
 	logger  *slog.Logger
 
 	signal *refreshSignal
@@ -58,7 +60,7 @@ type AgentStateProjector struct {
 
 	directory map[string]map[uint64]identity.User
 	dirReady  map[string]bool
-	states    map[string]map[uint64]events.AgentState
+	states    map[string]map[uint64]schema.AgentState
 	deadlines map[string]time.Time
 	nextWake  time.Time
 }
@@ -81,7 +83,7 @@ func NewAgentStateProjector(opts AgentStateProjectorOptions) *AgentStateProjecto
 		dirResults:  make(chan directoryLoadResult, 16),
 		directory:   make(map[string]map[uint64]identity.User),
 		dirReady:    make(map[string]bool),
-		states:      make(map[string]map[uint64]events.AgentState),
+		states:      make(map[string]map[uint64]schema.AgentState),
 		deadlines:   make(map[string]time.Time),
 	}
 }
@@ -295,7 +297,7 @@ func (w *AgentStateProjector) refreshDomains(domains []string) {
 	}
 }
 
-func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]events.AgentState, time.Time) {
+func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]schema.AgentState, time.Time) {
 	var views []telregistry.AgentView
 	if w.views != nil {
 		views = w.views.Agents(domain)
@@ -317,10 +319,10 @@ func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]events.
 		consider(view.NextEligibleAt)
 		consider(view.RegistrationExpiresAt)
 	}
-	candidates := make(map[uint64]events.AgentState)
+	candidates := make(map[uint64]schema.AgentState)
 	if w.users != nil && w.dirReady[domain] {
 		for id, user := range w.directory[domain] {
-			item := events.AgentState{
+			item := schema.AgentState{
 				UserID:      id,
 				Domain:      domain,
 				Username:    user.Username,
@@ -335,14 +337,14 @@ func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]events.
 		return candidates, nextDeadline
 	}
 	for id, view := range viewByID {
-		item := events.AgentState{UserID: id, Domain: domain}
+		item := schema.AgentState{UserID: id, Domain: domain}
 		applyView(&item, view)
 		candidates[id] = item
 	}
 	return candidates, nextDeadline
 }
 
-func (w *AgentStateProjector) applyCandidates(domain string, candidates map[uint64]events.AgentState) {
+func (w *AgentStateProjector) applyCandidates(domain string, candidates map[uint64]schema.AgentState) {
 	if w.sink == nil {
 		return
 	}
@@ -359,7 +361,7 @@ func (w *AgentStateProjector) applyCandidates(domain string, candidates map[uint
 		sorted = append(sorted, id)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	changes := make([]events.StateChange, 0)
+	changes := make([]schema.StateChange, 0)
 	for _, id := range sorted {
 		next, hasNext := candidates[id]
 		old, hadOld := prev[id]
@@ -374,8 +376,8 @@ func (w *AgentStateProjector) applyCandidates(domain string, candidates map[uint
 		case hasNext:
 			changes = append(changes, agentStateUpsert(next))
 		case hadOld:
-			changes = append(changes, events.StateChange{
-				Action: events.ActionRemove,
+			changes = append(changes, schema.StateChange{
+				Action: schema.ActionRemove,
 				Key:    strconv.FormatUint(id, 10),
 				UserID: id,
 			})
@@ -385,17 +387,17 @@ func (w *AgentStateProjector) applyCandidates(domain string, candidates map[uint
 	if len(changes) == 0 {
 		return
 	}
-	w.sink.ApplyState(domain, events.TypeDeviceState, changes)
+	w.sink.ApplyState(domain, schema.TypeDeviceState, changes)
 }
 
-func agentStateUpsert(state events.AgentState) events.StateChange {
+func agentStateUpsert(state schema.AgentState) schema.StateChange {
 	raw, _ := json.Marshal(state)
 	devices := []string(nil)
 	if state.CurrentDeviceNumber != "" {
 		devices = []string{state.CurrentDeviceNumber}
 	}
-	return events.StateChange{
-		Action:        events.ActionUpsert,
+	return schema.StateChange{
+		Action:        schema.ActionUpsert,
 		Key:           strconv.FormatUint(state.UserID, 10),
 		Item:          raw,
 		UserID:        state.UserID,
@@ -403,7 +405,7 @@ func agentStateUpsert(state events.AgentState) events.StateChange {
 	}
 }
 
-func applyView(item *events.AgentState, view telregistry.AgentView) {
+func applyView(item *schema.AgentState, view telregistry.AgentView) {
 	if item.Domain == "" {
 		item.Domain = view.Domain
 	}
@@ -423,13 +425,13 @@ func applyView(item *events.AgentState, view telregistry.AgentView) {
 	item.LastCallID = view.LastCallID
 	item.LastCallNode = view.LastCallNode
 	item.LastQueueName = view.LastQueueName
-	item.Stats = events.AgentStats{
+	item.Stats = schema.AgentStats{
 		Answered:    view.Stats.Answered,
 		Missed:      view.Stats.Missed,
 		TalkSeconds: view.Stats.TalkSeconds,
 	}
 	if view.Assignment != nil {
-		item.Assignment = &events.AgentAssignment{
+		item.Assignment = &schema.AgentAssignment{
 			QueueName:    view.Assignment.QueueName,
 			CallID:       view.Assignment.CallID,
 			Node:         view.Assignment.Node,

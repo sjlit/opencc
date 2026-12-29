@@ -1,9 +1,11 @@
-package source
+package projector
 
 import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/sjlit/opencc/internal/realtime/schema"
 
 	acdmodel "github.com/sjlit/opencc/internal/acd/model"
 	"github.com/sjlit/opencc/internal/events"
@@ -25,7 +27,7 @@ func (s *AssignedSink) CallAssigned(info acdmodel.AssignedCall) {
 	if s == nil || s.publisher == nil {
 		return
 	}
-	payload := events.CallAssigned{
+	payload := schema.CallAssigned{
 		CallID:         info.CallID,
 		Node:           info.Node,
 		QueueName:      info.QueueName,
@@ -41,7 +43,7 @@ func (s *AssignedSink) CallAssigned(info acdmodel.AssignedCall) {
 		EnqueuedAt:     timePtr(info.EnqueuedAt),
 		WaitSeconds:    info.WaitSeconds,
 	}
-	event, err := events.NewEvent(events.TypeCallAssigned, info.Domain, payload)
+	event, err := events.NewEvent(schema.TypeCallAssigned, info.Domain, payload)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("build call.assigned event failed", "error", err)
@@ -62,7 +64,7 @@ func (s *AssignedSink) CallEnded(info acdmodel.EndedCall) {
 	}
 	assignedAt := info.AssignedAt
 	hangupAt := info.HangupAt
-	payload := events.CallHungup{
+	payload := schema.CallHungup{
 		CallID:         info.CallID,
 		Node:           info.Node,
 		QueueName:      info.QueueName,
@@ -77,7 +79,7 @@ func (s *AssignedSink) CallEnded(info acdmodel.EndedCall) {
 		Answered:       false,
 		EndReason:      info.EndReason,
 	}
-	event, err := events.NewEvent(events.TypeCallHungup, info.Domain, payload)
+	event, err := events.NewEvent(schema.TypeCallHungup, info.Domain, payload)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("build unanswered call.hungup event failed", "error", err)

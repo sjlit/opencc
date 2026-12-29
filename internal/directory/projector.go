@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 )
 
 type pendingDirectoryChange struct {
@@ -15,7 +15,7 @@ type pendingDirectoryChange struct {
 	seq    uint64
 }
 
-// DirectoryProjector adapts events.StateSink batches into DirectoryStore
+// DirectoryProjector adapts schema.StateSink batches into DirectoryStore
 // writes. ApplyState only records the latest change per key and never blocks
 // on storage; Run flushes coalesced batches in the background.
 type DirectoryProjector struct {
@@ -40,8 +40,8 @@ func NewDirectoryProjector(store DirectoryStore, logger *slog.Logger) *Directory
 	}
 }
 
-// ApplyState implements events.StateSink.
-func (p *DirectoryProjector) ApplyState(domain, eventType string, changes []events.StateChange) {
+// ApplyState implements schema.StateSink.
+func (p *DirectoryProjector) ApplyState(domain, eventType string, changes []schema.StateChange) {
 	if p == nil || p.store == nil || len(changes) == 0 {
 		return
 	}
@@ -54,7 +54,7 @@ func (p *DirectoryProjector) ApplyState(domain, eventType string, changes []even
 			Kind:   eventType,
 			Domain: domain,
 			Key:    change.Key,
-			Remove: change.Action == events.ActionRemove,
+			Remove: change.Action == schema.ActionRemove,
 		}
 		if !item.Remove {
 			item.Item = append(json.RawMessage(nil), change.Item...)

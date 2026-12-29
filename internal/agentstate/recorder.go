@@ -1,6 +1,7 @@
 package agentstate
 
 import (
+	"github.com/sjlit/opencc/internal/realtime/schema"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -71,10 +72,10 @@ func NewStateRecorder(store reports.HistoryStore, logger *slog.Logger) *StateRec
 	}
 }
 
-// ApplyState implements events.StateSink. Only device.state.changed batches
+// ApplyState implements schema.StateSink. Only device.state.changed batches
 // contribute to agent history; other state types are ignored.
-func (r *StateRecorder) ApplyState(domain, eventType string, changes []events.StateChange) {
-	if r == nil || eventType != events.TypeDeviceState || len(changes) == 0 {
+func (r *StateRecorder) ApplyState(domain, eventType string, changes []schema.StateChange) {
+	if r == nil || eventType != schema.TypeDeviceState || len(changes) == 0 {
 		return
 	}
 	now := r.now()
@@ -85,11 +86,11 @@ func (r *StateRecorder) ApplyState(domain, eventType string, changes []events.St
 			continue
 		}
 		key := stateKey{domain: domain, userID: userID}
-		if change.Action == events.ActionRemove {
+		if change.Action == schema.ActionRemove {
 			updates = append(updates, stateUpdate{key: key, active: false, at: now})
 			continue
 		}
-		var state events.AgentState
+		var state schema.AgentState
 		if err := json.Unmarshal(change.Item, &state); err != nil {
 			continue
 		}
@@ -120,7 +121,7 @@ func (r *StateRecorder) ApplyState(domain, eventType string, changes []events.St
 	}
 }
 
-func classifyEventState(state events.AgentState, now time.Time) Classification {
+func classifyEventState(state schema.AgentState, now time.Time) Classification {
 	view := telregistry.AgentView{
 		UserID:              state.UserID,
 		Domain:              state.Domain,

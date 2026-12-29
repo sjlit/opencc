@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/acd"
-	"github.com/sjlit/opencc/internal/events"
 )
 
 type fakeWaitingSource struct {
@@ -62,7 +63,7 @@ func TestQueueWaitingProjectorSnapshotAndDeltas(t *testing.T) {
 	if len(init) != 1 || len(init[0].changes) != 2 {
 		t.Fatalf("init batches: %+v", init)
 	}
-	var first events.QueueWaitingCall
+	var first schema.QueueWaitingCall
 	if err := json.Unmarshal(init[0].changes[0].Item, &first); err != nil || first.CallID != "call-a" ||
 		first.QueueName != "support" || first.MaxWaitSeconds != 60 {
 		t.Fatalf("unexpected first item: %+v err=%v", first, err)
@@ -87,14 +88,14 @@ func TestQueueWaitingProjectorSnapshotAndDeltas(t *testing.T) {
 	if len(batch.changes) != 3 {
 		t.Fatalf("changes = %d: %+v", len(batch.changes), batch.changes)
 	}
-	byKey := make(map[string]events.StateChange, len(batch.changes))
+	byKey := make(map[string]schema.StateChange, len(batch.changes))
 	for _, change := range batch.changes {
 		byKey[change.Key] = change
 	}
-	if byKey["call-b"].Action != events.ActionRemove {
+	if byKey["call-b"].Action != schema.ActionRemove {
 		t.Fatalf("unexpected remove change: %+v", batch.changes)
 	}
-	if byKey["call-a"].Action != events.ActionUpsert || byKey["call-c"].Action != events.ActionUpsert {
+	if byKey["call-a"].Action != schema.ActionUpsert || byKey["call-c"].Action != schema.ActionUpsert {
 		t.Fatalf("unexpected upserts: %+v", batch.changes)
 	}
 }

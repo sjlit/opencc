@@ -1,17 +1,17 @@
-package source
+package projector
 
 import (
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 )
 
 type stateBatch struct {
 	domain    string
 	eventType string
-	changes   []events.StateChange
+	changes   []schema.StateChange
 }
 
 type captureStateSink struct {
@@ -19,9 +19,9 @@ type captureStateSink struct {
 	batches []stateBatch
 }
 
-func (s *captureStateSink) ApplyState(domain, eventType string, changes []events.StateChange) {
+func (s *captureStateSink) ApplyState(domain, eventType string, changes []schema.StateChange) {
 	s.mu.Lock()
-	copied := make([]events.StateChange, len(changes))
+	copied := make([]schema.StateChange, len(changes))
 	copy(copied, changes)
 	s.batches = append(s.batches, stateBatch{domain: domain, eventType: eventType, changes: copied})
 	s.mu.Unlock()

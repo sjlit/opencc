@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -29,7 +30,7 @@ func TestLocalAgentDirectoryProjectorOnlyPublishesLocalViews(t *testing.T) {
 	if len(init) != 1 || len(init[0].changes) != 1 {
 		t.Fatalf("init batches: %+v", init)
 	}
-	var item events.AgentState
+	var item schema.AgentState
 	if err := json.Unmarshal(init[0].changes[0].Item, &item); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestLocalAgentDirectoryProjectorOnlyPublishesLocalViews(t *testing.T) {
 	views.set("example.com")
 	projector.NotifyRuntimeChanged()
 	batch := waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Action != events.ActionRemove || batch.changes[0].Key != "7" {
+	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionRemove || batch.changes[0].Key != "7" {
 		t.Fatalf("remove batch = %+v", batch)
 	}
 }

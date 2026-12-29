@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"bytes"
@@ -8,9 +8,9 @@ import (
 	"sort"
 	"time"
 
-	telapi "github.com/sjlit/opencc/internal/telephony/api"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 
-	"github.com/sjlit/opencc/internal/events"
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
 )
 
 // MonitorLister lists monitor sessions for a domain.
@@ -23,7 +23,7 @@ type MonitorLister interface {
 type MonitorStateProjectorOptions struct {
 	Domains []string
 	Source  MonitorLister
-	Sink    events.StateSink
+	Sink    schema.StateSink
 	Logger  *slog.Logger
 }
 
@@ -32,7 +32,7 @@ type MonitorStateProjectorOptions struct {
 type MonitorStateProjector struct {
 	domains []string
 	source  MonitorLister
-	sink    events.StateSink
+	sink    schema.StateSink
 	logger  *slog.Logger
 	signal  *refreshSignal
 	states  map[string]map[string]json.RawMessage
@@ -134,7 +134,7 @@ func (w *MonitorStateProjector) refresh(ctx context.Context, domain string) {
 		sorted = append(sorted, id)
 	}
 	sort.Strings(sorted)
-	changes := make([]events.StateChange, 0)
+	changes := make([]schema.StateChange, 0)
 	for _, id := range sorted {
 		next, hasNext := nextRaw[id]
 		old, hadOld := prev[id]
@@ -144,25 +144,25 @@ func (w *MonitorStateProjector) refresh(ctx context.Context, domain string) {
 				continue
 			}
 			m := meta[id]
-			changes = append(changes, events.StateChange{
-				Action: events.ActionUpsert, Key: id, Item: next,
+			changes = append(changes, schema.StateChange{
+				Action: schema.ActionUpsert, Key: id, Item: next,
 				CallID: m.callID, DeviceNumbers: m.devices,
 			})
 		case hasNext:
 			m := meta[id]
-			changes = append(changes, events.StateChange{
-				Action: events.ActionUpsert, Key: id, Item: next,
+			changes = append(changes, schema.StateChange{
+				Action: schema.ActionUpsert, Key: id, Item: next,
 				CallID: m.callID, DeviceNumbers: m.devices,
 			})
 		case hadOld:
-			changes = append(changes, events.StateChange{Action: events.ActionRemove, Key: id})
+			changes = append(changes, schema.StateChange{Action: schema.ActionRemove, Key: id})
 		}
 	}
 	w.states[domain] = nextRaw
 	if len(changes) == 0 {
 		return
 	}
-	w.sink.ApplyState(domain, events.TypeMonitorState, changes)
+	w.sink.ApplyState(domain, schema.TypeMonitorState, changes)
 }
 
 type monitorMeta struct {

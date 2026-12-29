@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 )
 
 // LocalAgentDirectoryProjector publishes only agents that have local runtime
@@ -17,16 +17,16 @@ import (
 type LocalAgentDirectoryProjector struct {
 	domains []string
 	views   AgentViewSource
-	sink    events.StateSink
+	sink    schema.StateSink
 	logger  *slog.Logger
 	signal  *refreshSignal
-	states  map[string]map[uint64]events.AgentState
+	states  map[string]map[uint64]schema.AgentState
 }
 
 type LocalAgentDirectoryOptions struct {
 	Domains []string
 	Views   AgentViewSource
-	Sink    events.StateSink
+	Sink    schema.StateSink
 	Logger  *slog.Logger
 }
 
@@ -40,7 +40,7 @@ func NewLocalAgentDirectoryProjector(opts LocalAgentDirectoryOptions) *LocalAgen
 		sink:    opts.Sink,
 		logger:  opts.Logger,
 		signal:  newRefreshSignal(),
-		states:  make(map[string]map[uint64]events.AgentState),
+		states:  make(map[string]map[uint64]schema.AgentState),
 	}
 }
 
@@ -87,9 +87,9 @@ func (w *LocalAgentDirectoryProjector) refreshDomain(domain string) {
 	if domain == "" {
 		return
 	}
-	candidates := make(map[uint64]events.AgentState)
+	candidates := make(map[uint64]schema.AgentState)
 	for _, view := range w.views.Agents(domain) {
-		item := events.AgentState{UserID: view.UserID, Domain: domain}
+		item := schema.AgentState{UserID: view.UserID, Domain: domain}
 		applyView(&item, view)
 		candidates[view.UserID] = item
 	}
@@ -106,7 +106,7 @@ func (w *LocalAgentDirectoryProjector) refreshDomain(domain string) {
 		sorted = append(sorted, id)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	changes := make([]events.StateChange, 0)
+	changes := make([]schema.StateChange, 0)
 	for _, id := range sorted {
 		next, hasNext := candidates[id]
 		old, hadOld := prev[id]
@@ -121,8 +121,8 @@ func (w *LocalAgentDirectoryProjector) refreshDomain(domain string) {
 		case hasNext:
 			changes = append(changes, agentStateUpsert(next))
 		case hadOld:
-			changes = append(changes, events.StateChange{
-				Action: events.ActionRemove,
+			changes = append(changes, schema.StateChange{
+				Action: schema.ActionRemove,
 				Key:    strconv.FormatUint(id, 10),
 				UserID: id,
 			})
@@ -130,6 +130,6 @@ func (w *LocalAgentDirectoryProjector) refreshDomain(domain string) {
 	}
 	w.states[domain] = candidates
 	if len(changes) > 0 {
-		w.sink.ApplyState(domain, events.TypeDeviceState, changes)
+		w.sink.ApplyState(domain, schema.TypeDeviceState, changes)
 	}
 }

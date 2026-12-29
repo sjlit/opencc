@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"sort"

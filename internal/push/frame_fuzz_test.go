@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
 )
 
 func FuzzAppendJSONString(f *testing.F) {
@@ -43,10 +43,10 @@ func FuzzAppendDeltaFrame(f *testing.F) {
 		frame := deltaFrame{
 			Op:       opDelta,
 			ID:       id,
-			Type:     events.TypeCallState,
+			Type:     schema.TypeCallState,
 			Time:     time.Unix(1700000000, 123456789).UTC(),
 			Revision: 7,
-			Data: events.Delta{
+			Data: schema.Delta{
 				Upsert: []json.RawMessage{json.RawMessage(rawUpsert)},
 				Remove: []string{removeKey},
 			},

@@ -69,7 +69,7 @@ func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
 	assertNoDeps(t, "internal/dispositionservice", []string{"internal/store", "internal/app", "internal/httpapi", "internal/ivr"})
 	assertNoDeps(t, "internal/monitorservice", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/confignotify", []string{"internal/store", "internal/app", "internal/httpapi"})
-	assertNoDeps(t, "internal/events/source", []string{"internal/store", "internal/app", "internal/httpapi"})
+	assertNoDeps(t, "internal/realtime/projector", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/reports", []string{"internal/store", "internal/telephony", "internal/esl", "internal/httpapi"})
 	assertNoDeps(t, "internal/agentstate", []string{"internal/store", "internal/app", "internal/httpapi"})
 	assertNoDeps(t, "internal/httpapi", []string{
@@ -94,11 +94,34 @@ func TestTelephonyFacadeIsNotPulledIntoPureConsumers(t *testing.T) {
 		"internal/dispositionservice",
 		"internal/monitorservice",
 		"internal/agentstate",
-		"internal/events/source",
+		"internal/realtime/projector",
 		"internal/cdr/pipeline",
 	} {
 		assertNoDeps(t, pkg, heavy)
 	}
+}
+
+func TestEventsSplitGenericAndBusinessSchema(t *testing.T) {
+	assertNoDeps(t, "internal/events", []string{
+		"internal/realtime/schema",
+		"internal/realtime/projector",
+		"internal/telephony",
+		"internal/store",
+		"internal/config",
+		"internal/httpapi",
+	})
+	assertNoDeps(t, "internal/realtime/schema", []string{
+		"internal/telephony",
+		"internal/store",
+		"internal/app",
+		"internal/httpapi",
+		"internal/realtime/projector",
+	})
+	assertNoDeps(t, "internal/realtime/projector", []string{
+		"internal/store",
+		"internal/app",
+		"internal/httpapi",
+	})
 }
 
 func TestStatePackagesAreSplitAndIndependent(t *testing.T) {

@@ -1,6 +1,7 @@
 package agentstate
 
 import (
+	"github.com/sjlit/opencc/internal/realtime/schema"
 	"context"
 	"encoding/json"
 	"io"
@@ -89,13 +90,13 @@ func (f *fakeHistory) closedCopy() []closedRecord {
 	return append([]closedRecord(nil), f.closed...)
 }
 
-func agentChange(t *testing.T, state events.AgentState) events.StateChange {
+func agentChange(t *testing.T, state schema.AgentState) schema.StateChange {
 	t.Helper()
 	raw, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return events.StateChange{Action: events.ActionUpsert, Key: "1", UserID: state.UserID, Item: raw}
+	return schema.StateChange{Action: schema.ActionUpsert, Key: "1", UserID: state.UserID, Item: raw}
 }
 
 func newTestRecorder(history *fakeHistory, now *atomic.Int64) *StateRecorder {
@@ -126,24 +127,24 @@ func TestStateRecorderTransitionsAndShutdown(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	recorder.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
-		agentChange(t, events.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Registered: true}),
+	recorder.ApplyState("example.com", schema.TypeDeviceState, []schema.StateChange{
+		agentChange(t, schema.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Registered: true}),
 	})
 	waitUntil(1, 0)
 	created := history.createdCopy()
 	if len(created) != 1 || created[0].State != reports.StateIdle || !created[0].StartedAt.Equal(base) {
 		t.Fatalf("created = %+v", created)
 	}
-	recorder.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
-		agentChange(t, events.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Registered: true}),
+	recorder.ApplyState("example.com", schema.TypeDeviceState, []schema.StateChange{
+		agentChange(t, schema.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Registered: true}),
 	})
 	time.Sleep(20 * time.Millisecond)
 	if c, _ := history.counts(); c != 1 {
 		t.Fatalf("duplicate state created interval: %d", c)
 	}
 	now.Store(base.Add(10 * time.Second).UnixNano())
-	recorder.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
-		agentChange(t, events.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", PauseReason: "break"}),
+	recorder.ApplyState("example.com", schema.TypeDeviceState, []schema.StateChange{
+		agentChange(t, schema.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", PauseReason: "break"}),
 	})
 	waitUntil(2, 1)
 	created = history.createdCopy()
@@ -176,8 +177,8 @@ func TestStateRecorderRetriesFailedClose(t *testing.T) {
 		cancel()
 		<-done
 	}()
-	recorder.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
-		agentChange(t, events.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Registered: true}),
+	recorder.ApplyState("example.com", schema.TypeDeviceState, []schema.StateChange{
+		agentChange(t, schema.AgentState{UserID: 1, Domain: "example.com", ACDState: "available", Registered: true}),
 	})
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
@@ -187,8 +188,8 @@ func TestStateRecorderRetriesFailedClose(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	now.Store(base.Add(10 * time.Second).UnixNano())
-	recorder.ApplyState("example.com", events.TypeDeviceState, []events.StateChange{
-		agentChange(t, events.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", PauseReason: "break"}),
+	recorder.ApplyState("example.com", schema.TypeDeviceState, []schema.StateChange{
+		agentChange(t, schema.AgentState{UserID: 1, Domain: "example.com", ACDState: "paused", PauseReason: "break"}),
 	})
 	time.Sleep(50 * time.Millisecond)
 	if c, _ := history.counts(); c != 1 {

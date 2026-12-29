@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/realtime/schema"
 )
 
 func TestMatchType(t *testing.T) {
@@ -30,7 +32,7 @@ func TestMatchType(t *testing.T) {
 }
 
 func TestFilterMatching(t *testing.T) {
-	f := Filter{UserIDs: []uint64{1, 2}, QueueNames: []string{"sales"}}
+	f := schema.Filter{UserIDs: []uint64{1, 2}, QueueNames: []string{"sales"}}
 	if !f.MatchCall(1, "1001", "sales", "c1") {
 		t.Fatal("expected call match")
 	}
@@ -46,24 +48,24 @@ func TestFilterMatching(t *testing.T) {
 	if !f.MatchQueue("sales") || f.MatchQueue("support") {
 		t.Fatal("unexpected queue filter result")
 	}
-	empty := Filter{}
+	empty := schema.Filter{}
 	if !empty.MatchCall(9, "9", "q", "c") || !empty.MatchAgent(9, "9") || !empty.MatchQueue("q") {
 		t.Fatal("empty filter must match everything")
 	}
 }
 
 func TestNewEvent(t *testing.T) {
-	event, err := NewEvent(TypeCallAssigned, " Example.COM ", CallAssigned{CallID: "c1", UserID: 7})
+	event, err := NewEvent(schema.TypeCallAssigned, " Example.COM ", schema.CallAssigned{CallID: "c1", UserID: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if event.ID == "" || event.Type != TypeCallAssigned || event.Domain != "example.com" {
+	if event.ID == "" || event.Type != schema.TypeCallAssigned || event.Domain != "example.com" {
 		t.Fatalf("unexpected envelope: %+v", event)
 	}
 	if event.Time.IsZero() || event.Time.Location() != time.UTC {
 		t.Fatalf("unexpected time: %v", event.Time)
 	}
-	var payload CallAssigned
+	var payload schema.CallAssigned
 	if err := json.Unmarshal(event.Data, &payload); err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +94,10 @@ func TestMemoryBrokerDispatchOrderAndFilter(t *testing.T) {
 	defer sub.Close()
 
 	for _, event := range []Event{
-		{ID: "1", Type: TypeCallAssigned, Domain: "example.com"},
-		{ID: "2", Type: TypeDeviceState, Domain: "example.com"},
-		{ID: "3", Type: TypeCallAnswered, Domain: "other.com"},
-		{ID: "4", Type: TypeCallHungup, Domain: "example.com"},
+		{ID: "1", Type: schema.TypeCallAssigned, Domain: "example.com"},
+		{ID: "2", Type: schema.TypeDeviceState, Domain: "example.com"},
+		{ID: "3", Type: schema.TypeCallAnswered, Domain: "other.com"},
+		{ID: "4", Type: schema.TypeCallHungup, Domain: "example.com"},
 	} {
 		if err := broker.Publish(context.Background(), event); err != nil {
 			t.Fatal(err)

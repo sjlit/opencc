@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/events"
 )
 
@@ -49,14 +51,14 @@ type clientFrame struct {
 	Op         string        `json:"op"`
 	ID         string        `json:"id,omitempty"`
 	Types      []string      `json:"types,omitempty"`
-	Filter     events.Filter `json:"filter,omitempty"`
+	Filter     schema.Filter `json:"filter,omitempty"`
 	IntervalMS *int          `json:"interval_ms,omitempty"`
 }
 
 type validatedSubscribe struct {
 	id       string
 	types    []string
-	filter   events.Filter
+	filter   schema.Filter
 	interval time.Duration
 }
 
@@ -93,7 +95,7 @@ type deltaFrame struct {
 	Type     string       `json:"type"`
 	Time     time.Time    `json:"ts"`
 	Revision uint64       `json:"revision,omitempty"`
-	Data     events.Delta `json:"data"`
+	Data     schema.Delta `json:"data"`
 }
 
 type eventFrame struct {
@@ -105,19 +107,19 @@ type eventFrame struct {
 }
 
 var allowedTypes = map[string]struct{}{
-	events.TypeCallAssigned: {},
-	events.TypeCallAnswered: {},
-	events.TypeCallHungup:   {},
-	events.TypeCallState:    {},
+	schema.TypeCallAssigned: {},
+	schema.TypeCallAnswered: {},
+	schema.TypeCallHungup:   {},
+	schema.TypeCallState:    {},
 	"call.*":                {},
 	"call.state.*":          {},
-	events.TypeDeviceState:  {},
+	schema.TypeDeviceState:  {},
 	"device.*":              {},
 	"device.state.*":        {},
-	events.TypeQueueWaiting: {},
+	schema.TypeQueueWaiting: {},
 	"queue.*":               {},
 	"queue.waiting.*":       {},
-	events.TypeMonitorState: {},
+	schema.TypeMonitorState: {},
 	"monitor.*":             {},
 	"monitor.state.*":       {},
 }
@@ -185,31 +187,31 @@ func validateSubscribe(frame clientFrame, maxFilterValues int, minInterval, maxI
 	return validatedSubscribe{id: id, types: types, filter: filter, interval: interval}, nil
 }
 
-func validateFilter(filter events.Filter, maxValues int) (events.Filter, error) {
+func validateFilter(filter schema.Filter, maxValues int) (schema.Filter, error) {
 	if maxValues <= 0 {
 		maxValues = 256
 	}
 	total := len(filter.UserIDs) + len(filter.DeviceNumbers) + len(filter.QueueNames) + len(filter.CallIDs)
 	if total > maxValues {
-		return events.Filter{}, newProtocolError(CodeLimitExceeded, "filter has too many values (max %d)", maxValues)
+		return schema.Filter{}, newProtocolError(CodeLimitExceeded, "filter has too many values (max %d)", maxValues)
 	}
 	for _, id := range filter.UserIDs {
 		if id == 0 {
-			return events.Filter{}, newProtocolError(CodeInvalidFilter, "user_ids must not contain 0")
+			return schema.Filter{}, newProtocolError(CodeInvalidFilter, "user_ids must not contain 0")
 		}
 	}
-	normalized := events.Filter{
+	normalized := schema.Filter{
 		UserIDs: append([]uint64(nil), filter.UserIDs...),
 	}
 	var err error
 	if normalized.DeviceNumbers, err = normalizeStringList(filter.DeviceNumbers); err != nil {
-		return events.Filter{}, err
+		return schema.Filter{}, err
 	}
 	if normalized.QueueNames, err = normalizeStringList(filter.QueueNames); err != nil {
-		return events.Filter{}, err
+		return schema.Filter{}, err
 	}
 	if normalized.CallIDs, err = normalizeStringList(filter.CallIDs); err != nil {
-		return events.Filter{}, err
+		return schema.Filter{}, err
 	}
 	return normalized, nil
 }
@@ -217,24 +219,24 @@ func validateFilter(filter events.Filter, maxValues int) (events.Filter, error) 
 // validateFilterApplicability rejects filters whose fields do not apply to
 // any of the subscribed event types. Ignoring an inapplicable field silently
 // would turn e.g. {"user_ids":[...]} on a queue subscription into "all queues".
-func validateFilterApplicability(types []string, filter events.Filter) error {
+func validateFilterApplicability(types []string, filter schema.Filter) error {
 	var allowUsers, allowDevices, allowQueues, allowCalls bool
 	for _, pattern := range types {
 		for _, callType := range []string{
-			events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup,
-			events.TypeCallState,
+			schema.TypeCallAssigned, schema.TypeCallAnswered, schema.TypeCallHungup,
+			schema.TypeCallState,
 		} {
 			if events.MatchType(pattern, callType) {
 				allowUsers, allowDevices, allowQueues, allowCalls = true, true, true, true
 			}
 		}
-		if events.MatchType(pattern, events.TypeDeviceState) {
+		if events.MatchType(pattern, schema.TypeDeviceState) {
 			allowUsers, allowDevices = true, true
 		}
-		if events.MatchType(pattern, events.TypeQueueWaiting) {
+		if events.MatchType(pattern, schema.TypeQueueWaiting) {
 			allowQueues = true
 		}
-		if events.MatchType(pattern, events.TypeMonitorState) {
+		if events.MatchType(pattern, schema.TypeMonitorState) {
 			allowDevices, allowCalls = true, true
 		}
 	}

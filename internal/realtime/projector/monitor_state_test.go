@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -49,7 +50,7 @@ func TestMonitorStateProjectorPublishesChanges(t *testing.T) {
 		t.Fatalf("init batches: %+v", init)
 	}
 	change := init[0].changes[0]
-	if change.Action != events.ActionUpsert || change.Key != "mon-1" || change.CallID != "call-1" || len(change.DeviceNumbers) != 2 {
+	if change.Action != schema.ActionUpsert || change.Key != "mon-1" || change.CallID != "call-1" || len(change.DeviceNumbers) != 2 {
 		t.Fatalf("unexpected init change: %+v", change)
 	}
 	var state telephony.MonitorState
@@ -65,14 +66,14 @@ func TestMonitorStateProjectorPublishesChanges(t *testing.T) {
 	})
 	projector.NotifyStateChanged("example.com")
 	batch := waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Key != "mon-1" || batch.changes[0].Action != events.ActionUpsert {
+	if len(batch.changes) != 1 || batch.changes[0].Key != "mon-1" || batch.changes[0].Action != schema.ActionUpsert {
 		t.Fatalf("unexpected update batch: %+v", batch)
 	}
 
 	src.set()
 	projector.NotifyStateChanged("example.com")
 	batch = waitForBatch(t, sink, time.Second)
-	if len(batch.changes) != 1 || batch.changes[0].Action != events.ActionRemove || batch.changes[0].Key != "mon-1" {
+	if len(batch.changes) != 1 || batch.changes[0].Action != schema.ActionRemove || batch.changes[0].Key != "mon-1" {
 		t.Fatalf("unexpected remove batch: %+v", batch)
 	}
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/sjlit/opencc/internal/dispositionservice"
 	"github.com/sjlit/opencc/internal/esl"
 	"github.com/sjlit/opencc/internal/esl/channelquery"
-	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/flowservice"
 	"github.com/sjlit/opencc/internal/fsxml"
 	"github.com/sjlit/opencc/internal/gatewayreload"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
 	"github.com/sjlit/opencc/internal/queueservice"
+	projector "github.com/sjlit/opencc/internal/realtime/projector"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
 	"github.com/sjlit/opencc/internal/registration"
 	"github.com/sjlit/opencc/internal/reports"
@@ -358,8 +358,8 @@ func (b *appBuilder) build() (*App, error) {
 		pushHub.Close()
 		return nil
 	})
-	callEventSink := source.NewCallEventSink(pushHub, logger)
-	callStateProjector := source.NewCallStateProjector(newStateSinkFanout(pushHub, directoryProjector), logger)
+	callEventSink := projector.NewCallEventSink(pushHub, logger)
+	callStateProjector := projector.NewCallStateProjector(newStateSinkFanout(pushHub, directoryProjector), logger)
 	janitor := pipeline.NewJanitor(pipeline.JanitorOptions{
 		Checkpoints: st,
 		Calls:       cdrWriter,
@@ -490,7 +490,7 @@ func (b *appBuilder) build() (*App, error) {
 	acdMgr := acd.NewManager(ctx, calls, connect, logger,
 		acd.WithQueueMedia(queueMedia),
 		acd.WithQueueAttemptSink(ingest.NewQueueAttemptSink(queueAttemptWriter, checkpointWriter)),
-		acd.WithAssignmentSink(source.NewAssignedSink(pushHub, logger)),
+		acd.WithAssignmentSink(projector.NewAssignedSink(pushHub, logger)),
 		acd.WithWaitingChangeSink(waitingChangeSinkFunc(func(domain string) {
 			if waitingStateChanged != nil {
 				waitingStateChanged(domain)
@@ -605,7 +605,7 @@ func (b *appBuilder) build() (*App, error) {
 		AgentHistoryRetention: cfg.Reports.AgentStateRetention.Duration,
 		AgentHistoryInterval:  cfg.Reports.AgentStatePurgeInterval.Duration,
 	})
-	agentProjector := source.NewAgentStateProjector(source.AgentStateProjectorOptions{
+	agentProjector := projector.NewAgentStateProjector(projector.AgentStateProjectorOptions{
 		Domains: eventDomains,
 		Views:   calls.Devices(),
 		Users:   st.Users(),
@@ -613,21 +613,21 @@ func (b *appBuilder) build() (*App, error) {
 		Logger:  logger,
 	})
 	agentProjector.Init(ctx)
-	localAgentProjector := source.NewLocalAgentDirectoryProjector(source.LocalAgentDirectoryOptions{
+	localAgentProjector := projector.NewLocalAgentDirectoryProjector(projector.LocalAgentDirectoryOptions{
 		Domains: eventDomains,
 		Views:   calls.Devices(),
 		Sink:    directoryProjector,
 		Logger:  logger,
 	})
 	localAgentProjector.Init(ctx)
-	waitingProjector := source.NewQueueWaitingProjector(source.QueueWaitingProjectorOptions{
+	waitingProjector := projector.NewQueueWaitingProjector(projector.QueueWaitingProjectorOptions{
 		Domains: eventDomains,
 		Source:  acdMgr,
 		Sink:    newStateSinkFanout(pushHub, directoryProjector),
 		Logger:  logger,
 	})
 	waitingProjector.Init(ctx)
-	monitorProjector := source.NewMonitorStateProjector(source.MonitorStateProjectorOptions{
+	monitorProjector := projector.NewMonitorStateProjector(projector.MonitorStateProjectorOptions{
 		Domains: eventDomains,
 		Source:  monitors,
 		Sink:    newStateSinkFanout(pushHub, directoryProjector),

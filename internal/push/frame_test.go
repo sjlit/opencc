@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/metrics"
 )
 
@@ -15,10 +16,10 @@ func TestAppendDeltaFrameMatchesStandardJSON(t *testing.T) {
 	frame := deltaFrame{
 		Op:       opDelta,
 		ID:       "sub-\"1\"\n\u2028-\xff",
-		Type:     events.TypeCallState,
+		Type:     schema.TypeCallState,
 		Time:     time.Date(2026, 12, 28, 10, 11, 12, 123456789, location),
 		Revision: 42,
-		Data: events.Delta{
+		Data: schema.Delta{
 			Upsert: []json.RawMessage{
 				json.RawMessage(`{"call_id":"call-1","state":"ringing"}`),
 				json.RawMessage(`{"call_id":"call-2","state":"answered"}`),
@@ -47,7 +48,7 @@ func TestAppendDeltaFrameEmptyData(t *testing.T) {
 	frame := deltaFrame{
 		Op:   opDelta,
 		ID:   "sub-1",
-		Type: events.TypeCallState,
+		Type: schema.TypeCallState,
 		Time: time.Unix(0, 0).UTC(),
 	}
 	gotBytes := appendDeltaFrame(nil, frame)
@@ -68,9 +69,9 @@ func TestApplyStateDropsInvalidJSONAndRecordsMetric(t *testing.T) {
 	hub := NewHub(HubOptions{})
 	counter := metrics.Counter("push_invalid_state_total", nil)
 	before := counter.Load()
-	hub.ApplyState("example.com", events.TypeCallState, []events.StateChange{
-		{Action: events.ActionUpsert, Key: "bad", Item: json.RawMessage(`{"broken"`)},
-		{Action: events.ActionUpsert, Key: "empty"},
+	hub.ApplyState("example.com", schema.TypeCallState, []schema.StateChange{
+		{Action: schema.ActionUpsert, Key: "bad", Item: json.RawMessage(`{"broken"`)},
+		{Action: schema.ActionUpsert, Key: "empty"},
 	})
 	if got := counter.Load() - before; got != 2 {
 		t.Fatalf("invalid state counter delta = %d, want 2", got)

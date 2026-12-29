@@ -1,10 +1,12 @@
-package source
+package projector
 
 import (
 	"context"
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/sjlit/opencc/internal/realtime/schema"
 
 	teltypes "github.com/sjlit/opencc/internal/telephony/types"
 
@@ -115,7 +117,7 @@ func (s *CallEventSink) handle(info teltypes.CallInfo, closed bool) {
 }
 
 func callAnsweredEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Event, error) {
-	payload := events.CallAnswered{
+	payload := schema.CallAnswered{
 		CallID:         info.CallID,
 		Node:           info.Node,
 		QueueName:      leg.QueueName,
@@ -128,7 +130,7 @@ func callAnsweredEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Eve
 		Direction:      eventDirection(info, leg),
 		AnsweredAt:     *leg.AnsweredAt,
 	}
-	return events.NewEvent(events.TypeCallAnswered, info.Domain, payload)
+	return events.NewEvent(schema.TypeCallAnswered, info.Domain, payload)
 }
 
 func callHungupEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Event, error) {
@@ -149,7 +151,7 @@ func callHungupEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Event
 	if cause == "" {
 		cause = info.HangupCause
 	}
-	payload := events.CallHungup{
+	payload := schema.CallHungup{
 		CallID:         info.CallID,
 		Node:           info.Node,
 		QueueName:      leg.QueueName,
@@ -168,7 +170,7 @@ func callHungupEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Event
 		EndReason:      info.EndReason,
 		HangupCause:    cause,
 	}
-	return events.NewEvent(events.TypeCallHungup, info.Domain, payload)
+	return events.NewEvent(schema.TypeCallHungup, info.Domain, payload)
 }
 
 func eventDirection(info teltypes.CallInfo, leg teltypes.LegInfo) string {

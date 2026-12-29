@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/metrics"
@@ -126,7 +128,7 @@ type Client struct {
 type subscription struct {
 	id        string
 	types     []string
-	filter    events.Filter
+	filter    schema.Filter
 	interval  time.Duration
 	nextFlush time.Time
 	buffers   map[string]*stateBuffer
@@ -378,7 +380,7 @@ func (c *Client) HandleFrame(ctx context.Context, raw []byte) {
 // ApplyState commits one atomic state batch and notifies matching
 // subscriptions with a single delta frame (or buffers it for throttled
 // subscriptions).
-func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange) {
+func (h *Hub) ApplyState(domain, eventType string, changes []schema.StateChange) {
 	if h == nil || len(changes) == 0 {
 		return
 	}
@@ -386,7 +388,7 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 	if domain == "" || !isStateType(eventType) {
 		return
 	}
-	coalesced := make([]events.StateChange, 0, len(changes))
+	coalesced := make([]schema.StateChange, 0, len(changes))
 	index := make(map[string]int, len(changes))
 	invalid := 0
 	for _, change := range changes {
@@ -394,7 +396,7 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 		if change.Key == "" {
 			continue
 		}
-		if strings.ToLower(strings.TrimSpace(change.Action)) != events.ActionRemove &&
+		if strings.ToLower(strings.TrimSpace(change.Action)) != schema.ActionRemove &&
 			(len(change.Item) == 0 || !json.Valid(change.Item)) {
 			invalid++
 			continue
@@ -443,7 +445,7 @@ func (h *Hub) ApplyState(domain, eventType string, changes []events.StateChange)
 	for _, change := range coalesced {
 		oldEntry, hadOld := st.entries[change.Key]
 		switch strings.ToLower(strings.TrimSpace(change.Action)) {
-		case events.ActionRemove:
+		case schema.ActionRemove:
 			if !hadOld {
 				continue
 			}
@@ -555,7 +557,7 @@ func (h *Hub) Publish(ctx context.Context, event events.Event) error {
 		}
 	}
 	switch event.Type {
-	case events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup:
+	case schema.TypeCallAssigned, schema.TypeCallAnswered, schema.TypeCallHungup:
 	default:
 		return nil
 	}
@@ -726,7 +728,7 @@ func (h *Hub) handleSubscribe(client *Client, req validatedSubscribe) {
 	}
 }
 
-func (h *Hub) snapshotLocked(domain, eventType string, filter events.Filter) Snapshot {
+func (h *Hub) snapshotLocked(domain, eventType string, filter schema.Filter) Snapshot {
 	st := h.states[stateKey{domain: domain, eventType: eventType}]
 	if st == nil {
 		return Snapshot{Items: []json.RawMessage{}, Revision: 0}
@@ -762,10 +764,10 @@ func (h *Hub) handleUnsubscribe(client *Client, id string) {
 
 func matchedStateTypes(patterns []string) []string {
 	candidates := []string{
-		events.TypeDeviceState,
-		events.TypeQueueWaiting,
-		events.TypeCallState,
-		events.TypeMonitorState,
+		schema.TypeDeviceState,
+		schema.TypeQueueWaiting,
+		schema.TypeCallState,
+		schema.TypeMonitorState,
 	}
 	result := make([]string, 0, len(candidates))
 	for _, eventType := range candidates {
@@ -782,7 +784,7 @@ func matchedStateTypes(patterns []string) []string {
 // typeMatches keeps call.* scoped to discrete call events. Full call snapshots
 // require call.state.changed (or call.state.*).
 func typeMatches(pattern, eventType string) bool {
-	if eventType == events.TypeCallState {
+	if eventType == schema.TypeCallState {
 		pattern = strings.TrimSpace(pattern)
 		return pattern == eventType || pattern == "call.state.*"
 	}
@@ -803,14 +805,14 @@ func (s *subscription) matchesType(eventType string) bool {
 
 func isStateType(eventType string) bool {
 	switch eventType {
-	case events.TypeDeviceState, events.TypeQueueWaiting, events.TypeCallState, events.TypeMonitorState:
+	case schema.TypeDeviceState, schema.TypeQueueWaiting, schema.TypeCallState, schema.TypeMonitorState:
 		return true
 	default:
 		return false
 	}
 }
 
-func entryFromStateChange(change events.StateChange) stateEntry {
+func entryFromStateChange(change schema.StateChange) stateEntry {
 	entry := stateEntry{
 		raw:           append(json.RawMessage(nil), change.Item...),
 		userID:        change.UserID,
@@ -824,23 +826,23 @@ func entryFromStateChange(change events.StateChange) stateEntry {
 	return entry
 }
 
-func entryMatches(eventType string, entry stateEntry, filter events.Filter) bool {
+func entryMatches(eventType string, entry stateEntry, filter schema.Filter) bool {
 	switch eventType {
-	case events.TypeDeviceState:
+	case schema.TypeDeviceState:
 		device := ""
 		if len(entry.deviceNumbers) > 0 {
 			device = entry.deviceNumbers[0]
 		}
 		return filter.MatchAgent(entry.userID, device)
-	case events.TypeQueueWaiting:
+	case schema.TypeQueueWaiting:
 		queue := ""
 		if len(entry.queueNames) > 0 {
 			queue = entry.queueNames[0]
 		}
 		return filter.MatchQueue(queue)
-	case events.TypeCallState:
+	case schema.TypeCallState:
 		return filter.MatchCallState(entry.callID, entry.userIDs, entry.deviceNumbers, entry.queueNames)
-	case events.TypeMonitorState:
+	case schema.TypeMonitorState:
 		return filter.MatchMonitorState(entry.callID, entry.deviceNumbers)
 	default:
 		return false
@@ -899,8 +901,8 @@ func authorizeSubscribe(principal identity.Principal, req validatedSubscribe) er
 // Full call snapshots and queue/monitor state stay behind monitoring views.
 func selfServiceType(pattern string) bool {
 	switch pattern {
-	case events.TypeDeviceState, "device.*", "device.state.*",
-		events.TypeCallAssigned, events.TypeCallAnswered, events.TypeCallHungup:
+	case schema.TypeDeviceState, "device.*", "device.state.*",
+		schema.TypeCallAssigned, schema.TypeCallAnswered, schema.TypeCallHungup:
 		return true
 	}
 	return false
@@ -920,13 +922,13 @@ func authorizePrivilegedPattern(principal identity.Principal, pattern string) er
 		typeName string
 		codes    []string
 	}{
-		{events.TypeDeviceState, []string{"monitor.agent.view", "monitor.realtime.view", "monitor.wallboard.view"}},
-		{events.TypeQueueWaiting, []string{"monitor.queue.view", "monitor.realtime.view", "monitor.wallboard.view"}},
-		{events.TypeCallState, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
-		{events.TypeCallAssigned, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
-		{events.TypeCallAnswered, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
-		{events.TypeCallHungup, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
-		{events.TypeMonitorState, []string{"monitor.agent.view", "monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeDeviceState, []string{"monitor.agent.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeQueueWaiting, []string{"monitor.queue.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeCallState, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeCallAssigned, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeCallAnswered, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeCallHungup, []string{"monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
+		{schema.TypeMonitorState, []string{"monitor.agent.view", "monitor.call.view", "monitor.realtime.view", "monitor.wallboard.view"}},
 	}
 	matched := false
 	for _, check := range checks {
@@ -1008,7 +1010,7 @@ func (h *Hub) dropClientLocked(client *Client, code int, reason string) {
 }
 
 func (h *Hub) sendDeltaLocked(client *Client, id, eventType string, revision uint64, upserts []json.RawMessage, removes []string, timestamp string) {
-	delta := events.Delta{}
+	delta := schema.Delta{}
 	if len(upserts) > 0 {
 		delta.Upsert = upserts
 	}
@@ -1123,7 +1125,7 @@ func (h *Hub) flushSubscriptionLocked(client *Client, sub *subscription, now tim
 		if buf == nil || (len(buf.upsert) == 0 && len(buf.remove) == 0) {
 			continue
 		}
-		delta := events.Delta{}
+		delta := schema.Delta{}
 		if len(buf.upsert) > 0 {
 			keys := make([]string, 0, len(buf.upsert))
 			for key := range buf.upsert {
@@ -1158,4 +1160,4 @@ func (h *Hub) flushSubscriptionLocked(client *Client, sub *subscription, now tim
 }
 
 var _ events.Publisher = (*Hub)(nil)
-var _ events.StateSink = (*Hub)(nil)
+var _ schema.StateSink = (*Hub)(nil)

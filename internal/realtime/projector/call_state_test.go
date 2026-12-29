@@ -1,4 +1,4 @@
-package source
+package projector
 
 import (
 	"context"
@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -26,11 +27,11 @@ func TestCallStateProjectorUpsertAndRemove(t *testing.T) {
 	}
 	projector.CallUpdated(info)
 	batch := waitForBatch(t, sink, time.Second)
-	if batch.eventType != events.TypeCallState || len(batch.changes) != 1 {
+	if batch.eventType != schema.TypeCallState || len(batch.changes) != 1 {
 		t.Fatalf("unexpected batch: %+v", batch)
 	}
 	change := batch.changes[0]
-	if change.Action != events.ActionUpsert || change.Key != "fs1:call-1" || change.CallID != "call-1" ||
+	if change.Action != schema.ActionUpsert || change.Key != "fs1:call-1" || change.CallID != "call-1" ||
 		len(change.UserIDs) != 1 || change.UserIDs[0] != 7 ||
 		len(change.DeviceNumbers) != 1 || change.DeviceNumbers[0] != "2001" ||
 		len(change.QueueNames) != 1 || change.QueueNames[0] != "sales" {
@@ -46,7 +47,7 @@ func TestCallStateProjectorUpsertAndRemove(t *testing.T) {
 	if len(batch.changes) != 1 {
 		t.Fatalf("unexpected close batch: %+v", batch)
 	}
-	if got := batch.changes[0]; got.Action != events.ActionRemove || got.Key != "fs1:call-1" {
+	if got := batch.changes[0]; got.Action != schema.ActionRemove || got.Key != "fs1:call-1" {
 		t.Fatalf("unexpected close change: %+v", got)
 	}
 }

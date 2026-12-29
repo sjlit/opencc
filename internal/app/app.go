@@ -21,7 +21,6 @@ import (
 	"github.com/sjlit/opencc/internal/configsync"
 	"github.com/sjlit/opencc/internal/directory"
 	"github.com/sjlit/opencc/internal/esl"
-	"github.com/sjlit/opencc/internal/events/source"
 	"github.com/sjlit/opencc/internal/gatewayreload"
 	"github.com/sjlit/opencc/internal/httpapi"
 	"github.com/sjlit/opencc/internal/ivr"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjlit/opencc/internal/lifecycle"
 	"github.com/sjlit/opencc/internal/noderecovery"
 	"github.com/sjlit/opencc/internal/push"
+	projector "github.com/sjlit/opencc/internal/realtime/projector"
 	recordingmeta "github.com/sjlit/opencc/internal/recording/meta"
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
@@ -69,11 +69,11 @@ type App struct {
 	gatewayReloader      *gatewayreload.GatewayReloader
 	api                  *httpapi.Server
 	auth                 *auth.Service
-	callStateProjector   *source.CallStateProjector
-	agentProjector       *source.AgentStateProjector
-	localAgentProjector  *source.LocalAgentDirectoryProjector
-	waitingProjector     *source.QueueWaitingProjector
-	monitorProjector     *source.MonitorStateProjector
+	callStateProjector   *projector.CallStateProjector
+	agentProjector       *projector.AgentStateProjector
+	localAgentProjector  *projector.LocalAgentDirectoryProjector
+	waitingProjector     *projector.QueueWaitingProjector
+	monitorProjector     *projector.MonitorStateProjector
 	pushHub              *push.Hub
 	pushTickets          *push.TicketStore
 	recovery             *noderecovery.NodeRecovery
