@@ -1,7 +1,6 @@
 package agentstate
 
 import (
-	"github.com/sjlit/opencc/internal/realtime/schema"
 	"context"
 	"encoding/json"
 	"io"
@@ -11,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjlit/opencc/internal/events"
+	"github.com/sjlit/opencc/internal/realtime/schema"
+
 	"github.com/sjlit/opencc/internal/reports"
 )
 
