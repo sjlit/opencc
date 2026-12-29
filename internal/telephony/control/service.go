@@ -30,91 +30,6 @@ var (
 	userEndpointRegexp  = regexp.MustCompile(`^user/([^/@]+)(?:@([^/]+))?$`)
 )
 
-type OriginateRequest struct {
-	Domain         string
-	Node           string
-	Endpoint       string
-	DeviceNumber   string
-	UserID         uint64
-	LegRole        string
-	CallerIDNumber string
-	Timeout        int
-	Vars           map[string]string
-}
-
-type OriginateResult struct {
-	Domain string
-	Node   string
-	CallID string
-	JobID  string
-}
-
-type DeviceResult struct {
-	DeviceNumber string `json:"device_number"`
-	UserID       uint64 `json:"user_id,omitempty"`
-	Domain       string `json:"domain,omitempty"`
-	CallID       string `json:"call_id,omitempty"`
-	Node         string `json:"node,omitempty"`
-	ConnectID    string `json:"connect_id,omitempty"`
-}
-
-type TransferRequest struct {
-	Target       string
-	TargetDomain string
-	Context      string
-	TransferMode string // required: device or dialplan
-	SourceLegID  string // required by call API; forbidden by device API
-}
-
-type TransferResult struct {
-	CallID       string
-	Node         string
-	SourceLegID  string
-	AnchorLegID  string
-	ReplaceLegID string
-	TargetLegID  string
-	ConnectID    string
-}
-
-// CallService is the write-side call control API. New commands should be added
-// here only when they have a real caller.
-type CallService interface {
-	Originate(ctx context.Context, req OriginateRequest) (OriginateResult, error)
-	Hangup(ctx context.Context, key CallKey, cause string) error
-	Transfer(ctx context.Context, key CallKey, req TransferRequest) (TransferResult, error)
-	HoldLeg(ctx context.Context, key CallKey, legID string) error
-	UnholdLeg(ctx context.Context, key CallKey, legID string) error
-	MuteLeg(ctx context.Context, key CallKey, legID string) error
-	UnmuteLeg(ctx context.Context, key CallKey, legID string) error
-	SendDTMFLeg(ctx context.Context, key CallKey, legID string, req DTMFRequest) error
-}
-
-// DeviceService is the device-centric control surface. A device has at most
-// one active call inside one domain, so a command does not need a call ID.
-type DeviceService interface {
-	Device(ctx context.Context, domain, number string) (DeviceInfo, error)
-	Agents(ctx context.Context, domain string) ([]AgentView, error)
-	AgentLogin(ctx context.Context, domain string, userID uint64, deviceNumber string) (AgentView, error)
-	AgentLogout(ctx context.Context, domain string, userID uint64) (AgentView, error)
-	AgentPause(ctx context.Context, domain string, userID uint64, reason string) (AgentView, error)
-	AgentResume(ctx context.Context, domain string, userID uint64) (AgentView, error)
-	AgentFinishWrapUp(ctx context.Context, domain string, userID uint64) (AgentView, error)
-	AnswerDevice(ctx context.Context, domain, number string) (DeviceResult, error)
-	HangupDevice(ctx context.Context, domain, number, cause string) (DeviceResult, error)
-	HangupDeviceLeg(ctx context.Context, domain, number, cause string) (DeviceResult, error)
-	TransferDevice(ctx context.Context, domain, number string, req TransferRequest) (DeviceResult, error)
-	HoldDevice(ctx context.Context, domain, number string) (DeviceResult, error)
-	UnholdDevice(ctx context.Context, domain, number string) (DeviceResult, error)
-	MuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
-	UnmuteDevice(ctx context.Context, domain, number string) (DeviceResult, error)
-	SendDTMFDevice(ctx context.Context, domain, number string, req DTMFRequest) (DeviceResult, error)
-	StartConsult(ctx context.Context, domain, number string, req ConsultRequest) (ConsultView, error)
-	CompleteConsult(ctx context.Context, domain, number string) (ConsultView, error)
-	CancelConsult(ctx context.Context, domain, number string) (ConsultView, error)
-	GetConsult(ctx context.Context, domain, number string) (*ConsultView, error)
-	ReleaseDevice(ctx context.Context, domain, number string) (DeviceResult, error)
-}
-
 // UserLookup resolves an external originate user_id inside the active domain.
 // The callback is optional so unit tests and single-purpose embedders do not
 // need a user store.
@@ -177,13 +92,6 @@ func (s *Service) normalizeDomain(domain string) (string, error) {
 		}
 	}
 	return domain, nil
-}
-
-// IsReservedVar reports whether key belongs to the service-owned metadata
-// namespace. cc_var_* is the user flow export namespace and remains allowed.
-func IsReservedVar(key string) bool {
-	lower := strings.ToLower(strings.TrimSpace(key))
-	return strings.HasPrefix(lower, "cc_") && !strings.HasPrefix(lower, "cc_var_")
 }
 
 func (s *Service) Originate(ctx context.Context, req OriginateRequest) (OriginateResult, error) {

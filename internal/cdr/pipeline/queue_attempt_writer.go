@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 
 	"github.com/sjlit/opencc/internal/delivery"
 	"github.com/sjlit/opencc/internal/metrics"

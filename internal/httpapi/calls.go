@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
 )
 
 type originateRequestBody struct {
@@ -39,8 +42,8 @@ type dtmfRequestBody struct {
 	Target     string `json:"target"`
 }
 
-func (b dtmfRequestBody) request() telephony.DTMFRequest {
-	return telephony.DTMFRequest{Digits: b.Digits, DurationMS: b.DurationMS, Target: b.Target}
+func (b dtmfRequestBody) request() telapi.DTMFRequest {
+	return telapi.DTMFRequest{Digits: b.Digits, DurationMS: b.DurationMS, Target: b.Target}
 }
 
 const (
@@ -50,7 +53,7 @@ const (
 
 func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	if s.calls == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []telephony.CallInfo{}, "total": 0, "limit": 0, "offset": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"items": []teltypes.CallInfo{}, "total": 0, "limit": 0, "offset": 0})
 		return
 	}
 	limit, offset, err := parsePagination(r)
@@ -89,7 +92,7 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	total := len(all)
 	calls := all
 	if offset >= len(calls) {
-		calls = []telephony.CallInfo{}
+		calls = []teltypes.CallInfo{}
 	} else {
 		calls = calls[offset:]
 	}
@@ -119,7 +122,7 @@ func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 	if s.service == nil {
-		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		writeControlError(w, r, teltypes.ErrNodeUnavailable)
 		return
 	}
 	var req originateRequestBody
@@ -134,13 +137,13 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 	principal, _ := s.requestPrincipal(w, r)
 	if req.UserID != 0 && s.users != nil {
 		user, err := s.users.GetUserByID(r.Context(), req.UserID)
-		if err != nil || telephony.NormalizeDomain(user.Domain) != domain || !user.Enabled {
+		if err != nil || teldomain.NormalizeDomain(user.Domain) != domain || !user.Enabled {
 			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "user_id is not an enabled user in the current domain", requestID(r.Context()))
 			return
 		}
 	}
 	for key := range req.Vars {
-		if telephony.IsReservedVar(key) {
+		if telapi.IsReservedVar(key) {
 			writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "reserved var name: "+key, requestID(r.Context()))
 			return
 		}
@@ -149,7 +152,7 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 	if deviceNumber == "" {
 		deviceNumber = strings.TrimSpace(principal.PrimaryDeviceNumber)
 	}
-	result, err := s.service.Originate(r.Context(), telephony.OriginateRequest{
+	result, err := s.service.Originate(r.Context(), telapi.OriginateRequest{
 		Domain:         domain,
 		Node:           req.Node,
 		Endpoint:       req.Endpoint,
@@ -175,7 +178,7 @@ func (s *Server) handleOriginate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHangup(w http.ResponseWriter, r *http.Request) {
 	if s.service == nil {
-		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		writeControlError(w, r, teltypes.ErrNodeUnavailable)
 		return
 	}
 	key, ok := s.lookupCallKey(w, r)
@@ -192,7 +195,7 @@ func (s *Server) handleHangup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	if s.service == nil {
-		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		writeControlError(w, r, teltypes.ErrNodeUnavailable)
 		return
 	}
 	key, ok := s.lookupCallKey(w, r)
@@ -208,7 +211,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.service.Transfer(r.Context(), key, telephony.TransferRequest{
+	result, err := s.service.Transfer(r.Context(), key, telapi.TransferRequest{
 		Target:       req.Target,
 		TargetDomain: targetDomain,
 		Context:      req.Context,
@@ -243,25 +246,25 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLegHold(w http.ResponseWriter, r *http.Request) {
-	s.handleLegControl(w, r, "hold_requested", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
+	s.handleLegControl(w, r, "hold_requested", s.service != nil, func(ctx context.Context, key teltypes.CallKey, legID string) error {
 		return s.service.HoldLeg(ctx, key, legID)
 	})
 }
 
 func (s *Server) handleLegUnhold(w http.ResponseWriter, r *http.Request) {
-	s.handleLegControl(w, r, "unhold_requested", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
+	s.handleLegControl(w, r, "unhold_requested", s.service != nil, func(ctx context.Context, key teltypes.CallKey, legID string) error {
 		return s.service.UnholdLeg(ctx, key, legID)
 	})
 }
 
 func (s *Server) handleLegMute(w http.ResponseWriter, r *http.Request) {
-	s.handleLegControl(w, r, "mute_requested", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
+	s.handleLegControl(w, r, "mute_requested", s.service != nil, func(ctx context.Context, key teltypes.CallKey, legID string) error {
 		return s.service.MuteLeg(ctx, key, legID)
 	})
 }
 
 func (s *Server) handleLegUnmute(w http.ResponseWriter, r *http.Request) {
-	s.handleLegControl(w, r, "unmute_requested", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
+	s.handleLegControl(w, r, "unmute_requested", s.service != nil, func(ctx context.Context, key teltypes.CallKey, legID string) error {
 		return s.service.UnmuteLeg(ctx, key, legID)
 	})
 }
@@ -273,7 +276,7 @@ func (s *Server) handleLegDTMF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := body.request()
-	s.handleLegControl(w, r, "dtmf_sent", s.service != nil, func(ctx context.Context, key telephony.CallKey, legID string) error {
+	s.handleLegControl(w, r, "dtmf_sent", s.service != nil, func(ctx context.Context, key teltypes.CallKey, legID string) error {
 		return s.service.SendDTMFLeg(ctx, key, legID, req)
 	})
 }
@@ -283,10 +286,10 @@ func (s *Server) handleLegControl(
 	r *http.Request,
 	status string,
 	available bool,
-	action func(context.Context, telephony.CallKey, string) error,
+	action func(context.Context, teltypes.CallKey, string) error,
 ) {
 	if !available {
-		writeControlError(w, r, telephony.ErrNodeUnavailable)
+		writeControlError(w, r, teltypes.ErrNodeUnavailable)
 		return
 	}
 	key, ok := s.lookupCallKey(w, r)
@@ -306,7 +309,7 @@ func (s *Server) handleLegControl(
 	})
 }
 
-func writeControlResult(w http.ResponseWriter, key telephony.CallKey, status string) {
+func writeControlResult(w http.ResponseWriter, key teltypes.CallKey, status string) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":  status,
 		"call_id": key.ID,
@@ -316,35 +319,35 @@ func writeControlResult(w http.ResponseWriter, key telephony.CallKey, status str
 
 func writeCommonControlError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
-	case errors.Is(err, telephony.ErrInvalidArgument):
+	case errors.Is(err, teltypes.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCallNotFound):
+	case errors.Is(err, teltypes.ErrCallNotFound):
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrLegNotFound):
+	case errors.Is(err, teltypes.ErrLegNotFound):
 		writeError(w, http.StatusNotFound, "LEG_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrLegNotActive):
+	case errors.Is(err, teltypes.ErrLegNotActive):
 		writeError(w, http.StatusConflict, "LEG_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCallNotActive):
+	case errors.Is(err, teltypes.ErrCallNotActive):
 		writeError(w, http.StatusConflict, "CALL_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCallNotBridged):
+	case errors.Is(err, teltypes.ErrCallNotBridged):
 		writeError(w, http.StatusConflict, "CALL_NOT_BRIDGED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDeviceStateChanged):
+	case errors.Is(err, teltypes.ErrDeviceStateChanged):
 		writeError(w, http.StatusConflict, "DEVICE_STATE_CHANGED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDeviceBusy):
+	case errors.Is(err, telregistry.ErrDeviceBusy):
 		writeError(w, http.StatusConflict, "DEVICE_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrNodeUnavailable):
+	case errors.Is(err, teltypes.ErrNodeUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "ESL_UNAVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrNodeAmbiguous):
+	case errors.Is(err, teldomain.ErrNodeAmbiguous):
 		writeError(w, http.StatusConflict, "NODE_AMBIGUOUS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConnectBusy):
+	case errors.Is(err, telapi.ErrConnectBusy):
 		writeError(w, http.StatusConflict, "CONNECT_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConnectUnavailable):
+	case errors.Is(err, telapi.ErrConnectUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "CONNECT_UNAVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCrossDomainTransfer):
+	case errors.Is(err, teldomain.ErrCrossDomainTransfer):
 		writeError(w, http.StatusForbidden, "CROSS_DOMAIN_FORBIDDEN", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrCrossNodeTransfer):
+	case errors.Is(err, teldomain.ErrCrossNodeTransfer):
 		writeError(w, http.StatusConflict, "CROSS_NODE_TRANSFER_UNSUPPORTED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDomainNotConfigured):
+	case errors.Is(err, teldomain.ErrDomainNotConfigured):
 		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
 	default:
 		return false
@@ -359,10 +362,10 @@ func writeControlError(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
 }
 
-func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephony.CallKey, bool) {
+func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (teltypes.CallKey, bool) {
 	if s.calls == nil {
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
-		return telephony.CallKey{}, false
+		return teltypes.CallKey{}, false
 	}
 	id := r.PathValue("call_id")
 	if id == "" {
@@ -370,15 +373,15 @@ func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephon
 	}
 	domain, ok := s.requestDomain(w, r)
 	if !ok {
-		return telephony.CallKey{}, false
+		return teltypes.CallKey{}, false
 	}
 	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	if node != "" {
-		key := telephony.CallKey{Node: node, ID: id}
+		key := teltypes.CallKey{Node: node, ID: id}
 		info, ok := s.calls.GetCall(key)
 		if !ok || info.Domain != domain {
 			writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
-			return telephony.CallKey{}, false
+			return teltypes.CallKey{}, false
 		}
 		return key, true
 	}
@@ -387,13 +390,13 @@ func (s *Server) lookupCallKey(w http.ResponseWriter, r *http.Request) (telephon
 	switch len(calls) {
 	case 0:
 		writeError(w, http.StatusNotFound, "CALL_NOT_FOUND", "call not found", requestID(r.Context()))
-		return telephony.CallKey{}, false
+		return teltypes.CallKey{}, false
 	case 1:
 		return calls[0], true
 	default:
 		writeError(w, http.StatusConflict, "CALL_AMBIGUOUS",
 			"call id exists on multiple nodes; specify the node query parameter", requestID(r.Context()))
-		return telephony.CallKey{}, false
+		return teltypes.CallKey{}, false
 	}
 }
 

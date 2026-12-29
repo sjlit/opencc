@@ -6,8 +6,9 @@ import (
 	"sync"
 	"time"
 
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
 	"github.com/sjlit/opencc/internal/events"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // CallEventSink derives call.answered and call.hungup events from immutable
@@ -40,17 +41,17 @@ func NewCallEventSink(publisher events.Publisher, logger *slog.Logger) *CallEven
 	}
 }
 
-// CallUpdated implements telephony.CallSink.
-func (s *CallEventSink) CallUpdated(info telephony.CallInfo) {
+// CallUpdated implements teltypes.CallSink.
+func (s *CallEventSink) CallUpdated(info teltypes.CallInfo) {
 	s.handle(info, false)
 }
 
-// CallClosed implements telephony.CallSink.
-func (s *CallEventSink) CallClosed(info telephony.CallInfo) {
+// CallClosed implements teltypes.CallSink.
+func (s *CallEventSink) CallClosed(info teltypes.CallInfo) {
 	s.handle(info, true)
 }
 
-func (s *CallEventSink) handle(info telephony.CallInfo, closed bool) {
+func (s *CallEventSink) handle(info teltypes.CallInfo, closed bool) {
 	if s == nil || s.publisher == nil {
 		return
 	}
@@ -81,7 +82,7 @@ func (s *CallEventSink) handle(info telephony.CallInfo, closed bool) {
 		// Answered agent legs are owned by this sink. Unanswered offers
 		// (including bridge failures) are finalized by ACD's assignment sink
 		// so the hangup is emitted even when no agent channel was created.
-		ended := leg.State == string(telephony.LegEnded) || leg.HangupAt != nil || leg.DestroyedAt != nil
+		ended := leg.State == string(teltypes.LegEnded) || leg.HangupAt != nil || leg.DestroyedAt != nil
 		if ended && leg.AnsweredAt != nil && !track.hungup[leg.LegID] {
 			track.hungup[leg.LegID] = true
 			if event, err := callHungupEvent(info, leg); err == nil {
@@ -113,7 +114,7 @@ func (s *CallEventSink) handle(info telephony.CallInfo, closed bool) {
 	}
 }
 
-func callAnsweredEvent(info telephony.CallInfo, leg telephony.LegInfo) (events.Event, error) {
+func callAnsweredEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Event, error) {
 	payload := events.CallAnswered{
 		CallID:         info.CallID,
 		Node:           info.Node,
@@ -130,7 +131,7 @@ func callAnsweredEvent(info telephony.CallInfo, leg telephony.LegInfo) (events.E
 	return events.NewEvent(events.TypeCallAnswered, info.Domain, payload)
 }
 
-func callHungupEvent(info telephony.CallInfo, leg telephony.LegInfo) (events.Event, error) {
+func callHungupEvent(info teltypes.CallInfo, leg teltypes.LegInfo) (events.Event, error) {
 	answeredAt := copyTime(leg.AnsweredAt)
 	hangupAt := firstTime(leg.HangupAt, leg.DestroyedAt, info.HangupAt)
 	var talkSeconds int64
@@ -170,7 +171,7 @@ func callHungupEvent(info telephony.CallInfo, leg telephony.LegInfo) (events.Eve
 	return events.NewEvent(events.TypeCallHungup, info.Domain, payload)
 }
 
-func eventDirection(info telephony.CallInfo, leg telephony.LegInfo) string {
+func eventDirection(info teltypes.CallInfo, leg teltypes.LegInfo) string {
 	if leg.Direction != "" {
 		return leg.Direction
 	}

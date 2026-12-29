@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	calendarmodel "github.com/sjlit/opencc/internal/calendar"
 	"net/http"
 	"strings"
+
+	calendarmodel "github.com/sjlit/opencc/internal/calendar"
 
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/tenant"

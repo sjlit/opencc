@@ -3,8 +3,9 @@ package agentstate
 import (
 	"time"
 
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+
 	"github.com/sjlit/opencc/internal/reports"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // Classification is the reporting state derived from one runtime AgentView.
@@ -18,18 +19,18 @@ type Classification struct {
 // Classify maps the runtime ACD view to a reporting state. The precedence is:
 // logged_out > talking/ringing assignment > paused > wrap_up/cooldown >
 // unavailable (logged in but not registered) > idle.
-func Classify(view telephony.AgentView, now time.Time) Classification {
+func Classify(view telregistry.AgentView, now time.Time) Classification {
 	result := Classification{State: reports.StateIdle, DeviceNumber: view.CurrentDeviceNumber}
-	if view.Domain != "" && view.ACDState == telephony.AcdLoggedOut {
+	if view.Domain != "" && view.ACDState == telregistry.AcdStateLoggedOut {
 		result.State = reports.StateLoggedOut
 		return result
 	}
-	if view.ACDState == telephony.AcdPaused {
+	if view.ACDState == telregistry.AcdStatePaused {
 		result.State = reports.StatePaused
 		result.PauseReason = view.PauseReason
 		return result
 	}
-	if view.ACDState == telephony.AcdWrapUp {
+	if view.ACDState == telregistry.AcdStateWrapUp {
 		result.State = reports.StateWrapUp
 		return result
 	}

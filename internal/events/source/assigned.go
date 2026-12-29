@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
+	acdmodel "github.com/sjlit/opencc/internal/acd/model"
 	"github.com/sjlit/opencc/internal/events"
 )
 
@@ -21,7 +21,7 @@ func NewAssignedSink(publisher events.Publisher, logger *slog.Logger) *AssignedS
 	return &AssignedSink{publisher: publisher, logger: logger}
 }
 
-func (s *AssignedSink) CallAssigned(info acd.AssignedCall) {
+func (s *AssignedSink) CallAssigned(info acdmodel.AssignedCall) {
 	if s == nil || s.publisher == nil {
 		return
 	}
@@ -56,7 +56,7 @@ func (s *AssignedSink) CallAssigned(info acd.AssignedCall) {
 // CallEnded publishes call.hungup for an offer that ended before the agent
 // answered/bridged. Answered calls get their hangup from CallEventSink when
 // the agent leg ends.
-func (s *AssignedSink) CallEnded(info acd.EndedCall) {
+func (s *AssignedSink) CallEnded(info acdmodel.EndedCall) {
 	if s == nil || s.publisher == nil {
 		return
 	}

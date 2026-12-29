@@ -3,10 +3,11 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"github.com/sjlit/opencc/internal/cdr"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 )
 
 type batchCountingRepository struct {

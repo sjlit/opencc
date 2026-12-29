@@ -3,11 +3,12 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 
 	"github.com/google/uuid"
 

@@ -19,25 +19,6 @@ import (
 	"github.com/sjlit/opencc/internal/telephony/edge"
 )
 
-// MonitorMode is the initial media mode of an eavesdrop session.
-type MonitorMode string
-
-const (
-	MonitorListen  MonitorMode = "listen"
-	MonitorWhisper MonitorMode = "whisper"
-	MonitorBarge   MonitorMode = "barge"
-)
-
-// WhisperTarget selects which side of the monitored call hears the supervisor
-// in whisper mode. Target is the leg resolved by the monitor; peer is the other
-// side of the same bridge.
-type WhisperTarget string
-
-const (
-	WhisperTargetTarget WhisperTarget = "target"
-	WhisperTargetPeer   WhisperTarget = "peer"
-)
-
 const (
 	monitorStateStarting    = "starting"
 	monitorStateOriginating = "originating"
@@ -52,60 +33,6 @@ const (
 	monitorDefaultTimeout = 30 * time.Second
 	monitorMaxTimeout     = 120 * time.Second
 )
-
-var (
-	ErrMonitorUnavailable      = errors.New("monitor manager is unavailable")
-	ErrMonitorNotFound         = errors.New("monitor not found")
-	ErrMonitorNotActive        = errors.New("monitor is not active")
-	ErrMonitorAlreadyActive    = errors.New("target call already has a monitor")
-	ErrMonitorTargetNotFound   = errors.New("monitor target not found")
-	ErrMonitorTargetAmbiguous  = errors.New("monitor target exists on multiple nodes; specify node")
-	ErrMonitorTargetNotActive  = errors.New("monitor target has no active call")
-	ErrMonitorTargetNotBridged = errors.New("monitor target call is not bridged")
-	ErrMonitorTargetHeld       = errors.New("monitor target call is held")
-	ErrMonitorSupervisorBusy   = errors.New("supervisor is busy")
-	ErrMonitorSupervisorTarget = errors.New("supervisor is the monitored target")
-	ErrMonitorCrossNode        = errors.New("target node is not allowed for this domain")
-	ErrMonitorDTMFDisabled     = errors.New("dtmf monitor control is disabled")
-)
-
-// MonitorRequest asks opencc to originate a supervisor endpoint and attach it
-// to an existing bridged call with the FreeSWITCH eavesdrop application.
-// Exactly one of TargetCallID and TargetDeviceNumber must be set.
-type MonitorRequest struct {
-	Domain                 string
-	SupervisorDeviceNumber string
-	TargetCallID           string
-	TargetDeviceNumber     string
-	Node                   string
-	Mode                   MonitorMode
-	WhisperTo              WhisperTarget
-	DTMFControl            bool
-	Timeout                time.Duration
-}
-
-// MonitorState is the public state of one monitor session. ended/failed
-// sessions are retained briefly so an API caller can observe the final result.
-type MonitorState struct {
-	ID                     string        `json:"id"`
-	Domain                 string        `json:"domain"`
-	Node                   string        `json:"node"`
-	SupervisorDeviceNumber string        `json:"supervisor_device_number"`
-	SupervisorLegID        string        `json:"supervisor_leg_id,omitempty"`
-	TargetCallID           string        `json:"target_call_id"`
-	TargetDeviceNumber     string        `json:"target_device_number,omitempty"`
-	TargetLegID            string        `json:"target_leg_id"`
-	Mode                   MonitorMode   `json:"mode"`
-	WhisperTo              WhisperTarget `json:"whisper_side,omitempty"`
-	DTMFControl            bool          `json:"dtmf_control"`
-	State                  string        `json:"state"`
-	JobID                  string        `json:"job_id,omitempty"`
-	RequestedAt            time.Time     `json:"requested_at"`
-	AnsweredAt             *time.Time    `json:"answered_at,omitempty"`
-	EndedAt                *time.Time    `json:"ended_at,omitempty"`
-	EndReason              string        `json:"end_reason,omitempty"`
-	Error                  string        `json:"error,omitempty"`
-}
 
 type monitorSession struct {
 	state      MonitorState

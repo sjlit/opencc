@@ -2,11 +2,12 @@ package pipeline
 
 import (
 	"context"
-	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 )
 
 const (

@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 
 	"github.com/sjlit/opencc/internal/config"
 )

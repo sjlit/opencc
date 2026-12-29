@@ -8,14 +8,15 @@ import (
 	"sort"
 	"time"
 
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
+
 	"github.com/sjlit/opencc/internal/events"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // MonitorLister lists monitor sessions for a domain.
 // *telephony.MonitorManager implements it.
 type MonitorLister interface {
-	List(ctx context.Context, domain string, all bool) []telephony.MonitorState
+	List(ctx context.Context, domain string, all bool) []telapi.MonitorState
 }
 
 // MonitorStateProjectorOptions configures MonitorStateProjector.

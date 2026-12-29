@@ -8,14 +8,14 @@ import (
 	"sort"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
+	acdmodel "github.com/sjlit/opencc/internal/acd/model"
 	"github.com/sjlit/opencc/internal/events"
 )
 
 // WaitingCallsSource provides the current queued waiters of a domain.
 // *acd.Manager returned by acd.NewManager implements it.
 type WaitingCallsSource interface {
-	WaitingCalls(ctx context.Context, domain string) ([]acd.WaitingCall, error)
+	WaitingCalls(ctx context.Context, domain string) ([]acdmodel.WaitingCall, error)
 }
 
 // QueueWaitingProjectorOptions configures QueueWaitingProjector.

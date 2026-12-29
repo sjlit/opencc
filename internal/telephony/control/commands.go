@@ -9,6 +9,8 @@ import (
 	"github.com/sjlit/opencc/internal/esl"
 )
 
+const maxDTMFDurationMS = 5000
+
 // validateTransferRequest normalizes and validates the mode-independent
 // fields of a transfer request. transfer_mode is required so call and device
 // routes never disagree on defaults.
@@ -252,23 +254,6 @@ func (s *Service) runDeviceCommand(
 	}
 	return resolved, nil
 }
-
-// DTMFRequest sends DTMF digits across a call.
-type DTMFRequest struct {
-	Digits string
-	// Tone length in milliseconds; FreeSWITCH chooses it when 0.
-	DurationMS int
-	// Target names who hears the digits: the peer of the leg (the default) or
-	// the leg itself.
-	Target string
-}
-
-const (
-	DTMFTargetPeer = "peer"
-	DTMFTargetSelf = "self"
-
-	maxDTMFDurationMS = 5000
-)
 
 func validateDTMFRequest(req DTMFRequest) (digits string, durationMS int, target string, err error) {
 	digits = strings.ToUpper(strings.TrimSpace(req.Digits))

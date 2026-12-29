@@ -8,9 +8,13 @@ import (
 	"strings"
 	"time"
 
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 type deviceActionResponse struct {
@@ -32,28 +36,28 @@ type userAgentAction struct {
 }
 
 type agentResponse struct {
-	UserID              uint64                       `json:"user_id"`
-	Username            string                       `json:"username"`
-	DisplayName         string                       `json:"display_name,omitempty"`
-	Domain              string                       `json:"domain"`
-	ACDState            telephony.AcdState           `json:"acd_state"`
-	CurrentDeviceNumber string                       `json:"current_device_number,omitempty"`
-	Registered          bool                         `json:"registered"`
-	Registrar           string                       `json:"registrar,omitempty"`
-	PauseReason         string                       `json:"pause_reason,omitempty"`
-	StateSince          time.Time                    `json:"state_since"`
-	WrapUpUntil         *time.Time                   `json:"wrap_up_until,omitempty"`
-	NextEligibleAt      *time.Time                   `json:"next_eligible_at,omitempty"`
-	LastAssignedAt      *time.Time                   `json:"last_assigned_at,omitempty"`
-	LastCallEndedAt     *time.Time                   `json:"last_call_ended_at,omitempty"`
-	Assignment          *telephony.AcdAssignmentInfo `json:"assignment,omitempty"`
-	Stats               telephony.AcdStats           `json:"stats"`
-	Queues              []string                     `json:"queues,omitempty"`
-	WrapUpCallID        string                       `json:"wrap_up_call_id,omitempty"`
-	WrapUpQueueName     string                       `json:"wrap_up_queue_name,omitempty"`
-	LastCallID          string                       `json:"last_call_id,omitempty"`
-	LastCallNode        string                       `json:"last_call_node,omitempty"`
-	LastQueueName       string                       `json:"last_queue_name,omitempty"`
+	UserID              uint64                         `json:"user_id"`
+	Username            string                         `json:"username"`
+	DisplayName         string                         `json:"display_name,omitempty"`
+	Domain              string                         `json:"domain"`
+	ACDState            telregistry.AcdState           `json:"acd_state"`
+	CurrentDeviceNumber string                         `json:"current_device_number,omitempty"`
+	Registered          bool                           `json:"registered"`
+	Registrar           string                         `json:"registrar,omitempty"`
+	PauseReason         string                         `json:"pause_reason,omitempty"`
+	StateSince          time.Time                      `json:"state_since"`
+	WrapUpUntil         *time.Time                     `json:"wrap_up_until,omitempty"`
+	NextEligibleAt      *time.Time                     `json:"next_eligible_at,omitempty"`
+	LastAssignedAt      *time.Time                     `json:"last_assigned_at,omitempty"`
+	LastCallEndedAt     *time.Time                     `json:"last_call_ended_at,omitempty"`
+	Assignment          *telregistry.AcdAssignmentInfo `json:"assignment,omitempty"`
+	Stats               telregistry.AcdStats           `json:"stats"`
+	Queues              []string                       `json:"queues,omitempty"`
+	WrapUpCallID        string                         `json:"wrap_up_call_id,omitempty"`
+	WrapUpQueueName     string                         `json:"wrap_up_queue_name,omitempty"`
+	LastCallID          string                         `json:"last_call_id,omitempty"`
+	LastCallNode        string                         `json:"last_call_node,omitempty"`
+	LastQueueName       string                         `json:"last_queue_name,omitempty"`
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
@@ -213,25 +217,25 @@ func (s *Server) handleDeviceAgentLogin(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeviceAgentLogout(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleDeviceAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentLogout(ctx, domain, userID)
 	})
 }
 
 func (s *Server) handleDeviceAgentPause(w http.ResponseWriter, r *http.Request) {
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	s.handleDeviceAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleDeviceAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentPause(ctx, domain, userID, reason)
 	})
 }
 
 func (s *Server) handleDeviceAgentResume(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleDeviceAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentResume(ctx, domain, userID)
 	})
 }
 
-func (s *Server) handleDeviceAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
+func (s *Server) handleDeviceAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telregistry.AgentView, error)) {
 	if s.deviceControl == nil || s.agents == nil {
 		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
@@ -258,25 +262,25 @@ func (s *Server) handleDeviceAgentAction(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) handleUserAgentLogout(w http.ResponseWriter, r *http.Request) {
-	s.handleUserAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleUserAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentLogout(ctx, domain, userID)
 	})
 }
 
 func (s *Server) handleUserAgentPause(w http.ResponseWriter, r *http.Request) {
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	s.handleUserAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleUserAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentPause(ctx, domain, userID, reason)
 	})
 }
 
 func (s *Server) handleUserAgentResume(w http.ResponseWriter, r *http.Request) {
-	s.handleUserAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleUserAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentResume(ctx, domain, userID)
 	})
 }
 
-func (s *Server) handleUserAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
+func (s *Server) handleUserAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telregistry.AgentView, error)) {
 	if s.deviceControl == nil {
 		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
@@ -298,14 +302,14 @@ func (s *Server) handleUserAgentAction(w http.ResponseWriter, r *http.Request, r
 }
 
 func (s *Server) handleDeviceAnswer(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.AnswerDevice(ctx, domain, number)
 	}, "answer_requested")
 }
 
 func (s *Server) handleDeviceHangup(w http.ResponseWriter, r *http.Request) {
 	cause := strings.TrimSpace(r.URL.Query().Get("cause"))
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.HangupDevice(ctx, domain, number, cause)
 	}, "hangup_requested")
 }
@@ -332,7 +336,7 @@ func (s *Server) handleDeviceTransfer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.deviceControl.TransferDevice(r.Context(), domain, number, telephony.TransferRequest{
+	result, err := s.deviceControl.TransferDevice(r.Context(), domain, number, telapi.TransferRequest{
 		Target:       req.Target,
 		TargetDomain: targetDomain,
 		Context:      req.Context,
@@ -354,25 +358,25 @@ func (s *Server) handleDeviceTransfer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeviceHold(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.HoldDevice(ctx, domain, number)
 	}, "hold_requested")
 }
 
 func (s *Server) handleDeviceUnhold(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.UnholdDevice(ctx, domain, number)
 	}, "unhold_requested")
 }
 
 func (s *Server) handleDeviceMute(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.MuteDevice(ctx, domain, number)
 	}, "mute_requested")
 }
 
 func (s *Server) handleDeviceUnmute(w http.ResponseWriter, r *http.Request) {
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.UnmuteDevice(ctx, domain, number)
 	}, "unmute_requested")
 }
@@ -382,12 +386,12 @@ func (s *Server) handleDeviceDTMF(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.SendDTMFDevice(ctx, domain, number, req)
 	}, "dtmf_sent")
 }
 
-func (s *Server) handleDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telephony.DeviceResult, error), result string) {
+func (s *Server) handleDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telapi.DeviceResult, error), result string) {
 	if s.deviceControl == nil {
 		writeError(w, http.StatusServiceUnavailable, "DEVICE_CONTROL_UNAVAILABLE", "device control is not configured", requestID(r.Context()))
 		return
@@ -430,7 +434,7 @@ func (s *Server) handleOwnDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOwnDeviceAnswer(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.AnswerDevice(ctx, domain, number)
 	}, "answer_requested")
 }
@@ -441,11 +445,11 @@ func (s *Server) handleOwnDeviceHangup(w http.ResponseWriter, r *http.Request) {
 	// and let the caller return to the queue; the default ends the whole call.
 	switch strings.TrimSpace(r.URL.Query().Get("scope")) {
 	case "", "call":
-		s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 			return s.deviceControl.HangupDevice(ctx, domain, number, cause)
 		}, "hangup_requested")
 	case "leg":
-		s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+		s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 			return s.deviceControl.HangupDeviceLeg(ctx, domain, number, cause)
 		}, "hangup_requested")
 	default:
@@ -471,7 +475,7 @@ func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	result, err := s.deviceControl.TransferDevice(r.Context(), domain, number, telephony.TransferRequest{
+	result, err := s.deviceControl.TransferDevice(r.Context(), domain, number, telapi.TransferRequest{
 		Target:       req.Target,
 		TargetDomain: targetDomain,
 		Context:      req.Context,
@@ -493,25 +497,25 @@ func (s *Server) handleOwnDeviceTransfer(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleOwnDeviceRelease(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.ReleaseDevice(ctx, domain, number)
 	}, "release_requested")
 }
 
 func (s *Server) handleOwnDeviceHold(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.HoldDevice(ctx, domain, number)
 	}, "hold_requested")
 }
 
 func (s *Server) handleOwnDeviceUnhold(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.UnholdDevice(ctx, domain, number)
 	}, "unhold_requested")
 }
 
 func (s *Server) handleOwnDeviceMute(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.MuteDevice(ctx, domain, number)
 	}, "mute_requested")
 }
@@ -523,27 +527,27 @@ func (s *Server) handleOwnDeviceDTMF(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.SendDTMFDevice(ctx, domain, number, req)
 	}, "dtmf_sent")
 }
 
-func (s *Server) decodeDTMFRequest(w http.ResponseWriter, r *http.Request) (telephony.DTMFRequest, bool) {
+func (s *Server) decodeDTMFRequest(w http.ResponseWriter, r *http.Request) (telapi.DTMFRequest, bool) {
 	var body dtmfRequestBody
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-		return telephony.DTMFRequest{}, false
+		return telapi.DTMFRequest{}, false
 	}
 	return body.request(), true
 }
 
 func (s *Server) handleOwnDeviceUnmute(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telephony.DeviceResult, error) {
+	s.handleOwnDeviceAction(w, r, func(ctx context.Context, domain, number string) (telapi.DeviceResult, error) {
 		return s.deviceControl.UnmuteDevice(ctx, domain, number)
 	}, "unmute_requested")
 }
 
-func (s *Server) handleOwnDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telephony.DeviceResult, error), result string) {
+func (s *Server) handleOwnDeviceAction(w http.ResponseWriter, r *http.Request, action func(context.Context, string, string) (telapi.DeviceResult, error), result string) {
 	domain, number, ok := s.ownDevice(w, r)
 	if !ok {
 		return
@@ -569,7 +573,7 @@ func (s *Server) handleOwnAgentLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	domain := telephony.NormalizeDomain(principal.Domain)
+	domain := teldomain.NormalizeDomain(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return
@@ -623,30 +627,30 @@ func (s *Server) handleOwnAgentLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOwnAgentLogout(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleOwnAgentAction(w, r, "agent_logged_out", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentLogout(ctx, domain, userID)
 	})
 }
 
 func (s *Server) handleOwnAgentPause(w http.ResponseWriter, r *http.Request) {
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	s.handleOwnAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleOwnAgentAction(w, r, "agent_paused", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentPause(ctx, domain, userID, reason)
 	})
 }
 
 func (s *Server) handleOwnAgentResume(w http.ResponseWriter, r *http.Request) {
-	s.handleOwnAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error) {
+	s.handleOwnAgentAction(w, r, "agent_resumed", func(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error) {
 		return s.deviceControl.AgentResume(ctx, domain, userID)
 	})
 }
 
-func (s *Server) handleOwnAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telephony.AgentView, error)) {
+func (s *Server) handleOwnAgentAction(w http.ResponseWriter, r *http.Request, result string, action func(context.Context, string, uint64) (telregistry.AgentView, error)) {
 	principal, ok := s.requestPrincipal(w, r)
 	if !ok {
 		return
 	}
-	domain := telephony.NormalizeDomain(principal.Domain)
+	domain := teldomain.NormalizeDomain(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return
@@ -668,7 +672,7 @@ func (s *Server) ownDevice(w http.ResponseWriter, r *http.Request) (string, stri
 	if !ok {
 		return "", "", false
 	}
-	domain := telephony.NormalizeDomain(principal.Domain)
+	domain := teldomain.NormalizeDomain(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return "", "", false
@@ -735,43 +739,43 @@ func (s *Server) writeDeviceControlError(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	switch {
-	case errors.Is(err, telephony.ErrNoActiveCall):
+	case errors.Is(err, teltypes.ErrNoActiveCall):
 		writeError(w, http.StatusConflict, "DEVICE_IDLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDeviceInUse):
+	case errors.Is(err, telregistry.ErrDeviceInUse):
 		writeError(w, http.StatusConflict, "DEVICE_IN_USE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrUserBusy):
+	case errors.Is(err, telregistry.ErrUserBusy):
 		writeError(w, http.StatusConflict, "USER_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentNotFound):
+	case errors.Is(err, telregistry.ErrAgentNotFound):
 		writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentNotLoggedIn):
+	case errors.Is(err, telregistry.ErrAgentNotLoggedIn):
 		writeError(w, http.StatusConflict, "AGENT_NOT_LOGGED_IN", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentPaused):
+	case errors.Is(err, telregistry.ErrAgentPaused):
 		writeError(w, http.StatusConflict, "AGENT_PAUSED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentBusy):
+	case errors.Is(err, telregistry.ErrAgentBusy):
 		writeError(w, http.StatusConflict, "AGENT_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentCooldown), errors.Is(err, telephony.ErrAgentWrapUp):
+	case errors.Is(err, telregistry.ErrAgentCooldown), errors.Is(err, telregistry.ErrAgentWrapUp):
 		writeError(w, http.StatusConflict, "AGENT_NOT_AVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentNotRegistered):
+	case errors.Is(err, telregistry.ErrAgentNotRegistered):
 		writeError(w, http.StatusConflict, "AGENT_NOT_REGISTERED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentDeviceMissing):
+	case errors.Is(err, telregistry.ErrAgentDeviceMissing):
 		writeError(w, http.StatusConflict, "DEVICE_REQUIRED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrAgentNodeMismatch):
+	case errors.Is(err, telregistry.ErrAgentNodeMismatch):
 		writeError(w, http.StatusConflict, "AGENT_NODE_MISMATCH", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConsultUnavailable):
+	case errors.Is(err, telapi.ErrConsultUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "CONSULT_UNAVAILABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConsultAlreadyActive):
+	case errors.Is(err, telapi.ErrConsultAlreadyActive):
 		writeError(w, http.StatusConflict, "CONSULT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConsultNotActive):
+	case errors.Is(err, telapi.ErrConsultNotActive):
 		writeError(w, http.StatusConflict, "CONSULT_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConsultNotAnswered):
+	case errors.Is(err, telapi.ErrConsultNotAnswered):
 		writeError(w, http.StatusConflict, "CONSULT_NOT_ANSWERED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConsultBusy):
+	case errors.Is(err, telapi.ErrConsultBusy):
 		writeError(w, http.StatusConflict, "CONSULT_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrConsultFailed):
+	case errors.Is(err, telapi.ErrConsultFailed):
 		writeError(w, http.StatusBadGateway, "CONSULT_FAILED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrReleaseUnsupported):
+	case errors.Is(err, telapi.ErrReleaseUnsupported):
 		writeError(w, http.StatusConflict, "RELEASE_UNSUPPORTED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrReleaseLimit):
+	case errors.Is(err, telapi.ErrReleaseLimit):
 		writeError(w, http.StatusConflict, "RELEASE_LIMIT", err.Error(), requestID(r.Context()))
 	default:
 		s.logger.Error("device control failed", "request_id", requestID(r.Context()), "error", err)

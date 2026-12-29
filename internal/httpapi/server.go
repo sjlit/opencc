@@ -2,9 +2,6 @@ package httpapi
 
 import (
 	"context"
-	auditmodel "github.com/sjlit/opencc/internal/audit"
-	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
-	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -12,7 +9,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjlit/opencc/internal/acd"
+	auditmodel "github.com/sjlit/opencc/internal/audit"
+	dispositionmodel "github.com/sjlit/opencc/internal/disposition"
+	flowmodel "github.com/sjlit/opencc/internal/flow"
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
+	acdmodel "github.com/sjlit/opencc/internal/acd/model"
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/authz"
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
@@ -28,7 +32,6 @@ import (
 	"github.com/sjlit/opencc/internal/reports"
 	"github.com/sjlit/opencc/internal/retention"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // QueueService is the queue administration surface used by HTTP handlers. The
@@ -44,13 +47,13 @@ type QueueService interface {
 }
 
 type QueueStateProvider interface {
-	QueueState(ctx context.Context, domain, name string) (acd.QueueState, error)
+	QueueState(ctx context.Context, domain, name string) (acdmodel.QueueState, error)
 }
 
 // QueueWaitingProvider exposes the current queued callers for one domain. It
 // backs the REST fallback used by the console when the event stream is down.
 type QueueWaitingProvider interface {
-	WaitingCalls(ctx context.Context, domain string) ([]acd.WaitingCall, error)
+	WaitingCalls(ctx context.Context, domain string) ([]acdmodel.WaitingCall, error)
 }
 
 type DeviceStore interface {
@@ -95,24 +98,24 @@ type EventTicketService interface {
 // CallQuery is the read-side call snapshot surface used by HTTP handlers.
 type CallQuery interface {
 	Count() int
-	Snapshots(domain, node string) []telephony.CallInfo
-	GetCall(key telephony.CallKey) (telephony.CallInfo, bool)
-	FindCallKeys(domain, id string) []telephony.CallKey
+	Snapshots(domain, node string) []teltypes.CallInfo
+	GetCall(key teltypes.CallKey) (teltypes.CallInfo, bool)
+	FindCallKeys(domain, id string) []teltypes.CallKey
 }
 
 // AgentDirectory is the agent/device runtime view used by HTTP handlers.
 type AgentDirectory interface {
-	AgentInfo(domain string, userID uint64) (telephony.AgentView, bool)
+	AgentInfo(domain string, userID uint64) (telregistry.AgentView, bool)
 	DisableAgentACD(domain string, userID uint64) bool
 	RestoreAgentACD(domain string, userID uint64)
-	UserByDevice(domain, number string) (telephony.DeviceUser, bool)
+	UserByDevice(domain, number string) (telregistry.DeviceUser, bool)
 	DeviceByUser(domain string, userID uint64) (string, bool)
 }
 
 // RegistrationWriter applies edge SIP registration updates.
 type RegistrationWriter interface {
-	ApplyRegistration(ctx context.Context, domain, number string, reg telephony.Registration) (bool, error)
-	ClearRegistrationFromSource(ctx context.Context, domain, number string, source telephony.RegistrationSource, scope string, identity telephony.RegistrationIdentity) (bool, error)
+	ApplyRegistration(ctx context.Context, domain, number string, reg telregistry.Registration) (bool, error)
+	ClearRegistrationFromSource(ctx context.Context, domain, number string, source telregistry.RegistrationSource, scope string, identity telregistry.RegistrationEventIdentity) (bool, error)
 }
 
 // CallRuntime composes the runtime call/agent/registration ports used by the
@@ -213,8 +216,8 @@ type DispositionService interface {
 	UpdateDispositionCode(ctx context.Context, code dispositionmodel.DispositionCode) error
 	DeleteDispositionCode(ctx context.Context, domain string, id uint64) error
 	OwnDispositionCodes(ctx context.Context, domain string, userID uint64, queueName string) ([]dispositionmodel.DispositionCode, error)
-	SubmitWrapUp(ctx context.Context, domain string, userID uint64, code, note string, finish bool) (string, *telephony.AgentView, error)
-	SubmitWrapUpDone(ctx context.Context, domain string, userID uint64) (string, *telephony.AgentView, error)
+	SubmitWrapUp(ctx context.Context, domain string, userID uint64, code, note string, finish bool) (string, *telregistry.AgentView, error)
+	SubmitWrapUpDone(ctx context.Context, domain string, userID uint64) (string, *telregistry.AgentView, error)
 }
 
 // AuditStore persists and queries API audit records.
@@ -225,11 +228,11 @@ type AuditStore interface {
 
 // MonitorService is the supervisor eavesdrop control surface.
 type MonitorService interface {
-	Start(ctx context.Context, req telephony.MonitorRequest) (telephony.MonitorState, error)
+	Start(ctx context.Context, req telapi.MonitorRequest) (telapi.MonitorState, error)
 	Stop(ctx context.Context, domain, id string) error
-	SetMode(ctx context.Context, domain, id string, mode telephony.MonitorMode, whisperTo telephony.WhisperTarget) (telephony.MonitorState, error)
-	Get(ctx context.Context, domain, id string) (telephony.MonitorState, error)
-	List(ctx context.Context, domain string, all bool) []telephony.MonitorState
+	SetMode(ctx context.Context, domain, id string, mode telapi.MonitorMode, whisperTo telapi.WhisperTarget) (telapi.MonitorState, error)
+	Get(ctx context.Context, domain, id string) (telapi.MonitorState, error)
+	List(ctx context.Context, domain string, all bool) []telapi.MonitorState
 }
 
 // RecordingStore is the recording metadata surface used by playback handlers.
@@ -276,8 +279,8 @@ type Deps struct {
 	Logger            *slog.Logger
 	Nodes             NodeManager
 	Calls             CallRuntime
-	Service           telephony.CallService
-	DeviceControl     telephony.DeviceService
+	Service           telapi.CallService
+	DeviceControl     telapi.DeviceService
 	Queues            QueueService
 	QueueStates       QueueStateProvider
 	QueueWaiting      QueueWaitingProvider
@@ -323,8 +326,8 @@ type Server struct {
 	calls              CallQuery
 	agents             AgentDirectory
 	registrations      RegistrationWriter
-	service            telephony.CallService
-	deviceControl      telephony.DeviceService
+	service            telapi.CallService
+	deviceControl      telapi.DeviceService
 	queues             QueueService
 	queueStates        QueueStateProvider
 	queueWaiting       QueueWaitingProvider
@@ -708,13 +711,13 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("GET /api/v1/agents", s.allowView(authz.PageMonitorAgent, authz.PageMonitorRealtime, authz.PageMonitorWallboard, authz.PageReportOperation, authz.PageMonitorCall)(s.handleAgents))
 
 	// Monitoring operations: shared monitor actions and per-action call/agent controls.
-	api.HandleFunc("POST /api/v1/monitors/listen", s.allowAction(authz.PermMonitorListen)(s.monitorCreateHandler(telephony.MonitorListen)))
-	api.HandleFunc("POST /api/v1/monitors/whisper", s.allowAction(authz.PermMonitorWhisper)(s.monitorCreateHandler(telephony.MonitorWhisper)))
-	api.HandleFunc("POST /api/v1/monitors/barge", s.allowAction(authz.PermMonitorBarge)(s.monitorCreateHandler(telephony.MonitorBarge)))
+	api.HandleFunc("POST /api/v1/monitors/listen", s.allowAction(authz.PermMonitorListen)(s.monitorCreateHandler(telapi.MonitorListen)))
+	api.HandleFunc("POST /api/v1/monitors/whisper", s.allowAction(authz.PermMonitorWhisper)(s.monitorCreateHandler(telapi.MonitorWhisper)))
+	api.HandleFunc("POST /api/v1/monitors/barge", s.allowAction(authz.PermMonitorBarge)(s.monitorCreateHandler(telapi.MonitorBarge)))
 	api.HandleFunc("POST /api/v1/monitors/{id}/stop", s.allowAction(authz.PermMonitorStop)(s.handleMonitorStop))
-	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/listen", s.allowAction(authz.PermMonitorListen)(s.monitorModeHandler(telephony.MonitorListen)))
-	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/whisper", s.allowAction(authz.PermMonitorWhisper)(s.monitorModeHandler(telephony.MonitorWhisper)))
-	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/barge", s.allowAction(authz.PermMonitorBarge)(s.monitorModeHandler(telephony.MonitorBarge)))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/listen", s.allowAction(authz.PermMonitorListen)(s.monitorModeHandler(telapi.MonitorListen)))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/whisper", s.allowAction(authz.PermMonitorWhisper)(s.monitorModeHandler(telapi.MonitorWhisper)))
+	api.HandleFunc("PUT /api/v1/monitors/{id}/mode/barge", s.allowAction(authz.PermMonitorBarge)(s.monitorModeHandler(telapi.MonitorBarge)))
 
 	api.HandleFunc("POST /api/v1/calls", s.allowAction(authz.PermMonitorCallOriginate)(s.handleOriginate))
 	api.HandleFunc("POST /api/v1/calls/{call_id}/hangup", s.allowAction(authz.PermMonitorCallHangup)(s.handleHangup))

@@ -23,64 +23,7 @@ const (
 	consultCommandTimeout   = 3 * time.Second
 )
 
-var (
-	ErrConsultUnavailable   = errors.New("consult manager is not available")
-	ErrConsultAlreadyActive = errors.New("consult already in progress")
-	ErrConsultNotActive     = errors.New("no consult in progress")
-	ErrConsultNotAnswered   = errors.New("consult target has not answered")
-	ErrConsultBusy          = errors.New("consult is completing or canceling")
-	ErrConsultFailed        = errors.New("consult failed")
-)
-
-// ConsultState is the lifecycle state of an agent consult.
-type ConsultState string
-
-const (
-	ConsultRinging    ConsultState = "ringing"
-	ConsultTalking    ConsultState = "talking"
-	ConsultCompleting ConsultState = "completing"
-	ConsultCanceling  ConsultState = "canceling"
-	consultStarting   ConsultState = "starting"
-)
-
-// ConsultRequest is the API request to start a consult transfer.
-type ConsultRequest struct {
-	Target       string
-	TargetDomain string
-	Timeout      time.Duration
-}
-
-// ConsultStartRequest carries the resolved call/device identity of a consult
-// start. Callers normally build it from the device binding and active legs.
-type ConsultStartRequest struct {
-	CallKey       CallKey
-	Domain        string
-	UserID        uint64
-	DeviceNumber  string
-	AgentLegID    string
-	CustomerLegID string
-	Target        string
-	TargetDomain  string
-	Timeout       time.Duration
-}
-
-// ConsultView is the observable state of one consult. It is safe to return to
-// API clients as-is.
-type ConsultView struct {
-	Domain             string       `json:"domain"`
-	UserID             uint64       `json:"user_id,omitempty"`
-	DeviceNumber       string       `json:"device_number,omitempty"`
-	CallID             string       `json:"call_id"`
-	Node               string       `json:"node"`
-	AgentLegID         string       `json:"agent_leg_id,omitempty"`
-	CustomerLegID      string       `json:"customer_leg_id,omitempty"`
-	TargetDeviceNumber string       `json:"target_device_number"`
-	TargetLegID        string       `json:"target_leg_id,omitempty"`
-	ConnectID          string       `json:"connect_id,omitempty"`
-	State              ConsultState `json:"state"`
-	StartedAt          time.Time    `json:"started_at"`
-	LastError          string       `json:"last_error,omitempty"`
-}
+const consultStarting ConsultState = "starting"
 
 // ConsultMedia is the waiting-music capability used during a consult.
 type ConsultMedia interface {

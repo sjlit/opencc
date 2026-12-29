@@ -10,14 +10,15 @@ import (
 	"sync"
 	"time"
 
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+
 	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/identity"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // AgentViewSource is the runtime registry surface needed by the projector.
 type AgentViewSource interface {
-	Agents(domain string) []telephony.AgentView
+	Agents(domain string) []telregistry.AgentView
 }
 
 // UserLister supplies the agent directory. *identity.UserRepository implements
@@ -295,11 +296,11 @@ func (w *AgentStateProjector) refreshDomains(domains []string) {
 }
 
 func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]events.AgentState, time.Time) {
-	var views []telephony.AgentView
+	var views []telregistry.AgentView
 	if w.views != nil {
 		views = w.views.Agents(domain)
 	}
-	viewByID := make(map[uint64]telephony.AgentView, len(views))
+	viewByID := make(map[uint64]telregistry.AgentView, len(views))
 	now := time.Now()
 	var nextDeadline time.Time
 	consider := func(at *time.Time) {
@@ -324,7 +325,7 @@ func (w *AgentStateProjector) buildCandidates(domain string) (map[uint64]events.
 				Domain:      domain,
 				Username:    user.Username,
 				DisplayName: user.DisplayName,
-				ACDState:    string(telephony.AcdLoggedOut),
+				ACDState:    string(telregistry.AcdStateLoggedOut),
 			}
 			if view, ok := viewByID[id]; ok {
 				applyView(&item, view)
@@ -402,7 +403,7 @@ func agentStateUpsert(state events.AgentState) events.StateChange {
 	}
 }
 
-func applyView(item *events.AgentState, view telephony.AgentView) {
+func applyView(item *events.AgentState, view telregistry.AgentView) {
 	if item.Domain == "" {
 		item.Domain = view.Domain
 	}

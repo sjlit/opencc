@@ -11,11 +11,13 @@ import (
 	"strings"
 	"time"
 
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/identity"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/tenant"
 )
 
@@ -486,7 +488,7 @@ func (s *Server) logoutAgent(r *http.Request, domain string, userID uint64) {
 		return
 	}
 	if _, err := s.deviceControl.AgentLogout(r.Context(), domain, userID); err != nil &&
-		!errors.Is(err, telephony.ErrAgentBusy) && !errors.Is(err, telephony.ErrUserBusy) {
+		!errors.Is(err, telregistry.ErrAgentBusy) && !errors.Is(err, telregistry.ErrUserBusy) {
 		s.logger.Warn("agent logout after user change failed", "user_id", userID, "error", err)
 	}
 }
@@ -549,7 +551,7 @@ func (s *Server) loadDomainUser(w http.ResponseWriter, r *http.Request, domain s
 		s.writeUserError(w, r, err)
 		return nil, false
 	}
-	if telephony.NormalizeDomain(user.Domain) != domain {
+	if teldomain.NormalizeDomain(user.Domain) != domain {
 		writeError(w, http.StatusNotFound, "USER_NOT_FOUND", "user not found", requestID(r.Context()))
 		return nil, false
 	}

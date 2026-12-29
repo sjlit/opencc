@@ -1,11 +1,12 @@
 package httpapi
 
 import (
-	auditmodel "github.com/sjlit/opencc/internal/audit"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	auditmodel "github.com/sjlit/opencc/internal/audit"
 
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/metrics"

@@ -8,10 +8,11 @@ import (
 	"sync"
 	"time"
 
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+
 	"github.com/sjlit/opencc/internal/events"
 	"github.com/sjlit/opencc/internal/metrics"
 	"github.com/sjlit/opencc/internal/reports"
-	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -120,10 +121,10 @@ func (r *StateRecorder) ApplyState(domain, eventType string, changes []events.St
 }
 
 func classifyEventState(state events.AgentState, now time.Time) Classification {
-	view := telephony.AgentView{
+	view := telregistry.AgentView{
 		UserID:              state.UserID,
 		Domain:              state.Domain,
-		ACDState:            telephony.AcdState(state.ACDState),
+		ACDState:            telregistry.AcdState(state.ACDState),
 		CurrentDeviceNumber: state.CurrentDeviceNumber,
 		Registered:          state.Registered,
 		Registrar:           state.Registrar,
@@ -136,7 +137,7 @@ func classifyEventState(state events.AgentState, now time.Time) Classification {
 		IdleSince:           state.IdleSince,
 	}
 	if state.Assignment != nil {
-		view.Assignment = &telephony.AcdAssignmentInfo{
+		view.Assignment = &telregistry.AcdAssignmentInfo{
 			QueueName:    state.Assignment.QueueName,
 			CallID:       state.Assignment.CallID,
 			Node:         state.Assignment.Node,

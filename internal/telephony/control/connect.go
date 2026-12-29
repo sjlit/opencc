@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -32,18 +31,6 @@ const (
 // target leg has answered (the ring deadline no longer applies then). A var
 // so tests can shorten it; production value is 10s.
 var answerBridgeTimeout = 10 * time.Second
-
-var (
-	ErrConnectUnavailable = errors.New("connect manager is not available")
-	ErrConnectBusy        = errors.New("connect already in progress")
-	ErrConnectTimeout     = errors.New("connect timeout")
-	ErrConnectFailed      = errors.New("connect failed")
-	ErrConnectCanceled    = errors.New("connect canceled")
-	// ErrConnectTargetNoAnswer and ErrConnectTargetBusy say why the target
-	// leg went away before the bridge.
-	ErrConnectTargetNoAnswer = errors.New("connect target did not answer")
-	ErrConnectTargetBusy     = errors.New("connect target is busy")
-)
 
 // ConnectRequest asks opencc to originate a target device and bridge it to
 // an existing leg. The target leg joins the same Call as the source leg.

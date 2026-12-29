@@ -7,8 +7,10 @@ import (
 	"sort"
 	"sync"
 
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
 	"github.com/sjlit/opencc/internal/events"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 // CallStateProjector turns immutable CallInfo updates from the runtime
@@ -26,7 +28,7 @@ type CallStateProjector struct {
 
 type callStatePending struct {
 	domain string
-	info   telephony.CallInfo
+	info   teltypes.CallInfo
 	closed bool
 }
 
@@ -42,19 +44,19 @@ func NewCallStateProjector(sink events.StateSink, logger *slog.Logger) *CallStat
 	}
 }
 
-func (p *CallStateProjector) CallUpdated(info telephony.CallInfo) {
-	p.enqueue(info, info.State == telephony.StateEnded.String())
+func (p *CallStateProjector) CallUpdated(info teltypes.CallInfo) {
+	p.enqueue(info, info.State == teltypes.StateEnded.String())
 }
 
-func (p *CallStateProjector) CallClosed(info telephony.CallInfo) {
+func (p *CallStateProjector) CallClosed(info teltypes.CallInfo) {
 	p.enqueue(info, true)
 }
 
-func (p *CallStateProjector) enqueue(info telephony.CallInfo, closed bool) {
+func (p *CallStateProjector) enqueue(info teltypes.CallInfo, closed bool) {
 	if p == nil || p.sink == nil {
 		return
 	}
-	domain := telephony.NormalizeDomain(info.Domain)
+	domain := teldomain.NormalizeDomain(info.Domain)
 	if domain == "" || info.CallID == "" || info.Node == "" {
 		return
 	}
@@ -151,7 +153,7 @@ func (p *CallStateProjector) flush(pending map[string]callStatePending) {
 	}
 }
 
-func callStateMeta(info telephony.CallInfo) ([]uint64, []string, []string) {
+func callStateMeta(info teltypes.CallInfo) ([]uint64, []string, []string) {
 	users := make([]uint64, 0, len(info.Legs))
 	devices := make([]string, 0, len(info.Legs))
 	queues := make([]string, 0, len(info.Legs))

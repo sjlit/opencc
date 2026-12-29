@@ -9,8 +9,11 @@ import (
 	"strings"
 	"time"
 
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
 	"github.com/sjlit/opencc/internal/metrics"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 const maxEdgeRegistrationTTL = 24 * time.Hour
@@ -57,8 +60,8 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	domain := telephony.NormalizeDomain(body.Domain)
-	if !telephony.DomainPattern.MatchString(domain) {
+	domain := teldomain.NormalizeDomain(body.Domain)
+	if !teltypes.DomainPattern.MatchString(domain) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid domain", requestID(r.Context()))
 		return
 	}
@@ -75,7 +78,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	deviceNumber := strings.TrimSpace(body.DeviceNumber)
-	if !telephony.DeviceNumberPattern.MatchString(deviceNumber) {
+	if !teltypes.DeviceNumberPattern.MatchString(deviceNumber) {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid device_number", requestID(r.Context()))
 		return
 	}
@@ -93,7 +96,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	}
 
 	now := time.Now()
-	identity := telephony.RegistrationIdentity{
+	identity := telregistry.RegistrationEventIdentity{
 		ContactID: strings.TrimSpace(body.ContactID),
 		SIPCallID: strings.TrimSpace(body.SIPCallID),
 		CSeq:      body.CSeq,
@@ -101,7 +104,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 	remove := event == "unregister" || event == "expire" || body.ExpiresInSeconds <= 0
 	if remove {
 		applied, err := s.registrations.ClearRegistrationFromSource(
-			r.Context(), domain, deviceNumber, telephony.RegistrationSourceEdge,
+			r.Context(), domain, deviceNumber, telregistry.RegistrationSourceEdge,
 			strings.TrimSpace(body.Registrar), identity,
 		)
 		if err != nil {
@@ -137,8 +140,8 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 		registeredAt = *body.RegisteredAt
 	}
 	expiresAt := now.Add(time.Duration(body.ExpiresInSeconds) * time.Second)
-	applied, err := s.registrations.ApplyRegistration(r.Context(), domain, deviceNumber, telephony.Registration{
-		Source:       telephony.RegistrationSourceEdge,
+	applied, err := s.registrations.ApplyRegistration(r.Context(), domain, deviceNumber, telregistry.Registration{
+		Source:       telregistry.RegistrationSourceEdge,
 		Scope:        registrar,
 		Contact:      strings.TrimSpace(body.Contact),
 		UserAgent:    strings.TrimSpace(body.UserAgent),
@@ -171,7 +174,7 @@ func (s *Server) handleEdgeRegistration(w http.ResponseWriter, r *http.Request) 
 }
 
 func writeEdgeRegistrationStoreError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, telephony.ErrRegistrationSourceNotAllowed) {
+	if errors.Is(err, telregistry.ErrRegistrationSourceNotAllowed) {
 		writeError(w, http.StatusConflict, "REGISTRATION_SOURCE_MISMATCH",
 			"registration push is not enabled for this instance", requestID(r.Context()))
 		return

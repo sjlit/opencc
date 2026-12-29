@@ -3,11 +3,12 @@ package httpapi
 import (
 	"context"
 	"errors"
-	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 
 	"github.com/sjlit/opencc/internal/tenant"
 )

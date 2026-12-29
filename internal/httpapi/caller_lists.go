@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	callermodel "github.com/sjlit/opencc/internal/callerlist"
 	"io"
 	"net/http"
 	"strings"
+
+	callermodel "github.com/sjlit/opencc/internal/callerlist"
 
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/tenant"

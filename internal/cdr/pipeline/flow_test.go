@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/sjlit/opencc/internal/cdr"
 	"io"
 	"log/slog"
 	"os"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 )
 
 type fakeFlowRepo struct {

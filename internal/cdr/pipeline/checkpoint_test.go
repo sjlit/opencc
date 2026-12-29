@@ -3,12 +3,13 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"github.com/sjlit/opencc/internal/cdr"
 	"io"
 	"log/slog"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 )
 
 type fakeCheckpointStore struct {

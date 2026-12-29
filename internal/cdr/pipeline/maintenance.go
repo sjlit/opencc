@@ -2,9 +2,10 @@ package pipeline
 
 import (
 	"context"
-	"github.com/sjlit/opencc/internal/cdr"
 	"log/slog"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 )
 
 type JanitorOptions struct {

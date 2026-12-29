@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	acdmodel "github.com/sjlit/opencc/internal/acd/model"
 	"github.com/sjlit/opencc/internal/telephony"
 )
 
@@ -14,29 +15,9 @@ type WaitingChangeSink interface {
 	WaitingChanged(domain string)
 }
 
-// QueueAgentCounts summarizes the live state of the enabled members of one
-// queue. Agents are users; device state is resolved through the telephony Runtime.
-type QueueAgentCounts struct {
-	Total     int `json:"total"`
-	Available int `json:"available"`
-	NotReady  int `json:"not_ready"`
-	Paused    int `json:"paused"`
-	WrapUp    int `json:"wrap_up"`
-	Busy      int `json:"busy"`
-	LoggedOut int `json:"logged_out"`
-}
+type QueueAgentCounts = acdmodel.QueueAgentCounts
 
-// QueueStats are process-lifetime counters for one queue.
-type QueueStats struct {
-	Enqueued    uint64 `json:"enqueued"`
-	Answered    uint64 `json:"answered"`
-	Abandoned   uint64 `json:"abandoned"`
-	Canceled    uint64 `json:"canceled"`
-	Timeout     uint64 `json:"timeout"`
-	Overflow    uint64 `json:"overflow"`
-	Unavailable uint64 `json:"unavailable"`
-	NodeRestart uint64 `json:"node_restart"`
-}
+type QueueStats = acdmodel.QueueStats
 
 // QueueAttemptResult is the terminal outcome of one queue wait.
 type QueueAttemptResult string
@@ -78,19 +59,7 @@ type QueueAttemptSink interface {
 	EnqueueQueueAttempt(attempt QueueAttempt)
 }
 
-// QueueState is the live state snapshot returned by the queue state API.
-type QueueState struct {
-	Domain             string           `json:"domain"`
-	Name               string           `json:"name"`
-	Enabled            bool             `json:"enabled"`
-	Strategy           Strategy         `json:"strategy"`
-	MaxWaitingCalls    int              `json:"max_waiting_calls"`
-	WaitingCalls       int              `json:"waiting_calls"`
-	LongestWaitSeconds int64            `json:"longest_wait_seconds"`
-	AssignedAgents     int              `json:"assigned_agents"`
-	Agents             QueueAgentCounts `json:"agents"`
-	Stats              QueueStats       `json:"stats"`
-}
+type QueueState = acdmodel.QueueState
 
 // Request asks the ACD manager to find an agent for one waiting caller.
 type Request struct {
@@ -117,62 +86,13 @@ type Request struct {
 	OnDone func(error)
 }
 
-// WaitingCall is one caller currently waiting (phaseQueued) in a queue.
-// Offered waiters are no longer part of the waiting projection.
-type WaitingCall struct {
-	CallID         string
-	Node           string
-	QueueAttemptID string
-	QueueName      string
-	Caller         string
-	Callee         string
-	Direction      string
-	EnqueuedAt     time.Time
-	MaxWait        time.Duration
-	Sequence       uint64
-}
+type WaitingCall = acdmodel.WaitingCall
 
 // AssignedCall reports that an ACD offer successfully started an agent leg.
 // The sink is called on the ACD actor goroutine and must not block.
-type AssignedCall struct {
-	Domain         string
-	QueueName      string
-	QueueAttemptID string
-	ConnectID      string
-	CallID         string
-	Node           string
-	UserID         uint64
-	DeviceNumber   string
-	Caller         string
-	Callee         string
-	Direction      string
-	OfferedAt      time.Time
-	Attempt        uint64
-	// EnqueuedAt is when this caller joined the queue; WaitSeconds is how long
-	// they had waited when the offer started.
-	EnqueuedAt  time.Time
-	WaitSeconds int64
-}
+type AssignedCall = acdmodel.AssignedCall
 
-// EndedCall reports that an offered agent did not bridge this call (no
-// answer, reject/busy, cancel, timeout or bridge failure). The sink publishes
-// a call.hungup with answered=false so a client that saw call.assigned can
-// clear its ringing state even when no agent leg was ever created.
-type EndedCall struct {
-	Domain         string
-	QueueName      string
-	QueueAttemptID string
-	CallID         string
-	Node           string
-	UserID         uint64
-	DeviceNumber   string
-	Caller         string
-	Callee         string
-	Direction      string
-	AssignedAt     time.Time
-	HangupAt       time.Time
-	EndReason      string
-}
+type EndedCall = acdmodel.EndedCall
 
 // AssignmentSink receives live offer/assignment events. Both methods run on
 // the ACD actor goroutine and must never block.

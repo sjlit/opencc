@@ -80,6 +80,26 @@ func TestAdaptersDoNotDependOnPersistenceOrAuthRuntime(t *testing.T) {
 	})
 }
 
+func TestTelephonyFacadeIsNotPulledIntoPureConsumers(t *testing.T) {
+	heavy := []string{
+		"internal/telephony",
+		"internal/telephony/runtime",
+		"internal/telephony/control",
+		"internal/telephony/monitor",
+		"internal/telephony/recording",
+	}
+	for _, pkg := range []string{
+		"internal/httpapi",
+		"internal/dispositionservice",
+		"internal/monitorservice",
+		"internal/agentstate",
+		"internal/events/source",
+		"internal/cdr/pipeline",
+	} {
+		assertNoDeps(t, pkg, heavy)
+	}
+}
+
 func TestCDRWorkflowDoesNotDependOnStoreOrTransport(t *testing.T) {
 	assertNoDeps(t, "internal/cdr/workflow", []string{
 		"internal/store",

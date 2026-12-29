@@ -5,9 +5,10 @@ import (
 	"net/http"
 	"strings"
 
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+
 	"github.com/sjlit/opencc/internal/auth"
 	"github.com/sjlit/opencc/internal/authz"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 type contextKey string
@@ -47,7 +48,7 @@ func (s *Server) requestDomain(w http.ResponseWriter, r *http.Request) (string, 
 	if !ok {
 		return "", false
 	}
-	domain := telephony.NormalizeDomain(principal.Domain)
+	domain := teldomain.NormalizeDomain(principal.Domain)
 	if domain == "" {
 		writeError(w, http.StatusForbidden, "FORBIDDEN", "login account has no domain", requestID(r.Context()))
 		return "", false
@@ -76,7 +77,7 @@ func (s *Server) targetDomain(w http.ResponseWriter, r *http.Request, requested 
 	if !ok {
 		return "", false
 	}
-	target := telephony.NormalizeDomain(requested)
+	target := teldomain.NormalizeDomain(requested)
 	if target == "" {
 		target = domain
 	}

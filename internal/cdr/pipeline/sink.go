@@ -1,10 +1,11 @@
 package pipeline
 
 import (
-	"github.com/sjlit/opencc/internal/cdr"
 	"time"
 
-	"github.com/sjlit/opencc/internal/telephony"
+	"github.com/sjlit/opencc/internal/cdr"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
 	"github.com/sjlit/opencc/internal/timebase"
 )
 
@@ -26,7 +27,7 @@ func NewSink(writer *Writer, checkpoints ...*CheckpointWriter) *Sink {
 
 // CallUpdated only refreshes the short-lived crash-recovery checkpoint. It is
 // never written to the CDR archive.
-func (s *Sink) CallUpdated(info telephony.CallInfo) {
+func (s *Sink) CallUpdated(info teltypes.CallInfo) {
 	if s == nil || s.checkpoints == nil {
 		return
 	}
@@ -39,7 +40,7 @@ func (s *Sink) CallUpdated(info telephony.CallInfo) {
 
 // CallClosed emits the single immutable final call fact. The final record is
 // persisted to the spool before the checkpoint is cleared.
-func (s *Sink) CallClosed(info telephony.CallInfo) {
+func (s *Sink) CallClosed(info teltypes.CallInfo) {
 	if s == nil || s.writer == nil {
 		return
 	}
@@ -80,9 +81,9 @@ func finalizeRecord(record *cdr.Record, hangupAt, fallback time.Time) {
 	}
 }
 
-func FromCallInfo(info telephony.CallInfo) cdr.Record {
+func FromCallInfo(info teltypes.CallInfo) cdr.Record {
 	state := info.State
-	if info.State == telephony.StateEnded.String() {
+	if info.State == teltypes.StateEnded.String() {
 		state = "ended"
 	}
 	now := time.Now()
@@ -145,11 +146,11 @@ func FromCallInfo(info telephony.CallInfo) cdr.Record {
 	return record
 }
 
-func isAgentLeg(leg telephony.LegInfo) bool {
+func isAgentLeg(leg teltypes.LegInfo) bool {
 	return leg.LegRole == "agent"
 }
 
-func firstAgentAnswerAt(legs []telephony.LegInfo) *time.Time {
+func firstAgentAnswerAt(legs []teltypes.LegInfo) *time.Time {
 	var first *time.Time
 	for _, leg := range legs {
 		if !isAgentLeg(leg) || leg.AnsweredAt == nil {
@@ -163,7 +164,7 @@ func firstAgentAnswerAt(legs []telephony.LegInfo) *time.Time {
 	return first
 }
 
-func lastAgentAndQueue(legs []telephony.LegInfo) (uint64, string, string, string) {
+func lastAgentAndQueue(legs []teltypes.LegInfo) (uint64, string, string, string) {
 	var (
 		lastUserID uint64
 		lastName   string
@@ -190,7 +191,7 @@ func lastAgentAndQueue(legs []telephony.LegInfo) (uint64, string, string, string
 	return lastUserID, lastName, lastDevice, lastQueue
 }
 
-func agentTalkSeconds(legs []telephony.LegInfo, now time.Time) int64 {
+func agentTalkSeconds(legs []teltypes.LegInfo, now time.Time) int64 {
 	var total time.Duration
 	for _, leg := range legs {
 		if !isAgentLeg(leg) || leg.BridgedAt == nil {
@@ -207,7 +208,7 @@ func agentTalkSeconds(legs []telephony.LegInfo, now time.Time) int64 {
 	return int64(total / time.Second)
 }
 
-func transferCount(legs []telephony.LegInfo) int {
+func transferCount(legs []teltypes.LegInfo) int {
 	bridged := 0
 	for _, leg := range legs {
 		if isAgentLeg(leg) && leg.BridgedAt != nil {
@@ -220,7 +221,7 @@ func transferCount(legs []telephony.LegInfo) int {
 	return bridged - 1
 }
 
-func legStartedForAgent(leg telephony.LegInfo) time.Time {
+func legStartedForAgent(leg teltypes.LegInfo) time.Time {
 	if leg.BridgedAt != nil {
 		return *leg.BridgedAt
 	}
@@ -230,7 +231,7 @@ func legStartedForAgent(leg telephony.LegInfo) time.Time {
 	return time.Time{}
 }
 
-func legBillSeconds(leg telephony.LegInfo) int64 {
+func legBillSeconds(leg teltypes.LegInfo) int64 {
 	if leg.AnsweredAt == nil || leg.HangupAt == nil {
 		return 0
 	}
@@ -242,7 +243,7 @@ func legBillSeconds(leg telephony.LegInfo) int64 {
 
 // callerDeviceNumber is the device of the primary leg when the caller is an
 // internal device. Inbound external callers leave it empty.
-func callerDeviceNumber(legs []telephony.LegInfo) string {
+func callerDeviceNumber(legs []teltypes.LegInfo) string {
 	for _, leg := range legs {
 		if leg.Primary && leg.DeviceNumber != "" {
 			return leg.DeviceNumber

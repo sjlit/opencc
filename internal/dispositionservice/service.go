@@ -8,10 +8,11 @@ import (
 	"errors"
 	"strings"
 
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+
 	cdrquery "github.com/sjlit/opencc/internal/cdr/query"
 	"github.com/sjlit/opencc/internal/disposition"
 	"github.com/sjlit/opencc/internal/queue"
-	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/tenant"
 )
 
@@ -29,11 +30,11 @@ type QueueLookup interface {
 }
 
 type Agents interface {
-	AgentInfo(domain string, userID uint64) (telephony.AgentView, bool)
+	AgentInfo(domain string, userID uint64) (telregistry.AgentView, bool)
 }
 
 type WrapUpFinisher interface {
-	AgentFinishWrapUp(ctx context.Context, domain string, userID uint64) (telephony.AgentView, error)
+	AgentFinishWrapUp(ctx context.Context, domain string, userID uint64) (telregistry.AgentView, error)
 }
 
 type Options struct {
@@ -110,7 +111,7 @@ func (s *Service) OwnDispositionCodes(ctx context.Context, domain string, userID
 // operation when agent state is available.
 func (s *Service) SubmitWrapUp(
 	ctx context.Context, domain string, userID uint64, code, note string, finish bool,
-) (string, *telephony.AgentView, error) {
+) (string, *telregistry.AgentView, error) {
 	if s.agents == nil || s.wrapUp == nil {
 		return "", nil, disposition.ErrAgentControlUnavailable
 	}
@@ -158,7 +159,7 @@ func (s *Service) SubmitWrapUp(
 // SubmitWrapUpDone ends the wrap-up without recording a new disposition. A
 // queue that requires a disposition is blocked until one was filed during the
 // active wrap-up.
-func (s *Service) SubmitWrapUpDone(ctx context.Context, domain string, userID uint64) (string, *telephony.AgentView, error) {
+func (s *Service) SubmitWrapUpDone(ctx context.Context, domain string, userID uint64) (string, *telregistry.AgentView, error) {
 	if s.agents == nil || s.wrapUp == nil {
 		return "", nil, disposition.ErrAgentControlUnavailable
 	}
@@ -189,28 +190,28 @@ func (s *Service) SubmitWrapUpDone(ctx context.Context, domain string, userID ui
 	return "wrap_up_finished", s.agentView(domain, userID), nil
 }
 
-func (s *Service) wrapUpTarget(domain string, userID uint64) (telephony.AgentView, string, string, string, error) {
+func (s *Service) wrapUpTarget(domain string, userID uint64) (telregistry.AgentView, string, string, string, error) {
 	current, found := s.agents.AgentInfo(domain, userID)
 	if !found {
-		return telephony.AgentView{}, "", "", "", disposition.ErrAgentNotFound
+		return telregistry.AgentView{}, "", "", "", disposition.ErrAgentNotFound
 	}
 	if current.WrapUpCallID != "" {
 		return current, current.WrapUpCallID, current.LastCallNode, current.WrapUpQueueName, nil
 	}
 	if current.LastCallID == "" {
-		return telephony.AgentView{}, "", "", "", disposition.ErrWrapUpNotActive
+		return telregistry.AgentView{}, "", "", "", disposition.ErrWrapUpNotActive
 	}
 	return current, current.LastCallID, current.LastCallNode, current.LastQueueName, nil
 }
 
 func (s *Service) finishWrapUp(ctx context.Context, domain string, userID uint64) error {
-	if _, err := s.wrapUp.AgentFinishWrapUp(ctx, domain, userID); err != nil && !errors.Is(err, telephony.ErrAgentNotInWrapUp) {
+	if _, err := s.wrapUp.AgentFinishWrapUp(ctx, domain, userID); err != nil && !errors.Is(err, telregistry.ErrAgentNotInWrapUp) {
 		return &disposition.DeviceControlError{Err: err}
 	}
 	return nil
 }
 
-func (s *Service) agentView(domain string, userID uint64) *telephony.AgentView {
+func (s *Service) agentView(domain string, userID uint64) *telregistry.AgentView {
 	view, _ := s.agents.AgentInfo(domain, userID)
 	return &view
 }

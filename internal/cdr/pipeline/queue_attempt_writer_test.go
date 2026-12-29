@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/sjlit/opencc/internal/cdr"
 	"os"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjlit/opencc/internal/cdr"
 )
 
 type fakeQueueAttemptRepo struct {

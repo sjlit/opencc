@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
+	telregistry "github.com/sjlit/opencc/internal/telephony/registry"
+
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
 	"github.com/sjlit/opencc/internal/tenant"
 )
 
@@ -32,22 +33,22 @@ type deviceBody struct {
 }
 
 type deviceResponse struct {
-	Domain         string                  `json:"domain"`
-	Number         string                  `json:"number"`
-	DisplayName    string                  `json:"display_name"`
-	CallTimeout    int                     `json:"call_timeout"`
-	UserContext    string                  `json:"user_context"`
-	CallerIDName   string                  `json:"caller_id_name,omitempty"`
-	CallerIDNumber string                  `json:"caller_id_number,omitempty"`
-	Enabled        bool                    `json:"enabled"`
-	PasswordSet    bool                    `json:"password_set"`
-	Revision       uint64                  `json:"revision"`
-	CreatedAt      time.Time               `json:"created_at"`
-	UpdatedAt      time.Time               `json:"updated_at"`
-	State          string                  `json:"state,omitempty"`
-	Registration   *telephony.Registration `json:"registration,omitempty"`
-	CurrentUser    *telephony.DeviceUser   `json:"current_user,omitempty"`
-	CurrentCall    *telephony.DeviceCall   `json:"current_call,omitempty"`
+	Domain         string                    `json:"domain"`
+	Number         string                    `json:"number"`
+	DisplayName    string                    `json:"display_name"`
+	CallTimeout    int                       `json:"call_timeout"`
+	UserContext    string                    `json:"user_context"`
+	CallerIDName   string                    `json:"caller_id_name,omitempty"`
+	CallerIDNumber string                    `json:"caller_id_number,omitempty"`
+	Enabled        bool                      `json:"enabled"`
+	PasswordSet    bool                      `json:"password_set"`
+	Revision       uint64                    `json:"revision"`
+	CreatedAt      time.Time                 `json:"created_at"`
+	UpdatedAt      time.Time                 `json:"updated_at"`
+	State          string                    `json:"state,omitempty"`
+	Registration   *telregistry.Registration `json:"registration,omitempty"`
+	CurrentUser    *telregistry.DeviceUser   `json:"current_user,omitempty"`
+	CurrentCall    *telregistry.DeviceCall   `json:"current_call,omitempty"`
 }
 
 func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {

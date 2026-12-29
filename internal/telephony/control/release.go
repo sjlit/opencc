@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -16,11 +15,6 @@ const (
 	releaseRequestedVariable = "cc_release_requested"
 	releaseCountVariable     = "cc_release_count"
 	maxReleaseCount          = 3
-)
-
-var (
-	ErrReleaseUnsupported = errors.New("flow does not support releasing the agent")
-	ErrReleaseLimit       = errors.New("release limit reached")
 )
 
 // ReleaseDevice hands the caller back to its flow and releases only the

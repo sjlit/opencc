@@ -2,10 +2,11 @@ package httpapi
 
 import (
 	"fmt"
-	pagination "github.com/sjlit/opencc/internal/pagination"
 	"net/http"
 	"strconv"
 	"strings"
+
+	pagination "github.com/sjlit/opencc/internal/pagination"
 
 	"github.com/sjlit/opencc/internal/queue"
 )

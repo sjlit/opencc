@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	flowmodel "github.com/sjlit/opencc/internal/flow"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+
+	flowmodel "github.com/sjlit/opencc/internal/flow"
 
 	"github.com/sjlit/opencc/internal/configstate"
 	"github.com/sjlit/opencc/internal/routing"

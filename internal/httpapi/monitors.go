@@ -6,9 +6,12 @@ import (
 	"strings"
 	"time"
 
+	telapi "github.com/sjlit/opencc/internal/telephony/api"
+	teldomain "github.com/sjlit/opencc/internal/telephony/domain"
+	teltypes "github.com/sjlit/opencc/internal/telephony/types"
+
 	"github.com/sjlit/opencc/internal/monitorservice"
 	"github.com/sjlit/opencc/internal/routing"
-	"github.com/sjlit/opencc/internal/telephony"
 )
 
 const (
@@ -58,13 +61,13 @@ func (s *Server) handleMonitorCreate(w http.ResponseWriter, r *http.Request) {
 	s.createMonitor(w, r, "")
 }
 
-func (s *Server) monitorCreateHandler(mode telephony.MonitorMode) http.HandlerFunc {
+func (s *Server) monitorCreateHandler(mode telapi.MonitorMode) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.createMonitor(w, r, mode)
 	}
 }
 
-func (s *Server) createMonitor(w http.ResponseWriter, r *http.Request, forcedMode telephony.MonitorMode) {
+func (s *Server) createMonitor(w http.ResponseWriter, r *http.Request, forcedMode telapi.MonitorMode) {
 	if s.monitors == nil {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
@@ -81,7 +84,7 @@ func (s *Server) createMonitor(w http.ResponseWriter, r *http.Request, forcedMod
 	principal, _ := s.requestPrincipal(w, r)
 	if forcedMode != "" {
 		body.Mode = string(forcedMode)
-		if forcedMode != telephony.MonitorWhisper {
+		if forcedMode != telapi.MonitorWhisper {
 			body.WhisperSide = ""
 		}
 	}
@@ -159,13 +162,13 @@ func (s *Server) handleMonitorMode(w http.ResponseWriter, r *http.Request) {
 	s.changeMonitorMode(w, r, "")
 }
 
-func (s *Server) monitorModeHandler(mode telephony.MonitorMode) http.HandlerFunc {
+func (s *Server) monitorModeHandler(mode telapi.MonitorMode) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.changeMonitorMode(w, r, mode)
 	}
 }
 
-func (s *Server) changeMonitorMode(w http.ResponseWriter, r *http.Request, forcedMode telephony.MonitorMode) {
+func (s *Server) changeMonitorMode(w http.ResponseWriter, r *http.Request, forcedMode telapi.MonitorMode) {
 	if s.monitors == nil {
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", "monitor control is not configured", requestID(r.Context()))
 		return
@@ -181,7 +184,7 @@ func (s *Server) changeMonitorMode(w http.ResponseWriter, r *http.Request, force
 	}
 	if forcedMode != "" {
 		body.Mode = string(forcedMode)
-		if forcedMode != telephony.MonitorWhisper {
+		if forcedMode != telapi.MonitorWhisper {
 			body.WhisperSide = ""
 		}
 	}
@@ -208,12 +211,12 @@ func (s *Server) changeMonitorMode(w http.ResponseWriter, r *http.Request, force
 	})
 }
 
-func monitorRequestFromBody(domain, defaultSupervisor string, body monitorCreateBody) (telephony.MonitorRequest, error) {
+func monitorRequestFromBody(domain, defaultSupervisor string, body monitorCreateBody) (telapi.MonitorRequest, error) {
 	supervisor := strings.TrimSpace(body.SupervisorDeviceNumber)
 	if supervisor == "" {
 		supervisor = strings.TrimSpace(defaultSupervisor)
 	}
-	req := telephony.MonitorRequest{
+	req := telapi.MonitorRequest{
 		Domain:                 domain,
 		SupervisorDeviceNumber: supervisor,
 		TargetCallID:           strings.TrimSpace(body.TargetCallID),
@@ -253,28 +256,28 @@ func monitorRequestFromBody(domain, defaultSupervisor string, body monitorCreate
 	return req, nil
 }
 
-func parseMonitorMode(rawMode, rawWhisper string) (telephony.MonitorMode, telephony.WhisperTarget, error) {
-	mode := telephony.MonitorMode(strings.ToLower(strings.TrimSpace(rawMode)))
+func parseMonitorMode(rawMode, rawWhisper string) (telapi.MonitorMode, telapi.WhisperTarget, error) {
+	mode := telapi.MonitorMode(strings.ToLower(strings.TrimSpace(rawMode)))
 	switch mode {
 	case "":
-		mode = telephony.MonitorListen
-	case telephony.MonitorListen, telephony.MonitorWhisper, telephony.MonitorBarge:
+		mode = telapi.MonitorListen
+	case telapi.MonitorListen, telapi.MonitorWhisper, telapi.MonitorBarge:
 	default:
 		return "", "", errors.New("mode must be listen, whisper or barge")
 	}
-	whisperTo := telephony.WhisperTarget(strings.ToLower(strings.TrimSpace(rawWhisper)))
-	if mode == telephony.MonitorWhisper {
+	whisperTo := telapi.WhisperTarget(strings.ToLower(strings.TrimSpace(rawWhisper)))
+	if mode == telapi.MonitorWhisper {
 		if whisperTo == "" {
-			whisperTo = telephony.WhisperTargetTarget
+			whisperTo = telapi.WhisperTargetTarget
 		}
 		switch whisperTo {
-		case telephony.WhisperTargetTarget, telephony.WhisperTargetPeer:
+		case telapi.WhisperTargetTarget, telapi.WhisperTargetPeer:
 		default:
 			return "", "", errors.New("whisper_side must be target or peer")
 		}
 		return mode, whisperTo, nil
 	}
-	if whisperTo != "" && whisperTo != telephony.WhisperTargetTarget {
+	if whisperTo != "" && whisperTo != telapi.WhisperTargetTarget {
 		return "", "", errors.New("whisper_side requires whisper mode")
 	}
 	return mode, "", nil
@@ -293,35 +296,35 @@ func (s *Server) writeMonitorError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, http.StatusNotFound, "SUPERVISOR_NOT_FOUND", "supervisor device not found", requestID(r.Context()))
 	case errors.Is(err, monitorservice.ErrSupervisorDisabled):
 		writeError(w, http.StatusConflict, "SUPERVISOR_DISABLED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrInvalidArgument):
+	case errors.Is(err, teltypes.ErrInvalidArgument):
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorNotFound):
+	case errors.Is(err, telapi.ErrMonitorNotFound):
 		writeError(w, http.StatusNotFound, "MONITOR_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorTargetNotFound):
+	case errors.Is(err, telapi.ErrMonitorTargetNotFound):
 		writeError(w, http.StatusNotFound, "TARGET_NOT_FOUND", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorTargetAmbiguous):
+	case errors.Is(err, telapi.ErrMonitorTargetAmbiguous):
 		writeError(w, http.StatusConflict, "TARGET_AMBIGUOUS", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorTargetNotActive):
+	case errors.Is(err, telapi.ErrMonitorTargetNotActive):
 		writeError(w, http.StatusConflict, "TARGET_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorTargetNotBridged):
+	case errors.Is(err, telapi.ErrMonitorTargetNotBridged):
 		writeError(w, http.StatusConflict, "CALL_NOT_MONITORABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorTargetHeld):
+	case errors.Is(err, telapi.ErrMonitorTargetHeld):
 		writeError(w, http.StatusConflict, "CALL_NOT_MONITORABLE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorSupervisorBusy):
+	case errors.Is(err, telapi.ErrMonitorSupervisorBusy):
 		writeError(w, http.StatusConflict, "SUPERVISOR_BUSY", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorSupervisorTarget):
+	case errors.Is(err, telapi.ErrMonitorSupervisorTarget):
 		writeError(w, http.StatusConflict, "SUPERVISOR_IS_TARGET", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorCrossNode):
+	case errors.Is(err, telapi.ErrMonitorCrossNode):
 		writeError(w, http.StatusConflict, "CROSS_NODE_MONITOR_UNSUPPORTED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorAlreadyActive):
+	case errors.Is(err, telapi.ErrMonitorAlreadyActive):
 		writeError(w, http.StatusConflict, "MONITOR_ALREADY_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorNotActive):
+	case errors.Is(err, telapi.ErrMonitorNotActive):
 		writeError(w, http.StatusConflict, "MONITOR_NOT_ACTIVE", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrMonitorDTMFDisabled):
+	case errors.Is(err, telapi.ErrMonitorDTMFDisabled):
 		writeError(w, http.StatusConflict, "MONITOR_DTMF_DISABLED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrDomainNotConfigured):
+	case errors.Is(err, teldomain.ErrDomainNotConfigured):
 		writeError(w, http.StatusBadRequest, "DOMAIN_NOT_CONFIGURED", err.Error(), requestID(r.Context()))
-	case errors.Is(err, telephony.ErrNodeUnavailable), errors.Is(err, telephony.ErrMonitorUnavailable):
+	case errors.Is(err, teltypes.ErrNodeUnavailable), errors.Is(err, telapi.ErrMonitorUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "MONITOR_UNAVAILABLE", err.Error(), requestID(r.Context()))
 	default:
 		writeError(w, http.StatusBadGateway, "ESL_ERROR", err.Error(), requestID(r.Context()))
